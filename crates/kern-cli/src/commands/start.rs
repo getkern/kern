@@ -5192,6 +5192,29 @@ fn signal_exec_outcome() {
     let _ = unsafe { libc::close(fd) };
 }
 
+/// PREPARED MEANS "PID 1 IS IN THE REGISTRY" TOO, because that is how `compose up` reads it.
+///
+/// The `b'P'` byte is written by the box's PID 1 from inside, once it is held at its gate; the
+/// registry record of that PID 1 is written by the SUPERVISOR, another process, from the callback
+/// that learns the pid. Nothing ordered the two. `compose up` attaches each service's NAT right after
+/// this launcher returns, and looks the PID 1 up in the registry to find the namespace; when the box
+/// won the race the lookup missed and the service came up with no outbound at all ("its PID 1 is not
+/// recorded yet"). MEASURED on a Mac's Lima VM, nginx with a port plus one alpine service: 5 `up`
+/// in 10 left one service without internet, a different one each time; 0 in 10 on a Linux desktop,
+/// where the supervisor always won.
+///
+/// Bounded: a supervisor that never records (it died) must not hold `up` forever, and the miss it
+/// leaves is then reported by `up` as before. On the common path the record is already there and
+/// this is one registry read.
+fn await_pid1_recorded(name: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while registry::find(name).and_then(|i| i.live_pid1()).is_none()
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// Foreground-launcher side of a detached start: block on the readiness pipe until the box `exec`s
 /// (EOF = up) or signals failure (one byte → reap the supervisor and report why), then print the
 /// "started" line. With no pipe it just announces. Retries the read on `EINTR` so a stray signal
@@ -5257,6 +5280,7 @@ fn await_box_started(
         // a box that died before starting, complete with a log tail that did not exist. So the value
         // is checked, not just the count.
         if n > 0 && byte[0] == kern_isolation::READY_PREPARED {
+            await_pid1_recorded(name.as_str());
             // A prepared box prints no start line here (`compose up` reports the stack), but a cap
             // notice is about the box and not about this launcher's shape, so it is still said.
             print_cap_notices(&notices);
