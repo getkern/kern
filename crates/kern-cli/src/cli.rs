@@ -307,15 +307,15 @@ pub enum Command {
         /// `--health-cmd-argv <arg>` (repeatable): the same check in Docker's `CMD` exec form - one
         /// argv element per occurrence, run with NO shell.
         health_cmd_argv: Vec<String>,
-        /// `--health-interval <sec>`: seconds between health checks (default 30).
-        health_interval: u64,
+        /// `--health-interval <sec|duration>`: MILLISECONDS between health checks (default 30 s).
+        health_interval_ms: u64,
         /// `--health-retries <n>`: consecutive failures before a box is marked unhealthy (default 3).
         health_retries: u32,
         /// `--health-start-period <sec>`: initial grace where a failing check keeps "starting" (0).
         health_start_period: u64,
-        /// `--health-start-interval <sec>`: probe THIS often while inside the start period (0 = use
-        /// the steady interval throughout). Docker 25+'s `StartInterval`.
-        health_start_interval: u64,
+        /// `--health-start-interval <sec|duration>`: probe THIS often (MILLISECONDS) while inside the
+        /// start period (0 = use the steady interval throughout). Docker 25+'s `StartInterval`.
+        health_start_interval_ms: u64,
         /// `--health-timeout <sec>`: kill a single check that runs longer than this (0 = no timeout).
         health_timeout: u64,
         /// `--health-action <restart|stop|none>`: what to do when a box turns unhealthy.
@@ -3686,6 +3686,20 @@ fn parse_signal(s: &str) -> Result<i32, Error> {
 /// requires (it refuses a bare `30`), was a usage error here. A duration that is not a whole number
 /// of seconds (`500ms`) is refused rather than rounded: kern counts in seconds, and a value changed
 /// in silence is one accepted and not honoured.
+/// `v` as MILLISECONDS: a bare number is seconds (as `docker run --health-interval 10` is not, but as
+/// this flag always took it), a duration is Docker's (`500ms`, `1m30s`). `None` for anything else.
+/// The health cadence is the one time a compose file writes under a second (`interval: 500ms`), so it
+/// is carried in milliseconds end to end: in whole seconds `500ms` was not a value, the field was
+/// dropped and the box probed every 30 s.
+fn millis_or_duration(v: &str) -> Option<u64> {
+    let v = v.trim();
+    if let Ok(n) = v.parse::<u64>() {
+        return n.checked_mul(1000);
+    }
+    let ns = crate::dockerfile::parse_go_duration_ns(v)?;
+    Some(ns / 1_000_000)
+}
+
 fn secs_or_duration(v: &str) -> Option<u64> {
     let v = v.trim();
     if let Ok(n) = v.parse::<u64>() {
@@ -4388,10 +4402,10 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
     let mut restart = commands::RestartPolicy::No;
     let mut health_cmd: Option<String> = None;
     let mut health_cmd_argv: Vec<String> = Vec::new();
-    let mut health_interval = 30u64;
+    let mut health_interval_ms = 30_000u64;
     let mut health_retries = 3u32;
     let mut health_start_period = 0u64;
-    let mut health_start_interval = 0u64;
+    let mut health_start_interval_ms = 0u64;
     let mut health_timeout = 0u64;
     let mut health_action: Option<String> = None;
     let mut env_file: Vec<String> = Vec::new();
@@ -5018,13 +5032,13 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                     i += 1;
                     match rest
                         .get(i)
-                        .and_then(|v| secs_or_duration(v))
-                        .filter(|s| *s > 0)
+                        .and_then(|v| millis_or_duration(v))
+                        .filter(|ms| *ms > 0)
                     {
-                        Some(s) => health_interval = s,
+                        Some(ms) => health_interval_ms = ms,
                         None => {
                             return Err(Error::Usage(
-                                "--health-interval <seconds or duration> (e.g. 10, 30s, 1m30s)",
+                                "--health-interval <seconds or duration> (e.g. 10, 30s, 500ms, 1m30s)",
                             ))
                         }
                     }
@@ -5047,11 +5061,11 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                 // reported `starting` for five minutes.
                 "--health-start-interval" => {
                     i += 1;
-                    match rest.get(i).and_then(|v| secs_or_duration(v)) {
-                        Some(s) => health_start_interval = s,
+                    match rest.get(i).and_then(|v| millis_or_duration(v)) {
+                        Some(ms) => health_start_interval_ms = ms,
                         None => {
                             return Err(Error::Usage(
-                                "--health-start-interval <seconds or duration> (e.g. 5, 5s)",
+                                "--health-start-interval <seconds or duration> (e.g. 5, 5s, 200ms)",
                             ))
                         }
                     }
@@ -5977,10 +5991,10 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
             restart,
             health_cmd,
             health_cmd_argv,
-            health_interval,
+            health_interval_ms,
             health_retries,
             health_start_period,
-            health_start_interval,
+            health_start_interval_ms,
             health_timeout,
             health_action,
             env_file,
@@ -7272,10 +7286,10 @@ pub fn run(args: &[String]) -> Result<(), Error> {
             restart,
             health_cmd,
             health_cmd_argv,
-            health_interval,
+            health_interval_ms,
             health_retries,
             health_start_period,
-            health_start_interval,
+            health_start_interval_ms,
             health_timeout,
             health_action,
             env_file,
@@ -7418,10 +7432,10 @@ pub fn run(args: &[String]) -> Result<(), Error> {
                     restart,
                     health_cmd: health_cmd.as_deref(),
                     health_cmd_argv: &health_cmd_argv,
-                    health_interval,
+                    health_interval_ms,
                     health_retries,
                     health_start_period,
-                    health_start_interval,
+                    health_start_interval_ms,
                     health_timeout,
                     health_action: health_action.as_deref(),
                     env_file: &env_file,
@@ -11320,15 +11334,29 @@ mod tests {
             "alpine:3.21"
         ])
         .is_ok());
+        // THE CADENCE TAKES MILLISECONDS (`interval: 500ms` is common in compose files for
+        // development); the other health times stay whole seconds.
+        for (v, want) in [
+            ("30", Some(30_000)),
+            ("500ms", Some(500)),
+            ("1s500ms", Some(1_500)),
+            ("0.5s", Some(500)),
+            ("x", None),
+            ("-5", None),
+        ] {
+            assert_eq!(millis_or_duration(v), want, "{v:?}");
+        }
         assert!(p(&[
             "run",
             "--health-cmd",
             "true",
             "--health-interval",
             "500ms",
+            "--health-start-interval",
+            "200ms",
             "alpine:3.21"
         ])
-        .is_err());
+        .is_ok());
         assert!(p(&[
             "run",
             "--health-cmd",

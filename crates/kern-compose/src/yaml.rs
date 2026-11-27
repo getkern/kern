@@ -7916,8 +7916,11 @@ fn apply_healthcheck(b: &mut ComposeBox, node: &Node, svc: &str) {
             return;
         }
     }
+    // THE CADENCE IN MILLISECONDS, as a duration the CLI reads (`500ms`): in whole seconds
+    // `interval: 500ms` was not a value, it was dropped, and the box probed every 30 s (MEASURED: a
+    // service healthy at 1.5 s held its dependent for 30.4 s, Docker 2.4 s).
     if let Some(v) = node.child("interval").and_then(|n| n.scalar.as_deref()) {
-        b.health_interval = parse_duration_secs(&scalar_str(v));
+        b.health_interval = parse_duration_ms(&scalar_str(v)).map(|ms| format!("{ms}ms"));
     }
     if let Some(v) = node.child("retries").and_then(|n| n.scalar.as_deref()) {
         // `retries` is a plain count (`--health-retries <n>`), no duration suffix.
@@ -7939,7 +7942,7 @@ fn apply_healthcheck(b: &mut ComposeBox, node: &Node, svc: &str) {
         .child("start_interval")
         .and_then(|n| n.scalar.as_deref())
     {
-        b.health_start_interval = parse_duration_secs(&scalar_str(v)).map(|s| s.to_string());
+        b.health_start_interval = parse_duration_ms(&scalar_str(v)).map(|ms| format!("{ms}ms"));
     }
     if let Some(v) = node.child("start_period").and_then(|n| n.scalar.as_deref()) {
         // `start_period` reaches `--health-start-period <seconds>`, where 0 is MEANINGFUL ("no startup
@@ -8012,6 +8015,42 @@ fn healthcheck_test(node: &Node) -> Option<TestForm> {
 /// nonsense value (release). This is the parser's "never a panic, never a lie" contract on the one
 /// compose field routed through here. (Found by the extreme audit; the older randomized fuzz never
 /// emitted a long digit-run after `interval:`.)
+/// A compose duration as MILLISECONDS, Go's grammar as Docker reads it: a bare number is seconds,
+/// otherwise numbers (decimals allowed) each followed by `h`, `m`, `s`, `ms`, `us`/`µs` or `ns`
+/// (`500ms`, `0.5s`, `1m30s`). Zero or anything else is `None`, the box default, as for `interval`.
+fn parse_duration_ms(s: &str) -> Option<i64> {
+    let s = s.trim();
+    if let Ok(n) = s.parse::<i64>() {
+        return n.checked_mul(1000).filter(|ms| *ms > 0);
+    }
+    let mut rest = s;
+    let mut total_ns: f64 = 0.0;
+    while !rest.is_empty() {
+        let num_len = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        let (num, tail) = rest.split_at(num_len);
+        let n: f64 = num.parse().ok()?;
+        let unit_len = tail
+            .find(|c: char| c.is_ascii_digit() || c == '.')
+            .unwrap_or(tail.len());
+        let (unit, next) = tail.split_at(unit_len);
+        let ns_per = match unit {
+            "h" => 3.6e12,
+            "m" => 6.0e10,
+            "s" => 1.0e9,
+            "ms" => 1.0e6,
+            "us" | "\u{b5}s" => 1.0e3,
+            "ns" => 1.0,
+            _ => return None,
+        };
+        total_ns += n * ns_per;
+        rest = next;
+    }
+    let ms = (total_ns / 1.0e6).ceil();
+    (ms.is_finite() && ms >= 1.0 && ms < i64::MAX as f64).then_some(ms as i64)
+}
+
 fn parse_duration_secs(s: &str) -> Option<i64> {
     // Default policy: 0 means "unset -> box default" (used by `interval`/`timeout`, where a zero value
     // is meaningless).
@@ -12136,7 +12175,7 @@ mod tests {
         // `["CMD", "true"]` is the EXEC form: an argv, not a shell string.
         assert_eq!(b.health_argv, vec!["true".to_string()]);
         assert_eq!(b.health_cmd, None);
-        assert_eq!(b.health_interval, Some(2));
+        assert_eq!(b.health_interval.as_deref(), Some("2000ms"));
     }
 
     #[test]
@@ -12173,13 +12212,35 @@ mod tests {
     }
 
     #[test]
+    fn a_sub_second_healthcheck_cadence_reaches_the_box() {
+        // `interval: 500ms` was dropped (whole seconds had no value for it) and the box probed every
+        // 30 s: MEASURED, a service healthy at 1.5 s held its dependent for 30.4 s, Docker 2.4 s.
+        let y = "services:\n  a:\n    image: x\n    healthcheck:\n      test: t\n      interval: 500ms\n      start_interval: 0.2s\n";
+        let b = &boxes(y)[0];
+        assert_eq!(b.health_interval.as_deref(), Some("500ms"));
+        assert_eq!(b.health_start_interval.as_deref(), Some("200ms"));
+        for (v, want) in [
+            ("500ms", Some(500)),
+            ("0.5s", Some(500)),
+            ("1m30s", Some(90_000)),
+            ("1s500ms", Some(1_500)),
+            ("30", Some(30_000)),
+            ("0s", None),
+            ("x", None),
+            ("5y", None),
+        ] {
+            assert_eq!(parse_duration_ms(v), want, "{v:?}");
+        }
+    }
+
+    #[test]
     fn healthcheck_durations_convert_to_bare_seconds() {
         // Extreme-test regression: `--health-timeout`/`--health-start-period` are integer SECONDS in
         // the CLI, but Docker writes them as durations (`30s`, `1m`, `0s`). Passing the raw `"30s"`
         // aborted the box ("usage: --health-start-period <seconds>"). They must convert like `interval`.
         let y = "services:\n  a:\n    image: x\n    healthcheck:\n      test: t\n      interval: 2s\n      timeout: 30s\n      start_period: 1m30s\n      retries: 4\n";
         let b = &boxes(y)[0];
-        assert_eq!(b.health_interval, Some(2));
+        assert_eq!(b.health_interval.as_deref(), Some("2000ms"));
         assert_eq!(b.health_timeout.as_deref(), Some("30")); // 30s → "30", not "30s"
         assert_eq!(b.health_start_period.as_deref(), Some("90")); // 1m30s → 90
         assert_eq!(b.health_retries.as_deref(), Some("4")); // a plain count, unchanged
@@ -12189,8 +12250,8 @@ mod tests {
                                                             // answered in ten seconds, and every `depends_on: service_healthy` waiting behind it.
         let si = "services:\n  a:\n    image: x\n    healthcheck:\n      test: t\n      interval: 300s\n      start_period: 300s\n      start_interval: 5s\n";
         let b2 = &boxes(si)[0];
-        assert_eq!(b2.health_start_interval.as_deref(), Some("5"));
-        assert_eq!(b2.health_interval, Some(300)); // e il suo gemello resta quello che era
+        assert_eq!(b2.health_start_interval.as_deref(), Some("5000ms"));
+        assert_eq!(b2.health_interval.as_deref(), Some("300000ms")); // e il suo gemello resta quello che era
                                                    // THE CONTROL: a file that does not ask for it leaves it unset, and the steady interval
                                                    // governs from the first probe exactly as before.
         assert_eq!(b.health_start_interval, None);

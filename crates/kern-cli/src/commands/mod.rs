@@ -401,14 +401,15 @@ pub struct BoxRunArgs<'a> {
     /// argv element per occurrence, exec'd directly with no shell. The form an image without a
     /// shell needs, and the form compose's `test: ["CMD", …]` means.
     pub health_cmd_argv: &'a [String],
-    /// `--health-interval <sec>`: seconds between health checks.
-    pub health_interval: u64,
+    /// `--health-interval <sec|duration>`: MILLISECONDS between health checks.
+    pub health_interval_ms: u64,
     /// `--health-retries <n>`: consecutive failures before "unhealthy".
     pub health_retries: u32,
     /// `--health-start-period <sec>`: grace period where a failing check keeps "starting".
     pub health_start_period: u64,
-    /// `--health-start-interval <sec>`: probe cadence INSIDE the start period (0 = steady interval).
-    pub health_start_interval: u64,
+    /// `--health-start-interval <sec|duration>`: probe cadence (MILLISECONDS) INSIDE the start
+    /// period (0 = steady interval).
+    pub health_start_interval_ms: u64,
     /// `--health-timeout <sec>`: kill a single check that exceeds this (0 = no timeout).
     pub health_timeout: u64,
     /// `--health-action <restart|stop|none>`: what to do when a box turns unhealthy.

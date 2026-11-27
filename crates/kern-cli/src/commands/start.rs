@@ -1300,12 +1300,13 @@ pub(crate) struct ImageHealthDefaults {
     /// The image's check WITH ITS FORM (`CMD` exec / `CMD-SHELL`), never flattened to a string: an
     /// image that ships `CMD ["prog"]` typically has no shell to run a flattened one with.
     pub(crate) probe: Option<kern_oci::HealthTest>,
-    pub(crate) interval: Option<u64>,
+    /// MILLISECONDS, as the image declared it (`HEALTHCHECK --interval=500ms` included).
+    pub(crate) interval_ms: Option<u64>,
     pub(crate) retries: Option<u32>,
     pub(crate) start_period: Option<u64>,
-    /// How often to probe DURING the start period (Docker 25+'s `StartInterval`). `None` means the
-    /// image said nothing, and the steady-state interval governs from the first probe as before.
-    pub(crate) start_interval: Option<u64>,
+    /// How often to probe DURING the start period (Docker 25+'s `StartInterval`), MILLISECONDS. `None`
+    /// means the image said nothing, and the steady-state interval governs from the first probe.
+    pub(crate) start_interval_ms: Option<u64>,
     pub(crate) timeout: Option<u64>,
 }
 
@@ -1337,10 +1338,10 @@ pub(crate) fn image_health_defaults(
     };
     ImageHealthDefaults {
         probe: Some(probe),
-        interval: secs_from_nanos(h.interval_ns),
+        interval_ms: millis_from_nanos(h.interval_ns),
         retries: h.retries,
         start_period: secs_from_nanos(h.start_period_ns),
-        start_interval: secs_from_nanos(h.start_interval_ns),
+        start_interval_ms: millis_from_nanos(h.start_interval_ns),
         timeout: secs_from_nanos(h.timeout_ns),
     }
 }
@@ -1352,6 +1353,15 @@ pub(crate) fn image_health_defaults(
 /// out, and a zero interval would spin the checker in a loop. A sub-second value rounds UP to one
 /// second rather than down to zero, for the same reason - the coarser unit must never turn a real
 /// interval into no interval at all.
+/// [`secs_from_nanos`] in MILLISECONDS, for the cadence: a sub-millisecond value rounds UP to 1 ms,
+/// and 0 stays "unset".
+fn millis_from_nanos(ns: Option<u64>) -> Option<u64> {
+    match ns? {
+        0 => None,
+        n => Some(n.div_ceil(1_000_000)),
+    }
+}
+
 fn secs_from_nanos(ns: Option<u64>) -> Option<u64> {
     match ns? {
         0 => None,
@@ -3530,16 +3540,16 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
     let img_health = image_health_defaults(image_config.healthcheck.as_ref(), flag_probe.as_ref());
     let health_cfg = HealthConfig {
         probe: flag_probe.or(img_health.probe),
-        interval: img_health.interval.unwrap_or(args.health_interval),
+        interval_ms: img_health.interval_ms.unwrap_or(args.health_interval_ms),
         retries: img_health.retries.unwrap_or(args.health_retries),
         start_period: img_health.start_period.unwrap_or(args.health_start_period),
         // Same fallback shape as every other number here: the image's value when the caller named no
         // probe of their own, otherwise the flag (which compose sets from `healthcheck.start_interval`).
         // `0` on both sides means "nobody asked", and the steady interval governs from the first probe,
         // which is exactly what kern did before this field existed.
-        start_interval: img_health
-            .start_interval
-            .unwrap_or(args.health_start_interval),
+        start_interval_ms: img_health
+            .start_interval_ms
+            .unwrap_or(args.health_start_interval_ms),
         timeout: img_health.timeout.unwrap_or(args.health_timeout),
         action: health_action,
     };
@@ -7625,8 +7635,8 @@ mod image_defaults_tests {
         let d = image_health_defaults(Some(&hc(&["CMD-SHELL", "test -f /ready"])), None);
         assert_eq!(d.probe, Some(shell_probe("test -f /ready")));
         assert_eq!(
-            (d.interval, d.timeout, d.start_period, d.retries),
-            (Some(30), Some(5), Some(2), Some(4))
+            (d.interval_ms, d.timeout, d.start_period, d.retries),
+            (Some(30_000), Some(5), Some(2), Some(4))
         );
 
         // THE FLAG REPLACES THE WHOLE CHECK, numbers included: Compose's `healthcheck.test` does not
@@ -7672,22 +7682,33 @@ mod image_defaults_tests {
         let mut h = hc(&["CMD-SHELL", "true"]);
         h.start_interval_ns = Some(5_000_000_000);
         let d = image_health_defaults(Some(&h), None);
-        assert_eq!(d.start_interval, Some(5));
+        assert_eq!(d.start_interval_ms, Some(5_000));
         // ...and an image that says nothing leaves it unset, which is "use the steady interval from
         // the first probe" - exactly what kern did before the field existed.
         let mut silent = hc(&["CMD-SHELL", "true"]);
         silent.start_interval_ns = None;
         assert_eq!(
-            image_health_defaults(Some(&silent), None).start_interval,
+            image_health_defaults(Some(&silent), None).start_interval_ms,
             None
         );
         // THE CONTROL that the whole block is still all-or-nothing: a caller's own probe takes the
         // image's numbers away with it, this one included.
         let flag = kern_oci::HealthTest::Shell("mine".into());
         assert_eq!(
-            image_health_defaults(Some(&h), Some(&flag)).start_interval,
+            image_health_defaults(Some(&h), Some(&flag)).start_interval_ms,
             None
         );
+    }
+
+    /// A SUB-SECOND CADENCE IS KEPT, not rounded to a whole second: `HEALTHCHECK --interval=500ms`
+    /// probes every 500 ms (Docker's cadence), where a seconds unit made it 1 s, or dropped it.
+    #[test]
+    fn a_sub_second_image_interval_is_kept_in_milliseconds() {
+        let mut h = hc(&["CMD-SHELL", "true"]);
+        h.interval_ns = Some(500_000_000);
+        h.start_interval_ns = Some(200_000_000);
+        let d = image_health_defaults(Some(&h), None);
+        assert_eq!((d.interval_ms, d.start_interval_ms), (Some(500), Some(200)));
     }
 
     /// THE CALLER'S FLAGS KEEP THEIR FORM TOO, and `--health-cmd-argv` is the one that needs no

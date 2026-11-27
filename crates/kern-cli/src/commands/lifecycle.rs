@@ -58,7 +58,7 @@ pub(crate) fn spawn_health_checker(name: String, pid: i32, hc: OwnedHealth) -> O
     // directory` and was reported unhealthy while it answered perfectly - and the exec form is
     // exactly what such an image writes, which is how the wrapper broke the case it was needed for.
     let probe = hc.probe.argv();
-    let mut elapsed = 0u64; // seconds since the checker started
+    let mut elapsed_ms = 0u64; // milliseconds since the checker started
     let mut fails = 0u32; // consecutive failures
     let mut acted = false; // acted on the *current* unhealthy episode (reset when healthy again)
     let mut first = true;
@@ -81,13 +81,17 @@ pub(crate) fn spawn_health_checker(name: String, pid: i32, hc: OwnedHealth) -> O
             // FIRST probe land 300 s in, so a database ready in ten seconds reported `starting` for
             // five minutes and every `depends_on: condition: service_healthy` waited with it.
             // `0` is "the image said nothing", which keeps the previous behaviour exactly.
-            let wait = if hc.start_interval > 0 && elapsed < hc.start_period {
-                hc.start_interval
+            // IN MILLISECONDS: `interval: 500ms` probed every 30 s when this slept whole seconds
+            // (MEASURED, a service healthy at 1.5 s gated its dependent for 30.4 s; Docker 2.4 s).
+            let wait_ms = if hc.start_interval_ms > 0
+                && elapsed_ms < hc.start_period.saturating_mul(1000)
+            {
+                hc.start_interval_ms
             } else {
-                hc.interval
+                hc.interval_ms
             };
-            unsafe { libc::sleep(wait as libc::c_uint) };
-            elapsed = elapsed.saturating_add(wait);
+            std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+            elapsed_ms = elapsed_ms.saturating_add(wait_ms);
         }
         // The box may have been `kern rename`d since we started: resolve its CURRENT name by pid so we
         // follow the rename instead of writing health under (and looking up) the stale original name.
@@ -190,7 +194,7 @@ pub(crate) fn spawn_health_checker(name: String, pid: i32, hc: OwnedHealth) -> O
                 // semantics - a slow-booting service isn't flapped to unhealthy). After it, a box is
                 // "unhealthy" only once `retries` checks have failed in a row; until then hold
                 // "starting" so a single blip doesn't trip an orchestrator.
-                if elapsed <= hc.start_period || fails < hc.retries {
+                if elapsed_ms <= hc.start_period.saturating_mul(1000) || fails < hc.retries {
                     "starting"
                 } else {
                     "unhealthy"
@@ -1494,11 +1498,12 @@ pub(crate) fn parse_health_action(s: Option<&str>) -> Result<HealthAction, Error
 /// shell-less image permanently unhealthy; see `HealthTest`.
 pub(crate) struct HealthConfig {
     pub(crate) probe: Option<kern_oci::HealthTest>,
-    pub(crate) interval: u64,
+    /// MILLISECONDS between probes. The cadence is the one time a compose file writes under a second.
+    pub(crate) interval_ms: u64,
     pub(crate) retries: u32,
     pub(crate) start_period: u64,
-    /// Probe cadence INSIDE the start period (0 = none declared: use `interval` throughout).
-    pub(crate) start_interval: u64,
+    /// Probe cadence INSIDE the start period, MILLISECONDS (0 = none declared: use the interval).
+    pub(crate) start_interval_ms: u64,
     pub(crate) timeout: u64,
     pub(crate) action: HealthAction,
 }
@@ -1514,10 +1519,10 @@ impl HealthConfig {
         let probe = self.probe?;
         Some(OwnedHealth {
             probe,
-            interval: self.interval,
+            interval_ms: self.interval_ms,
             retries: self.retries,
             start_period: self.start_period,
-            start_interval: self.start_interval,
+            start_interval_ms: self.start_interval_ms,
             timeout: self.timeout,
             action: self.action,
         })
@@ -1527,10 +1532,10 @@ impl HealthConfig {
 /// Owned health policy handed to the forked checker (it outlives `box_run`'s borrowed args).
 pub(crate) struct OwnedHealth {
     pub(crate) probe: kern_oci::HealthTest,
-    pub(crate) interval: u64,
+    pub(crate) interval_ms: u64,
     pub(crate) retries: u32,
     pub(crate) start_period: u64,
-    pub(crate) start_interval: u64,
+    pub(crate) start_interval_ms: u64,
     pub(crate) timeout: u64,
     pub(crate) action: HealthAction,
 }

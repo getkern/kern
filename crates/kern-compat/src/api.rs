@@ -1272,11 +1272,27 @@ fn create_argv_gated(
                     .filter(|n| *n > 0)
                     .map(|ns| (ns + 999_999_999) / 1_000_000_000)
             };
+            // THE CADENCE IN MILLISECONDS (`500ms`), which the box takes: rounded up to whole seconds
+            // a 500 ms interval probed twice as slowly as Docker. Timeout and start period stay
+            // whole seconds, the unit their flags take.
+            let millis = |k: &str| {
+                hc.get(k)
+                    .and_then(Value::as_i64)
+                    .filter(|n| *n > 0)
+                    .map(|ns| (ns + 999_999) / 1_000_000)
+            };
             for (field, flag) in [
                 ("Interval", "--health-interval"),
+                ("StartInterval", "--health-start-interval"),
+            ] {
+                if let Some(ms) = millis(field) {
+                    argv.push(flag.into());
+                    argv.push(format!("{ms}ms"));
+                }
+            }
+            for (field, flag) in [
                 ("Timeout", "--health-timeout"),
                 ("StartPeriod", "--health-start-period"),
-                ("StartInterval", "--health-start-interval"),
             ] {
                 if let Some(n) = secs(field) {
                     argv.push(flag.into());
@@ -7214,7 +7230,7 @@ mod tests {
             .unwrap_or_default();
         assert!(a.contains("--health-cmd pg_isready -U u"), "{a}");
         assert!(
-            a.contains("--health-interval 1") && a.contains("--health-timeout 3"),
+            a.contains("--health-interval 1000ms") && a.contains("--health-timeout 3"),
             "{a}"
         );
         assert!(

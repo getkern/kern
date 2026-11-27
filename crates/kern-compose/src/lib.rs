@@ -232,7 +232,9 @@ pub struct ComposeBox {
     /// satisfied. Measured on Supabase self-hosted, where `supabase-rest` (PostgREST, no `/bin/sh`
     /// in the image) declares `test: ["CMD", "postgrest", "--ready"]` for exactly that reason.
     pub health_argv: Vec<String>,
-    pub health_interval: Option<i64>,
+    /// A duration the CLI reads: `500ms` from compose's `interval`, whole seconds (`15`) from a kern
+    /// TOML's `health_interval`.
+    pub health_interval: Option<String>,
     pub health_retries: Option<String>,
     pub health_start_period: Option<String>,
     /// `healthcheck.start_interval`, Docker 25+: probe cadence inside the start period.
@@ -894,8 +896,8 @@ impl ComposeBox {
         for a in &self.health_argv {
             cmd.arg("--health-cmd-argv").arg(a);
         }
-        if let Some(n) = self.health_interval {
-            cmd.arg("--health-interval").arg(n.to_string());
+        if let Some(v) = &self.health_interval {
+            cmd.arg("--health-interval").arg(v);
         }
         if let Some(v) = &self.health_retries {
             cmd.arg("--health-retries").arg(v);
@@ -2118,7 +2120,11 @@ pub(crate) fn parse_toml(text: &str) -> Result<Vec<ComposeBox>, String> {
             "ssh_key" => b.ssh_key = Some(s(val)?),
             "health_cmd" => b.health_cmd = Some(s(val)?),
             "health_interval" => {
-                b.health_interval = Some(parse_positive_int(val).map_err(|e| line_err(i, &e))?)
+                b.health_interval = Some(
+                    parse_positive_int(val)
+                        .map_err(|e| line_err(i, &e))?
+                        .to_string(),
+                )
             }
             "health_retries" => b.health_retries = Some(s(val)?),
             "health_start_period" => b.health_start_period = Some(s(val)?),
@@ -3120,7 +3126,7 @@ mod tests {
         assert_eq!(b.ssh.as_deref(), Some("2222"));
         assert_eq!(b.ssh_key.as_deref(), Some("/keys/id.pub"));
         assert_eq!(b.health_cmd.as_deref(), Some("wget -q -O- localhost"));
-        assert_eq!(b.health_interval, Some(15));
+        assert_eq!(b.health_interval.as_deref(), Some("15"));
         assert_eq!(b.health_retries.as_deref(), Some("3"));
         assert_eq!(b.health_start_period.as_deref(), Some("10"));
         assert_eq!(b.health_timeout.as_deref(), Some("2"));
