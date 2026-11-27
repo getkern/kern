@@ -1178,6 +1178,46 @@ mod tests {
         Out::str(v)
     }
 
+    /// ONE MOUNT PER TARGET, the last written at the first's position (Compose 5.0.2 prints
+    /// `["./a:/data", "/c:/other", "./b:/data:ro"]` as `./b` on `/data`, then `/c`); a different
+    /// target is kept, the control that only a repeated target collapses.
+    #[test]
+    fn a_repeated_volume_target_keeps_the_last_mount_at_the_first_position() {
+        let env = |_: &str| None;
+        let env_file = |_: &std::path::Path| Ok(Vec::new());
+        let inp = ProjectInput {
+            name: "p",
+            dir: std::path::Path::new("/p"),
+            profiles: &[],
+            env: &env,
+            env_file: &env_file,
+            json: false,
+            prune: true,
+        };
+        let items: Vec<Val> = ["./a:/data", "/c:/other", "./b:/data:ro"]
+            .iter()
+            .map(|t| Val::Scalar((*t).to_string(), true))
+            .collect();
+        let Out::Seq(got) = volumes(&items, &inp) else {
+            panic!("a sequence");
+        };
+        let field = |o: &Out, k: &str| match out_get(o, k) {
+            Some(Out::Str(v)) => v.clone(),
+            _ => String::new(),
+        };
+        let pairs: Vec<(String, String)> = got
+            .iter()
+            .map(|o| (field(o, "source"), field(o, "target")))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                ("/p/b".to_string(), "/data".to_string()),
+                ("/c".to_string(), "/other".to_string())
+            ]
+        );
+    }
+
     /// THE SCALAR STYLES DOCKER PRINTED, one per rule. Measured with `docker compose config` on
     /// Compose 5.3.1 (an `environment:` of quoted values, keys sorted as Go sorts a map).
     #[test]
@@ -2910,8 +2950,27 @@ fn deploy(v: &Val, json: bool) -> Out {
 }
 
 /// `volumes:` of a service as `ServiceVolumeConfig`s.
+/// A service's mounts, ONE PER TARGET: the last one written for a target, at the position of the
+/// first, which is what compose-go prints and what `up` mounts (`collapse_repeated_mappings`).
+/// MEASURED, Compose 5.0.2: `["./a:/data", "./b:/data:ro"]` in one file, or a base's and an
+/// override's bind on `/data`, print the one `./b` mount; kern printed both.
 fn volumes(items: &[Val], inp: &ProjectInput) -> Out {
-    Out::Seq(items.iter().map(|i| service_volume(i, inp)).collect())
+    let mut out: Vec<Out> = Vec::with_capacity(items.len());
+    for v in items.iter().map(|i| service_volume(i, inp)) {
+        let target = match out_get(&v, "target") {
+            Some(Out::Str(t)) => Some(t.clone()),
+            _ => None,
+        };
+        let earlier = target.as_ref().and_then(|t| {
+            out.iter()
+                .position(|o| matches!(out_get(o, "target"), Some(Out::Str(x)) if x == t))
+        });
+        match earlier.and_then(|i| out.get_mut(i)) {
+            Some(slot) => *slot = v,
+            None => out.push(v),
+        }
+    }
+    Out::Seq(out)
 }
 
 fn service_volume(i: &Val, inp: &ProjectInput) -> Out {

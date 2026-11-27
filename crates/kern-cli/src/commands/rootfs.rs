@@ -1154,6 +1154,18 @@ pub(crate) fn resolve_relative_binds(
                     crate::commands::WIDEN_HINT
                 ))
             })?;
+            // `create_host_path: false` IS NOT CREATED, it is checked below: creating it first made
+            // the check pass on the directory just made (MEASURED: a relative source, or one an
+            // override marked, was created 4 of 4 times where Docker refuses the service).
+            let dst = rest.split(':').next().unwrap_or_default();
+            let keep_missing = b
+                .binds_must_exist
+                .iter()
+                .any(|t| std::path::Path::new(t) == std::path::Path::new(dst));
+            if !target.exists() && keep_missing {
+                *v = format!("{}:{rest}", target.to_string_lossy());
+                continue;
+            }
             if !target.exists() {
                 // 0755, the mode Docker's daemon creates a missing bind source with (MEASURED:
                 // `root:root 755` under Docker, `775` here with the user's umask 002).

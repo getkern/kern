@@ -4596,6 +4596,31 @@ mod relative_bind_tests {
         Ok(b.remove(0).volumes.remove(0))
     }
 
+    /// `create_host_path: false` on a RELATIVE source that does not exist refuses the service and
+    /// creates nothing, as Docker does; the same bind without the flag is created, which is the
+    /// control that the flag is what stopped it.
+    #[test]
+    fn a_relative_bind_that_must_exist_is_refused_and_not_created() {
+        let tmp = std::env::temp_dir().join(format!("kern-bind-mx-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let root = std::fs::canonicalize(&tmp).unwrap_or_else(|_| tmp.clone());
+        let f = tmp.join("docker-compose.yml");
+        let mut b = vec![crate::compose::ComposeBox {
+            name: "a".into(),
+            volumes: vec!["./missing:/data".to_string()],
+            binds_must_exist: vec!["/data".to_string()],
+            ..Default::default()
+        }];
+        let err = resolve_relative_binds(&mut b, &f.to_string_lossy(), &root)
+            .expect_err("refused")
+            .to_string();
+        assert!(err.contains("create_host_path: false"), "{err}");
+        assert!(!tmp.join("missing").exists(), "nothing was created");
+        one("./made:/data", &tmp).expect("without the flag it is created");
+        assert!(tmp.join("made").is_dir());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     fn bare_dot_is_a_path_not_a_volume_name() {
         // `.:/app` (mount the project root) is the single most common bind there is. The rule "no
