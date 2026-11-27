@@ -261,7 +261,11 @@ const LOGS: &[Flag] = &[
 ];
 
 const INSPECT: &[Flag] = &[v(&["-f", "--format"], "--format")];
-const RM: &[Flag] = &[b(&["-f", "--force"], "--force")];
+// `-v`: kern's `rm` takes it and already removes a box's anonymous volumes every time.
+const RM: &[Flag] = &[
+    b(&["-f", "--force"], "--force"),
+    b(&["-v", "--volumes"], "--volumes"),
+];
 const STOP: &[Flag] = &[v(&["-t", "--time", "--timeout"], "--time")];
 const START: &[Flag] = &[b(&["-a", "--attach"], "--attach")];
 const IMAGES: &[Flag] = &[
@@ -564,6 +568,21 @@ fn run_like(
         }
         None => None,
     };
+    // `docker run` IS `kern run`, not `kern box`: one verb decides what a run leaves behind (kept
+    // until `rm` unless `--rm`, a taken name refused) and prints a detached box's name, so this
+    // translation cannot drift from it. MEASURED when it was `box`: through this command line,
+    // `docker restart` and `docker start` of a `docker run -d` container failed ("not a kept box",
+    // "no kept box") while `kern run` itself did both. `kern run` reads `[options] image [command]`,
+    // so the image is the first positional and everything after it is the command, as docker reads it.
+    if kern_verb == "run" {
+        argv.push(image);
+        argv.extend(p.command);
+        return Ok(Plan {
+            argv,
+            print_after: None,
+            note: None,
+        });
+    }
     argv.push("--image".to_string());
     argv.push(image);
     if !p.command.is_empty() {
@@ -676,7 +695,7 @@ fn split_sub(args: &[String]) -> (Option<&str>, &[String]) {
 /// One docker verb and the words after it.
 fn verb(name: &str, args: &[String]) -> Result<Plan, Refused> {
     match name {
-        "run" => run_like("run", "box", RUN, args, generated_name),
+        "run" => run_like("run", "run", RUN, args, generated_name),
         "create" => run_like("create", "create", CREATE, args, generated_name),
         "exec" => exec(args),
         "ps" => simple("ps", &["ps"], PS, args),
@@ -1919,7 +1938,7 @@ mod tests {
                 ]
             ),
             s(&[
-                "box",
+                "run",
                 "--detach",
                 "-i",
                 "-t",
@@ -1929,14 +1948,13 @@ mod tests {
                 "8080:80",
                 "--name",
                 "web",
-                "--image",
                 "img"
             ])
         );
         // A flag value that looks like a flag is a value.
         assert_eq!(
             argv(Mode::Docker, &["run", "--rm", "-e", "-x", "img"]),
-            s(&["box", "--rm", "--env", "-x", "--image", "img"])
+            s(&["run", "--rm", "--env", "-x", "img"])
         );
         // Everything after the image is the command, flags included.
         assert_eq!(
@@ -1944,7 +1962,7 @@ mod tests {
                 Mode::Docker,
                 &["run", "--rm", "img", "ls", "-la", "--color"]
             ),
-            s(&["box", "--rm", "--image", "img", "--", "ls", "-la", "--color"])
+            s(&["run", "--rm", "img", "ls", "-la", "--color"])
         );
     }
 
