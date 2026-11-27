@@ -32,8 +32,10 @@ python3 -m venv .venv && . .venv/bin/activate
 pip install -U kern-sandbox   # on Linux x86_64 and aarch64, this brings kern with it
 ```
 
-On a Mac, run it inside a Linux VM, with your code:
-[macOS](https://github.com/getkern/kern/blob/main/docs/INSTALL.md#macos).
+On a Mac, install kern first with the line in
+[docs/INSTALL.md](https://github.com/getkern/kern/blob/main/docs/INSTALL.md#macos) (it sets kern up in a small
+Linux VM); then this package runs on the Mac itself and finds `kern` in `~/.local/bin`, even from an app
+started from the Dock.
 
 ```python
 import kern_sandbox as kern
@@ -196,8 +198,8 @@ with kern's reason in `stderr`.
 ```
 
 A client spawns the server from **its own** PATH, so it cannot see a venv: `uvx` fetches the
-package, kern included on Linux, or use `pipx install kern-sandbox`. From macOS or Windows, swap the
-command for `wsl` or `ssh`.
+package, kern included on Linux, or use `pipx install kern-sandbox`. On a Mac with kern installed the
+same line works; from Windows, swap the command for `wsl` or `ssh`.
 
 ## Safe by default
 

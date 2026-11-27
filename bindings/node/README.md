@@ -97,11 +97,12 @@ its own budget, so the download is not charged to any call's `timeoutS`. The fir
 still reads the image cold, and the `startup_failed` row below has the measured cost of that first
 read, which on a slow machine is large enough to trip a short `timeoutS`.
 
-**On a Mac this package installs but cannot run**, and it says so rather than sending you after a
-download that does not exist: kern is Linux-only, because macOS has no namespaces and no cgroups. Run
-inside a Linux VM (on a Mac the kern installer sets one up with Lima), install this package there, and it behaves
-as on Linux. Verified on Apple Silicon with an Ubuntu 24.04 guest.
-[Install notes for macOS](https://github.com/getkern/kern/blob/main/docs/INSTALL.md).
+**On a Mac it runs once kern is installed** with the line in
+[docs/INSTALL.md](https://github.com/getkern/kern/blob/main/docs/INSTALL.md#macos), which sets kern up in a
+small Linux VM and puts `kern` in `~/.local/bin`; this package finds it there even from an app started
+from the Dock. The workspace lives under `~/.cache/kern-sandbox`, which the VM shares, and its files are
+read and written by a helper box, so a call costs about 230 ms on an Apple Silicon Mac against about
+100 ms for the Python binding. `snapshot()`/`restore()` are not available on macOS in this binding.
 
 ## A session: files persist, processes are ephemeral
 

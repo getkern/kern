@@ -70,6 +70,18 @@ const SANDBOX_POSTURE = [
 ];
 
 const WORKSPACE = "/workspace"; // where the persistent workspace is mounted inside every box
+
+/**
+ * macOS: kern runs in a Linux VM, and this process opens workspace files from the Mac. Every host-side
+ * file operation here descends by directory descriptor through `/proc/self/fd/<fd>/<name>`, so a box
+ * cannot swap a component for a symlink between a check and an open; macOS has no `/proc`, so every
+ * write and read failed (MEASURED on a Mac mini: `runCode` refused "cannot write .cell-...py: ENOENT
+ * /proc/self/fd/12/..."). A path-based fallback would reopen exactly the race the descriptors close, on
+ * the machine where a planted symlink reaches the user's own files. So on macOS the workspace is read
+ * and written by the helper box instead: the same scripts the host path falls back to for a directory
+ * the box closed, run inside a box, where a symlink can only point inside the box.
+ */
+const ON_MAC = process.platform === "darwin";
 // What `kern exec` says when the box it was asked for is not running. Matched rather than inferred
 // from an exit code, because `exec` reports a MISSING BOX and a workload that exited non-zero through
 // the same status, and only the first of the two is something the binding can repair.
@@ -5527,13 +5539,17 @@ class Sandbox {
    * file of the image. No network, the workspace read-only unless `write`, only this module's scripts.
    * Mirrors Python's `_helper_argv`. */
   _helperArgv(script, args, write, timeoutS) {
-    if (this._asUser === null) throw new SandboxError("the workspace helper is for a non-root session only");
+    // ON macOS EVERY SESSION HAS ONE (see `ON_MAC`): with no `user`, as the box's root, which is the
+    // identity the box itself writes the workspace with.
+    if (this._asUser === null && !ON_MAC)
+      throw new SandboxError("the workspace helper is for a non-root session only");
+    const asUser = this._asUser === null ? [] : ["--user", this._asUser];
     // `--entrypoint ""` BECAUSE "only the scripts of this module" WAS FALSE WITHOUT IT: kern
     // prepends the image's ENTRYPOINT to what follows `--`, and a helper's output is PARSED (the
     // file's bytes, stat records, a tar stream), not displayed. See Python's `_helper_argv`.
     return [
       this._kern, "box", uniqueName(), "--image", this.image, "--ro", ...SANDBOX_POSTURE,
-      "--entrypoint", "", "--user", this._asUser, ...this._capDropArgs,
+      "--entrypoint", "", ...asUser, ...this._capDropArgs,
       ...mountArgs(this._ws, "/w", !write), "--pids-limit", "64",
       "--timeout", String(timeoutS), "--", "sh", "-c", script, "sh", ...args,
     ];
@@ -6733,6 +6749,11 @@ class Sandbox {
     this._requireEntered();
     const full = this._wsPath(rel);
     const payload = Buffer.isBuffer(data) ? data : Buffer.from(String(data));
+    if (ON_MAC) {
+      const r = await this._wsHelper(HELPER_WRITE, this._helperParts(full), { write: true, input: payload });
+      if (r.code !== 0) throw this._helperRefusal("write", rel, r);
+      return;
+    }
     try {
       this._writeFileHost(rel, full, payload);
       return;
@@ -6843,11 +6864,13 @@ class Sandbox {
   async readFile(rel, { maxBytes = null } = {}) {
     this._requireEntered();
     const full = this._wsPath(rel);
-    try {
-      return this._readFileHost(rel, full, maxBytes);
-    } catch (e) {
-      // A FILE THE BOX USER CLOSED TO US (0600, or inside its 0700): the helper reads it, as its owner.
-      if (!this._shared || !isClosedErr(e.cause ?? e)) throw e;
+    if (!ON_MAC) {
+      try {
+        return this._readFileHost(rel, full, maxBytes);
+      } catch (e) {
+        // A FILE THE BOX USER CLOSED TO US (0600, or inside its 0700): the helper reads it, as its owner.
+        if (!this._shared || !isClosedErr(e.cause ?? e)) throw e;
+      }
     }
     const limit = maxBytes === null ? "" : String(maxBytes + 1);
     const r = await this._wsHelper(HELPER_READ, [limit, ...this._helperParts(full)]);
@@ -6944,7 +6967,11 @@ class Sandbox {
   async listFiles(subdir = "") {
     this._requireEntered();
     let root;
-    if (subdir) {
+    if (subdir && ON_MAC) {
+      root = this._wsPath(subdir);
+      const r = await this._wsHelper(HELPER_ISDIR, this._helperParts(root));
+      if (r.code !== 0) throw this._helperRefusal("list", subdir, r);
+    } else if (subdir) {
       root = this._wsPath(subdir);
       // a box that plants `peek -> /tmp` must not make listFiles("peek") enumerate a host dir's names
       // (the walk's followlinks=false does NOT stop it, since it follows the ROOT). Reject a symlinked
@@ -6998,6 +7025,13 @@ class Sandbox {
   // KERN_SANDBOX_SNAPSHOT=1 to enable it. Fails CLOSED (refuses, never silently degrades). The Python
   // binding uses the stdlib `tarfile` and has no such gate. Remove this once the parser is battle-tested.
   _requireSnapshotOptIn() {
+    // Its archive is built and unpacked through the host's descriptors, which macOS lacks (see
+    // `ON_MAC`); said, not attempted.
+    if (ON_MAC)
+      throw new SandboxError(
+        "snapshot/restore of the Node binding is not available on macOS: its archive is read through " +
+          "/proc, which macOS has not. The Python binding's snapshot/restore works on a Mac",
+      );
     if (process.env.KERN_SANDBOX_SNAPSHOT !== "1")
       throw new SandboxError(
         "snapshot/restore is opt-in in the Node binding while its archive parser is new: " +
@@ -7356,6 +7390,27 @@ class Sandbox {
   }
 
   async _walk(root) {
+    if (ON_MAC) return this._walkByHelper(root);
+    return this._walkByDescriptor(root);
+  }
+
+  /** `_walk` on macOS (see `ON_MAC`): one helper box lists the tree, with the filters the descriptor
+   * walk applies (regular files only, nothing under `.deps`, not the env file). */
+  async _walkByHelper(root) {
+    const out = {};
+    const r = await this._wsHelper(HELPER_LIST, [helperSubtree(path.relative(this._ws, root))]);
+    if (r.code !== 0)
+      throw new SandboxError(
+        `cannot list the workspace: ${quoteUntrusted(String(r.stderr).slice(-400)) || `exit ${r.code}`}`,
+      );
+    for (const [rel, mode, size, mtime] of parseHelperList(r.stdout)) {
+      if ((mode & 0o170000) !== 0o100000 || underDeps(rel) || rel === ENV_FILE) continue;
+      out[rel] = [mtime * 1e9, size];
+    }
+    return out;
+  }
+
+  async _walkByDescriptor(root) {
     // BY DESCRIPTOR, from the workspace's own fd down: each directory opened `O_NOFOLLOW` through the
     // one it was listed from, and listed through that descriptor. A walk by path re-resolved every
     // directory, so a box running beside this call could turn one into a symlink after it was listed

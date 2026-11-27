@@ -21,6 +21,14 @@ both halves of that rule, so removing one from the parser fails the build by nam
 
 ## Unreleased
 
+**Kern Sandbox, `kern-mcp` and the shell environment work on a Mac.** The Python and Node packages made
+their workspace in the system temp directory, outside what kern's VM shares, so every call failed; they
+use `~/.cache/kern-sandbox` now, and find the `kern` the installer put in `~/.local/bin` from an app with
+no shell PATH. The Node package reads and writes the workspace through a helper box there (macOS has no
+`/proc`); its snapshot/restore stays Linux-only. The Mac's `kern` passes your environment to kern, so
+`-e VAR` and `${VAR}` work, and refuses a bind source outside your home instead of mounting an empty
+directory.
+
 **`kern run` keeps its box until `kern rm`, unless `--rm`.** A box of `kern run` left nothing to start
 again: `restart` and `start` answered "not a kept box", `cp` and `rename` failed once it had exited, its
 name was free for the next `run --name`, and `--volumes-from` lost it. It is now kept, as a container

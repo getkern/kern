@@ -190,10 +190,11 @@ rather than mounting an empty directory, and your shell's environment reaches ke
 (default `kern`), `KERN_LIMA_ARGS` adds `limactl start` flags (`--vm-type qemu` on an Intel Mac
 without `vz`). To remove it: `rm ~/.local/bin/kern && ~/.kern/lima/bin/limactl delete --force kern && rm -r ~/.kern`.
 
-**Kern Sandbox runs where kern runs, so your code goes in the VM too.** `pip install kern-sandbox`
-on the Mac itself installs, and its first call stops with an error that says so. Inside the VM
-(`limactl shell kern`), in a venv, it brings kern with it. An MCP client on the Mac needs the `ssh`
-line in [docs/MCP.md](MCP.md). More in the [FAQ](FAQ.md#does-it-run-on-macos).
+**Kern Sandbox runs on the Mac itself.** `pip install kern-sandbox` (or `npm install kern-sandbox`) on the
+Mac finds the `kern` above, also from an app started from the Dock such as an MCP client; the workspace
+lives under `~/.cache/kern-sandbox`, which the VM shares. Measured on an Apple Silicon Mac: a Python
+`run_code` in about 70-110 ms, `kern-mcp` answering Claude-Desktop-style with no shell PATH. More in the
+[FAQ](FAQ.md#does-it-run-on-macos).
 
 ## Update
 

@@ -18,10 +18,11 @@ standard library and `kern_sandbox`, nothing else.
 | **Claude Desktop** | `claude_desktop_config.json`, same shape. |
 | **Claude Code** | `claude mcp add kern -- kern-mcp`, or the same block in `.mcp.json` at the project root. |
 
-**That config works when the client and kern are on the same machine, which means a Linux one.** The
-client spawns `kern-mcp` where IT runs, and `kern-mcp` needs a `kern` binary beside it; kern is
-Linux-only, because it is namespaces and cgroups. From macOS or Windows use the `ssh` or `wsl` line
-below instead.
+**That config works when the client and kern are on the same machine: Linux, or a Mac with kern
+installed.** The client spawns `kern-mcp` where IT runs, and `kern-mcp` needs a `kern` beside it. On a Mac,
+kern's installer puts one in `~/.local/bin` (kern runs in a small Linux VM it sets up), and `kern-mcp`
+finds it there even when the client, started from the Dock, has no shell PATH. From Windows use the `wsl`
+line below.
 
 **A `pip install` into a virtual environment is invisible to the client**, which spawns `kern-mcp` from
 its own PATH. `pipx install kern-sandbox` puts it somewhere the client can see, or install nothing and
