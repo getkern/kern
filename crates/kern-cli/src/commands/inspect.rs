@@ -1954,6 +1954,20 @@ pub fn inspect_formatted(name: &str, json: bool, format: Option<&str>) -> Result
             "NetworkSettings.Ports" => Some(network_ports_json(
                 b.as_ref().map_or("", |i| i.ports.as_str()),
             )),
+            // The box's mounts, from the record a running box and an exit record both carry. A kept
+            // box past its records has none here and is refused rather than answered `[]`.
+            "Mounts" => b
+                .as_ref()
+                .map(|i| i.mounts.clone())
+                .or_else(|| exited.as_ref().map(|e| e.mounts.clone()))
+                .and_then(|r| mounts_json(&r)),
+            // Whether the kernel's OOM killer ended its last run: false while it runs, the exit
+            // record's verdict after.
+            "State.OOMKilled" => match (&b, &exited) {
+                (Some(_), _) => Some("false".to_string()),
+                (None, Some(e)) => Some(e.oom.to_string()),
+                (None, None) => None,
+            },
             _ => None,
         }
     };
@@ -2012,7 +2026,7 @@ pub fn inspect_formatted(name: &str, json: bool, format: Option<&str>) -> Result
         // `/web`. An earlier comment here dismissed that as a shape nobody asks for, which is
         // wrong twice: `{{json .State.Status}}` is a common one, and a value that should be JSON
         // and is not breaks the parser on the other end of the pipe rather than the eye.
-        let already_json = matches!(key, "Config.Labels" | "NetworkSettings.Ports");
+        let already_json = matches!(key, "Config.Labels" | "NetworkSettings.Ports" | "Mounts");
         let quoted = |v: String| {
             if jsonified && !already_json {
                 json_str(&v)
@@ -2038,6 +2052,56 @@ pub fn inspect_formatted(name: &str, json: bool, format: Option<&str>) -> Result
     out.push_str(rest);
     println!("{out}");
     Ok(())
+}
+
+/// `Mounts` as `docker inspect` prints it, from a box's mount record (see `mount_record_of`): one
+/// object per mount, `Type` `volume` (with `Name` and `Driver`) or `bind`, `Source`, `Destination` and
+/// `RW`. `None` when the record could not be kept (`!`, a box with more mounts than its line holds) or
+/// read: refused, never an empty list that reads as "no mounts".
+///
+/// WHY: a harness asks `docker inspect -f '{{json .Mounts}}'` where a container's data lives, and kern
+/// refused the template and printed no mounts in its own JSON (an external run on WSL2 against Docker
+/// 29.2.1, 3/3); `--volumes-from` already reads this same record.
+pub(crate) fn mounts_json(record: &str) -> Option<String> {
+    if record.trim() == "!" {
+        return None;
+    }
+    let mut volumes: Vec<String> = Vec::new();
+    let mut mounts: Vec<(String, String, bool)> = Vec::new();
+    crate::commands::decode_mount_record(record, false, &mut volumes, &mut mounts).ok()?;
+    let bind = |src: &str, dst: &str, rw: bool| {
+        format!(
+            "{{\"Type\":\"bind\",\"Source\":{},\"Destination\":{},\"Mode\":\"\",\"RW\":{rw},\"Propagation\":\"rprivate\"}}",
+            json_str(src),
+            json_str(dst)
+        )
+    };
+    let mut items: Vec<String> = Vec::with_capacity(volumes.len() + mounts.len());
+    for spec in &volumes {
+        if crate::volume::is_network(spec) {
+            continue;
+        }
+        let mut fields = spec.splitn(3, ':');
+        let (Some(src), Some(dst)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        let rw = !fields.next().unwrap_or("").split(',').any(|o| o == "ro");
+        if crate::volume::is_named(src) {
+            let source = crate::volume::volumes_dir().join(src).join("data");
+            items.push(format!(
+                "{{\"Type\":\"volume\",\"Name\":{},\"Source\":{},\"Destination\":{},\"Driver\":\"local\",\"Mode\":\"\",\"RW\":{rw},\"Propagation\":\"\"}}",
+                json_str(src),
+                json_str(&source.to_string_lossy()),
+                json_str(dst)
+            ));
+        } else {
+            items.push(bind(src, dst, rw));
+        }
+    }
+    for (src, dst, ro) in &mounts {
+        items.push(bind(src, dst, !ro));
+    }
+    Some(format!("[{}]", items.join(",")))
 }
 
 pub fn inspect(name: &str, json: bool) -> Result<(), Error> {
@@ -2121,7 +2185,7 @@ pub fn inspect(name: &str, json: bool) -> Result<(), Error> {
             json_str(&gpu)
         };
         println!(
-            "{{\"name\":{},\"status\":{},\"pid\":{},\"pid1\":{},\"rootfs\":{},\"image\":{},\"image_id\":{},\"command\":{},\"created\":{},\"started\":{},\"uptime\":{},\"ports\":{},\"url\":{},\"labels\":{},\"health\":{},\"mem_bytes\":{},\"cpu_usec\":{},\"tasks\":{},\"pod\":{},\"egress\":{},\"landlock_rw\":{},\"gpu\":{},\"memory_max\":{},\"memory_max_enforced\":{},\"memory_high_outer\":{},\"memory_high_outer_cgroup\":{},\"pids_max\":{},\"ends_at\":{},\"restart_count\":{},\"oom_killed\":{}}}",
+            "{{\"name\":{},\"status\":{},\"pid\":{},\"pid1\":{},\"rootfs\":{},\"image\":{},\"image_id\":{},\"command\":{},\"created\":{},\"started\":{},\"uptime\":{},\"ports\":{},\"url\":{},\"labels\":{},\"health\":{},\"mem_bytes\":{},\"cpu_usec\":{},\"tasks\":{},\"pod\":{},\"egress\":{},\"landlock_rw\":{},\"gpu\":{},\"memory_max\":{},\"memory_max_enforced\":{},\"memory_high_outer\":{},\"memory_high_outer_cgroup\":{},\"pids_max\":{},\"ends_at\":{},\"restart_count\":{},\"oom_killed\":{},\"mounts\":{}}}",
             json_str(&b.name),
             json_str(status),
             b.pid,
@@ -2180,6 +2244,8 @@ pub fn inspect(name: &str, json: bool) -> Result<(), Error> {
             // Docker's `RestartCount`.
             box_restarts(&b, None),
             box_oom_killed(&b),
+            // Docker's `Mounts`, `null` when the record could not be kept (see `mounts_json`).
+            mounts_json(&b.mounts).unwrap_or_else(|| "null".to_string()),
         );
     } else {
         let p = crate::ui::Palette::detect();

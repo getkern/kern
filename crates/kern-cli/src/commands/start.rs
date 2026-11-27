@@ -1609,7 +1609,7 @@ fn mount_record_of(
 /// Adds the mounts a [`mount_record_of`] record names to `volumes`/`mounts`; `ro` makes each read-only.
 /// An entry it cannot read is an error, not a mount left out: the box would run without a mount it
 /// was asked to have, and say nothing.
-fn decode_mount_record(
+pub(crate) fn decode_mount_record(
     record: &str,
     ro: bool,
     volumes: &mut Vec<String>,
