@@ -1365,6 +1365,12 @@ pub fn parse_stack_file_in_dropping(
     yaml::with_dropped_keys(drop, || parse_stack_file_in(text, dotenv, net, dir, root))
 }
 
+/// Run `f` with `drop` removed from every service a document read inside it builds, `config`'s
+/// documents included: the same removal [`parse_stack_file_in_dropping`] does for `up`.
+pub fn with_dropped_merge_keys<T>(drop: &[(String, String)], f: impl FnOnce() -> T) -> T {
+    yaml::with_dropped_keys(drop, f)
+}
+
 /// The `(service, key)` pairs a compose file marks `!reset` or `!override`: the files before it in
 /// a `-f` list must not contribute those keys. Empty for a TOML file, which has no such tags.
 pub fn merge_tag_keys(text: &str) -> Result<Vec<(String, String)>, String> {
@@ -4150,6 +4156,30 @@ mod dotenv_tests {
             args.windows(2).any(|w| w == ["--group-add", "1234"]),
             "{args:?}"
         );
+    }
+
+    /// `!reset` BESIDE A `<<` MERGE keeps the merged value, as Docker does (measured on Compose
+    /// 5.0.2: the base's port is published), and a `!reset` with no merge under it still removes
+    /// the key, which is the control that the merge is what brought the value back.
+    #[test]
+    fn a_reset_key_beside_a_merge_takes_the_merged_value() {
+        let merged = concat!(
+            "x-base: &base\n  image: img\n  ports: ['18082:80']\n",
+            "services:\n  web:\n    <<: *base\n    ports: !reset []\n",
+        );
+        let b = parse_stack_file_at(merged, &DotEnv::default(), StackNet::Pod, None)
+            .expect("parses");
+        assert_eq!(b[0].ports, vec!["18082:80".to_string()], "the merge refilled it");
+        let alone = "services:\n  web:\n    image: img\n    ports: !reset ['18084:80']\n";
+        let b = parse_stack_file_at(alone, &DotEnv::default(), StackNet::Pod, None)
+            .expect("parses");
+        assert!(b[0].ports.is_empty(), "no merge, the reset removes it: {:?}", b[0].ports);
+        // An override whose service holds ONLY a reset key is an empty mapping, which merges.
+        let only = "services:\n  web:\n    ports: !reset ['18086:80']\n";
+        let drop = merge_tag_keys(only).expect("tags read");
+        assert_eq!(drop, vec![("web".to_string(), "ports".to_string())]);
+        parse_stack_file_in_dropping(only, &DotEnv::default(), StackNet::Pod, None, None, &[])
+            .expect("a service left with no keys is an empty mapping, not a null");
     }
 
     /// `!reset` AND `!override` IN AN OVERRIDE, Docker's merge tags. Measured on a Jetson before

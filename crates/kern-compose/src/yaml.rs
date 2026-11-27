@@ -2410,8 +2410,13 @@ fn apply_anchors(
                 spend(budget, count_nodes(&src))?;
                 apply_anchors(&mut src, anchors, budget)?;
                 for (ck, cv) in src.children {
-                    if !node.children.iter().any(|(ek, _)| *ek == ck) {
-                        node.children.push((ck, cv));
+                    // A LOCAL `!reset` KEY TAKES THE MERGED VALUE: Docker drops the reset key from
+                    // the mapping before it folds the merge in, so `<<: *base` + `ports: !reset []`
+                    // keeps the base's ports (MEASURED, Compose 5.0.2: published 18082).
+                    match node.children.iter_mut().find(|(ek, _)| *ek == ck) {
+                        None => node.children.push((ck, cv)),
+                        Some((_, ev)) if ev.scalar.as_deref() == Some(RESET_SENTINEL) => *ev = cv,
+                        Some(_) => {}
                     }
                 }
             }
@@ -8681,10 +8686,17 @@ fn drop_reset_keys(root: &mut Node) {
         return;
     };
     for (svc, node) in services.children.iter_mut() {
+        let had_keys = !node.children.is_empty();
         node.children.retain(|(key, value)| {
             value.scalar.as_deref() != Some(RESET_SENTINEL)
                 && !dropped.iter().any(|(s, k)| s == svc && k == key)
         });
+        // A SERVICE WHOSE ONLY KEYS WERE RESET IS AN EMPTY MAPPING, not a null: an override of
+        // `web:` with `ports: !reset [...]` alone was refused as "services.web must be a mapping",
+        // and Docker merges it (MEASURED, Compose 5.0.2).
+        if had_keys && node.children.is_empty() && node.scalar.is_none() {
+            node.scalar = Some("{}".to_string());
+        }
     }
 }
 

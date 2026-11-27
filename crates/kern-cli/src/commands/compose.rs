@@ -172,15 +172,29 @@ fn render_config(
     let interpolate = !flags.no_interpolate;
     let mut vals = Vec::with_capacity(files.len());
     let mut texts = Vec::with_capacity(files.len());
-    for f in files {
-        load_config_file(
-            std::path::Path::new(f),
-            dotenv,
-            0,
-            interpolate,
-            &mut vals,
-            &mut texts,
-        )?;
+    // A `!reset` or `!override` in file N removes its key from what files 0..N built, as `up`
+    // reads them (see `merge_tag_keys`): without this, `config` printed the base's ports beside an
+    // override's `ports: !override [...]` that `up` had replaced them with.
+    let tagged: Vec<Vec<(String, String)>> = files
+        .iter()
+        .map(|f| {
+            let text = read_compose_file(std::path::Path::new(f))
+                .map_err(|e| Error::Compose(format!("reading {f}: {e}")))?;
+            crate::compose::merge_tag_keys(&text).map_err(Error::Compose)
+        })
+        .collect::<Result<_, _>>()?;
+    for (i, f) in files.iter().enumerate() {
+        let later: Vec<(String, String)> = tagged.get(i + 1..).unwrap_or_default().concat();
+        crate::compose::with_dropped_merge_keys(&later, || {
+            load_config_file(
+                std::path::Path::new(f),
+                dotenv,
+                0,
+                interpolate,
+                &mut vals,
+                &mut texts,
+            )
+        })?;
     }
     let lines = |v: Vec<String>| -> String { v.into_iter().map(|l| format!("{l}\n")).collect() };
     if flags.variables {
