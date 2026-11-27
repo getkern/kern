@@ -26,8 +26,10 @@ their workspace in the system temp directory, outside what kern's VM shares, so 
 use `~/.cache/kern-sandbox` now, and find the `kern` the installer put in `~/.local/bin` from an app with
 no shell PATH. The Node package reads and writes the workspace through a helper box there (macOS has no
 `/proc`); its snapshot/restore stays Linux-only. The Mac's `kern` passes your environment to kern, so
-`-e VAR` and `${VAR}` work, and refuses a bind source outside your home instead of mounting an empty
-directory.
+`-e VAR` and `${VAR}` work (through a 0600 file, never a command line), and refuses a bind source
+outside your home instead of mounting an empty directory. The Mac's VM gets file change notifications
+(a box sees an edit made on the Mac) and, on Apple Silicon with Rosetta, runs amd64 images; running the
+install line again gives both to a VM an older install made.
 
 **`kern run` keeps its box until `kern rm`, unless `--rm`.** A box of `kern run` left nothing to start
 again: `restart` and `start` answered "not a kept box", `cp` and `rename` failed once it had exited, its

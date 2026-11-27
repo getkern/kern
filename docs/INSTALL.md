@@ -186,7 +186,10 @@ That `kern` starts the VM when it is stopped and runs kern in it; under your hom
 directory is the same path in the VM, so `-v "$PWD:/w"` works as on Linux. The VM sees your home and
 nothing else of the Mac, so kern refuses a bind source outside it (`/tmp`, `/Volumes/...`) with a message
 rather than mounting an empty directory, and your shell's environment reaches kern, so `-e TOKEN` and
-`${VAR}` in a compose file read the Mac's values. `KERN_VM` names the VM
+`${VAR}` in a compose file read the Mac's values (through a 0600 file the VM reads and deletes, never a
+command line). The VM is made with file change notifications, so a dev server in a box reloads when you
+edit on the Mac, and on Apple Silicon with Rosetta installed `--platform linux/amd64` images run;
+running the install line again gives both to a VM an older install made (it restarts once). `KERN_VM` names the VM
 (default `kern`), `KERN_LIMA_ARGS` adds `limactl start` flags (`--vm-type qemu` on an Intel Mac
 without `vz`). To remove it: `rm ~/.local/bin/kern && ~/.kern/lima/bin/limactl delete --force kern && rm -r ~/.kern`.
 

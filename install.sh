@@ -20,6 +20,7 @@ REPO="getkern/kern"
 RED='\033[0;31m'; GRN='\033[0;32m'; DIM='\033[2m'; ZZ='\033[0m'
 err() { printf "${RED}error${ZZ}: %s\n" "$1" >&2; exit 1; }
 info() { printf "${GRN}==>${ZZ} %s\n" "$1"; }
+note() { printf "${DIM}    %s${ZZ}\n" "$1"; }
 
 # --- macOS: kern in a small Lima VM ---
 # macOS has no namespaces and no cgroups, so there is nothing there for kern to build a box out of;
@@ -70,11 +71,54 @@ kern_macos() {
   fi
   command -v limactl >/dev/null 2>&1 || err "limactl is not on PATH after installing Lima."
 
+  # WHAT THE VM NEEDS BEYOND LIMA'S DEFAULTS, each measured on a Mac mini (macOS 27, Lima 2.3.0):
+  # - --mount-inotify: a file changed on the Mac raised no inotify event in the VM, so a dev server's
+  #   reload in a box never fired; with it, a box watching a bind mount saw 3 events for 3 writes;
+  # - --rosetta: `kern run --platform linux/amd64` had no way to run amd64 binaries; with it, `uname -m`
+  #   in an amd64 alpine said x86_64. Apple Silicon only, and only when Rosetta is installed: asking
+  #   Lima for it otherwise would put a macOS consent dialog in the middle of a piped install;
+  # - --timeout=30m: Lima's first boot installs rsync through apt, and on a slow line that took over
+  #   the 10 minutes `limactl start` waits by default, which failed the install with the VM running.
+  # Whether the VM exists is read BEFORE `limactl start --help`, which a stand-in limactl (the CI's) may
+  # count as a start.
+  vexists=""
+  if limactl list -q 2>/dev/null | grep -qx "$vm"; then vexists=1; fi
+  lhelp="$(limactl start --help 2>/dev/null)"
+  vopts=""
+  case "$lhelp" in *--mount-inotify*) vopts="--mount-inotify" ;; esac
+  if [ "$(uname -m)" = "arm64" ]; then
+    case "$lhelp" in
+      *--rosetta*)
+        if [ -e /Library/Apple/usr/libexec/oah/libRosettaRuntime ]; then
+          vopts="$vopts --rosetta"
+        else
+          note "amd64 images need Apple's Rosetta: 'softwareupdate --install-rosetta --agree-to-license', then run this line again"
+        fi
+        ;;
+    esac
+  fi
+  tout=""
+  case "$lhelp" in *--timeout*) tout="--timeout=30m" ;; esac
   # The VM: created once, started when it is stopped.
-  if limactl list -q 2>/dev/null | grep -qx "$vm"; then
+  if [ -n "$vexists" ]; then
+    # A VM MADE BY AN EARLIER INSTALL lacks what is listed above: given here, once, with the restart
+    # Lima needs to apply it (said first: boxes running in it stop).
+    vyaml="${LIMA_HOME:-$HOME/.lima}/${vm}/lima.yaml"
+    missing=""
+    case " $vopts " in *" --mount-inotify "*) grep -q '^mountInotify: true' "$vyaml" 2>/dev/null || missing="$missing --mount-inotify" ;; esac
+    case " $vopts " in *" --rosetta "*) limactl shell "$vm" test -e /proc/sys/fs/binfmt_misc/rosetta 2>/dev/null || missing="$missing --rosetta" ;; esac
+    if [ -n "$missing" ]; then
+      info "updating the Lima VM '${vm}' (file change notifications, Rosetta): it restarts once, and boxes running in it stop"
+      # `|| true`: a VM that is already stopped makes `stop` fail, and under `set -e` that ended the
+      # install right here (MEASURED on the Mac mini, rc 1 after the line above).
+      limactl stop "$vm" >/dev/null 2>&1 || true
+      # shellcheck disable=SC2086
+      limactl edit --tty=false $missing "$vm" >/dev/null 2>&1 || note "could not update the Lima VM '${vm}' (${missing# })"
+    fi
     if [ "$(limactl list --format '{{.Status}}' "$vm" 2>/dev/null)" != "Running" ]; then
       info "starting the Lima VM '${vm}'"
-      limactl start --tty=false "$vm" || err "could not start the Lima VM '${vm}'."
+      # shellcheck disable=SC2086
+      limactl start --tty=false $tout "$vm" || err "could not start the Lima VM '${vm}'."
     fi
   else
     # THE IMAGE IS UBUNTU 24.04 LTS MINIMAL, not Lima's default. The default is the latest Ubuntu
@@ -90,7 +134,7 @@ kern_macos() {
     ibase="https://cloud-images.ubuntu.com/minimal/releases/noble/release"
     ifile="ubuntu-24.04-minimal-cloudimg-${iarch}.img"
     iset=""
-    if limactl start --help 2>/dev/null | grep -q -- '--set'; then
+    if case "$lhelp" in *--set*) true ;; *) false ;; esac; then
       idigest="$(curl -fsSL "${ibase}/SHA256SUMS" | awk -v f="*${ifile}" '$2 == f { print $1 }')"
       [ -n "$idigest" ] || err "could not read the checksum of ${ifile} from ${ibase}/SHA256SUMS."
       iset=".images = [{\"location\": \"${ibase}/${ifile}\", \"arch\": \"${garch}\", \"digest\": \"sha256:${idigest}\"}]"
@@ -107,11 +151,11 @@ kern_macos() {
     if [ -n "$iset" ]; then
       # shellcheck disable=SC2086
       limactl start --tty=false --name="$vm" --containerd=none --mount-writable --set "$iset" \
-        ${KERN_LIMA_ARGS:-} "$ltpl" || err "could not create the Lima VM '${vm}'."
+        $vopts $tout ${KERN_LIMA_ARGS:-} "$ltpl" || err "could not create the Lima VM '${vm}'."
     else
       # shellcheck disable=SC2086
       limactl start --tty=false --name="$vm" --containerd=none --mount-writable \
-        ${KERN_LIMA_ARGS:-} "$ltpl" || err "could not create the Lima VM '${vm}'."
+        $vopts $tout ${KERN_LIMA_ARGS:-} "$ltpl" || err "could not create the Lima VM '${vm}'."
     fi
   fi
 
@@ -168,38 +212,49 @@ fi
 q() { R=; s=$1; while :; do case $s in *"'"*) R="$R${s%%"'"*}'\\''"; s=${s#*"'"} ;; *) R="'$R$s'"; break ;; esac; done; }
 # What the VM shares with this Mac: the home, mounted at the same path. kern refuses a bind source
 # outside it instead of giving the box an empty directory of the VM's there.
-shared=$HOME
-e=
-q "KERN_HOST_SHARED=$shared"; e="$e $R"
+KERN_HOST_SHARED=$HOME
+names=KERN_HOST_SHARED
 case "$PWD" in
   "$HOME" | "$HOME"/*) w=$PWD ;;
-  *) w=; q "KERN_HOST_CWD=$PWD"; e="$e $R" ;;
+  *) w=; KERN_HOST_CWD=$PWD; names="$names KERN_HOST_CWD" ;;
 esac
-# THE MAC'S ENVIRONMENT, so `-e TOKEN` and `${VAR}` in a compose file read what they read on Linux;
-# minus what describes this Mac rather than the work (its paths, shell, terminal, locale, session).
+# THE MAC'S ENVIRONMENT, so `-e TOKEN` and `${VAR}` in a compose file read what they read on Linux,
+# minus what describes this Mac rather than the work (its paths, shell, terminal, locale, session,
+# loader). The VALUES go through a 0600 file under the home, which the VM shares and the command in the
+# VM reads and deletes before it starts kern: never a command line, because macOS `ps` lists every
+# user's arguments. (ssh's SendEnv was tried first and measured unreliable here: over Lima's shared
+# connection, the process that opened it decides which names pass, for every later session.)
 for n in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
   case $n in
     PATH | HOME | SHELL | USER | LOGNAME | PWD | OLDPWD | SHLVL | TMPDIR | TERM | TERM_* | COLORTERM | \
       LANG | LC_* | SSH_* | XPC_* | __CF* | XDG_* | KERN_BIN | KERN_HOST_* | LIMA_* | HOMEBREW_* | \
-      INFOPATH | MANPATH | COMMAND_MODE | SECURITYSESSIONID | LaunchInstanceID | MallocNanoZone | \
-      OSLogRateLimit | ZDOTDIR | PS1 | PS2 | _ ) continue ;;
+      LD_* | DYLD_* | INFOPATH | MANPATH | COMMAND_MODE | SECURITYSESSIONID | LaunchInstanceID | \
+      MallocNanoZone | OSLogRateLimit | ZDOTDIR | PS1 | PS2 | _ ) continue ;;
   esac
+  names="$names $n"
+done
+ed="$HOME/.cache/kern"
+[ -d "$ed" ] || mkdir -p "$ed"
+ef="$ed/shim-env.$$"
+umask 077
+: > "$ef" || { echo "kern: cannot write $ef" >&2; exit 125; }
+for n in $names; do
   eval "[ -n \"\${$n+set}\" ]" || continue
   eval "v=\${$n}"
-  q "$n=$v"; e="$e $R"
+  q "$v"
+  printf 'export %s=%s\n' "$n" "$R" >> "$ef"
 done
+q "$ef"
+c="f=$R; . \"\$f\"; rm -f \"\$f\"; exec /usr/local/bin/kern"
+for a in "$@"; do q "$a"; c="$c $R"; done
+if [ -n "$w" ]; then q "$w"; c="cd $R || exit 125; $c"; fi
 # Fast path: ssh over the connection Lima keeps open (12 ms, against 40 ms for `limactl shell`).
-# ssh joins its arguments into one line for the remote shell, so each one is single-quoted here.
+# ssh joins its arguments into one line for the remote shell, so each one is single-quoted above.
 if [ -r "$d/ssh.config" ] && grep -qx "Host lima-$vm" "$d/ssh.config" 2>/dev/null; then
-  c="exec env$e /usr/local/bin/kern"
-  for a in "$@"; do q "$a"; c="$c $R"; done
-  if [ -n "$w" ]; then q "$w"; c="cd $R || exit 125; $c"; fi
   t=-T; [ -t 0 ] && [ -t 1 ] && t=-t
   exec ssh -F "$d/ssh.config" -q "$t" "lima-$vm" "$c"
 fi
-# `$e` holds single-quoted words, so eval reads them back exactly; "$@" stays the caller's arguments.
-if [ -n "$w" ]; then eval "exec limactl shell --workdir \"\$w\" \"\$vm\" env$e /usr/local/bin/kern \"\$@\""; fi
-eval "exec limactl shell \"\$vm\" env$e /usr/local/bin/kern \"\$@\""
+exec limactl shell "$vm" sh -c "$c"
 SHIM
   } > "${shimdir}/kern"
   chmod 755 "${shimdir}/kern"
@@ -215,7 +270,7 @@ SHIM
       printf "${DIM}    added ~/.local/bin to PATH in ~/.zshrc: open a new terminal, or run: %s${ZZ}\n" "$line"
       ;;
   esac
-  printf "${DIM}    try: kern box --rm --image alpine -- echo hello${ZZ}\n"
+  printf "${DIM}    try: kern run --rm alpine echo hello${ZZ}\n"
 }
 
 # --- platform detection ---

@@ -728,6 +728,23 @@ fn emulation_missing(p: &kern_oci::Platform) -> Option<String> {
     let entry = format!("/proc/sys/fs/binfmt_misc/qemu-{qemu}");
     let body = std::fs::read_to_string(&entry).unwrap_or_default();
     let why = emulation_problem(&p.arch, &entry, &body)?;
+    // ROSETTA ANSWERS amd64 IN A MAC'S VM. Lima registers Apple's translator as `rosetta` (interpreter
+    // /mnt/lima-rosetta/rosetta, flags OCF, so it is opened at registration and works inside a box):
+    // MEASURED on a Mac mini with `--rosetta`, while kern looked for qemu-x86_64 only and refused.
+    if p.arch == "amd64" {
+        let rosetta = "/proc/sys/fs/binfmt_misc/rosetta";
+        let body = std::fs::read_to_string(rosetta).unwrap_or_default();
+        if !body.is_empty() && emulation_problem(&p.arch, rosetta, &body).is_none() {
+            return None;
+        }
+    }
+    // On a Mac (the shim says so) the VM is kern's installer's, and the installer turns Rosetta on.
+    if crate::global_env("KERN_HOST_SHARED").is_some() && p.arch == "amd64" {
+        return Some(format!(
+            "{why}. On a Mac, run kern's install line again: it turns on Rosetta in kern's VM, which \
+             runs amd64 images"
+        ));
+    }
     Some(format!(
         "{why}. Install qemu-user with its binfmt registration (Debian/Ubuntu: apt install \
          qemu-user-static, which registers it with the F flag)"
