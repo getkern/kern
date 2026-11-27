@@ -224,6 +224,9 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
 - **`--env-file` reads a file as the Docker CLI does**: `Q="quote"` gives `"quote"`, a ` #` stays in
   the value, and a name with a space is refused with Docker's sentence. A compose service's `env_file:`
   keeps the `.env` rules (quotes stripped, comments removed), as Docker Compose reads it.
+- **A pull whose token expired mid-layer prints kern's note alone**: curl's raw `error: 401` line no
+  longer appears above a pull that then succeeds; a blob that really fails carries curl's sentence in
+  kern's error.
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where

@@ -1391,10 +1391,7 @@ fn curl_download_resilient_with(
                     }
                 }
                 if !TRANSIENT_CURL_EXITS.contains(&c) || attempt >= BLOB_RETRIES {
-                    return Err(OciError::Tool(
-                        "curl",
-                        format!("download failed (exit {code:?})"),
-                    ));
+                    return Err(fail.into_error());
                 }
                 attempt += 1;
                 eprintln!(
@@ -1418,18 +1415,36 @@ fn curl_download_guarded(
     auth: &Auth,
     stall_guard: &[&str],
 ) -> Result<(), OciError> {
-    curl_download_code(url, tmp, auth, stall_guard, false)
-        .map_err(|f| OciError::Tool("curl", format!("download failed (exit {:?})", f.exit)))
+    curl_download_code(url, tmp, auth, stall_guard, false).map_err(CurlFail::into_error)
 }
 
 /// One curl run for a blob; `Err` carries curl's exit code. `resume` continues `tmp` from its size.
 /// Why one curl run for a blob failed: its exit code, and the last HTTP status it saw (0 for none),
 /// which is what tells a token that expired (401) from a blob that is not there (404): curl exits 22
 /// for both.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct CurlFail {
     exit: Option<i32>,
     http: u16,
+    /// What curl said on stderr (`-S`), kept for the error a FINAL failure reports. Captured, not
+    /// inherited: a 401 that a new token then answers printed `curl: (22) The requested URL
+    /// returned error: 401` above a pull that went on to succeed.
+    said: String,
+}
+
+impl CurlFail {
+    /// The error a blob that will not be retried reports: curl's exit and its own sentence.
+    fn into_error(self) -> OciError {
+        let said = self.said.trim();
+        OciError::Tool(
+            "curl",
+            if said.is_empty() {
+                format!("download failed (exit {:?})", self.exit)
+            } else {
+                format!("download failed (exit {:?}): {said}", self.exit)
+            },
+        )
+    }
 }
 
 fn curl_download_code(
@@ -1471,23 +1486,24 @@ fn curl_download_code(
         cmd.args(["-H", &h]);
     }
     // This re-hand-rolls the `-K -` STDIN plumbing that `net::curl_with_config` owns because it needs
-    // a different I/O shape: stream to `-o tmp` and INHERIT stderr (only `-S` errors reach it now -
-    // the progress meter is off) rather than capturing stdout - so it can't reuse that helper.
+    // a different I/O shape: stream to `-o tmp`, the status on stdout and curl's `-S` errors captured
+    // for the caller (see `CurlFail::said`) - so it can't reuse that helper.
     let basic_cfg = auth.basic_config();
     if basic_cfg.is_some() {
         cmd.args(["-K", "-"]).stdin(Stdio::piped());
     }
-    cmd.arg("--").arg(url).stderr(Stdio::inherit()); // curl's `-S` errors (if any) to the terminal
-    let none = CurlFail {
+    cmd.arg("--").arg(url).stderr(Stdio::piped());
+    let none = || CurlFail {
         exit: None,
         http: 0,
+        said: String::new(),
     };
-    let mut child = cmd.spawn().map_err(|_| none)?;
+    let mut child = cmd.spawn().map_err(|_| none())?;
     if let (Some(cfg), Some(mut sin)) = (basic_cfg, child.stdin.take()) {
         use std::io::Write;
         let _ = sin.write_all(cfg.as_bytes()); // drop closes stdin → curl proceeds
     }
-    let out = child.wait_with_output().map_err(|_| none)?;
+    let out = child.wait_with_output().map_err(|_| none())?;
     if !out.status.success() {
         let http = String::from_utf8_lossy(&out.stdout)
             .trim()
@@ -1496,6 +1512,7 @@ fn curl_download_code(
         return Err(CurlFail {
             exit: out.status.code(),
             http,
+            said: String::from_utf8_lossy(&out.stderr).into_owned(),
         });
     }
     Ok(())
@@ -7192,6 +7209,10 @@ mod resilient_download_tests {
             &|| Ok(Auth::None),
         );
         let _ = std::fs::remove_file(&tmp);
+        // CURL'S OWN SENTENCE IS IN THE ERROR, which is what capturing its stderr bought: inherited,
+        // it reached the terminal on its own line, a 401 a new token answered included.
+        let msg = format!("{:?}", r.as_ref().err());
+        assert!(msg.contains("404"), "{msg}");
         assert!(r.is_err());
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
