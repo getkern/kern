@@ -970,6 +970,23 @@ def _cache_home() -> str:
     return os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
 
 
+def _host_tmp() -> "str | None":
+    """Where this package makes the directories a box mounts; ``None`` is the system temp directory.
+
+    ON macOS kern runs in a Linux VM that mounts the user's home and nothing else, and the system temp
+    directory is ``/var/folders/...``, outside it. Every workspace this package made there did not exist
+    in the VM, so kern refused its mount and EVERY call failed: MEASURED on a Mac mini with this package
+    from PyPI, ``run_code("print(6*7)")`` exit 1, "source /private/var/folders/.../kern-ws-... does not
+    exist and kern could not create it". Under the user's cache directory, which is inside the home, the
+    same path exists on both sides. ONE place decides it, so a workspace, a fork and an env file cannot
+    land on different sides of that boundary."""
+    if sys.platform != "darwin":
+        return None
+    base = os.path.join(_cache_home(), "kern-sandbox", "tmp")
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    return base
+
+
 # kern's own defaults, from `kern-oci/src/pull.rs`. Copied rather than derived because they cross a
 # process boundary: if kern ever changes them, two references that kern considers one image would get
 # two cache directories here, which costs disk and never correctness.
@@ -1711,7 +1728,9 @@ def _private_env_dir(avoid: str = "") -> str:
     runtime = os.environ.get("XDG_RUNTIME_DIR") or ""
     if os.path.isabs(runtime) and closed_to_others(runtime):
         candidates.append(runtime)
-    candidates.append(tempfile.gettempdir())
+    # Not on macOS: the system temp directory is outside what kern's VM mounts (see `_host_tmp`).
+    if sys.platform != "darwin":
+        candidates.append(tempfile.gettempdir())
     cache = os.path.join(_cache_home(), "kern-sandbox")
     try:
         os.makedirs(cache, mode=0o700, exist_ok=True)
@@ -3498,6 +3517,19 @@ def _bundled_kern() -> "str | None":
     return None
 
 
+def _mac_installed_kern() -> "str | None":
+    """The ``kern`` kern's installer puts in ``~/.local/bin`` on macOS, or ``None``.
+
+    Looked up by path because a Mac app does not have it on ``PATH``: an app started from the Dock or
+    Finder (Claude Desktop, an editor, a notebook server) gets ``/usr/bin:/bin:/usr/sbin:/sbin`` and none
+    of the shell's profile. MEASURED on a Mac mini: with that PATH this package said "kern was not found"
+    while the installed kern worked from Terminal."""
+    if sys.platform != "darwin":
+        return None
+    path = os.path.join(os.path.expanduser("~"), ".local", "bin", "kern")
+    return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
+
+
 def _find_kern() -> str:
     """Locate ``kern``: ``$KERN_BIN`` if set, else the kern this package's Linux wheel installed (see
     :func:`_bundled_kern`), else the first ``kern`` on ``$PATH``. The result is also IDENTIFIED as kern
@@ -3509,19 +3541,16 @@ def _find_kern() -> str:
             raise SandboxError(f"$KERN_BIN='{env}' is not an executable file")
         _verify_is_kern(env)
         return env
-    found = _bundled_kern() or shutil.which("kern")
+    found = _bundled_kern() or shutil.which("kern") or _mac_installed_kern()
     if not found:
-        # On macOS the generic "install it" is a dead end: there is no macOS build to install, and a
-        # user who pip-installed this package here would otherwise keep looking for one. kern needs a
-        # Linux kernel, so the answer is a VM, and inside one the same `pip install` brings kern.
+        # On macOS kern runs in a small Linux VM that kern's installer sets up, and the `kern` it puts in
+        # ~/.local/bin is what this package calls (found above even when PATH lacks it).
         if sys.platform == "darwin":
             raise SandboxError(
-                "kern was not found, and this is macOS: kern is Linux-only (no namespaces, no "
-                "cgroups on a Mac), so there is no macOS build. Run your code inside a Linux VM "
-                "(colima, Lima, OrbStack, UTM) and install this package there:\n"
-                "    pip install kern-sandbox\n"
-                "On Linux x86_64 and aarch64 that brings kern with it. Or set $KERN_BIN to a kern "
-                "reachable from here."
+                "kern was not found. On macOS kern runs in a small Linux VM that its installer sets "
+                "up, with a `kern` command in ~/.local/bin. Install it with:\n"
+                "    curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh\n"
+                "or point $KERN_BIN at a kern you already have."
             )
         # THE COMMAND, NOT A LINK. Reached on Linux only when the wheel pip chose carries no binary:
         # an architecture with no Linux wheel, or a pip too old to pick one. The installer is the
@@ -5717,7 +5746,7 @@ class Sandbox:
         self._require_entered()
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 64:
             raise SandboxError("fork: n must be a whole number from 1 to 64")
-        scratch = tempfile.mkdtemp(prefix="kern-fork-")
+        scratch = tempfile.mkdtemp(prefix="kern-fork-", dir=_host_tmp())
         os.chmod(scratch, 0o700)
         made_dirs: "list[str]" = []
         try:
@@ -5725,7 +5754,7 @@ class Sandbox:
             self.snapshot(snap)
             copies: "list[Sandbox]" = []
             for i in range(n):
-                ws = os.path.realpath(tempfile.mkdtemp(prefix="kern-ws-fork-"))
+                ws = os.path.realpath(tempfile.mkdtemp(prefix="kern-ws-fork-", dir=_host_tmp()))
                 os.chmod(ws, 0o700)
                 made_dirs.append(ws)
                 # THE ONE RESTORE, through a throwaway session on the copy's workspace with this
@@ -5771,7 +5800,7 @@ class Sandbox:
 
     def __enter__(self) -> "Sandbox":
         if self.workspace is None:
-            self._ws = os.path.realpath(tempfile.mkdtemp(prefix="kern-ws-"))
+            self._ws = os.path.realpath(tempfile.mkdtemp(prefix="kern-ws-", dir=_host_tmp()))
             self._own_ws = True
         else:
             # A caller-supplied workspace is host input → validate it like a mount source, and DON'T
@@ -6092,7 +6121,7 @@ class Sandbox:
         ours so nothing else on the host can reach it; the bind mount is how the box gets past the
         parent. The same identity flags as every other box, so it answers for the uid they will have.
         """
-        d = tempfile.mkdtemp(prefix="kern-uid-")
+        d = tempfile.mkdtemp(prefix="kern-uid-", dir=_host_tmp())
         drop = os.path.join(d, "p")
         try:
             os.mkdir(drop)

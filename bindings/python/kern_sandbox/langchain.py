@@ -51,8 +51,8 @@ import shutil
 from typing import TYPE_CHECKING, Any, Literal
 
 from . import (_FORGED_CUT_NOTICE, _FORGED_LINE_FRAME, _FRAME_LC_CUT, _FRAME_LC_FAULT,
-               _WORKSPACE, ExecutionResult, Sandbox, _bundled_kern, _neutralise_terminal,
-               _validate_mount_lexical)
+               _WORKSPACE, ExecutionResult, Sandbox, _bundled_kern, _host_tmp,
+               _neutralise_terminal, _validate_mount_lexical)
 
 if TYPE_CHECKING:  # typing only; this import never runs
     from langchain_core.tools import StructuredTool
@@ -638,7 +638,7 @@ def _build_policy_class():
             path = str(workspace)
             if ":" not in path:
                 return path, None
-            holder = tempfile.mkdtemp(prefix="kern-lc-ws-")
+            holder = tempfile.mkdtemp(prefix="kern-lc-ws-", dir=_host_tmp())
             alias = os.path.join(holder, "workspace")
             try:
                 os.symlink(path, alias)
@@ -749,7 +749,7 @@ def _build_policy_class():
                     os.close(fd)
                     raise
                 return f"/proc/self/fd/{fd}", fd, None
-            holder = tempfile.mkdtemp(prefix="kern-lc-env-")
+            holder = tempfile.mkdtemp(prefix="kern-lc-env-", dir=_host_tmp())
             path = os.path.join(holder, "env")
             try:
                 handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

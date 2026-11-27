@@ -968,6 +968,21 @@ function cacheHome() {
   return process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache");
 }
 
+/**
+ * Where this package makes the directories and files a box (or kern) reads: the system temp directory,
+ * except on macOS. There kern runs in a Linux VM that mounts the user's home and nothing else, and
+ * `os.tmpdir()` is `/var/folders/...`, outside it: every workspace made there did not exist in the VM,
+ * so kern refused its mount and every call failed (MEASURED on a Mac mini with the Python binding from
+ * PyPI, same layout). Under the user's cache directory the same path exists on both sides. ONE place
+ * decides it, so a workspace, a fork, an env file and a pty size file cannot disagree.
+ */
+function hostTmp() {
+  if (process.platform !== "darwin") return os.tmpdir();
+  const base = path.join(cacheHome(), "kern-sandbox", "tmp");
+  fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+  return base;
+}
+
 /** kern's own defaults, from `kern-oci/src/pull.rs`. Copied because they cross a process boundary. */
 const OCI_DEFAULT_REGISTRY = "registry-1.docker.io";
 const OCI_DEFAULT_TAG = "latest";
@@ -1639,8 +1654,9 @@ function privateEnvDir(avoid = "") {
   const candidates = [];
   const runtime = process.env.XDG_RUNTIME_DIR || "";
   if (path.isAbsolute(runtime) && closedToOthers(runtime)) candidates.push(runtime);
-  // mkdtemp makes the directory itself 0700, so a shared temp directory is fine as a parent.
-  candidates.push(os.tmpdir());
+  // mkdtemp makes the directory itself 0700, so a shared temp directory is fine as a parent. Not on
+  // macOS: the system temp directory is outside what kern's VM mounts (see `hostTmp`).
+  if (process.platform !== "darwin") candidates.push(os.tmpdir());
   const cache = path.join(cacheHome(), "kern-sandbox");
   try {
     fs.mkdirSync(cache, { recursive: true, mode: 0o700 });
@@ -2685,16 +2701,31 @@ function findKern(root = __dirname) {
       }
     }
   }
-  // On macOS the generic "install it" is a dead end: there is no macOS build to install. kern needs
-  // a Linux kernel, so the answer is a VM, and inside one the same `npm install` brings kern.
-  if (process.platform === "darwin")
+  // On macOS kern runs in a small Linux VM its installer sets up, with a `kern` command in
+  // ~/.local/bin. Looked up by path because an app started from the Dock or Finder (Claude Desktop,
+  // an editor) gets PATH=/usr/bin:/bin:/usr/sbin:/sbin and none of the shell's profile: MEASURED on a
+  // Mac mini, the binding said "kern was not found" there while the installed kern worked from Terminal.
+  if (process.platform === "darwin") {
+    const installed = path.join(os.homedir(), ".local", "bin", "kern");
+    let present = false;
+    try {
+      fs.accessSync(installed, fs.constants.X_OK);
+      present = fs.statSync(installed).isFile();
+    } catch {
+      /* not installed: the message below says how */
+    }
+    if (present) {
+      // Outside the try: a kern that is there but does not answer says so, not "not found".
+      verifyIsKern(installed);
+      return installed;
+    }
     throw new SandboxError(
-      "kern was not found, and this is macOS: kern is Linux-only (no namespaces, no cgroups on a " +
-        "Mac), so there is no macOS build. Run your code inside a Linux VM (colima, Lima, OrbStack, " +
-        "UTM) and install this package there:\n" +
-        "    npm install kern-sandbox\n" +
-        "On Linux x64 and arm64 that brings kern with it. Or set $KERN_BIN to a kern reachable from here.",
+      "kern was not found. On macOS kern runs in a small Linux VM that its installer sets up, with a " +
+        "`kern` command in ~/.local/bin. Install it with:\n" +
+        "    curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh\n" +
+        "or point $KERN_BIN at a kern you already have.",
     );
+  }
   // THE COMMAND, NOT A LINK. Reached on Linux only when this copy carries no binary for the machine:
   // an architecture the package has no kern for, or a source checkout. The installer is the same
   // line the Python binding and the project's README give, so the three cannot drift apart.
@@ -3489,7 +3520,7 @@ class Pty {
   constructor(argv, env, cols, rows, onData) {
     this._onData = onData;
     // The size travels in a file kern re-reads on SIGWINCH, in a directory of this terminal's own.
-    this._dir = fs.mkdtempSync(path.join(os.tmpdir(), "kern-pty-"));
+    this._dir = fs.mkdtempSync(path.join(hostTmp(), "kern-pty-"));
     fs.chmodSync(this._dir, 0o700);
     this._sizeFile = path.join(this._dir, "size");
     this._writeSize(cols, rows);
@@ -4714,7 +4745,7 @@ class Sandbox {
   async open() {
     if (this._entered) return this;
     if (this.workspace === null) {
-      this._ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "kern-ws-")));
+      this._ws = fs.realpathSync(fs.mkdtempSync(path.join(hostTmp(), "kern-ws-")));
       this._ownWs = true;
     } else {
       // Create the persistent workspace FIRST so a fresh path is usable on the first run; mkdir is a
@@ -5142,7 +5173,7 @@ class Sandbox {
     this._requireEntered();
     if (!Number.isInteger(n) || n < 1 || n > 64) throw new SandboxError("fork: n must be a whole number from 1 to 64");
     this._requireSnapshotOptIn();
-    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "kern-fork-"));
+    const scratch = fs.mkdtempSync(path.join(hostTmp(), "kern-fork-"));
     fs.chmodSync(scratch, 0o700);
     const madeDirs = [];
     try {
@@ -5150,7 +5181,7 @@ class Sandbox {
       this.snapshot(snap);
       const copies = [];
       for (let i = 0; i < n; i += 1) {
-        const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "kern-ws-fork-")));
+        const ws = fs.realpathSync(fs.mkdtempSync(path.join(hostTmp(), "kern-ws-fork-")));
         fs.chmodSync(ws, 0o700);
         madeDirs.push(ws);
         // THE ONE RESTORE, through a throwaway session on the copy's workspace with this sandbox's
@@ -5453,7 +5484,7 @@ class Sandbox {
    * directory of its own, 0777 so the account can, inside a 0700 one of ours so nothing else on the
    * host can reach it. Same identity flags as every other box. Mirrors `_probe_host_uid`. */
   async _probeHostUid(spec) {
-    const d = fs.mkdtempSync(path.join(os.tmpdir(), "kern-uid-"));
+    const d = fs.mkdtempSync(path.join(hostTmp(), "kern-uid-"));
     const drop = path.join(d, "p");
     try {
       fs.mkdirSync(drop);
