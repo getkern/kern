@@ -194,6 +194,9 @@ pub enum Command {
         cpuset: Option<String>,
         /// `-it`/`-t`: allocate a PTY so the box gets an interactive controlling terminal.
         tty: bool,
+        /// `-i`: keep stdin open. A foreground box inherits it either way; a DETACHED one (`-di`,
+        /// `-dit`) gets an stdin `kern attach` writes to, as `docker run -di` does.
+        interactive: bool,
         /// `-p host:box` (repeatable): publish a box TCP/UDP port (or range) on a host port.
         ports: Vec<kern_isolation::PortMap>,
         /// `--add-host NAME:IP` (repeatable): extra `/etc/hosts` entries; `IP` may be `host-gateway`.
@@ -4441,7 +4444,30 @@ fn split_equals_flags<'a>(
 fn parse_box(rest: &[&str]) -> Result<Command, Error> {
     // `--flag=value` FIRST, so every arm below sees the two-token form it was written for.
     let split = split_equals_flags(rest, VALUE_FLAGS, NO_VALUE_FLAGS)?;
-    let rest: &[&str] = &split;
+    // DOCKER'S CLUSTERS OF `-d`, `-i` and `-t` (`-dit`, `-di`, `-td`, ...), as separate flags, before
+    // the `--` and in no other position: `docker run -dit alpine sh` is the line that starts a shell
+    // a later `attach` enters. `-it`/`-ti` keep their own arm.
+    let mut clustered: Vec<&str> = Vec::with_capacity(split.len());
+    let mut past_dd = false;
+    for t in split.iter().copied() {
+        past_dd |= t == "--";
+        let letters = t.strip_prefix('-').filter(|l| {
+            !past_dd
+                && (2..=3).contains(&l.len())
+                && l.bytes().all(|b| matches!(b, b'd' | b'i' | b't'))
+                && l.bytes().collect::<std::collections::BTreeSet<_>>().len() == l.len()
+                && !matches!(*l, "it" | "ti")
+        });
+        match letters {
+            Some(l) => clustered.extend(l.bytes().map(|b| match b {
+                b'd' => "-d",
+                b'i' => "-i",
+                _ => "-t",
+            })),
+            None => clustered.push(t),
+        }
+    }
+    let rest: &[&str] = &clustered;
     let mut rm = false;
     let mut name: Option<&str> = None;
     let mut rootfs: Option<String> = None;
@@ -4473,6 +4499,7 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
     let mut layer_of: Option<String> = None;
     let mut keep = false;
     let mut tty = false;
+    let mut interactive = false;
     let mut restart = commands::RestartPolicy::No;
     let mut health_cmd: Option<String> = None;
     let mut health_cmd_argv: Vec<String> = Vec::new();
@@ -5248,8 +5275,12 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                 // never receives EOF from a redirected file, so `docker run -i img < file` - the
                 // shape a build or seeding script uses - would hang and corrupt its own output.
                 // kern's box inherits stdin either way, so `-i` names what already happens.
-                "-it" | "-ti" | "-t" | "--tty" => tty = true,
-                "-i" | "--interactive" => {}
+                "-it" | "-ti" => {
+                    tty = true;
+                    interactive = true;
+                }
+                "-t" | "--tty" => tty = true,
+                "-i" | "--interactive" => interactive = true,
                 "--rootfs" => {
                     i += 1;
                     rootfs = rest.get(i).map(|v| (*v).to_string());
@@ -6029,6 +6060,7 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
             cpus,
             cpuset,
             tty,
+            interactive,
             ports,
             add_hosts,
             dns,
@@ -7361,6 +7393,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
             cpus,
             cpuset,
             tty,
+            interactive,
             ports,
             add_hosts,
             dns,
@@ -7517,6 +7550,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
                     cpus,
                     cpuset: cpuset.as_deref(),
                     tty,
+                    interactive,
                     ports: &ports,
                     secrets: &secrets,
                     copy_in: &copy_in,
@@ -9906,6 +9940,36 @@ mod tests {
         assert!(matches!(cmd, Command::BoxRun { tty: false, .. }));
         let (_, cmd) = parse(&["exec".into(), "x".into()]).unwrap();
         assert!(matches!(cmd, Command::Exec { tty: false, .. }));
+    }
+
+    /// `-dit` AND ITS KIN ARE DOCKER'S CLUSTERS of `-d`, `-i` and `-t`, read as the three flags (a
+    /// detached box `kern attach` enters); after `--` the same letters are the command's.
+    #[test]
+    fn short_clusters_of_d_i_t_are_their_flags() {
+        let p = |a: &[&str]| parse(&a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
+        for (f, d, i, t) in [
+            ("-dit", true, true, true),
+            ("-itd", true, true, true),
+            ("-di", true, true, false),
+            ("-dt", true, false, true),
+            ("-it", false, true, true),
+        ] {
+            let (_, cmd) = p(&["box", "x", f, "--image", "alpine"]).unwrap();
+            match cmd {
+                Command::BoxRun {
+                    detached,
+                    interactive,
+                    tty,
+                    ..
+                } => assert_eq!((detached, interactive, tty), (d, i, t), "{f}"),
+                other => panic!("{f}: {other:?}"),
+            }
+        }
+        let (_, cmd) = p(&["box", "x", "--image", "alpine", "--", "ls", "-dit"]).unwrap();
+        assert!(
+            matches!(cmd, Command::BoxRun { ref command, detached: false, .. } if command.last().map(String::as_str) == Some("-dit")),
+            "after `--` the letters are the command's"
+        );
     }
 
     /// `--network <name>` IS A POD JOIN, and it used to be a usage error.

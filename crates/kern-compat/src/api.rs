@@ -1520,16 +1520,21 @@ fn mounts_json(argv: &[String]) -> String {
 /// `GET /containers/{id}/json`.
 fn inspect(bin: &Path, name: &str) -> Response {
     let id = id_of(name);
+    // `Tty` AND `OpenStdin` AS THE BOX HAS THEM (`-dit`, `-di`): Docker's CLI reads both before an
+    // attach, and with `false` it neither sent its stdin nor read the terminal's raw stream
+    // (MEASURED: `docker attach` of a `-dit` container printed nothing).
+    let running_tty = || dit_box(bin, name).map_or((false, false), |(_, tty, _)| (tty, true));
     if let Some(c) = created_get(name) {
         let (net, aliases) = crate::netvol::created_network(&c.argv);
         let nets = crate::netvol::container_networks_json(name, net.as_deref(), &aliases);
         let policy = restart_policy_json(&c.argv);
         let privileged = c.argv.iter().any(|a| a == "--privileged");
         let mounts = mounts_json(&c.argv);
+        let (tty, open_stdin) = (c.tty, c.stdin);
         return json_response(
             200,
             format!(
-                "{{\"Id\":{},\"Created\":{},\"Name\":{},\"Image\":{},\"RestartCount\":0,\"State\":{{\"Status\":\"created\",\"Running\":false,\"Paused\":false,\"Restarting\":false,\"OOMKilled\":false,\"Dead\":false,\"Pid\":0,\"ExitCode\":0,\"Error\":\"\",\"StartedAt\":\"{ZERO_TIME}\",\"FinishedAt\":\"{ZERO_TIME}\"}},\"Config\":{{\"Image\":{},\"Env\":{},\"Cmd\":{},\"Labels\":{},\"Tty\":false}},\"HostConfig\":{{\"NetworkMode\":\"default\",\"Privileged\":{privileged},\"RestartPolicy\":{policy}}},\"NetworkSettings\":{{\"Ports\":{},\"IPAddress\":\"\",\"Networks\":{nets}}},\"Mounts\":{mounts}}}",
+                "{{\"Id\":{},\"Created\":{},\"Name\":{},\"Image\":{},\"RestartCount\":0,\"State\":{{\"Status\":\"created\",\"Running\":false,\"Paused\":false,\"Restarting\":false,\"OOMKilled\":false,\"Dead\":false,\"Pid\":0,\"ExitCode\":0,\"Error\":\"\",\"StartedAt\":\"{ZERO_TIME}\",\"FinishedAt\":\"{ZERO_TIME}\"}},\"Config\":{{\"Image\":{},\"Env\":{},\"Cmd\":{},\"Labels\":{},\"Tty\":{tty},\"OpenStdin\":{open_stdin}}},\"HostConfig\":{{\"NetworkMode\":\"default\",\"Privileged\":{privileged},\"RestartPolicy\":{policy}}},\"NetworkSettings\":{{\"Ports\":{},\"IPAddress\":\"\",\"Networks\":{nets}}},\"Mounts\":{mounts}}}",
                 json_str(&id),
                 json_str(&rfc3339(c.created)),
                 json_str(&format!("/{name}")),
@@ -1622,10 +1627,11 @@ fn inspect(bin: &Path, name: &str) -> Response {
         Some(p) => format!("{{\"Name\":{},\"MaximumRetryCount\":0}}", json_str(&p)),
         None => restart_policy_json(&kept),
     };
+    let (tty, open_stdin) = running_tty();
     json_response(
         200,
         format!(
-            "{{\"Id\":{},\"Created\":{},\"Name\":{},\"Path\":{},\"Args\":[],\"Image\":{image_id},\"RestartCount\":{restart_count},\"State\":{{\"Status\":{},\"Running\":{},\"Paused\":{paused},\"Restarting\":{restarting},\"OOMKilled\":{oom_killed},\"Dead\":false,\"Pid\":{pid},\"ExitCode\":{exit_code},\"Error\":\"\",\"StartedAt\":{},\"FinishedAt\":{}{health_json}}},\"Config\":{{\"Image\":{image},\"Labels\":{},\"Tty\":false,\"Env\":[]}},\"HostConfig\":{{\"NetworkMode\":\"default\",\"Privileged\":{privileged},\"RestartPolicy\":{policy}}},\"NetworkSettings\":{{\"Ports\":{},\"IPAddress\":\"\",\"Networks\":{nets}}},\"Mounts\":{mounts}}}",
+            "{{\"Id\":{},\"Created\":{},\"Name\":{},\"Path\":{},\"Args\":[],\"Image\":{image_id},\"RestartCount\":{restart_count},\"State\":{{\"Status\":{},\"Running\":{},\"Paused\":{paused},\"Restarting\":{restarting},\"OOMKilled\":{oom_killed},\"Dead\":false,\"Pid\":{pid},\"ExitCode\":{exit_code},\"Error\":\"\",\"StartedAt\":{},\"FinishedAt\":{}{health_json}}},\"Config\":{{\"Image\":{image},\"Labels\":{},\"Tty\":{tty},\"OpenStdin\":{open_stdin},\"Env\":[]}},\"HostConfig\":{{\"NetworkMode\":\"default\",\"Privileged\":{privileged},\"RestartPolicy\":{policy}}},\"NetworkSettings\":{{\"Ports\":{},\"IPAddress\":\"\",\"Networks\":{nets}}},\"Mounts\":{mounts}}}",
             json_str(&id),
             json_str(&created),
             json_str(&format!("/{name}")),
@@ -4161,6 +4167,23 @@ fn attach(bin: &Path, name: &str, req: &Request) -> Response {
         (false, false) => (true, true),
         named => named,
     };
+    // A RUNNING `-di`/`-dit` BOX IS ENTERED (FIRST: its create record is still kept, and the
+    // branch below would wait for a start that has happened), through the same `kern attach` a terminal uses: what
+    // the client sends is its stdin, and its terminal (raw) or its output (frames) comes back.
+    if let Some((_, tty, _)) = dit_box(bin, name) {
+        let (bin, name) = (bin.to_path_buf(), name.to_string());
+        return Response::Stream {
+            status: 200,
+            content_type: if tty {
+                "application/vnd.docker.raw-stream"
+            } else {
+                "application/vnd.docker.multiplexed-stream"
+            },
+            upgrade: req.upgrade,
+            extra: Vec::new(),
+            writer: Box::new(move |w: &mut crate::Out| attach_dit(&bin, &name, tty, w)),
+        };
+    }
     if let Some(created) = created_get(name) {
         let (to, from) = mpsc::channel::<Started>();
         match ATTACHED.lock() {
@@ -4219,6 +4242,61 @@ fn attach(bin: &Path, name: &str, req: &Request) -> Response {
             args.push(&name);
             kern_frames(&bin, &args, w, wanted);
         }),
+    }
+}
+
+/// The hijacked connection onto `kern attach <name>`: the client's bytes into its stdin, its stdout
+/// back (raw for a terminal, stdout frames otherwise). Ends when the box does, or when the client
+/// leaves (Docker's CLI closes on its detach keys), which ends the child too.
+fn attach_dit(bin: &Path, name: &str, tty: bool, w: &mut crate::Out) {
+    let Ok(mut child) = Command::new(bin)
+        .args(["attach", name])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let feeder = child.stdin.take().and_then(|sin| feed_stdin(w, sin));
+    let pid = child.id();
+    // THE CLIENT LEAVING ENDS THE CHILD: its follow would otherwise outlive the connection.
+    let gone_sock = w.socket().try_clone().ok();
+    let watcher = std::thread::Builder::new()
+        .name("kern-serve-attach".into())
+        .spawn(move || {
+            let Some(sock) = gone_sock else { return };
+            use std::os::fd::AsRawFd;
+            loop {
+                // A HALF-CLOSE IS NOT A LEAVE: Docker's CLI shuts its writing side when its stdin
+                // ends and goes on reading, as from Docker's daemon; only a closed connection
+                // (HUP, ERR) ends the child.
+                let mut pfd = libc::pollfd {
+                    fd: sock.as_raw_fd(),
+                    events: 0,
+                    revents: 0,
+                };
+                // SAFETY: one pollfd, count 1.
+                let n = unsafe { libc::poll(&mut pfd, 1, 500) };
+                if n > 0 && pfd.revents & (libc::POLLHUP | libc::POLLERR) != 0 {
+                    if let Ok(p) = libc::pid_t::try_from(pid) {
+                        // SAFETY: a signal to this server's own child.
+                        unsafe { libc::kill(p, libc::SIGTERM) };
+                    }
+                    return;
+                }
+                // The child has ended on its own: nothing left to watch.
+                if std::fs::metadata(format!("/proc/{pid}")).is_err() {
+                    return;
+                }
+            }
+        });
+    pump(w, child.stdout.take(), None, tty);
+    end_feed(w, feeder);
+    let _ = child.kill();
+    let _ = child.wait();
+    if let Ok(h) = watcher {
+        let _ = h.join();
     }
 }
 
@@ -4442,7 +4520,37 @@ fn tty_forget(key: &str) {
 /// then `SIGWINCH` to the `kern` that sizes the terminal, which pushes it to the pty, and the
 /// kernel signals the program in the box. A terminal this server is not driving (no `-t`, or a
 /// box started elsewhere) has nothing to resize, which Docker also answers with 200.
-fn tty_resize(key: &str, req: &Request) -> Response {
+/// A running box started with `-di`/`-dit`: its attach socket, whether it has a terminal, and its
+/// PID 1, as `kern inspect --json` reports them (the CLI decides the paths, see its `attach`).
+fn dit_box(bin: &Path, name: &str) -> Option<(std::path::PathBuf, bool, i32)> {
+    let (code, out, _) = kern(bin, &["inspect", "--json", name]);
+    let v = (code == 0)
+        .then(|| json::parse(out.trim()).ok())
+        .flatten()?;
+    let sock = v.get("attach").and_then(Value::as_str)?;
+    let tty = v.get("tty").and_then(Value::as_bool) == Some(true);
+    let pid1 = v
+        .get("pid1")
+        .and_then(Value::as_i64)
+        .and_then(|p| i32::try_from(p).ok())?;
+    Some((std::path::PathBuf::from(sock), tty, pid1))
+}
+
+/// SIGWINCH to the process that pumps a box's terminal: the parent of its PID 1.
+fn winch_pump_of(pid1: i32) {
+    let ppid = std::fs::read_to_string(format!("/proc/{pid1}/stat"))
+        .ok()
+        .and_then(|s| {
+            let rest = s.get(s.rfind(')')? + 2..)?.to_string();
+            rest.split_whitespace().nth(1)?.parse::<libc::pid_t>().ok()
+        });
+    if let Some(p) = ppid {
+        // SAFETY: a signal to a process of this user, which may have gone.
+        unsafe { libc::kill(p, libc::SIGWINCH) };
+    }
+}
+
+fn tty_resize(key: &str, req: &Request, bin: Option<&Path>) -> Response {
     let dim = |k: &str| req.param(k).and_then(|v| v.parse::<u16>().ok());
     let (Some(rows), Some(cols)) = (dim("h"), dim("w")) else {
         return error(400, "resize needs h and w, the terminal's rows and columns");
@@ -4451,6 +4559,20 @@ fn tty_resize(key: &str, req: &Request) -> Response {
         .lock()
         .ok()
         .and_then(|g| g.as_ref().and_then(|m| m.get(key).copied()));
+    if pid.is_none() {
+        // A `-dit` BOX this server did not start in the foreground: its size file and its pump.
+        if let Some(bin) = bin {
+            if let Some((sock, true, pid1)) = dit_box(bin, key) {
+                let size = sock.with_extension("size");
+                let tmp = size.with_extension("size.tmp");
+                if std::fs::write(&tmp, format!("{cols}x{rows}")).is_ok()
+                    && std::fs::rename(&tmp, &size).is_ok()
+                {
+                    winch_pump_of(pid1);
+                }
+            }
+        }
+    }
     if let Some(pid) = pid {
         if tty_write(key, cols, rows).is_some() {
             if let Ok(p) = libc::pid_t::try_from(pid) {
@@ -5658,7 +5780,23 @@ pub(crate) fn handle(req: &Request, bin: &Path) -> Response {
                     }
                 }
                 None => {
-                    let argv: Vec<&str> = c.argv.iter().map(String::as_str).collect();
+                    // `docker run -dit` (`-di`): NO ATTACH WAITS, the container runs detached with an
+                    // stdin and a terminal a later `docker attach` enters, as kern's own `-dit` box
+                    // does. Without them its `sh` read EOF and exited 0 at once (MEASURED: "cannot
+                    // attach to a stopped container" a second later).
+                    let mut owned: Vec<String> = c.argv.clone();
+                    if c.stdin || c.tty {
+                        let at = owned.iter().position(|a| a == "-d").map_or(2, |i| i + 1);
+                        let mut add: Vec<String> = Vec::new();
+                        if c.stdin {
+                            add.push("-i".into());
+                        }
+                        if c.tty {
+                            add.push("-t".into());
+                        }
+                        owned.splice(at.min(owned.len())..at.min(owned.len()), add);
+                    }
+                    let argv: Vec<&str> = owned.iter().map(String::as_str).collect();
                     match start_detached(bin, &name, &c, &argv) {
                         Ok(()) => {
                             let forever = restarts_forever(&c.argv);
@@ -5932,10 +6070,10 @@ pub(crate) fn handle(req: &Request, bin: &Path) -> Response {
             if exec_get(id).is_none() {
                 return error(404, &format!("No such exec instance: {id}"));
             }
-            tty_resize(id, req)
+            tty_resize(id, req, None)
         }
         ("POST", ["containers", id, "resize"]) => match resolve(bin, id) {
-            Some(name) => tty_resize(&name, req),
+            Some(name) => tty_resize(&name, req, Some(bin)),
             None => error(404, &format!("No such container: {id}")),
         },
         ("POST", [kind @ ("networks" | "volumes" | "images"), "prune"]) => {

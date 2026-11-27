@@ -3422,11 +3422,9 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         sysctls: args.sysctls.to_vec(),
     })?;
 
-    if args.tty && args.detached {
-        return Err(Error::Sandbox(
-            "-it can't combine with -d - a detached box has no terminal to attach".to_string(),
-        ));
-    }
+    // `-dit` (and `-di`) IS A DETACHED BOX `kern attach` ENTERS, as `docker run -dit` makes one: see
+    // `crate::attach`. The refusal this replaced said a detached box had no terminal to attach.
+    let attach_stdin = args.detached && (args.tty || args.interactive);
     // `--restart always|unless-stopped` (detached): hand supervision to the user's systemd instead of
     // kern's in-process supervisor - the box then restarts on ANY exit and survives reboot, with no
     // kern daemon. The generated unit re-runs THIS invocation in the foreground; the pull+mount we
@@ -3695,6 +3693,7 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
                 .or(own_nat.then_some("")),
             egress_plan,
             net_slot.as_mut(),
+            attach_stdin.then_some(args.tty),
         );
     }
     // Foreground/interactive: print the status panel - but only when stderr is a real terminal, so
@@ -5672,7 +5671,7 @@ fn supervise_box(
     // `--rm`: skip the exit breadcrumb entirely. See `run_detached`.
     rm: bool,
     name: &BoxName,
-    spec: &SandboxSpec,
+    spec: &mut SandboxSpec,
     have_pipe: bool,
     wr: i32,
     ports: &[kern_isolation::PortMap],
@@ -5682,6 +5681,8 @@ fn supervise_box(
     outbound_pod: Option<&str>,
     // The egress filter, armed afresh for every attempt for the same reason (see [`EgressPlan`]).
     egress: Option<&EgressPlan>,
+    // `-dit`: every attempt gets a terminal of its own, pumped to the log and fed from fd 0.
+    tty: bool,
 ) {
     const DEFAULT_MAX_RESTARTS: u32 = 10;
     let max_restarts = if restart.max > 0 {
@@ -5803,6 +5804,30 @@ fn supervise_box(
             let mut egress_gate = egress_pending.as_ref().and_then(|_| EgressGate::arm());
             // The exec witness: whether this attempt's workload ran, for the restart decision below.
             kern_isolation::want_exec_witness();
+            // `-dit`: A TERMINAL FOR THIS ATTEMPT, set up as `run_box_interactive` sets one up, in
+            // this runner only (a fork, so the supervisor's spec is untouched). Its pump reads fd 0,
+            // the attach pipe, and writes fd 1, the log; the size is the attach size file's.
+            let mut tty_master: Option<i32> = None;
+            let mut pty_parent: Option<i32> = None;
+            if tty {
+                match crate::pty::open() {
+                    Ok(p) => {
+                        spec.tty_slave = Some(p.slave);
+                        if let Some((parent, child)) = kern_isolation::fd_channel() {
+                            spec.pty_sock = Some(child);
+                            spec.pty_sock_parent = Some(parent);
+                            pty_parent = Some(parent);
+                        }
+                        if let Some(sp) = crate::attach::size_path(name.as_str(), inst.pid) {
+                            crate::set_global_env("KERN_TTY_SIZE_FILE", &sp);
+                        }
+                        let _ = crate::pty::raw_with_resize(p.master);
+                        tty_master = Some(p.master);
+                    }
+                    Err(e) => eprintln!("kern: box '{}': no terminal for -t: {e}", name.as_str()),
+                }
+            }
+            let spec: &SandboxSpec = spec;
             let code = match run_in_sandbox_with(
                 spec,
                 ready,
@@ -5900,10 +5925,13 @@ fn supervise_box(
                     } else if let Some(gate) = egress_gate.as_mut() {
                         gate.release();
                     }
-                    // A detached box has no terminal at all, so there is never a master to swap.
-                    None
+                    // `-dit`: the box's own terminal, when it made one, replaces the host pair, as on the
+                    // interactive path (see `run_box_interactive`).
+                    let m = pty_parent.and_then(kern_isolation::recv_fd)?;
+                    crate::pty::retarget_resize(m);
+                    Some(m)
                 },
-                None,  // detached boxes have no terminal to attach
+                tty_master, // `-dit`: the terminal `kern attach` enters; none otherwise
                 ports, // the runtime forks `-p` forwarders before unshare, kills them on box exit
                 // Detached: the supervisor is the box's PERSISTENT owner (the launcher already
                 // returned from `await_box_started`), so NEVER arm a launcher PDEATHSIG here - it
@@ -6290,7 +6318,7 @@ fn run_detached(
     // the launcher at which to sweep, and a record that exists for a while is one `kern ps -a` can
     // report.
     rm: bool,
-    spec: SandboxSpec,
+    mut spec: SandboxSpec,
     scratch: Option<PathBuf>,
     ports: &[kern_isolation::PortMap],
     volumes: &str,
@@ -6327,6 +6355,9 @@ fn run_detached(
     // The network prepared ahead that this box entered (see `netpool`): released by the supervisor
     // once the box is over, and handed over by this launcher, which returns while the box runs.
     mut net_slot: Option<&mut crate::netpool::NetSlot>,
+    // `-di`/`-dit`: an stdin `kern attach` writes to, and with `Some(true)` a terminal (see
+    // `crate::attach`). `None` for every other detached box.
+    attach: Option<bool>,
 ) -> Result<(), Error> {
     // Readiness pipe: the read end stays in this foreground launcher; the write end travels down
     // to the box's PID 1 and is closed on a successful `execvp` (FD_CLOEXEC) → we read EOF = "the
@@ -6424,6 +6455,24 @@ fn run_detached(
     // Send the box's stdout/stderr to a per-box log file (so `kern logs` can show it).
     let log = registry::box_log_path(name.as_str(), pid as u32);
     detach_stdio(log.as_deref(), log_cap);
+    // THE ATTACH STDIN, AS FD 0, after `detach_stdio` put `/dev/null` there: a broker listens for
+    // `kern attach` and writes what it receives into this pipe (see `crate::attach`). A broker that
+    // cannot start leaves the box as it was, with no stdin, and says so.
+    if let Some(tty) = attach {
+        match crate::attach::start_broker(name.as_str(), pid, tty) {
+            Some(rd) => {
+                // SAFETY: `rd` is the pipe's read end, made the supervisor's stdin once.
+                unsafe {
+                    libc::dup2(rd, 0);
+                    libc::close(rd);
+                }
+            }
+            None => eprintln!(
+                "kern: warning: box '{}': `kern attach` could not be set up; it runs with no stdin",
+                name.as_str()
+            ),
+        }
+    }
     // `[kern] log_keep_ended`: a new log is being made, so the old ones are bounded now. After the
     // log is open, so this box's own file is the youngest in the store and never a candidate.
     let _ = registry::expire_ended_logs();
@@ -6515,7 +6564,7 @@ fn run_detached(
     supervise_box(
         rm,
         name,
-        &spec,
+        &mut spec,
         have_pipe,
         wr,
         ports,
@@ -6527,7 +6576,11 @@ fn run_detached(
         &mut inst,
         outbound_pod,
         egress.as_ref(),
+        attach == Some(true),
     );
+    if attach.is_some() {
+        crate::attach::forget(name.as_str(), pid);
+    }
     if let Some(slot) = net_slot {
         slot.release();
     }

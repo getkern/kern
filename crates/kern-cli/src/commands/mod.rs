@@ -312,6 +312,8 @@ pub struct BoxRunArgs<'a> {
     pub cpuset: Option<&'a str>,
     /// `-it`/`-t`: allocate a PTY so the box gets an interactive controlling terminal.
     pub tty: bool,
+    /// `-i`: keep stdin open; a detached box's is the one `kern attach` writes to.
+    pub interactive: bool,
     /// `-p host:box` (repeatable): publish a box TCP port on a host port.
     pub ports: &'a [kern_isolation::PortMap],
     /// `--secret SRC[:NAME]` / `NAME=value` / `NAME=-` (repeatable): deliver a secret as

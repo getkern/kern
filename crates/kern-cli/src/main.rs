@@ -325,6 +325,7 @@ pub(crate) fn global_env(name: &str) -> Option<std::ffi::OsString> {
     std::env::var_os(name)
 }
 
+mod attach;
 mod auth;
 mod bench;
 mod boxcp;

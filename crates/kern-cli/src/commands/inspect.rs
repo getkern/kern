@@ -2179,13 +2179,18 @@ pub fn inspect(name: &str, json: bool) -> Result<(), Error> {
         // `null` rather than `""` for a box holding none, because an empty string reads as "a card
         // with no name" to a consumer that only checks presence.
         let gpu = gpu_nodes_of(b.live_pid1());
+        let attach_sock = crate::attach::socket_path(&b.name, b.pid)
+            .filter(|p| p.exists())
+            .map(|p| p.to_string_lossy().into_owned());
+        let attach_tty = attach_sock.is_some()
+            && crate::attach::size_path(&b.name, b.pid).is_some_and(|p| p.is_file());
         let gpu_json = if gpu.is_empty() {
             "null".to_string()
         } else {
             json_str(&gpu)
         };
         println!(
-            "{{\"name\":{},\"status\":{},\"pid\":{},\"pid1\":{},\"rootfs\":{},\"image\":{},\"image_id\":{},\"command\":{},\"created\":{},\"started\":{},\"uptime\":{},\"ports\":{},\"url\":{},\"labels\":{},\"health\":{},\"mem_bytes\":{},\"cpu_usec\":{},\"tasks\":{},\"pod\":{},\"egress\":{},\"landlock_rw\":{},\"gpu\":{},\"memory_max\":{},\"memory_max_enforced\":{},\"memory_high_outer\":{},\"memory_high_outer_cgroup\":{},\"pids_max\":{},\"ends_at\":{},\"restart_count\":{},\"oom_killed\":{},\"mounts\":{}}}",
+            "{{\"name\":{},\"status\":{},\"pid\":{},\"pid1\":{},\"rootfs\":{},\"image\":{},\"image_id\":{},\"command\":{},\"created\":{},\"started\":{},\"uptime\":{},\"ports\":{},\"url\":{},\"labels\":{},\"health\":{},\"mem_bytes\":{},\"cpu_usec\":{},\"tasks\":{},\"pod\":{},\"egress\":{},\"landlock_rw\":{},\"gpu\":{},\"memory_max\":{},\"memory_max_enforced\":{},\"memory_high_outer\":{},\"memory_high_outer_cgroup\":{},\"pids_max\":{},\"ends_at\":{},\"restart_count\":{},\"oom_killed\":{},\"mounts\":{},\"attach\":{},\"tty\":{}}}",
             json_str(&b.name),
             json_str(status),
             b.pid,
@@ -2246,6 +2251,11 @@ pub fn inspect(name: &str, json: bool) -> Result<(), Error> {
             box_oom_killed(&b),
             // Docker's `Mounts`, `null` when the record could not be kept (see `mounts_json`).
             mounts_json(&b.mounts).unwrap_or_else(|| "null".to_string()),
+            // A `-di`/`-dit` box's attach socket (`kern attach` enters it), `null` for any other,
+            // and whether it has a terminal: kern's Docker API reads both for `attach` and
+            // `inspect`'s `OpenStdin`/`Tty`, so the path is decided in `crate::attach` alone.
+            attach_sock.as_deref().map_or_else(|| "null".to_string(), json_str),
+            attach_tty
         );
     } else {
         let p = crate::ui::Palette::detect();
@@ -3065,6 +3075,11 @@ pub fn attach(name: &str) -> Result<(), Error> {
             "box '{name}' has no log to attach to (only detached boxes log to a file)"
         )));
     };
+    // A BOX STARTED WITH `-di`/`-dit` IS ENTERED: its stdin, and its terminal when it has one,
+    // as `docker attach` enters it; Ctrl-P Ctrl-Q leaves it running (see `crate::attach`).
+    if let Some(sock) = crate::attach::socket_path(&bx.name, bx.pid).filter(|p| p.exists()) {
+        return crate::attach::enter(&bx, &sock, &path);
+    }
     eprintln!(
         "kern: attached to '{name}' (pid {}) - Ctrl-C detaches (box keeps running)",
         bx.pid

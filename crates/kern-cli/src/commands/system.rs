@@ -191,7 +191,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
                                                                      (`-f '{{{{.State.Status}}}}'`, the common field paths; .Image is the image's id, .Config.Image its name);
                                                                      --platform picks an image's entry for that platform
     {c}port{z} <box> [<container-port>[/tcp|/udp]]                       Host address serving that box port, or every mapping it has
-    {c}attach{z} <name>                                                  Stream a box's output live (Ctrl-C detaches)
+    {c}attach{z} <name>                                                  Enter a `-dit`/`-di` box (Ctrl-P Ctrl-Q detaches); any other: follow its output
     {c}cp{z} [-L] <box>:<src> <dst> | [-L] <src> <box>:<dst>               Copy files or directories host<->box, running or kept (stopped, or between two runs) (- = a tar on stdout/stdin; -L follows a symlink SRC)
     {c}pause{z} <name>... | --all                                        Freeze box(es) (cgroup freezer)
     {c}unpause{z} <name>... | --all                                      Thaw frozen box(es)

@@ -784,7 +784,11 @@ fn exit_dir() -> io::Result<PathBuf> {
 /// `every_registry_child_is_classified` fails the build on a registry child in neither this nor
 /// [`BOX_DATA_DIRS`] - so a dir added here is protected by construction, closing the parallel-list drift
 /// that let `waitexit/` ship mountable.
-const AUTHORITATIVE_DIRS: [&str; 21] = [
+const AUTHORITATIVE_DIRS: [&str; 22] = [
+    // `attach/` holds the socket of every `-di`/`-dit` box (see `crate::attach`): what reaches it is
+    // that box's stdin, keystrokes into its shell. A box able to reach a peer's would type into it,
+    // and one able to write a size file would resize it, so no box may mount it.
+    "attach",
     // `netpool/` holds the networks prepared ahead for boxes (see `netpool`): each slot's holder pid,
     // whose user and network namespaces the next box ENTERS, and the pid of its pasta. A box able to
     // write a slot would hand the next box a namespace of its own choosing, or aim the release's

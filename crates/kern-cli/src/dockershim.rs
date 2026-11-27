@@ -733,6 +733,9 @@ fn verb(name: &str, args: &[String]) -> Result<Plan, Refused> {
         // `docker top <c>` is `kern top <c>`, the same `ps -ef` columns read from /proc; Docker's
         // `ps` options after the name are refused there, by name.
         "top" => simple("top", &["top"], NONE, args),
+        // `docker attach <c>` is `kern attach <c>`: a `-dit`/`-di` box is entered (Ctrl-P Ctrl-Q
+        // leaves it), any other is followed.
+        "attach" => simple("attach", &["attach"], NONE, args),
         // `kern events` is kern's own format (`<time> box start <name>`), which a script reading
         // `docker events` would misread; the Docker one is kern's Docker API's, refused by name.
         "events" => Err(Refused(
@@ -761,7 +764,8 @@ fn verb(name: &str, args: &[String]) -> Result<Plan, Refused> {
                 Some("rm" | "remove") => verb("rm", rest),
                 Some(
                     s @ ("run" | "create" | "exec" | "logs" | "inspect" | "stop" | "restart"
-                    | "start" | "kill" | "cp" | "stats" | "wait" | "rename" | "port" | "top"),
+                    | "start" | "kill" | "cp" | "stats" | "wait" | "rename" | "port" | "top"
+                    | "attach"),
                 ) => verb(s, rest),
                 Some(other) => Err(Refused(format!("docker container {other}: not translated"))),
                 None => Err(Refused("docker container needs a verb".to_string())),
@@ -2014,6 +2018,7 @@ mod tests {
             ["exec", "--detach", "c", "--", "true"]
         );
         assert_eq!(argv(Mode::Docker, &["top", "c"]), ["top", "c"]);
+        assert_eq!(argv(Mode::Docker, &["attach", "c"]), ["attach", "c"]);
         assert_eq!(argv(Mode::Docker, &["container", "top", "c"]), ["top", "c"]);
         assert_eq!(
             argv(

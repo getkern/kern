@@ -254,6 +254,11 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   `--alias` included. A network of another pod is refused with the reason.
 - **Docker API: `network inspect` gives a project network's members their address, prefix and MAC,
   and the network its subnet and gateway**, where all were empty (the CLI printed `invalid Prefix`).
+- **`kern run -dit` and `kern attach` enter the box**, as `docker run -dit` and `docker attach`: its
+  stdin, its terminal with the window size, Ctrl-P Ctrl-Q to leave it running ("read escape
+  sequence", exit 1), and the box's exit code when it ends. `-di` gives a detached box an stdin
+  without a terminal. Through `compat docker`'s CLI and kern's Docker API too; `inspect` reports
+  `Tty` and `OpenStdin`.
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where
