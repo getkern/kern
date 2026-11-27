@@ -601,7 +601,15 @@ fn main() -> ExitCode {
                     );
                 }
             }
-            ExitCode::FAILURE
+            // `kern run` FAILS AS `docker run` FAILS: 125, the code Docker keeps for an error of its
+            // own (an image that does not exist, a flag it does not know) rather than the
+            // container's, so a script that branches on it tells the two apart (MEASURED, Docker
+            // 29.1.3: both 125, where kern said 1). A workload's own code never comes this way.
+            if cli::run_verb() {
+                ExitCode::from(125)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }

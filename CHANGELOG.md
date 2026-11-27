@@ -266,6 +266,9 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   without `NODE_USE_ENV_PROXY`, Java. A name server and a redirect of TCP 80/443 inside the box send
   them to the same filtering proxy, which reads the name from the SNI or the `Host`; the TLS session
   stays the box's own, and every other port and address stays unreachable.
+- **`kern run` fails as `docker run` fails**: exit 125 for kern's own error (an image that does not
+  exist, an unknown flag), the workload's code otherwise; `kern run -d` writes the name on stdout and
+  nothing on stderr.
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where
