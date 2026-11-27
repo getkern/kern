@@ -1,17 +1,16 @@
 # Virtual resources
 
-kern is built around one idea, *virtual resources*, exposed as **two verbs**: `box` wraps a process in
-a full isolated slice; `run` caps a resource on a process you launch yourself. A box gets *only* what
-you slice for it; a bare `run` adds the same caps to a process that otherwise still sees the host.
-Every shipping cap is a real cgroup v2 or kernel control, and devices are deny-by-default. The exact
-`kern.toml` schema is in [CONFIG.md](CONFIG.md).
+kern is built around one idea, *virtual resources*: a box gets *only* what you slice for it. `kern run`
+starts a container from an image, as `docker run` does, and `kern box` is the same with the box name
+first; both take the caps below as flags. Every shipping cap is a real cgroup v2 or kernel control, and
+devices are deny-by-default. kern's own settings are in [CONFIG.md](CONFIG.md).
 
-| Resource | Flag / profile | What the box gets | Enforcement |
+| Resource | Flag | What the box gets | Enforcement |
 |---|---|---|---|
-| **CPU** | `--cpus` · `--cpuset-cpus` · `--nice` · `vcpu:` | Fractional CPU-time quota, core pinning, priority | cgroup `cpu.max` / `cpuset`: a hard quota where the controller is delegated, and NOT proven by `--require-limits`, which governs memory and pids (see below) |
+| **CPU** | `--cpus` · `--cpuset-cpus` · `--nice` | Fractional CPU-time quota, core pinning, priority | cgroup `cpu.max` / `cpuset`: a hard quota where the controller is delegated, and NOT proven by `--require-limits`, which governs memory and pids (see below) |
 | **Memory** | `--memory` · `--memory-swap-max` · `--shm-size` | Hard RAM ceiling, swap allowance, `/dev/shm` size | cgroup `memory.max`, hard¹ |
-| **Disk** | `vdisk:` · `--size` (named volumes) | Size-capped scratch at `/vdisk/<name>` | rootless: a **RAM-backed tmpfs**, charged to the box's memory cap; privileged: ext4-on-loop quota |
-| **Devices** | `vgpio:` | *Only* the named GPIO/I²C/SPI/LED nodes | fresh `/dev` + fd-pinned bind + capability deny-list |
+| **Disk** | `--tmpfs /path:size=` · `kern volume create --size` | Size-capped scratch at a path you name; a quota on a named volume | `--tmpfs`: a **RAM-backed tmpfs**, charged to the box's memory cap; a volume quota: ext4-on-loop, see [Volumes](#volumes) |
+| **Devices** | `--device /dev/<node>` | *Only* the host nodes you name | fresh `/dev` + a bind of each named node (a missing node is refused, never created) |
 | **PIDs** | `--pids-limit` | Fork-bomb ceiling | cgroup `pids.max`, hard |
 | **Block I/O** | `--io-weight` | I/O bandwidth weight | cgroup `io` |
 | **GPU** | `--gpus N\|device=N\|device=GPU-<uuid>\|all` · `--device nvidia.com/gpu=N` · `display` grant · compose `gpus:`, `deploy.resources.reservations.devices`, `devices:` | Whole cards, as devices | no per-box cap |
@@ -61,8 +60,8 @@ its own namespaces, overlay or read-only fs, private process tree, seccomp, **pl
 follows Docker: with no `--memory` it is bounded by the machine, and `--memory M` alone allows as much
 swap as memory.
 
-Capping a program of this host WITHOUT a container is not something kern does since 0.57.0 (Docker
-has no such verb either). systemd does it: `systemd-run --user --scope -p MemoryMax=1G -p CPUQuota=200% -- ./job`.
+Capping a program of this host WITHOUT a container is not something kern does (Docker has no such
+verb either). systemd does it: `systemd-run --user --scope -p MemoryMax=1G -p CPUQuota=200% -- ./job`.
 
 ### What memory ceiling you get
 
@@ -116,36 +115,6 @@ From a session outside your systemd user subtree (an ssh login on a server, a `w
 a box cannot join kern's delegated cgroup, so it gets a scope of its own, which kern asks systemd for
 over D-Bus from its own process. `KERN_SCOPE_VIA_SYSTEMD_RUN=1` asks through `systemd-run` instead.
 
-## Profiles
-
-Name a slice once, attach it by name, and stop repeating flags. Profiles live in
-`~/.config/kern/kern.toml`.
-
-```sh
-kern config add vcpu:slim --cpus 0.5 --memory 256m       # or edit the file by hand
-kern box app --image alpine vcpu:slim -- ./app           # no flag: the profile is just there
-kern run vcpu:slim python:3.12-slim python train.py      # the same slice on `kern run`
-```
-
-That writes both the profile and the physical resource it slices:
-
-```toml
-[[cpu]]
-id = "cpu:0"
-
-[[vcpu]]
-name    = "slim"
-cpus    = 0.5
-memory  = "256m"
-backend = "cpu:0"    # the [[cpu]] above; `backend = "host"` slices the whole CPU with no [[cpu]] block
-```
-
-Profile tokens go BEFORE the `--`: `vcpu:` · `vdisk:` · `vgpio:`. Author them with `kern probe` (what
-the host has to slice), `kern examples` and `kern validate`. Use `--config ./kern.toml` for a
-per-project file, or `KERN_CONFIG` to make that the file every command reads. The full schema, the
-7-layer precedence and `extends` are in **[CONFIG.md](CONFIG.md)**; a runnable walk-through is
-[resource-profiles.sh](../examples/resources/resource-profiles.sh).
-
 ## Confining writes
 
 `--landlock-rw <path>` confines a box's writes with the Landlock LSM: the root stays readable and
@@ -153,18 +122,17 @@ executable, and writes go only under the paths named (repeatable), plus the box'
 `/run` and `/proc`. It refuses to start where the kernel has no Landlock, and implies `no_new_privs`,
 which Landlock requires, so `sudo` inside the box stops working.
 
-## Storage: volumes and vdisks
+## Storage: volumes and scratch space
 
 | I want | Use |
 |---|---|
 | Data that survives runs, or is shared between boxes | a **volume**, `-v name:/path` |
 | A cap on how big that shared data can get | a **volume with `--size`** |
-| One box with its own capped scratch disk | a **vdisk** profile, `vdisk:x` → `/vdisk/x` |
+| One box with its own capped scratch space | a **tmpfs**, `--tmpfs /scratch:size=2g` |
 | Data on a remote server | a **network volume**, `-v nfs://…` |
-| A persistent vdisk on a *specific* disk (advanced) | a `[[disk]]` plus the vdisk's `backend` |
 
-A **volume** is shared, persistent data. A **vdisk** is one box's private capped disk. Both use the same
-ext4-on-loop engine.
+A **volume** is shared, persistent data. A **tmpfs** is one box's private scratch space, in RAM and gone
+when the box exits.
 
 ### Volumes
 
@@ -203,67 +171,13 @@ kern box app --image alpine -v smb://server/share:/data    -- ./run.sh
 kern box app --image alpine -v sshfs://user@host/srv:/data -- ./run.sh
 ```
 
-### Vdisks
+### Scratch space
 
-A vdisk is a reusable spec you name once and attach with the `vdisk:` prefix.
-
-```toml
-[[vdisk]]
-name = "scratch"
-size = "2g"            # hard cap
-persistent = false     # true = survives box removal
-backend = "ram"        # REQUIRED: "ram" is a RAM-backed tmpfs, or a [[disk]] id
-# iops = 500           # optional I/O limit, ext4-loop backend only
-```
+`--tmpfs PATH:size=SIZE` mounts a RAM-backed tmpfs at `PATH` for the box's lifetime (`PATH:SIZE` and
+Docker's option list, `PATH:size=64m,mode=1770`, are read the same way). The size is a hard cap: a
+write past it fails with `ENOSPC`. Its pages count against the box's memory, so pair a large tmpfs with
+`--memory`.
 
 ```sh
-kern box build --image alpine vdisk:scratch -- ./compile.sh    # → /vdisk/scratch, capped at 2g
+kern box build --image alpine --memory 4g --tmpfs /scratch:size=2g -- ./compile.sh
 ```
-
-`kern top` → Profiles tab edits them without touching the file, writing **surgically** so comments
-survive. Like a quota'd volume, a vdisk uses the ext4-loop backend when the box is privileged and a
-tmpfs otherwise; kern says which one you got and never silently drops the profile.
-
-**`persistent` also decides who the disk belongs to.** It reads as a statement about time, and it is
-also one about identity:
-
-| | where the image lives | two boxes on the same profile |
-|---|---|---|
-| `persistent = false` (default) | the box's own scratch dir | **one disk each**, empty at start, gone at exit |
-| `persistent = true` | the `[[disk]]` pool, or a per-user default | **one disk, shared by name** |
-
-So a persistent vdisk is closer to a named volume than to an `emptyDir`: the name is the disk. Two boxes
-cannot mount it at once, because an ext4 image mounted read-write twice corrupts, so kern takes an
-exclusive lock. **The second box does not fail: it gets a tmpfs for that run and says so.**
-
-```
-kern: vdisk 'cache' is in use by another box - using a tmpfs backend this run
-```
-
-Its writes are discarded at exit, which is the one case where a profile named `persistent` does not
-persist. Serialise the boxes, or give each its own profile.
-
-### Advanced: pin a vdisk to a specific disk
-
-By default kern picks where a vdisk's image lives. With multiple disks, name a `[[disk]]` pool and point
-the vdisk's `backend` at it:
-
-```toml
-[[disk]]
-name = "fast"
-path = "/mnt/nvme"     # a writable dir on the disk you want
-
-[[vdisk]]
-name = "cache"
-size = "10g"
-backend = "fast"       # this vdisk's image lives under /mnt/nvme
-```
-
-`kern probe` lists your physical disks; `kern top`'s Overview and Storage tabs show them read-only.
-
-```sh
-$ kern probe
-disks   nvme0n1  931.5G  SSD (Samsung 990 PRO)  ·  sda  1.8T  HDD (WDC WD20)
-```
-
-This is the one knob that stays in `kern.toml` rather than the TUI.

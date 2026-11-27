@@ -104,6 +104,7 @@ set TESTCONTAINERS_RYUK_DISABLED=true
 |---|---|
 | `containers/create`, `start` | `kern box <name> -d ...`, run at the start; the image, command, entrypoint, env, labels, workdir, user, hostname, published ports (`PortBindings`, `PublishAllPorts`), binds, memory, CPUs, `AutoRemove`, `NetworkMode` default, bridge, host or none |
 | `attach`, then `start` (`docker run` without `-d`) | `kern box -d`, its log followed (`kern logs --frames -f`, stdout and stderr apart), and the box's exit code from `kern wait` is the run's |
+| `attach` of a running `-dit`/`-di` container, `resize` | `kern attach`: the client's bytes are its stdin, its terminal comes back raw (stdout frames without one), the window size follows `resize`, and Docker's CLI detaches on Ctrl-P Ctrl-Q |
 | `exec`, `exec/{id}/start`, `exec/{id}/json` | `kern exec`, stdout and stderr apart, the exit code, `-t`, `-u`, `-w`, env, detached, and stdin (`-i`) on a hijacked connection, ending when the client closes its side |
 | `logs` (`stdout`, `stderr`, `follow`, `tail`, `since`, `timestamps`) | `kern logs`: stdout and stderr apart for a container made through the socket |
 | `json` (list and inspect), `wait`, `stop`, `kill` (`signal`), `restart`, `DELETE` | `kern ps`, `inspect --json`, `wait`, `stop`, `kill -s` (a container not running is 409, as Docker answers), `restart`, `rm`; the image as Docker reports it, its id in `inspect`'s `Image` and the list's `ImageID` (the `Id` of `images/json` for the same image), its name in `Config.Image` and the list's `Image`; the list's `label`, `name` (a substring, `^`/`$` anchors), `id` and `status` filters, and any other filter refused by name rather than ignored |
@@ -563,20 +564,14 @@ bind its mount point. Anything else is refused with what to write instead.
 **Two services on the same internal port under `--pod`.** Declare the port each listens on, with
 `port:` or `expose:`. kern passes it as `PORT`, a convention and not a contract.
 
-## Resource profiles from a compose file
+## kern keys in a compose file
 
-`x-kern-vcpu`, `x-kern-vdisk`, `x-kern-vgpio` and `x-kern-security-profile` attach a `kern.toml`
-profile to a service. `x-` is the specification's extension mechanism, so the file stays portable.
+`x-kern-security-profile` sets a service's `--security-profile` (`untrusted`). `x-` is the
+specification's extension mechanism, so the file stays portable.
 
-A profile buys only what compose cannot already say: `cpus`, `cpuset` and `mem_limit` are compose's
-own and are used directly. `vgpio` is gated, because a profile name means different hardware on
-different hosts: `compose config` says what each resolves to here (in its summary, on stderr), and
-`--allow-device-grants` is required.
-
-A kind this build does not have is named as ABSENT (`x-kern-vgpu:`); a MISSPELLED key gets a different
-sentence, naming the keys kern does read. Both are warnings, because the specification requires every
-runtime to ignore an `x-` key. What must never happen is silence: a key nobody read is a CPU slice or a
-device the author believes they attached.
+An `x-kern-` key kern does not read is named in a warning, with the keys kern does read. It is a
+warning, because the specification requires every runtime to ignore an `x-` key. What must never happen
+is silence: a key nobody read is a setting the author believes they applied.
 
 ## Starting a stack at boot
 

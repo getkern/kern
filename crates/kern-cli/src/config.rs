@@ -396,7 +396,7 @@ pub(crate) const SETTABLE_KERN_KEYS: &[(&str, SettingKind, &str)] = &[
     (
         "allow_device_grants",
         SettingKind::Bool,
-        "compose stacks may use device profiles",
+        "compose stacks may use host devices",
     ),
     (
         "allow_gpu_grants",

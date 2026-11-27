@@ -16,7 +16,7 @@ per-request functions, dev sandboxes, edge and ARM. The full compatibility matri
 ## kern vs bubblewrap?
 
 bubblewrap is a sandbox **launcher**; kern is a **runtime**. bwrap has no OCI image pull, no lifecycle
-(`ps`/`stop`/`exec`/`stats`), no resource profiles, no Python/Node SDK, no faults-as-data, no compose,
+(`ps`/`stop`/`exec`/`stats`), no Python/Node SDK, no faults-as-data, no compose,
 and a simpler seccomp posture. They are in the same speed class: measured together in one session
 they read 2.7 ms each, and kern is applying a memory and PID cap there that bwrap does not apply at
 all ([BENCHMARKS.md](../BENCHMARKS.md)). Speed is not the point anyway: the value is the runtime
@@ -161,4 +161,5 @@ This page said the opposite until 2026-11-12, and the reason is worth keeping, b
 So single-card and multi-card training and inference work. If you write your own CUDA or NCCL probe through ctypes, declare `argtypes` on every call: an undeclared pointer argument is a 32-bit argument.
 
 **The topology reports as on the host.** A `--gpus` box gets a read-only view of the part of `/sys` that places its cards: each granted card's device directory, the attribute files of the PCI bridges above it (never the bridge directories, which list the other devices behind them), the `bus/pci/devices` and `class/pci_bus` entries as links, and the host's CPU and NUMA topology. Measured with two RTX 5060 Ti under one host bridge: `nvidia-smi topo -m` in a box answers `PHB`, as on the host and under Docker, and the topology NCCL dumps (`NCCL_TOPO_DUMP_FILE`) equals Docker's apart from the host hash and the network interface. Nothing under it can be written. On WSL2 the GPU is `/dev/dxg` and has no PCI directory, so there is no topology to give.
-kern today virtualizes CPU (`vcpu:`), memory, disk (`vdisk:`) and devices (`vgpio:`).
+kern today virtualizes CPU (`--cpus`), memory (`--memory`), disk (`--tmpfs`, volume quotas) and devices
+(`--device`).

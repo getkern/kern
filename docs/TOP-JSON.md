@@ -32,7 +32,7 @@ verb. Everything else is as in schema 1.
 | `box_starts` | box starts: `total`, `per_sec`, `peak_per_sec` |
 | `services` | `docker_api` and `https`: the Docker API socket and HTTPS, in `kern info`'s words |
 | `boxes` | one object per running box, and per `--restart` box between two runs: `name`, `pid` (`null` between two runs, when no process runs), `restarting` (`true` for that row), `uptime_s`, `mem_bytes`, `cpu_pct`, `tasks`, `paused`, `orphaned`, `health`, `ports`, `pod`, `isolation` (`net:host`, `net:nat`, `root-mapped`, `caps:+`, `gpu:0,1`), `confinement` (`egress`, `landlock`), `oom_kills` and `oom_killed` (processes the OOM killer ended while the box runs on), `restarts` (Docker's `RestartCount`), `network` (`nat`, `pod`, `host`, `none`, or empty when the box's init could not be read) |
-| `counts` | how many `boxes`, `images`, `builds`, `profiles`, `volumes`, `sandboxes` there are |
+| `counts` | how many `boxes`, `images`, `builds`, `volumes`, `sandboxes` there are |
 
 Rates and CPU% are deltas against the previous frame; the first frame is taken 120 ms after a
 baseline, so it carries real numbers.
@@ -53,7 +53,6 @@ reads them only for the tab on view:
 |---|---|
 | `images` | `images`, in the shape of `kern images --json`: `image`, `size_bytes`, `pulled`, `dangling` |
 | `builds` | `builds`: the newest 512, in the shape of `kern builds --json`; `counts.builds` is the total |
-| `profiles` | `profiles`: `section`, `name`, `summary` |
 | `storage` | `volumes`: `name`, `size_bytes`, `quota_bytes`; a size is a walk of the volume, so a stream measures them at most every 30 s and a volume made since then reads `null` |
 | `sandboxes` | `sandboxes`: the newest 512 finished SDK and MCP sandboxes, in the shape of `kern sandbox history --json`; `counts.sandboxes` is the total |
 

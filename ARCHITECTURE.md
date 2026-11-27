@@ -12,7 +12,7 @@ designed project, not a script.
    runtime  (kern-isolation)
      ├─ namespaces   user · pid · net · mnt · uts · ipc
      ├─ rootfs       OCI overlay → pivot_root   (typestate: Mounted → OldRootReady → ReadOnly)
-     ├─ devices      fresh /dev · vgpio passthrough · -v volumes (symlink-safe)
+     ├─ devices      fresh /dev · --device nodes · -v volumes (symlink-safe)
      ├─ cgroups v2   MemoryMax · CPUQuota · TasksMax
      ├─ seccomp      always-on deny-by-default allowlist (+ wrong-arch / x32)
      └─ supervisor   fork → PID 1 → reap → exec / stats / stop
@@ -38,7 +38,7 @@ A `kern box` is one short-lived process tree: no daemon, no shared state.
    overlay for a direct bind: faster on a slow overlayfs, at the cost of a mutable shared source.)
 3. **Devices, volumes & secrets.** A fresh `/dev` with the safe nodes (`+ /dev/net/tun` on `--tun`);
    `-v` volumes bound in with targets resolved **symlink-safely**, confined to the new root; secrets
-   on a RAM `/run/secrets` (`0400`); `vdisk:`/`vgpio:` mounting exactly their declared disk/peripherals.
+   on a RAM `/run/secrets` (`0400`); `--device` binding exactly the host nodes it names.
 4. **Lockdown.** A clean env (no host secrets leak in), capabilities stripped to least-privilege, an
    optional `--user` drop, an always-on deny-by-default **seccomp allowlist** (moby's own default
    filter minus kern's 35 escape syscalls; incl. wrong-arch + x32 kills; the wider **denylist** is the
@@ -119,7 +119,7 @@ A GPU layer is **deferred to a later phase** and is additive: nothing in the cor
 it. The only GPU code here is `kern-cli/src/gpu.rs`, a read-only classifier: it reads `/sys/class/drm`
 and `/proc`, decides what a VRAM cap on each card would be worth, and hands its two readers a string
 to print: `kern doctor`, a row per card, and `kern box … --plan`, which prints the full statement
-when a profile grants a render node. It slices nothing and loads nothing, which is why it fits in a
+when a box is granted a render node. It slices nothing and loads nothing, which is why it fits in a
 single static binary while the
 layer that would actually cap a GPU does not. This document will describe that layer when there is
 something to describe.

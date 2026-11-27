@@ -4692,10 +4692,8 @@ class Sandbox:
         workspace: host directory to use as the persistent workspace. ``None`` (default) → a temp dir
             created on ``__enter__`` and DELETED on ``__exit__`` (session-ephemeral). A given path is
             validated like a mount, is NOT deleted on exit, and its contents persist across sessions.
-        memory_mb: RAM cap in MiB (kern ``--memory``). Default 512. NOTE on profiles: this is passed as
-            an explicit ``--memory`` flag, and kern's "explicit flag wins over profile" rule means the
-            default **overrides** a ``vcpu:`` profile's own ``memory=``. To let a profile's memory apply,
-            pass ``memory_mb=None`` (which also means uncapped if the profile carries no memory).
+        memory_mb: RAM cap in MiB (kern ``--memory``). Default 512. ``None`` passes no ``--memory``
+            flag at all.
 
             ⚠️ A ``memory.high`` ABOVE THE BOX TURNS AN OOM INTO A STALL, and kern reports it. The
             cap is enforced (the box's own ``memory.max`` carries it, and
@@ -4717,8 +4715,7 @@ class Sandbox:
             limit when it starts a box under one: a ``kern: note:`` line in ``result.stderr`` (kept
             out of ``code_stderr``, like every kern diagnostic) naming the cgroup and the command that
             lifts it; ``kern doctor`` and ``kern inspect`` show it too. kern does not change it.
-        cpus: CPU cap in cores; ``None`` = uncapped and lets a ``vcpu:`` profile's ``cpus=`` apply (kern
-            ``--cpus``). A set value overrides the profile, like ``memory_mb``.
+        cpus: CPU cap in cores; ``None`` = uncapped (kern ``--cpus``).
         pids: task/fork-bomb ceiling (kern ``--pids-limit``). Default 256.
         timeout_s: MANDATORY per-call wall-clock limit. The BINDING owns this deadline (it kills the
             box), so a ``timeout`` fault is a known fact, never guessed. Default 30.
@@ -4757,11 +4754,6 @@ class Sandbox:
             EFFECTIVE ceiling is therefore ``min(size, memory_mb)``, and ``df`` inside the box does
             not know that: it reports the tmpfs size, so a ``"1t"`` scratch shows 1.0T free and the
             first write past the cap is an OOM, not ``ENOSPC``. The ``oom`` fault names the scratch.
-        profiles: reusable kern resource profiles to attach, as ``["vcpu:NAME", "vgpio:NAME",
-            "vdisk:NAME"]``. Each names a ``[[vcpu]]``/``[[vgpio]]``/``[[vdisk]]`` block in your
-            ``~/.config/kern/kern.toml``: a CPU+memory slice, a specific GPIO/I2C/SPI device set (the
-            only way to grant the box hardware), or a size-capped scratch disk. Tokens are strictly
-            validated (prefix + alphanumeric name) so a profile entry can never smuggle another flag.
         env: extra environment variables for the workload.
         max_output_bytes: cap on captured stdout/stderr EACH; a flooding box can't OOM the host.
         enforce_limits: ``True`` (default) hard-enforces caps via a systemd scope (~6 ms start);

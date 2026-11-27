@@ -46,7 +46,7 @@ echo "==> 4. the --size quota:"
 # loop image - a plain foreground box run as root or in the `disk` group. Rootless (this script), kern
 # mounts the plain data directory and tells you the quota is NOT enforced. `kern volume inspect`
 # reports the recorded cap either way. For an ENFORCED size cap that works fully rootless, use a
-# `vdisk:` scratch disk instead - see resources/vdisk-scratch.sh (a size-capped tmpfs).
+# size-capped tmpfs instead: `--tmpfs /scratch:size=16m` (RAM-backed, gone when the box exits).
 "$kern" volume inspect "$vol" | grep -i quota | sed 's/^/   /'
 echo "   (rootless: recorded but not enforced; root/disk-group upgrades it to an ext4-loop quota)"
 

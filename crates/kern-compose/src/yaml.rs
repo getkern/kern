@@ -8930,20 +8930,18 @@ fn stdin_open_note(service: &str) -> String {
 /// them looking for a mistake they did not make. Both are ignored either way; the difference is
 /// entirely in what the reader is told to do next, which is the whole value of not being silent.
 fn unread_kern_key_note(service: &str, key: &str, kind: &str) -> String {
+    // THE PROFILE KEYS ARE READ AND NOT ADVERTISED (owner 25/11): a file that has them keeps working,
+    // and neither sentence names them; the typo's names the one `x-kern-` key kern documents.
+    let _ = PROFILE_KINDS;
     if ABSENT_PROFILE_KINDS.contains(&kind) {
         return format!(
-            "service '{service}': '{key}:' names the '{kind}' profile kind, which this build of kern \
-             does not have - the key is ignored, and the service runs without it"
+            "service '{service}': '{key}:' is a key this build of kern does not have - it is \
+             ignored, and the service runs without it"
         );
     }
     format!(
-        "service '{service}': '{key}:' is not read by this build - kern reads {}, and \
-         x-kern-security-profile",
-        PROFILE_KINDS
-            .iter()
-            .map(|k| format!("x-kern-{k}"))
-            .collect::<Vec<_>>()
-            .join(", ")
+        "service '{service}': '{key}:' is not read by this build - the key is ignored; the \
+         `x-kern-` key kern reads is x-kern-security-profile"
     )
 }
 
@@ -11774,7 +11772,7 @@ mod tests {
         let absent = unread_kern_key_note("app", "x-kern-vgpu", "vgpu");
         assert_ne!(typo, absent, "one sentence for two different problems");
         assert!(
-            typo.contains("x-kern-vdisk") && typo.contains("x-kern-security-profile"),
+            typo.contains("x-kern-security-profile") && !typo.contains("x-kern-vdisk"),
             "a typo is told what kern does read: {typo}"
         );
         assert!(

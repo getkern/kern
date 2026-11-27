@@ -259,7 +259,6 @@ new Sandbox({
                    // port below 1024 INSIDE the box).
   mounts,          // { hostSrc: boxTarget } or { src: [target, "ro"] }
   tmpfs,           // omitted -> 64 MiB of scratch at /tmp; {} -> none; { "/tmp": "512m" } to resize
-  profiles,        // reusable kern.toml profiles: ["vcpu:heavy", "vgpio:leds", "vdisk:scratch"]
   env,             // { KEY: "value" }
   maxOutputBytes,  // default 64 MiB
   enforceLimits,   // default true; false is best-effort and NO faster (see the Python README)
@@ -365,7 +364,7 @@ the wrong call and prewarming looks like a no-op.
 the default, and a call made immediately after construction pays the default until the boxes exist.
 
 Each prewarmed box still serves ONE call and is thrown away, so the isolation is unchanged: only the
-moment of creation moves. The pool key includes the image, the caps and the profiles, so a session never
+moment of creation moves. The pool key includes the image and the caps, so a session never
 receives a box built for another one.
 
 ```js

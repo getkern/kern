@@ -397,21 +397,6 @@ any of these paths.
   advertised token realm **only if that host is the registry host or a subdomain of its parent
   domain**; otherwise the token is fetched anonymously, with a warning.
 
-## vGPIO device passthrough (opt-in)
-A `vgpio:` profile **deliberately widens** the box's device surface: it binds the listed peripherals
-(`/dev/i2c-*`, `/dev/spi*`, `/dev/gpiochip*`, camera and audio, and `/sys` dirs for pwm, adc, 1-wire
-and leds) into the box. Only the listed devices are exposed, deny-by-default still holds for
-everything else, and the source paths are canonicalized and re-checked to stay under `/dev/`.
-
-- **GPIO is chip-granular, not per-line.** Requesting any `pins` binds every `/dev/gpiochipN`, and
-  that character device exposes *all* of the controller's lines via ioctl. The pin list is
-  cooperative metadata, not a security boundary.
-
-- **`--read-only` keeps a vGPIO box's granted `/sys` paths writable**, because LED and PWM control
-  are writes. The rest of `/sys` is read-only in every box.
-
-Grant a `vgpio:` profile only to workloads you would trust with that hardware.
-
 ## GPU: a device grant, not a slice
 A box can be given one of the host's GPUs as a device grant, with `--gpus device=0` or the CDI spelling
 `--device nvidia.com/gpu=0`: the whole card, through the host's driver. kern does not split a GPU
@@ -444,11 +429,6 @@ the one call that makes it concrete.
 NVIDIA's licence terms say GeForce and Titan cards are not licensed for datacenter deployment. That
 is a fact about the cards and it is here as one: kern cannot measure whether a host is a datacenter
 and does not try to, so nothing in the tool will warn you about it.
-
-## vDisk
-A `vdisk:` profile mounts a size-capped volume at `/vdisk/<name>`. Rootless it is a RAM-backed
-tmpfs: the size is a real quota (`ENOSPC` past it) but it counts against RAM, so pair a large vdisk
-with `--memory`; kern warns at 1 GiB and above.
 
 ## Secrets (`--secret`)
 `--secret` delivers a value as `/run/secrets/<name>`, mode **0400**, without it landing in the image

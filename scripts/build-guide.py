@@ -62,7 +62,7 @@ SITE_LOGOS = (
 PAGES = [
     ("INSTALL.md", "Install kern on Linux, Windows and macOS"),
     ("SANDBOX.md", "Kern Sandbox: run a model's code from Python or Node"),
-    ("RESOURCES.md", "Virtual resources: CPU, memory, disk and device profiles"),
+    ("RESOURCES.md", "Resources: CPU, memory, disk and devices"),
     ("EGRESS.md", "Egress control: what a box can reach"),
     ("CONFIG.md", "kern.toml: configuration reference"),
     ("MCP.md", "kern-mcp: a code interpreter for any MCP client"),

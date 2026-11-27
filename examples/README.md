@@ -47,7 +47,7 @@ by folder:
 | [`build/`](build/) | 11 | `kern build`, Dockerfiles, multi-stage, language toolchains, save/load, registries |
 | [`ci/`](ci/) | 8 | the same steps locally and in GitHub Actions, air-gapped, pre-commit |
 | [`edge/`](edge/) | 13 | services with a published port, data pipelines, a database box, a watchdog |
-| [`resources/`](resources/) | 10 | CPU/memory caps, `vcpu:`/`vdisk:` profiles, fan-out, and the comparisons |
+| [`resources/`](resources/) | 7 | CPU/memory caps, fan-out, and the comparisons |
 | [`security/`](security/) | 6 | second uid, nesting, device grants, secrets, bind-rootfs edges, the tun device |
 
 | Example | What it shows |
@@ -80,8 +80,7 @@ by folder:
 | Example | What it shows |
 |---|---|
 | [secrets.sh](security/secrets.sh) | `--secret` delivers a secret to `/run/secrets/<name>` (RAM-backed, `0400`, gone on exit), file (`SRC:NAME`) or stdin (`NAME=-`) form |
-| [named-volumes.sh](compose/named-volumes.sh) | `kern volume create/inspect/rm`: a named volume persists across boxes (write in A, read in B); `--size` records a quota (a hard cap needs root/ext4-loop, use `vdisk:` for a rootless-enforced size) |
-| [vdisk-scratch.sh](resources/vdisk-scratch.sh) | A `vdisk:` scratch disk from a `[[vdisk]]` profile (`--config`), mounted at `/vdisk/<name>`, a rootless size cap the kernel enforces (writing past it → `ENOSPC`) |
+| [named-volumes.sh](compose/named-volumes.sh) | `kern volume create/inspect/rm`: a named volume persists across boxes (write in A, read in B); `--size` records a quota (a hard cap needs root/ext4-loop, use `--tmpfs /path:size=` for a rootless-enforced size) |
 
 ## Lifecycle & operations
 
@@ -116,7 +115,7 @@ by folder:
 | [tag-and-push-local.sh](build/tag-and-push-local.sh) | `kern tag` + `kern push` round-trip against a throwaway `registry:2` box on `127.0.0.1:5000` (loopback ⇒ plain-HTTP OK), then pull it back |
 | [pull-policy.sh](build/pull-policy.sh) | `--pull missing\|never\|always`: reuse cache (missing), fail closed offline (never), and force a fresh pull with an atomic swap a LIVE box survives (always, zero-downtime image refresh) |
 
-## Users, edge & resource profiles
+## Users & edge
 
 | Example | What it shows |
 |---|---|
@@ -124,7 +123,6 @@ by folder:
 | [bind-rootfs-edge.sh](security/bind-rootfs-edge.sh) | `--bind-rootfs`, the edge/Android fast path that binds a `--rootfs` directly instead of an overlay; honest trade: writable & **shared**, not copy-on-write |
 | [init-reaper.sh](basics/init-reaper.sh) | `--init`, a reaping PID 1: orphaned children pile up as zombies without it, get reaped (0) with it |
 | [edge-webserver-ssh.sh](edge/edge-webserver-ssh.sh) | A web server on a headless board, published to the LAN, with `--ssh` into the box. The two things that bite on a board: build with `--net` but SERVE without it (`-p` and `--net` don't combine), and `loginctl enable-linger` or a detached box dies at logout. The only example that leaves a box running on purpose (it holds host 8080 + 2222 so you can reach it from another machine); `KEEP=0` makes it clean up instead |
-| [resource-profiles.sh](resources/resource-profiles.sh) + [kern-profiles.toml](resources/kern-profiles.toml) | Reusable `[[vcpu]]` / `[[vdisk]]` / `[[vgpio]]` profiles in a kern.toml, attached via `--config` + `vcpu:` / `vdisk:` tokens |
 
 ## Real-life scenarios
 

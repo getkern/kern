@@ -20,10 +20,8 @@ Claude Desktop / Cursor config (``claude_desktop_config.json`` / MCP settings):
 Environment knobs (all optional): ``KERN_MCP_IMAGE`` (default ``ghcr.io/getkern/kern-sandbox:0.2.44``,
 pinned by digest: python 3.12 with numpy, pandas and matplotlib, and node 22), ``KERN_MCP_SETUP``
 (a one-time ``pip install ...``), ``KERN_MCP_MEMORY_MB`` (default 1024; set it to ``0`` to pass no
-``--memory`` at all, which is the only way to let a ``vcpu:`` profile's own ``memory=`` apply - simply
-unsetting it still sends the 1024 default and shadows the profile), ``KERN_MCP_TIMEOUT`` (default
+``--memory`` at all, while unsetting it still sends the 1024 default), ``KERN_MCP_TIMEOUT`` (default
 60s), ``KERN_MCP_WORKSPACE`` (persist the workspace at this path instead of a temp dir),
-``KERN_MCP_PROFILES`` (comma-separated kern.toml profiles, e.g. ``vcpu:heavy,vgpio:sensors``),
 ``KERN_MCP_KERNEL`` (set to ``1`` to route python run_code through ONE persistent WARM interpreter:
 in-memory state persists across calls and each call is sub-ms instead of a ~10 ms interpreter boot; still
 NEVER-NET; a runaway cell that times out respawns the kernel, it never dooms the session),

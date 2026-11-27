@@ -123,9 +123,8 @@ look like separate quirks.
   charged to the same cap and not sizeable through this extension or the SDK. An agent that runs
   anything using `multiprocessing` is using it.
 - **Every BOUNDED path in the system is memory.** The scratch is a tmpfs charged to the box's memory
-  cap; a `vdisk:` profile is also a RAM-backed tmpfs when rootless (kern uses a disk-backed
-  ext4-on-loop only when privileged). So the only unbounded-but-persistent path is the host workspace,
-  and every bounded one is memory. That is the whole trade in a sentence.
+  cap. So the only unbounded-but-persistent path is the host workspace, and every bounded one is
+  memory. That is the whole trade in a sentence.
 
 Measured, not reasoned: writing a marker to `/tmp` in one command and reading it in the next returns
 GONE, and the same pair against `/workspace` survives. The suite asserts both.

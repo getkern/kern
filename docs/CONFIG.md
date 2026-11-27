@@ -3,46 +3,8 @@
 kern reads TOML from `~/.config/kern/kern.toml` and from compose files. Every key is spelled like its
 CLI flag: if you know the flag, you know the key.
 
-`KERN_CONFIG=<path>` picks another file for every command, `--config <path>` for one. `kern info` prints
-the file in effect, `kern config setup` writes a starter for this host, and `kern validate <file>` checks
-one.
-
-## Profiles: declare once, attach by name
-
-```toml
-[[vcpu]]                 # CPU + memory  ->  vcpu:heavy
-name    = "heavy"
-backend = "host"         # the whole host CPU, or a [[cpu]] id
-cpus    = 4.0            # like --cpus
-memory  = "2 GB"         # like --memory
-
-[[vdisk]]                # a size-capped disk  ->  vdisk:scratch
-name    = "scratch"
-backend = "ram"          # a RAM tmpfs, or a [[disk]] id
-size    = "8g"
-
-[[vgpio]]                # devices  ->  vgpio:sensors
-name    = "sensors"
-backend = "host"
-i2c     = ["1"]                     # /dev/i2c-1
-display = ["/dev/dri/renderD128"]   # the GPU, as a device
-```
-
-```sh
-kern run vcpu:heavy vdisk:scratch alpine:3.21 ./job
-kern box app --image alpine vgpio:sensors -- sh
-```
-
-- **One key per line**, and every profile names a `backend`.
-- `[[vcpu]]` also takes `cpuset`, `numa`, `nice` and `extends`. `[[vdisk]]` also takes `iops`,
-  `bandwidth` and `persistent`.
-- `[[vgpio]]` grants only what you list: `pins`, `pwm`, `adc` and `onewire` (these need a `[[gpio]]`
-  controller as `backend`), `i2c`, `spi`, `uart`, `can`, `camera`, `audio`, `midi`, `input`, `leds`,
-  `bluetooth`, `net`, `display` (the GPU render node, the whole card), `usb` and `extra` (explicit
-  `/dev` paths). Nodes that give control of the host (disks, raw memory, `kvm`, the console) are
-  refused even when listed.
-- `[[cpu]]`, `[[disk]]` and `[[gpio]]` declare the physical resource a profile's `backend` names. They
-  are optional: `host` and `ram` need none.
+`KERN_CONFIG=<path>` picks another file for every command. `kern info` prints the file in effect, and
+`kern validate <file>` checks one.
 
 ## Compose stacks: `[box.NAME]`
 
@@ -72,7 +34,6 @@ Every key is its flag's long name, with `_` for `-`. Where the flag differs, it 
 | command and order | `command`, `depends_on`, `depends_healthy`, `depends_completed` |
 | filesystem | `workdir`, `read_only`, `tmpfs`, `volumes` (`-v`), `volumes_from`, `user`, `uid_range`, `hostname` |
 | resources | `memory`, `cpus`, `cpuset` (`--cpuset-cpus`), `swap_max` (`--memory-swap-max`), `pids_limit`, `cpu_weight`, `io_weight`, `nice`, `mem_reservation` or `memory_reservation`, `shm_size` |
-| profiles | `config` (the file they are declared in), `vcpu`, `vdisk`, `vgpio` (become `vcpu:<name>` and so on) |
 | network | `net`, `tun`, `ports` (`-p`), `networks`, `links`, `add_host`, `dns`, `dns_search`, `dns_opt` or `dns_options`, `ssh`, `ssh_key`, `port`, `expose` |
 | security | `security_profile`, `cap_add`, `cap_drop`, `devices`, `init`, `labels`, `sysctls`, `ulimits` |
 | environment | `env`, `env_file`, `secrets` |
@@ -89,7 +50,7 @@ will get, without starting it, in the summary it prints on stderr.
 [kern]
 publish_bind        = "127.0.0.1"  # a port with no address binds here
 compose_memory_max  = "512m"       # memory ceiling per compose service
-allow_device_grants = true         # compose stacks may use device profiles
+allow_device_grants = true         # compose stacks may use host devices
 allow_gpu_grants    = true         # compose stacks may take GPUs, and no other device
 sandbox_history     = "disk"       # keep the finished-sandbox lines across reboots
 ```
@@ -104,7 +65,7 @@ kern config unset log_max_size      # remove it: kern's default again
 ```
 
 Without them, a port binds every interface, a compose service with no `mem_limit` gets the host's
-RAM, and a stack that names a device profile or asks for a GPU is refused. `allow_gpu_grants` is the
+RAM, and a stack that names a host device or asks for a GPU is refused. `allow_gpu_grants` is the
 narrow one: the GPU a stack asks for (`gpus:`, a `deploy` reservation, `runtime: nvidia`, an
 `nvidia.com/gpu` CDI name) and no other device, where `allow_device_grants` opens every device.
 They are read only from your own config, never from a file a stack names, so a downloaded stack
@@ -285,7 +246,6 @@ the number of build records kept.
 
 - A value that is a flag's argument is a quoted string: `memory = "512m"`. A switch is `true` or
   `false`. A repeatable flag is an array: `volumes = ["/data:/data:ro"]`.
-- Numeric profile fields are bare numbers: `cpus = 4.0`, `nice = -5`.
 - Unknown keys are ignored with a warning, so a typo is skipped too: check the file with `kern
   validate`.
 - The file must be valid TOML: a key twice in one table, `[kern]` twice, a header with no `]` or a

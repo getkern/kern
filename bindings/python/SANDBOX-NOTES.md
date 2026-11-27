@@ -240,7 +240,7 @@ does not, because the bundle wins over the option, so a server image and that bu
 exclusive today. A server that refuses to run as root (postgres: `initdb: error: cannot be run as
 root`) has no answer here yet, because this binding does not expose kern's `--user`.
 
-## Prewarm, `kernel()` and profiles
+## Prewarm and `kernel()`
 
 **The prewarm pool speeds up `run_code` and leaves `run()` alone.** A prewarmed box holds a BOOTED
 INTERPRETER, so what the pool removes is the interpreter's cost and not the box's. Measured:
@@ -256,7 +256,7 @@ the wrong call and prewarming looks like a no-op.
 | one call every 2 s with `prewarm=4`, an agent's pace | **0.86 ms** (max 1.10) |
 
 The fall is a cliff rather than a slope, and a single p50 over a mixed run reads 12.6 ms and
-describes neither regime. The pool's key includes the image, the caps and the profiles, so a session
+describes neither regime. The pool's key includes the image and the caps, so a session
 never receives a box built for another one. Each prewarmed box still serves ONE call.
 
 **The bytecode route `deps_readonly` closes.** `run_code` mounts `.deps` read-only, so a cell cannot
@@ -264,9 +264,4 @@ change what the next cell imports. A `.pyc` is validated on the source's timesta
 cell could rewrite a dependency's bytecode, leave the `.py` untouched, and the next `import` would
 run it, invisibly to `result.files`. The setup box compiles before the mount closes, so the default
 costs nothing.
-
-**Resource profiles** attach slices defined once in `~/.config/kern/kern.toml`: `vcpu:` (CPU and
-memory), `vdisk:` (a size-capped scratch disk), `vgpio:` (a device set, the **only** way to give a
-box hardware). An explicit flag beats a profile, so pass `memory_mb=None` to let a `vcpu:` profile's
-own `memory=` apply.
 

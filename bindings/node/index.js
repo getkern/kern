@@ -4335,7 +4335,6 @@ class Sandbox {
    * @param {string[]} [opts.egressAllow]    restrict runCode/run to a DOMAIN ALLOWLIST, e.g. ["pypi.org"]; isolated netns + kern's filtering proxy. Mutually exclusive with network:true.
    * @param {Object<string, string|[string,string]>} [opts.mounts] extra host->box binds. Sensitive refused.
    * @param {Object<string,string>|string[]} [opts.tmpfs] fresh in-box scratch filesystems (kern --tmpfs). Default: a 64 MiB tmpfs at /tmp, because the root is read-only. `{}` for none; a `mounts` bind at the same target wins.
-   * @param {string[]} [opts.profiles] kern resource profiles to attach, e.g. ["vcpu:heavy","vgpio:leds","vdisk:scratch"]; each names a block in your kern.toml. Strictly validated.
    * @param {Object<string,string>} [opts.env] extra environment for the workload.
    * @param {number} [opts.maxOutputBytes]   cap on captured stdout/stderr EACH. Default 64 MiB.
    * @param {boolean} [opts.enforceLimits]   true (default) hard-enforces caps via a systemd scope.

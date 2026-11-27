@@ -55,10 +55,8 @@ new Sandbox({
 ```
 
 `runCode`/`run` also take `timeoutS`/`onStdout`/`onStderr` as **per-call** options that override the
-session defaults for that one call. A `vcpu:` profile can carry `cpus`+`memory`; `memoryMb`/`cpus` are
-explicit flags that **override** a profile's values (and the `memoryMb` default `512` shadows a profile's
-`memory`, so pass `memoryMb: null` to let the profile apply). The **MCP server** (`kern-mcp`, for Claude
-Desktop / Cursor) ships in the Python package `kern-sandbox` (`pip install kern-sandbox`).
+session defaults for that one call. The **MCP server** (`kern-mcp`, for Claude Desktop / Cursor) ships
+in the Python package `kern-sandbox` (`pip install kern-sandbox`).
 
 **The fault taxonomy is kern's, and it does not care what the workload is written in.** `fault` comes from
 a descriptor kern writes at teardown, so a compiled program gets the same verdicts as a cell. Measured: a

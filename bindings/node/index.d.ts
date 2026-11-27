@@ -110,9 +110,7 @@ export interface SandboxOptions {
   /** How long the resident box lives, in seconds. It is kern's own `--timeout` on that box, so it ends
    * by itself if the owning process dies. Default 3600. */
   persistTtlS?: number;
-  /** RAM cap in MiB (kern --memory). Default 512. Passed as an explicit --memory, so by kern's
-   * "explicit flag wins over profile" rule the default OVERRIDES a `vcpu:` profile's own `memory=`;
-   * pass `null` to let the profile's memory apply (uncapped if the profile carries none). */
+  /** RAM cap in MiB (kern --memory). Default 512. `null` passes no --memory flag at all. */
   memoryMb?: number | null;
   /** CPU cap in cores (kern --cpus). null (default) = uncapped. */
   cpus?: number | null;
@@ -184,12 +182,6 @@ export interface SandboxOptions {
    * not `ENOSPC`. The `oom` fault names the scratch so the reader is not sent to their allocation.
    */
   tmpfs?: Record<string, string | null> | string[];
-  /**
-   * kern resource profiles to attach, e.g. ["vcpu:heavy", "vgpio:leds", "vdisk:scratch"]. Each names a
-   * [[vcpu]]/[[vgpio]]/[[vdisk]] block in your ~/.config/kern/kern.toml: a CPU+memory slice, a specific
-   * GPIO/I2C/SPI device set (the only way to grant the box hardware), or a size-capped scratch disk.
-   * Tokens are strictly validated (prefix + alphanumeric name) so an entry can never smuggle a flag.
-   */
   profiles?: string[];
   /** Extra environment variables for the workload (passed via a private 0600 file, not argv). */
   env?: Record<string, string>;

@@ -66,7 +66,6 @@ network.
 |---|---|---|
 | Resource caps on a **non-delegated** host | with no cgroup delegation kern cannot enforce a cap | `kern box` warns once and `--require-limits` makes it fatal |
 | Egress allowlist (`--egress-allow`) | over HTTPS any domain on a SHARED CDN with an allowed one is reachable, chosen by the HTTP `Host` header inside TLS, where a matching SNI does not help. Over plain HTTP that header is visible and a head naming another host is refused | an application-layer allowlist for a semi-trusted workload, SSRF-guarded, documented in [EGRESS.md](EGRESS.md) as not a hard exfiltration boundary |
-| vGPIO pin list | GPIO is chip-granular: the character device exposes every line via ioctl | `pins = [...]` is cooperative metadata; grant `vgpio:` only to a workload you trust with that hardware |
 | The `--ssh` subtree | sshd and its shells fork before seccomp and the cap drop, running the image's own binaries pre-filter | for interactive access, not a hardened bastion |
 | `--net host` | shares the host netns | no network isolation, by request |
 | The GPU | a device grant gives the box one whole card | kern does not split or cap a GPU; a card with no node in the box cannot be initialised there, but the host's PCI bus still shows how many it has |

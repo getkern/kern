@@ -5375,7 +5375,15 @@ vcpu = "slim"
             eprintln!("skip: cannot read docs/CONFIG.md");
             return;
         };
-        let missing: Vec<&str> = keys.iter().copied().filter(|k| !doc.contains(k)).collect();
+        // THE RESOURCE PROFILES ARE HIDDEN, NOT REMOVED (owner 25/11): accepted for whoever has
+        // them, documented nowhere on purpose. Named here, so a key that is undocumented by
+        // accident still fails.
+        const HIDDEN: &[&str] = &["vcpu", "vdisk", "vgpio"];
+        let missing: Vec<&str> = keys
+            .iter()
+            .copied()
+            .filter(|k| !doc.contains(k) && !HIDDEN.contains(k))
+            .collect();
         assert!(
             missing.is_empty(),
             "these `[box.NAME]` keys are accepted by the parser and appear nowhere in \
