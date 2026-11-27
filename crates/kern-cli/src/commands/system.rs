@@ -126,7 +126,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
 {b}COMMANDS:{z}
   {d}Essentials{z}
     {c}box{z} <name> (--rootfs <dir>|--image <ref>) [opts] [-- CMD...]   Run CMD in a sandbox
-    {c}box{z} <name> [PROFILE…] --plan                                   Preview the isolation sequence + device grants
+    {c}box{z} <name> --plan                                              Preview the isolation sequence + device grants
     {c}run{z} [opts] <image> [CMD...]                                    Run CMD in a sandbox from <image>, docker run's shape (box's options); -d prints the name
     {c}exec{z} <name> [-d] [-i|-t|-it] [-u <user>] [--env K=V] [-w <dir>] [--] [CMD...]  Run CMD in a running box (-d: in the background)
                                                                      -t allocates a PTY; -i only keeps stdin attached, so
@@ -263,9 +263,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
                                                                      Services of DIFFERENT files on one resolve and reach each other by name
 
   {d}Config & storage{z}
-    {c}config{z} [list [--json]|edit|setup|probe|clear]                  List resource profiles; manage kern.toml (alias: cfg)
-    {c}config add{z} <kind:name> [--flags]                               Create a profile (vcpu/vgpio/vdisk), CLI twin of `kern top`
-    {c}config rm{z} <kind:name>                                          Delete a profile
+    {c}config{z} [edit|clear]                                            Edit kern.toml, or remove it (alias: cfg)
     {c}config set{z} <key> <value>                                       Set a [kern] key, e.g. log_max_size 10m, build_keep 200, log_keep_ended 24h
     {c}config get{z} [<key>] [--json]                                    The [kern] keys and their values; one key prints its value, exit 1 if unset, 3 if kern.toml does not parse
     {c}config unset{z} <key>                                             Remove a [kern] key, back to kern's default
@@ -440,7 +438,6 @@ fn help_text(p: &crate::ui::Palette) -> String {
     --io-weight <N>     cgroup-v2 io.weight, relative I/O priority (1-10000; best-effort)
     --nice <n>          Scheduling niceness for the box workload (-20 high … 19 low)
     --env-file <file>   Load K=V lines into the box env, values as written, as Docker's CLI (repeatable; --env wins)
-    --config <path>     Use this kern.toml for resource-profile tokens (vcpu:/vgpio:/vdisk:)
     --show-config       Print the resolved box configuration and exit (a dry run)
     -q, --quiet         Suppress the foreground status line
     --verbose           Expand the status line into the full isolation panel

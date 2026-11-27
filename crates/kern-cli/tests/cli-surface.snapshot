@@ -4,7 +4,7 @@ USAGE:
 COMMANDS:
   Essentials
     box <name> (--rootfs <dir>|--image <ref>) [opts] [-- CMD...]   Run CMD in a sandbox
-    box <name> [PROFILE…] --plan                                   Preview the isolation sequence + device grants
+    box <name> --plan                                              Preview the isolation sequence + device grants
     run [opts] <image> [CMD...]                                    Run CMD in a sandbox from <image>, docker run's shape (box's options); -d prints the name
     exec <name> [-d] [-i|-t|-it] [-u <user>] [--env K=V] [-w <dir>] [--] [CMD...]  Run CMD in a running box (-d: in the background)
     ps [-a] [--json] [-q] [--filter name=|status=|id=|label=|pod=|health=] [--format T] [--no-trunc] [--last N|-n N]  List boxes (-a also lists recently-exited: transient, gc-reaped, no name hold)
@@ -82,9 +82,7 @@ COMMANDS:
     network connect [--alias A] <network> <box> | network disconnect <network> <box>  A running box onto or off another network of its stack, as docker network connect
 
   Config & storage
-    config [list [--json]|edit|setup|probe|clear]                  List resource profiles; manage kern.toml (alias: cfg)
-    config add <kind:name> [--flags]                               Create a profile (vcpu/vgpio/vdisk), CLI twin of `kern top`
-    config rm <kind:name>                                          Delete a profile
+    config [edit|clear]                                            Edit kern.toml, or remove it (alias: cfg)
     config set <key> <value>                                       Set a [kern] key, e.g. log_max_size 10m, build_keep 200, log_keep_ended 24h
     config get [<key>] [--json]                                    The [kern] keys and their values; one key prints its value, exit 1 if unset, 3 if kern.toml does not parse
     config unset <key>                                             Remove a [kern] key, back to kern's default

@@ -27,12 +27,11 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::time::Instant;
 
-const TABS: [&str; 8] = [
+const TABS: [&str; 7] = [
     "Overview",
     "Boxes",
     "Images",
     "Builds",
-    "Profiles",
     "Storage",
     "Sandboxes",
     "Logs",
@@ -51,12 +50,15 @@ const TAB_OVERVIEW: usize = 0;
 const TAB_BOXES: usize = 1;
 const TAB_IMAGES: usize = 2;
 const TAB_BUILDS: usize = 3;
-const TAB_PROFILES: usize = 4;
-const TAB_STORAGE: usize = 5;
+// PROFILES ARE HIDDEN, NOT REMOVED (owner 25/11): no tab, no key, no `--tab profiles`, and the code
+// behind them stays, unreachable from the screen. The tabs after it are renumbered, so the keys run
+// 1-7 with no gap; `top --json` keeps `counts.profiles`, which a program may read.
+const TAB_PROFILES: usize = usize::MAX;
+const TAB_STORAGE: usize = 4;
 /// The SDK and MCP sandboxes: the ones running and the ones that finished (see `history.rs`).
-const TAB_SANDBOXES: usize = 6;
+const TAB_SANDBOXES: usize = 5;
 /// Every box's output in one stream: see [`crate::logview`].
-const TAB_LOGS: usize = 7;
+const TAB_LOGS: usize = 6;
 
 /// What the TUI is doing right now: plain navigation, or a modal layered over it.
 enum Mode {
@@ -1073,10 +1075,9 @@ fn handle_nav(
         b'2' => switch(tab, sel, TAB_BOXES),
         b'3' => switch(tab, sel, TAB_IMAGES),
         b'4' => switch(tab, sel, TAB_BUILDS),
-        b'5' => switch(tab, sel, TAB_PROFILES),
-        b'6' => switch(tab, sel, TAB_STORAGE),
-        b'7' => switch(tab, sel, TAB_SANDBOXES),
-        b'8' => switch(tab, sel, TAB_LOGS),
+        b'5' => switch(tab, sel, TAB_STORAGE),
+        b'6' => switch(tab, sel, TAB_SANDBOXES),
+        b'7' => switch(tab, sel, TAB_LOGS),
         b'j' => down(sel),
         // `k` IS UP. It was not bound here at all, so it fell through to the per-tab arms below,
         // where the Boxes tab read it as a lifecycle key and STOPPED the selected box. The help
@@ -4147,11 +4148,10 @@ fn help_text() -> String {
      \x20                 isolated than default; gpu:N says WHICH cards, never how busy)\n\
        3 Images     cached OCI images: repository:tag, size, pulled age (like kern images)\n\
        4 Builds     build history: status, duration, size, age (like kern builds)\n\
-       5 Profiles   reusable resource specs (vcpu / vgpio / vdisk) in kern.toml\n\
-       6 Storage    physical disks (read-only) and your named volumes\n\
-       7 Sandboxes  SDK and MCP sandboxes: running now, and the ones that finished with how\n\
+       5 Storage    physical disks (read-only) and your named volumes\n\
+       6 Sandboxes  SDK and MCP sandboxes: running now, and the ones that finished with how\n\
      \x20                they ended; Enter shows one (its code and output: kern sandbox show)\n\
-       8 Logs       every box's output in one stream, newest at the bottom, live\n\
+       7 Logs       every box's output in one stream, newest at the bottom, live\n\
      \n\
      LOGS tab\n\
        /  search (a|b matches either, case ignored; Esc clears)   e  level: all, warn+, error\n\
@@ -5305,7 +5305,7 @@ fn storage_table(
     s.push_str(&format!("   {d}[m] to put a part on another disk{z}\n"));
     max_rows = max_rows.saturating_sub(1 + lines.len()).max(1);
     s.push_str(&format!(
-        "\n  {d}named volumes, persistent and shared: {z}{c}kern box -v NAME:/data …{z}  {d}(per-box vdisks are in Profiles){z}\n\n"
+        "\n  {d}named volumes, persistent and shared: {z}{c}kern run -v NAME:/data …{z}\n\n"
     ));
     s.push_str(&format!(
         "  {b}{:<24}  {:>10}  {:>10}{z}\n",
@@ -6984,7 +6984,7 @@ mod tests {
             7,
             &[],
             5,
-            90,
+            75,
             24,
             0,
             &Mode::Nav,
@@ -7003,11 +7003,11 @@ mod tests {
             out.contains("Boxes (3)"),
             "Boxes tab shows its count: {out}"
         );
-        // AT 90 COLUMNS THE COUNTED TABS DO NOT FIT EVEN WITH TWO SPACES BETWEEN THEM, and the bar
+        // AT 75 COLUMNS THE COUNTED TABS DO NOT FIT EVEN WITH TWO SPACES BETWEEN THEM, and the bar
         // gives up the `(0)`s first, keeping every count that says something: the three above.
         assert!(
-            !out.contains("Profiles (0)"),
-            "a zero count is the first to go"
+            !out.contains("Storage (0)"),
+            "a zero count is the first to go: {out}"
         );
         // With the room, every count is there, the zeros and the Sandboxes one included.
         let wide = render(
@@ -7033,10 +7033,8 @@ mod tests {
             &Mode::Nav,
             &crate::logview::LogView::default(),
         );
-        assert!(
-            wide.contains("Profiles (0)"),
-            "Profiles tab shows 0: {wide}"
-        );
+        // PROFILES ARE HIDDEN (owner 25/11): no tab, with or without room.
+        assert!(!wide.contains("Profiles"), "no Profiles tab: {wide}");
         assert!(wide.contains("Storage (0)"), "Storage tab shows 0");
         assert!(
             wide.contains("Sandboxes ("),
@@ -7085,7 +7083,7 @@ mod tests {
             11_961,
             &[],
             1_464,
-            86,
+            76,
             24,
             0,
             &Mode::Nav,
@@ -7101,7 +7099,7 @@ mod tests {
         assert_eq!(short_count(999_500), "1M");
 
         // A narrow terminal drops the counts but keeps EVERY tab visible (the overflow bug: a counted
-        // bar wider than the terminal wraps and shoves Images/Builds/… off screen). At 72 columns
+        // bar wider than the terminal wraps and shoves Images/Builds/… off screen). At 62 columns
         // only the names fit, with two spaces between them.
         let narrow = render(
             &plain(),
@@ -7114,7 +7112,7 @@ mod tests {
             7,
             &[],
             0,
-            72,
+            62,
             24,
             0,
             &Mode::Nav,
@@ -7126,7 +7124,6 @@ mod tests {
             "Boxes",
             "Images",
             "Builds",
-            "Profiles",
             "Storage",
             "Sandboxes",
             "Logs",
@@ -7136,9 +7133,9 @@ mod tests {
                 "narrow bar keeps every tab: missing {t}"
             );
         }
-        // AND IT FITS: the names alone with two spaces between them take 70 columns, so at 70 the
+        // AND IT FITS: the names alone with two spaces between them take 60 columns, so at 60 the
         // bar is one line no wider than the terminal. The fallback used to take the loose spacing
-        // (78 columns) and wrap.
+        // and wrap.
         let tightest = render(
             &plain(),
             TAB_BOXES,
@@ -7150,7 +7147,7 @@ mod tests {
             7,
             &[],
             0,
-            70,
+            60,
             24,
             0,
             &Mode::Nav,
@@ -7163,8 +7160,8 @@ mod tests {
         // VISIBLE columns: the selected tab carries reverse-video escapes even in the plain palette.
         let visible = bar.replace("\x1b[7m", "").replace("\x1b[27m", "");
         assert!(
-            visible.chars().count() <= 70 && bar.contains("Logs"),
-            "the names-only bar must fit 70 columns: {} columns, {bar:?}",
+            visible.chars().count() <= 60 && bar.contains("Logs"),
+            "the names-only bar must fit 60 columns: {} columns, {bar:?}",
             visible.chars().count()
         );
     }
@@ -7731,7 +7728,7 @@ mod tests {
             );
         }
         // Every footer advertises `?` so a first-time user knows it exists.
-        for t in [TAB_OVERVIEW, TAB_BOXES, TAB_PROFILES, TAB_STORAGE] {
+        for t in [TAB_OVERVIEW, TAB_BOXES, TAB_STORAGE] {
             let f = nav_footer(&plain(), t, &[row("x", false)], &[], &[], &[], &[]);
             assert!(
                 f.contains("?] help"),

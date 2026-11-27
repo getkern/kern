@@ -698,7 +698,11 @@ fn every_flag_box_parses_is_advertised_in_its_help() {
         //  --layer-of        to copy through it (`boxcp`), and nothing else passes either.
         //  --env-file-compose  `kern compose` hands a service's `env_file:` on, read with the
         //                    `.env` rules where the CLI's `--env-file` reads values as written.
+        //  --config          HIDDEN rather than internal: it names the kern.toml a box reads its
+        //                    resource profiles from, and the profiles are off every surface
+        //                    (owner 25/11) while they keep working.
         const INTERNAL: &[&str] = &[
+            "--config",
             "--env-file-compose",
             "--copy-in",
             "--idle",

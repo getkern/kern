@@ -12942,54 +12942,24 @@ pub(crate) fn tailored_kern_toml(h: &HostInv) -> String {
 pub(crate) use crate::config::brackets_outside_quotes;
 
 /// A ready-to-use example config covering the resource families kern-public supports (CPU/GPIO/disk).
-const EXAMPLE_KERN_TOML: &str = r#"# ~/.config/kern/kern.toml - resource profiles for boxes.
-# Attach a profile by prefix, e.g.  kern run vcpu:heavy <image>
+const EXAMPLE_KERN_TOML: &str = r#"# ~/.config/kern/kern.toml - kern's own settings. Every key is optional; what is
+# shown is the default. `kern config set <key> <value>` writes one, `kern config get` lists them.
 
 [kern]
-log_level = "info"
+log_level = "info"            # kern's own messages: error, warn, info, debug
 
-# ── CPU ──────────────────────────────────────────────────────────────────
-# Declare the host CPU budget (optional), then carve named vCPU profiles. Every [[vcpu]] MUST name a
-# `backend`: a [[cpu]] id below, or the reserved "host" (the whole host CPU, no [[cpu]] needed).
-[[cpu]]
-id = "cpu:0"
-cores = 8.0           # host capacity (physical cores)
+# Box logs: each box keeps `log_max_file` files of `log_max_size`, the active one included.
+log_max_size = "16m"
+log_max_file = 2
+log_keep_ended = "7d"         # remove the log of a box that ended after this long
+log_driver = "json-file"      # or "journald" (also writes the journal), or "none"
 
-[[vcpu]]
-name = "heavy"
-backend = "cpu:0"     # REQUIRED: a [[cpu]] id above, or "host" for the whole host CPU
-cpus = 4.0            # core quota (like --cpus): 4 cores
-cpuset = "0-3"        # pin to CPUs 0-3 (like --cpuset-cpus)
-memory = "2g"         # RAM cap (like --memory)
-nice = -5             # scheduling priority (like --nice): -20..19
+# Sandboxes (the SDKs and the MCP server): where finished ones are recorded.
+sandbox_history = "memory"    # "disk" keeps them across reboots
+sandbox_history_max_size = "1m"
 
-[[vcpu]]
-name = "lean"
-backend = "host"      # no [[cpu]] to declare: slice the whole host directly
-cpus = 0.5
-memory = "256m"
-
-# ── GPIO / I/O - `kern box vgpio:leds …` binds these peripherals into the box ──
-[[gpio]]
-id = "gpio:0"
-pins = [17, 27, 22]
-
-[[vgpio]]
-name = "leds"
-backend = "gpio:0"    # REQUIRED: a [[gpio]] id above, or "host" for the host's own device nodes
-pins = [17, 27]       # WHICH lines you intend to drive. The grant is CHIP-granular, not per-line:
-                      # asking for any pin binds the whole /dev/gpiochipN, so the box can reach
-                      # every line on that chip. See SECURITY.md, "vGPIO device passthrough".
-
-# ── Disk - `kern box vdisk:scratch …` mounts a size-capped volume at /vdisk/scratch ──
-[[disk]]
-id = "data"
-path = "/var/lib/kern/volumes"
-
-[[vdisk]]
-name = "scratch"
-backend = "data"      # REQUIRED: a [[disk]] id above, or "ram" for a RAM-backed tmpfs
-size = "2g"
+# Where kern keeps its data, for a disk of its own (volumes, kept boxes, builds, images):
+# data_dir = "/mnt/big/kern"
 "#;
 
 mod lifecycle;

@@ -263,7 +263,7 @@ impl Error {
                 None
             }
             Error::Config(_) => {
-                Some("profiles live in ~/.config/kern/kern.toml - see docs/CONFIG.md".into())
+                Some("kern's settings live in ~/.config/kern/kern.toml - see docs/CONFIG.md".into())
             }
             // `kern proxy` speaks about this machine (a tool to install, a store it could not write),
             // never about how the command was typed: its own sentence says what to do.

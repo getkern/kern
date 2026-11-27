@@ -4710,30 +4710,31 @@ fn box_applies_vcpu_profile() {
     let _ = fs::remove_dir_all(&cfgdir);
 }
 
-/// `kern examples` is the text an author reads WHILE writing a kern.toml, so a claim it makes about
-/// what a profile grants is the claim that gets believed. It once said `pins` would "expose ONLY
-/// these lines, nothing else" while SECURITY.md said the opposite and the code agreed with
-/// SECURITY.md: any pin binds every `/dev/gpiochipN`, whole. Measured on a host with a gpiochip, a
-/// box with no profile has no `/dev/gpiochip*` and one with `pins = [17, 27]` has the entire chip.
-///
-/// This pins the correction rather than trusting a reading: the words that overstated the boundary must
-/// stay out, and the granularity must be stated where the field is.
+/// `kern examples` shows kern's settings and NO resource profile: the profiles are off every
+/// surface (owner 25/11) while they keep working, and the example is the first thing an author
+/// copies. Its earlier GPIO wording overstated a grant (any pin binds the whole `/dev/gpiochipN`);
+/// with no profile in it, nothing in it can.
 #[test]
-fn the_examples_config_does_not_overstate_a_gpio_grant() {
+fn the_examples_config_shows_settings_and_no_profile() {
     let ex = kern().args(["examples"]).output().expect("run kern");
     assert!(ex.status.success());
     let out = String::from_utf8_lossy(&ex.stdout);
-
-    for overclaim in ["ONLY these lines", "ONLY these devices"] {
+    for profile in [
+        "[[vcpu]]",
+        "[[vgpio]]",
+        "[[vdisk]]",
+        "vcpu:",
+        "vgpio:",
+        "vdisk:",
+    ] {
         assert!(
-            !out.contains(overclaim),
-            "`kern examples` claims a per-line/per-device GPIO boundary kern does not enforce: \
-             {overclaim:?}. Requesting any pin binds every /dev/gpiochipN. See SECURITY.md."
+            !out.contains(profile),
+            "`kern examples` shows {profile:?}: {out}"
         );
     }
     assert!(
-        out.contains("CHIP-granular"),
-        "the pins field must state its granularity where it is declared, not only in SECURITY.md"
+        out.contains("[kern]") && out.contains("log_max_size"),
+        "{out}"
     );
 }
 
@@ -4757,7 +4758,9 @@ fn examples_output_validates_and_lists() {
         "examples output must validate: {}",
         String::from_utf8_lossy(&val.stderr)
     );
-    assert!(String::from_utf8_lossy(&val.stdout).contains("vcpu"));
+    // No profile in it, so no profile count in the answer (they are hidden, see above).
+    let said = String::from_utf8_lossy(&val.stdout);
+    assert!(said.contains("valid") && !said.contains("vcpu"), "{said}");
 
     // A BAD VALUE for a recognized key fails validation with a non-zero exit and a line number.
     // (An unknown key would be tolerated/ignored - the parser only errors on malformed values of

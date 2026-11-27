@@ -1327,16 +1327,22 @@ pub fn validate(path: Option<&str>) -> Result<(), Error> {
     }
 
     let p = crate::ui::Palette::detect();
-    println!(
-        "{g}valid{z} {} {d}-{z} {} vcpu, {} vgpio, {} vdisk profile(s)",
-        target.display(),
-        cfg.vcpu.len(),
-        cfg.vgpio.len(),
-        cfg.vdisk.len(),
-        g = p.g,
-        d = p.d,
-        z = p.z
-    );
+    // THE PROFILE COUNTS ONLY FOR A FILE THAT HAS PROFILES: they are off every surface (owner
+    // 25/11) and keep working, so the file that uses them still gets its count.
+    if cfg.vcpu.is_empty() && cfg.vgpio.is_empty() && cfg.vdisk.is_empty() {
+        println!("{g}valid{z} {}", target.display(), g = p.g, z = p.z);
+    } else {
+        println!(
+            "{g}valid{z} {} {d}-{z} {} vcpu, {} vgpio, {} vdisk profile(s)",
+            target.display(),
+            cfg.vcpu.len(),
+            cfg.vgpio.len(),
+            cfg.vdisk.len(),
+            g = p.g,
+            d = p.d,
+            z = p.z
+        );
+    }
 
     // A SLICE BIGGER THAN THE RESOURCE THIS SAME FILE DECLARES.
     //
