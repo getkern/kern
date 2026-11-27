@@ -10289,7 +10289,7 @@ pub fn pod_bridge_name(i: u8) -> String {
 
 /// A member's place on one of the pod's bridges: the address it takes, the size of the network,
 /// and which bridge.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BridgeAttach {
     /// The address this box answers on, reachable from every other member of the same network.
     pub ip: std::net::Ipv4Addr,
@@ -10518,6 +10518,139 @@ fn attach_to_pod_bridge(holder: i32, at: &BridgeAttach, ifname: &str) -> Result<
         ));
     }
     Ok(())
+}
+
+/// The IPv4 address of interface `name` in the current network namespace, `None` when it has none.
+fn iface_ipv4(name: &str) -> Option<std::net::Ipv4Addr> {
+    // SAFETY: an `ifreq` zeroed and named before the ioctl writes into it, on a socket closed on
+    // every path.
+    unsafe {
+        let sock = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
+        if sock < 0 {
+            return None;
+        }
+        let mut ifr: libc::ifreq = std::mem::zeroed();
+        ifr_name(&mut ifr, name);
+        let ok = libc::ioctl(sock, libc::SIOCGIFADDR as _, &mut ifr) == 0;
+        libc::close(sock);
+        if !ok {
+            return None;
+        }
+        let sin = std::ptr::addr_of!(ifr.ifr_ifru.ifru_addr).cast::<libc::sockaddr_in>();
+        Some(std::net::Ipv4Addr::from(u32::from_be(
+            (*sin).sin_addr.s_addr,
+        )))
+    }
+}
+
+/// Enter the pod's user namespace (`holder`'s) and then the network namespace of the box whose
+/// PID 1 is `pid1`, in THIS process. Only in a forked, single-threaded helper: `setns` into a user
+/// namespace refuses a threaded caller. `false` when either is refused.
+fn enter_box_net(holder: i32, pid1: i32) -> bool {
+    for (path, kind) in [
+        (format!("/proc/{holder}/ns/user\0"), libc::CLONE_NEWUSER),
+        (format!("/proc/{pid1}/ns/net\0"), libc::CLONE_NEWNET),
+    ] {
+        // SAFETY: a NUL-terminated path; the descriptor is used for `setns` and closed.
+        let fd = unsafe {
+            libc::open(
+                path.as_ptr().cast::<libc::c_char>(),
+                libc::O_RDONLY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return false;
+        }
+        // SAFETY: `fd` is a namespace file just opened, closed right after.
+        let entered = unsafe { libc::setns(fd, kind) } == 0;
+        unsafe { libc::close(fd) };
+        if !entered {
+            return false;
+        }
+    }
+    true
+}
+
+/// Run `work` in a forked helper that has entered the box's network namespace ([`enter_box_net`]),
+/// and return its exit code (`None` when it could not be forked or did not exit).
+fn in_box_net(holder: i32, pid1: i32, work: impl FnOnce() -> i32) -> Option<i32> {
+    // SAFETY: the child only does namespace and netlink work and then `_exit`s, touching none of the
+    // parent's state.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return None;
+    }
+    if pid == 0 {
+        let code = if enter_box_net(holder, pid1) {
+            work()
+        } else {
+            2
+        };
+        unsafe { libc::_exit(code) };
+    }
+    let mut status = 0;
+    if reap_retry_eintr(pid, &mut status) < 0 || !libc::WIFEXITED(status) {
+        return None;
+    }
+    Some(libc::WEXITSTATUS(status))
+}
+
+/// `docker network connect` OF A RUNNING BOX: one more network of its pod, attached now. The same
+/// attachment a member makes at its start ([`attach_to_pod_bridge`]), made from a helper that enters
+/// the pod's user namespace and the box's network namespace, under the first free `eth<n>`. Returns
+/// the interface's name. Only a network of the box's own pod can be attached: another pod's bridges
+/// are in another user namespace, which this box's is not.
+pub fn hot_attach_bridge(holder: i32, pid1: i32, at: &BridgeAttach) -> Result<String, Error> {
+    let at = *at;
+    let code = in_box_net(holder, pid1, move || {
+        let Some(n) = (0..64u8).find(|n| crate::netlink::index_of(&format!("eth{n}")).is_none())
+        else {
+            return 3;
+        };
+        match attach_to_pod_bridge(holder, &at, &format!("eth{n}")) {
+            Ok(()) => 10 + i32::from(n),
+            Err(_) => 4,
+        }
+    });
+    match code {
+        Some(c @ 10..=73) => Ok(format!("eth{}", c - 10)),
+        Some(2) | None => Err(Error::Unsupported(
+            "could not enter the box's network namespace (is it still running?)",
+        )),
+        Some(3) => Err(Error::Unsupported("the box has no free eth<n> name left")),
+        Some(_) => Err(Error::Unsupported(
+            "could not attach the box to the network's bridge (is the pod holder still running?)",
+        )),
+    }
+}
+
+/// `docker network disconnect` of a running box: its interface holding `ip` is removed, which
+/// takes the bridge end with it. `Ok(false)` when no interface of the box holds that address.
+pub fn hot_detach_bridge(holder: i32, pid1: i32, ip: std::net::Ipv4Addr) -> Result<bool, Error> {
+    let code = in_box_net(holder, pid1, move || {
+        for n in 0..64u8 {
+            let name = format!("eth{n}");
+            let Some(index) = crate::netlink::index_of(&name) else {
+                continue;
+            };
+            if iface_ipv4(&name) == Some(ip) {
+                return if crate::netlink::del_link(index).is_ok() {
+                    0
+                } else {
+                    4
+                };
+            }
+        }
+        3
+    });
+    match code {
+        Some(0) => Ok(true),
+        Some(3) => Ok(false),
+        Some(2) | None => Err(Error::Unsupported(
+            "could not enter the box's network namespace (is it still running?)",
+        )),
+        Some(_) => Err(Error::Unsupported("could not remove the box's interface")),
+    }
 }
 
 /// Create and HOLD a pod's shared user + net namespace, then block forever. `kern pod create` forks

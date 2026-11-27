@@ -248,6 +248,12 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   the driver lists no address for removed the PCI tree of every card.
 - **`RUN --mount=type=bind,from=<stage>` builds again**: the stage's copy was refused as kern's own
   state since the image cache became unmountable.
+- **`kern network connect|disconnect <network> <box>`**, and `docker network connect|disconnect`
+  through the CLI shim and kern's Docker API: a running box joins or leaves another network of its
+  stack at once (3 ms here), its name in every running member's `/etc/hosts` and theirs in its own,
+  `--alias` included. A network of another pod is refused with the reason.
+- **Docker API: `network inspect` gives a project network's members their address, prefix and MAC,
+  and the network its subnet and gateway**, where all were empty (the CLI printed `invalid Prefix`).
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where

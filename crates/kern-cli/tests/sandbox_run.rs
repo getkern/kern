@@ -9425,7 +9425,10 @@ fn a_four_service_stack_reaches_itself_without_a_pod() {
     while std::time::Instant::now() < deadline {
         api = tail_of("api");
         web = tail_of("web");
-        if api.contains("db=DB_ROW") && api.contains("cache=CACHE_HIT") && web.contains("api=CACHE_HIT") {
+        if api.contains("db=DB_ROW")
+            && api.contains("cache=CACHE_HIT")
+            && web.contains("api=CACHE_HIT")
+        {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(1000));

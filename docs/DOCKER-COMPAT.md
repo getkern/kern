@@ -192,9 +192,10 @@ Measured on this machine (Linux x86_64) with the clients themselves, through the
   each (one by a network alias) and goes out, the one on the internal network alone does not resolve
   the other network's service and does not go out. A project's networks are bridges of one kern pod,
   each container's address planned when compose connects it, so `inspect` shows an `IPAddress` per
-  network; `down` removes the pod with the last network. `docker network connect` on a running
-  container, or a second network that is not the same project's, is refused by name (a kern box is in
-  one pod).
+  network; `down` removes the pod with the last network. `docker network connect` and `disconnect`
+  of a running container onto another network of its project attach and remove the interface at
+  once, the names written into every running member's `/etc/hosts`; a network that is not the same
+  project's is refused by name (a kern box is in one pod).
 
 ## What "compose compatibility" means, in three numbers
 
@@ -496,8 +497,9 @@ Podman (measured, the same `strace -f true` on all three); `process_vm_readv`/`w
 which Docker lifts only with `--cap-add SYS_PTRACE`. The sandbox postures deny `ptrace` too.
 
 **Through kern's socket a container's networks are one compose project's.** A service on several
-networks of its file joins each of them; `docker network connect` on a running container, or onto a
-network outside the container's project, is refused by name, where Docker connects it. `docker pull --platform` keeps one entry per
+networks of its file joins each of them, and `docker network connect` joins a running one to another
+network of its project; onto a network outside the container's project it is refused by name, where
+Docker connects it. `docker pull --platform` keeps one entry per
 platform where Docker moves the tag, so `docker run` without `--platform` runs this machine's image.
 
 ## What is refused rather than dropped

@@ -200,21 +200,46 @@ fn network_json(bin: &Path, name: &str, members: &[(String, Value)]) -> String {
             None => v.get("pod").and_then(Value::as_str) == Some(name),
         })
         .map(|(n, _)| {
+            // A PROJECT NETWORK'S MEMBER HAS AN ADDRESS OF ITS OWN, and Docker gives it with its
+            // prefix and the MAC (`172.22.0.2/16`, measured on 29.1.3); kern sent both empty, which
+            // the docker CLI printed as `invalid Prefix`. The MAC is the one the box's interface
+            // takes (`member_mac`). A pod network shares one namespace and has none per member.
+            let (mac, ip) = project
+                .as_ref()
+                .and_then(|p| p.address_of(n))
+                .map(|ip| {
+                    let m = kern_isolation::member_mac(ip);
+                    (
+                        m.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":"),
+                        format!("{ip}/24"),
+                    )
+                })
+                .unwrap_or_default();
             format!(
-                "{}:{{\"Name\":{},\"EndpointID\":{},\"MacAddress\":\"\",\"IPv4Address\":\"\",\"IPv6Address\":\"\"}}",
+                "{}:{{\"Name\":{},\"EndpointID\":{},\"MacAddress\":{},\"IPv4Address\":{},\"IPv6Address\":\"\"}}",
                 json_str(&id_of(n)),
                 json_str(n),
-                json_str(&id_of(&format!("endpoint/{name}/{n}")))
+                json_str(&id_of(&format!("endpoint/{name}/{n}"))),
+                json_str(&mac),
+                json_str(&ip)
             )
         })
         .collect();
+    let ipam = project.as_ref().map_or_else(String::new, |p| {
+        format!(
+            "{{\"Subnet\":{},\"IPRange\":\"\",\"Gateway\":{}}}",
+            json_str(&p.cidr()),
+            json_str(&p.gateway())
+        )
+    });
     let _ = bin;
     format!(
-        "{{\"Name\":{},\"Id\":{},\"Created\":{},\"Scope\":\"local\",\"Driver\":{},\"EnableIPv6\":false,\"IPAM\":{{\"Driver\":\"default\",\"Options\":null,\"Config\":[]}},\"Internal\":{},\"Attachable\":true,\"Ingress\":false,\"ConfigFrom\":{{\"Network\":\"\"}},\"ConfigOnly\":false,\"Containers\":{{{}}},\"Options\":{{}},\"Labels\":{}}}",
+        "{{\"Name\":{},\"Id\":{},\"Created\":{},\"Scope\":\"local\",\"Driver\":{},\"EnableIPv6\":false,\"IPAM\":{{\"Driver\":\"default\",\"Options\":null,\"Config\":[{}]}},\"Internal\":{},\"Attachable\":true,\"Ingress\":false,\"ConfigFrom\":{{\"Network\":\"\"}},\"ConfigOnly\":false,\"Containers\":{{{}}},\"Options\":{{}},\"Labels\":{}}}",
         json_str(name),
         json_str(&network_id(name)),
         json_str(&rfc3339(if m.created > 0 { m.created } else { now() })),
         json_str(driver),
+        ipam,
         m.internal,
         containers.join(","),
         labels_json(&m.labels)
@@ -477,11 +502,41 @@ fn network_connect(bin: &Path, id: &str, req: &Request) -> Response {
     if on.as_deref() == Some(net.as_str()) {
         return json_response(200, String::new());
     }
+    // A RUNNING CONTAINER ONTO ANOTHER NETWORK OF ITS PROJECT, now, as Docker connects one: the
+    // address is planned here (the peers created after know it), and `kern network connect` attaches
+    // the interface and writes the names into every running member's hosts.
+    if let Some(p) = crate::projnet::get(&net).filter(|p| on.as_deref() == Some(p.project.as_str()))
+    {
+        let others: Vec<String> = crate::projnet::networks_of(&name)
+            .into_iter()
+            .map(|(n, _, _)| n)
+            .collect();
+        if let Err(why) = crate::projnet::attach(bin, &net, &name, &aliases, &others) {
+            return error(400, &why);
+        }
+        let target = format!("{}_{}", p.project, p.network);
+        let mut args: Vec<String> = vec!["network".into(), "connect".into()];
+        for a in &aliases {
+            args.push("--alias".into());
+            args.push(a.clone());
+        }
+        args.push(target);
+        args.push(name.clone());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (code, _, err) = kern(bin, &refs);
+        if code != 0 {
+            crate::projnet::detach(bin, &net, &name);
+            return error(400, &kern_error(&err));
+        }
+        return json_response(200, String::new());
+    }
     error(
         400,
         &format!(
-            "container {name} is running: kern puts a box on its network when it starts, and a box \
-             is in one pod. Recreate it with the network, or run the file with `kern compose`"
+            "container {name} is running in pod {}: kern connects a running box to another network \
+             of its own compose project, and a box is in one pod. Recreate it with the network, or \
+             put the services in one compose file",
+            on.as_deref().unwrap_or("-")
         ),
     )
 }
@@ -541,6 +596,18 @@ fn network_disconnect(bin: &Path, id: &str, req: &Request) -> Response {
         .into_iter()
         .find(|(n, _)| *n == name)
         .and_then(|(_, v)| v.get("pod").and_then(Value::as_str).map(str::to_string));
+    // Off a network of its own project while it runs: `kern network disconnect` removes the
+    // interface and the names, then the plan forgets the address.
+    if let Some(p) = crate::projnet::get(&net).filter(|p| on.as_deref() == Some(p.project.as_str()))
+    {
+        let target = format!("{}_{}", p.project, p.network);
+        let (code, _, err) = kern(bin, &["network", "disconnect", &target, &name]);
+        if code != 0 {
+            return error(400, &kern_error(&err));
+        }
+        crate::projnet::detach(bin, &net, &name);
+        return json_response(200, String::new());
+    }
     if on.as_deref() != Some(net.as_str())
         || body.get("Force").and_then(Value::as_bool) == Some(true)
     {

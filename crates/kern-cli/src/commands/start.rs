@@ -8674,7 +8674,7 @@ pub(crate) fn stack_network_join(
 
 /// The stack a `--network` value names and the network in it: the pod itself (`None`, its default
 /// network), or `<project>_<network>` of a running stack. `None` for anything else.
-fn stack_of_network(name: &str) -> Option<(String, Option<String>)> {
+pub(crate) fn stack_of_network(name: &str) -> Option<(String, Option<String>)> {
     // A name that cannot name a pod is left to the join, which refuses it as a name: nothing here
     // turns it into a path first.
     if crate::pod::validate_join_name(name).is_err() {
@@ -8698,7 +8698,49 @@ fn stack_of_network(name: &str) -> Option<(String, Option<String>)> {
 /// already gives its name (a launcher that planned every member's address, as kern's Docker API does
 /// for a compose project, so each member knew its peers at its start), else the next free one,
 /// reserved against a concurrent one-off.
-fn bridge_address_for(
+/// The subnet the pod's bridge `kbr<bridge>` routes, from `/proc/<holder>/net/route` (the holder's
+/// network namespace, readable from the host). `None` when the pod or the route is not there.
+fn bridge_subnet_of_holder(stack: &str, bridge: u8) -> Option<std::net::Ipv4Addr> {
+    let holder = crate::pod::holder_pid(stack)?;
+    let table = std::fs::read_to_string(format!("/proc/{holder}/net/route")).ok()?;
+    subnet_in_route_table(&table, &kern_isolation::pod_bridge_name(bridge))
+}
+
+/// The destination of `iface`'s route in a `/proc/<pid>/net/route` table. PURE, for the test.
+fn subnet_in_route_table(table: &str, want: &str) -> Option<std::net::Ipv4Addr> {
+    table.lines().skip(1).find_map(|l| {
+        let mut f = l.split_whitespace();
+        if f.next()? != want {
+            return None;
+        }
+        let dest = u32::from_str_radix(f.next()?, 16).ok()?;
+        // The kernel prints the network-order address as a host-order integer: its little-endian
+        // bytes are the address (`0001590A` is 10.89.1.0). Linux route tables are per host order,
+        // and every architecture kern ships for is little-endian.
+        Some(std::net::Ipv4Addr::from(dest.to_le_bytes()))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn a_bridge_subnet_is_read_from_the_route_table() {
+    // MEASURED on this host, a pod with two bridges (`/proc/<holder>/net/route`).
+    let table =
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+                 kbr0\t0000590A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n\
+                 kbr1\t0001590A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
+    assert_eq!(
+        subnet_in_route_table(table, "kbr1"),
+        Some("10.89.1.0".parse().unwrap())
+    );
+    assert_eq!(
+        subnet_in_route_table(table, "kbr0"),
+        Some("10.89.0.0".parse().unwrap())
+    );
+    assert_eq!(subnet_in_route_table(table, "kbr2"), None);
+}
+
+pub(crate) fn bridge_address_for(
     stack: &str,
     net: &crate::pod::BridgeNetwork,
     own: &str,
@@ -8706,12 +8748,20 @@ fn bridge_address_for(
     if let Some((ip, _)) = net.hosts.iter().find(|(_, n)| n == own) {
         return Ok(*ip);
     }
-    let Some((first, _)) = net.hosts.first() else {
+    // A NETWORK WITH NO MEMBER LEFT (its last one disconnected) still has its bridge, and the
+    // kernel says where: the subnet route of `kbr<n>` in the holder's namespace.
+    let Some(first) = net
+        .hosts
+        .first()
+        .map(|(ip, _)| *ip)
+        .or_else(|| bridge_subnet_of_holder(stack, net.bridge))
+    else {
         return Err(Error::Sandbox(format!(
             "network '{}' of stack '{stack}' has no member, so its addresses are not known",
             net.network
         )));
     };
+    let first = &first;
     let prefix = u32::from(net.prefix.min(30));
     let mask: u32 = if prefix == 0 {
         0

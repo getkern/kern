@@ -2583,6 +2583,35 @@ pub fn update_caps(name: &str, pid: i32, memory_max: Option<u64>, pids_max: Opti
     }
 }
 
+/// Record a running box's places on its pod's bridges anew (`bridges=`, in the
+/// [`encode_bridges`] spelling): `kern network connect` and `disconnect` change them under it.
+pub fn update_bridges(name: &str, pid: i32, bridges: &str) -> io::Result<()> {
+    let d = dir()?;
+    let cur = name_for_pid(pid).unwrap_or_else(|| name.to_string());
+    let entry = d.join(format!("{cur}-{pid}"));
+    let field = one_line(bridges);
+    atomic_rewrite(&d, &entry, pid, "network", |body| {
+        let mut out = String::with_capacity(body.len() + field.len());
+        let mut seen = false;
+        for line in body.lines() {
+            if line.starts_with("bridges=") {
+                out.push_str("bridges=");
+                out.push_str(&field);
+                seen = true;
+            } else {
+                out.push_str(line);
+            }
+            out.push('\n');
+        }
+        if !seen {
+            out.push_str("bridges=");
+            out.push_str(&field);
+            out.push('\n');
+        }
+        out
+    })
+}
+
 /// Rewrite only the `memory_max=`/`pids_max=` lines that have a `Some` replacement, preserving every
 /// other line. Pure; unit-tested alongside `encode`/`parse`.
 fn rewrite_caps(body: &str, memory_max: Option<u64>, pids_max: Option<u64>) -> String {

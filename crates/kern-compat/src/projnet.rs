@@ -82,6 +82,11 @@ impl ProjNet {
         format!("10.89.{}.0/24", self.bridge)
     }
 
+    /// The bridge's own address on [`Self::cidr`], the members' gateway (`.1`).
+    pub(crate) fn gateway(&self) -> String {
+        format!("10.89.{}.1", self.bridge)
+    }
+
     /// The member address of `container` on this network, if it is one.
     pub(crate) fn address_of(&self, container: &str) -> Option<Ipv4Addr> {
         self.members

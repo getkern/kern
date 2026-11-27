@@ -259,6 +259,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
                                                                         --bridge is another network, with no forwarding between them
     {c}pod{z} ls [--json] | {c}pod{z} rm <name>                                List pods, or remove one
     {c}network{z} create <name> | {c}network{z} ls [--json] | {c}network{z} inspect <name> [--json] [-f T] | {c}network{z} rm <name>  A network shared between projects (compose `external: true`); alias: net
+    {c}network{z} connect [--alias A] <network> <box> | {c}network{z} disconnect <network> <box>  A running box onto or off another network of its stack, as docker network connect
                                                                      Services of DIFFERENT files on one resolve and reach each other by name
 
   {d}Config & storage{z}

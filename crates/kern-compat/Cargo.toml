@@ -13,4 +13,5 @@ path = "src/lib.rs"
 
 [dependencies]
 kern-common = { path = "../kern-common" }
+kern-isolation = { path = "../kern-isolation" }
 libc = "0.2"

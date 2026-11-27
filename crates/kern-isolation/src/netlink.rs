@@ -35,6 +35,7 @@ const NETLINK_ROUTE: libc::c_int = 0;
 
 // Message types and flags. Named here rather than pulled from `libc`, which does not expose the
 // `IFLA_*` attribute numbers at all on every target.
+const RTM_DELLINK: u16 = 17;
 const RTM_NEWLINK: u16 = 16;
 const NLM_F_REQUEST: u16 = 0x001;
 const NLM_F_ACK: u16 = 0x004;
@@ -107,6 +108,17 @@ fn ifinfomsg(index: i32) -> [u8; 16] {
 /// an errno that says nothing about the cause. `NLM_F_ACK` makes the kernel answer every request,
 /// success included, so there is always something to read and a silent failure is not possible.
 fn send_newlink(payload: &[u8], flags: u16) -> io::Result<()> {
+    send_link(RTM_NEWLINK, payload, flags)
+}
+
+/// Delete the interface `index` in the current network namespace. A `veth` end takes its peer with
+/// it, so one call removes a pair from both namespaces.
+pub fn del_link(index: i32) -> io::Result<()> {
+    send_link(RTM_DELLINK, &ifinfomsg(index), 0)
+}
+
+/// One link request of `kind` (`RTM_NEWLINK`, `RTM_DELLINK`) with `payload`, and its ack.
+fn send_link(kind: u16, payload: &[u8], flags: u16) -> io::Result<()> {
     // SAFETY: a socket/bind/send/recv sequence on a netlink socket, every buffer sized from the
     // value being written.
     unsafe {
@@ -134,7 +146,7 @@ fn send_newlink(payload: &[u8], flags: u16) -> io::Result<()> {
         let total = 16 + payload.len();
         let mut msg: Vec<u8> = Vec::with_capacity(total);
         msg.extend_from_slice(&(total as u32).to_ne_bytes()); // nlmsg_len
-        msg.extend_from_slice(&RTM_NEWLINK.to_ne_bytes()); // nlmsg_type
+        msg.extend_from_slice(&kind.to_ne_bytes()); // nlmsg_type
         msg.extend_from_slice(&(NLM_F_REQUEST | NLM_F_ACK | flags).to_ne_bytes()); // nlmsg_flags
         msg.extend_from_slice(&1u32.to_ne_bytes()); // nlmsg_seq
         msg.extend_from_slice(&0u32.to_ne_bytes()); // nlmsg_pid: the kernel fills it in

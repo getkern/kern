@@ -79,6 +79,7 @@ COMMANDS:
     pod create <name> [--no-outbound] [--no-uid-range] [--bridge <cidr>]...  Shared-network pod: peers reach each other by name.
     pod ls [--json] | pod rm <name>                                List pods, or remove one
     network create <name> | network ls [--json] | network inspect <name> [--json] [-f T] | network rm <name>  A network shared between projects (compose `external: true`); alias: net
+    network connect [--alias A] <network> <box> | network disconnect <network> <box>  A running box onto or off another network of its stack, as docker network connect
 
   Config & storage
     config [list [--json]|edit|setup|probe|clear]                  List resource profiles; manage kern.toml (alias: cfg)

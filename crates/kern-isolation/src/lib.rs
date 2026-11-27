@@ -149,6 +149,7 @@ pub use real::READY_PREPARED;
 pub use real::{abandon_id_mapped_userns_early, prepare_id_mapped_userns_early};
 /// Run a program as uid 0 of a user namespace with kern's subordinate id range (`kern unshare`).
 pub use real::{exec_in_id_mapped_userns, MappedExit};
+pub use real::{hot_attach_bridge, hot_detach_bridge};
 pub use real::{CopyIn, Secret};
 
 pub use cgroup::env_flag;

@@ -521,6 +521,18 @@ pub enum Command {
     NetworkRemove {
         names: Vec<String>,
     },
+    /// `kern network connect [--alias A] <network> <box>`: a running box joins another network of
+    /// its pod, as `docker network connect`.
+    NetworkConnect {
+        network: String,
+        name: String,
+        aliases: Vec<String>,
+    },
+    /// `kern network disconnect <network> <box>`: a running box leaves one network of its pod.
+    NetworkDisconnect {
+        network: String,
+        name: String,
+    },
     /// Hidden: the pod namespace holder process (spawned by `pod create`, not user-facing).
     PodHolder,
     /// Hidden: make the prepared networks of one kind (`single`/`range`), started in the background
@@ -6650,6 +6662,43 @@ fn parse_network(rest: &[&str]) -> Result<Command, Error> {
                 format: flag_value(&rest[1..], "--format").or_else(|| flag_value(&rest[1..], "-f")),
             })
         }
+        // `network connect [--alias A] <network> <box>` / `network disconnect <network> <box>`: a
+        // running box onto, or off, another network of its pod (see `network::connect`).
+        Some(v @ ("connect" | "disconnect")) => {
+            let mut aliases: Vec<String> = Vec::new();
+            let mut words: Vec<String> = Vec::new();
+            let mut it = rest.iter().skip(2);
+            while let Some(a) = it.next() {
+                match *a {
+                    "--alias" if v == "connect" => match it.next() {
+                        Some(x) => aliases.push((*x).to_string()),
+                        None => {
+                            return Err(Error::Usage("network connect [--alias A] <network> <box>"))
+                        }
+                    },
+                    f if f.starts_with("--alias=") && v == "connect" => {
+                        aliases.push(f.trim_start_matches("--alias=").to_string())
+                    }
+                    f if f.starts_with('-') => {
+                        return Err(Error::Cli(format!(
+                            "network {v}: unknown flag {f:?} (connect takes --alias)"
+                        )))
+                    }
+                    w => words.push(w.to_string()),
+                }
+            }
+            let [network, name] = <[String; 2]>::try_from(words)
+                .map_err(|_| Error::Usage("network connect|disconnect <network> <box>"))?;
+            Ok(if v == "connect" {
+                Command::NetworkConnect {
+                    network,
+                    name,
+                    aliases,
+                }
+            } else {
+                Command::NetworkDisconnect { network, name }
+            })
+        }
         Some("rm" | "remove") => {
             reject_unknown_flags("network rm", &rest[1..], &[])?;
             let names: Vec<String> = rest
@@ -6665,7 +6714,7 @@ fn parse_network(rest: &[&str]) -> Result<Command, Error> {
         }
         _ => Err(Error::Usage(
             "network create <name> | network ls [--json] | network inspect <name> [--json] [-f T] \
-             | network rm <name>",
+             | network rm <name> | network connect|disconnect <network> <box>",
         )),
     }
 }
@@ -7699,6 +7748,12 @@ pub fn run(args: &[String]) -> Result<(), Error> {
             crate::network::print_inspect(&name, json, format.as_deref())
         }
         Command::NetworkRemove { names } => crate::network::remove_many(&names),
+        Command::NetworkConnect {
+            network,
+            name,
+            aliases,
+        } => crate::network::connect(&network, &name, &aliases),
+        Command::NetworkDisconnect { network, name } => crate::network::disconnect(&network, &name),
         Command::PodHolder => crate::pod::run_holder(),
         Command::NetpoolFill { kind } => std::process::exit(crate::netpool::fill_verb(&kind)),
         Command::VolumeSizes => crate::volume::print_sizes(),

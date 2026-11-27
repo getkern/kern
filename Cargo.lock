@@ -299,6 +299,7 @@ name = "kern-compat"
 version = "0.0.0"
 dependencies = [
  "kern-common",
+ "kern-isolation",
  "libc",
 ]
 

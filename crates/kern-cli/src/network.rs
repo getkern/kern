@@ -1310,3 +1310,282 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 }
+
+// -------------------------------------------------------------------------------------------------
+// `kern network connect|disconnect <network> <box>`: Docker's verbs, on a RUNNING box.
+
+/// The lines `(ip, name)` a hosts file lacks, appended to it IN PLACE: the file is bind-mounted into
+/// the box, and a bind follows the inode, so a rewrite by rename would leave the box the old one.
+fn append_hosts(path: &std::path::Path, lines: &[(std::net::Ipv4Addr, String)]) {
+    use std::io::Write;
+    let body = std::fs::read_to_string(path).unwrap_or_default();
+    let has = |ip: &std::net::Ipv4Addr, n: &str| {
+        body.lines().any(|l| {
+            let mut it = l.split_whitespace();
+            it.next() == Some(ip.to_string().as_str()) && it.any(|w| w == n)
+        })
+    };
+    let mut add = String::new();
+    let mut taken: Vec<&(std::net::Ipv4Addr, String)> = Vec::new();
+    for l in lines.iter().filter(|(ip, n)| !has(ip, n)) {
+        if !taken.contains(&l) {
+            taken.push(l);
+            add.push_str(&format!("{}\t{}\n", l.0, l.1));
+        }
+    }
+    if add.is_empty() {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
+        let _ = f.write_all(add.as_bytes());
+    }
+}
+
+/// Every line of a hosts file naming `ip`, removed IN PLACE (same inode, see [`append_hosts`]).
+fn drop_hosts_ip(path: &std::path::Path, ip: std::net::Ipv4Addr) {
+    use std::io::Write;
+    let Ok(body) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let ip = ip.to_string();
+    let kept: String = body
+        .lines()
+        .filter(|l| l.split_whitespace().next() != Some(ip.as_str()))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    if kept.len() == body.len() {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+    {
+        let _ = f.write_all(kept.as_bytes());
+    }
+}
+
+/// The hosts file kern keeps for a running box (bind-mounted at its `/etc/hosts`).
+fn hosts_of(name: &str) -> Option<std::path::PathBuf> {
+    crate::registry::etc_dir_of(name)
+        .ok()
+        .map(|d| d.join("hosts"))
+        .filter(|p| p.is_file())
+}
+
+/// A running box, its PID 1, its pod and its places on the pod's bridges, and the network of that
+/// pod `net` names, with the reason when any is missing.
+struct Joined {
+    inst: crate::registry::Instance,
+    pid1: i32,
+    holder: i32,
+    stack: String,
+    net: crate::pod::BridgeNetwork,
+    attached: Vec<kern_isolation::BridgeAttach>,
+}
+
+fn joined(net_ref: &str, box_ref: &str) -> Result<Joined, Error> {
+    let inst = crate::registry::find_ref(box_ref)
+        .ok_or_else(|| Error::NotRunning(format!("no running box named '{box_ref}'")))?;
+    let pid1 = inst
+        .live_pid1()
+        .ok_or_else(|| Error::NotRunning(format!("box '{}' is not running", inst.name)))?;
+    let (stack, network) = crate::commands::stack_of_network(net_ref)
+        .ok_or_else(|| Error::Cli(format!("network {net_ref} not found")))?;
+    if inst.pod != stack {
+        return Err(Error::Cli(format!(
+            "box '{}' is not in pod '{stack}': a kern box is in one pod, and it joins the networks \
+             of another only when it starts there (`--network {net_ref}`)",
+            inst.name
+        )));
+    }
+    let attached: Vec<kern_isolation::BridgeAttach> = inst
+        .bridges
+        .split(',')
+        .filter_map(|item| {
+            let (ip, rest) = item.trim().split_once('/')?;
+            let (prefix, bridge) = rest.split_once('@')?;
+            Some(kern_isolation::BridgeAttach {
+                ip: ip.parse().ok()?,
+                prefix: prefix.parse().ok()?,
+                bridge: bridge.parse().ok()?,
+            })
+        })
+        .collect();
+    if attached.is_empty() && !inst.bridges.is_empty() {
+        return Err(Error::Cli(format!(
+            "box '{}' records places on its pod's bridges kern cannot read: {}",
+            inst.name, inst.bridges
+        )));
+    }
+    let holder = crate::pod::holder_pid(&stack)
+        .ok_or_else(|| Error::NotRunning(format!("pod '{stack}' is not running")))?;
+    // ASKED OF THE KERNEL, not of the record: a box whose last network was disconnected records no
+    // bridge and still has a namespace of its own, where a member sharing the holder's has none.
+    let ns = |pid: i32| std::fs::read_link(format!("/proc/{pid}/ns/net")).ok();
+    if ns(pid1).is_some() && ns(pid1) == ns(holder) {
+        return Err(Error::Cli(format!(
+            "box '{}' shares its pod's network namespace, which is on every network of pod \
+             '{stack}' already",
+            inst.name
+        )));
+    }
+    let nets = crate::pod::bridge_networks(&stack);
+    let net = match &network {
+        Some(n) => nets.into_iter().find(|x| &x.network == n),
+        None => nets.into_iter().find(|x| x.network == "default"),
+    }
+    .ok_or_else(|| Error::Cli(format!("network {net_ref} not found")))?;
+    Ok(Joined {
+        inst,
+        pid1,
+        holder,
+        stack,
+        net,
+        attached,
+    })
+}
+
+/// `kern network connect [--alias A] <network> <box>`: a RUNNING box joins one more network of its
+/// pod now, as `docker network connect` joins a container to a network while it runs: an
+/// interface on the network's bridge (`eth<n>`), its address recorded, its name and aliases written
+/// to every running member's `/etc/hosts` and the members' to its own, so names resolve both ways
+/// at once. A network of another pod is refused with the reason (a box is in one pod).
+pub fn connect(net_ref: &str, box_ref: &str, aliases: &[String]) -> Result<(), Error> {
+    let j = joined(net_ref, box_ref)?;
+    let name = j.inst.name.clone();
+    if j.attached.iter().any(|a| a.bridge == j.net.bridge) {
+        return Err(Error::Cli(format!(
+            "endpoint with name {name} already exists in network {net_ref}"
+        )));
+    }
+    let ip = crate::commands::bridge_address_for(&j.stack, &j.net, &name)?;
+    let at = kern_isolation::BridgeAttach {
+        ip,
+        prefix: j.net.prefix,
+        bridge: j.net.bridge,
+    };
+    kern_isolation::hot_attach_bridge(j.holder, j.pid1, &at)
+        .map_err(|e| Error::Sandbox(format!("network connect {net_ref} {name}: {e}")))?;
+    let mut attached = j.attached.clone();
+    attached.push(at);
+    let _ = crate::registry::update_bridges(
+        &name,
+        j.inst.pid,
+        &crate::registry::encode_bridges(&attached),
+    );
+    let mut mine: Vec<(std::net::Ipv4Addr, String)> = vec![(ip, name.clone())];
+    for a in aliases {
+        if !a.is_empty() && *a != name && !mine.iter().any(|(_, n)| n == a) {
+            mine.push((ip, a.clone()));
+        }
+    }
+    let peers = j.net.hosts.clone();
+    let mut record = j.net.clone();
+    record
+        .hosts
+        .retain(|(_, n)| !mine.iter().any(|(_, m)| m == n));
+    record.hosts.extend(mine.iter().cloned());
+    crate::pod::write_bridge_network(&j.stack, &record)
+        .map_err(|e| Error::Sandbox(format!("network connect: recording {net_ref}: {e}")))?;
+    if let Some(h) = hosts_of(&name) {
+        append_hosts(&h, &peers);
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for (_, peer) in &peers {
+        if *peer == name || seen.contains(peer) {
+            continue;
+        }
+        seen.push(peer.clone());
+        if crate::registry::find_ref(peer).is_some() {
+            if let Some(h) = hosts_of(peer) {
+                append_hosts(&h, &mine);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `kern network disconnect <network> <box>`: a running box leaves one network of its pod, its
+/// interface removed and its address and names gone from the record and every member's hosts.
+pub fn disconnect(net_ref: &str, box_ref: &str) -> Result<(), Error> {
+    let j = joined(net_ref, box_ref)?;
+    let name = j.inst.name.clone();
+    let Some(at) = j
+        .attached
+        .iter()
+        .find(|a| a.bridge == j.net.bridge)
+        .copied()
+    else {
+        return Err(Error::Cli(format!(
+            "container {name} is not connected to network {net_ref}"
+        )));
+    };
+    if !kern_isolation::hot_detach_bridge(j.holder, j.pid1, at.ip)
+        .map_err(|e| Error::Sandbox(format!("network disconnect {net_ref} {name}: {e}")))?
+    {
+        return Err(Error::Sandbox(format!(
+            "network disconnect: box '{name}' has no interface holding {}",
+            at.ip
+        )));
+    }
+    let attached: Vec<kern_isolation::BridgeAttach> = j
+        .attached
+        .iter()
+        .filter(|a| a.bridge != at.bridge)
+        .copied()
+        .collect();
+    let _ = crate::registry::update_bridges(
+        &name,
+        j.inst.pid,
+        &crate::registry::encode_bridges(&attached),
+    );
+    let mut record = j.net.clone();
+    let peers = record.hosts.clone();
+    record.hosts.retain(|(ip, _)| *ip != at.ip);
+    let _ = crate::pod::write_bridge_network(&j.stack, &record);
+    // The peers' addresses ON THIS NETWORK go from the box's own hosts; each network has its own
+    // subnet, so their addresses on the networks it keeps are other lines and stay.
+    if let Some(h) = hosts_of(&name) {
+        for (ip, _) in peers.iter().filter(|(ip, _)| *ip != at.ip) {
+            drop_hosts_ip(&h, *ip);
+        }
+    }
+    for (_, peer) in &peers {
+        if *peer != name && crate::registry::find_ref(peer).is_some() {
+            if let Some(h) = hosts_of(peer) {
+                drop_hosts_ip(&h, at.ip);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod connect_hosts_tests {
+    /// A connect APPENDS what a hosts file lacks and a disconnect REMOVES one address, both on the
+    /// same inode (the box's `/etc/hosts` is a bind of this file and follows the inode).
+    #[test]
+    fn hosts_change_in_place_and_by_address() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("kern-nc-hosts-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let h = dir.join("hosts");
+        std::fs::write(&h, "127.0.0.1\tlocalhost\n10.89.1.3\tweb\n").expect("write");
+        let ino = std::fs::metadata(&h).expect("stat").ino();
+        let ip: std::net::Ipv4Addr = "10.89.0.3".parse().expect("ip");
+        super::append_hosts(&h, &[(ip, "a".into()), (ip, "a".into())]);
+        super::append_hosts(&h, &[(ip, "a".into())]);
+        let body = std::fs::read_to_string(&h).expect("read");
+        assert_eq!(body.matches("\ta\n").count(), 1, "added once: {body}");
+        super::drop_hosts_ip(&h, ip);
+        let body = std::fs::read_to_string(&h).expect("read");
+        assert_eq!(body, "127.0.0.1\tlocalhost\n10.89.1.3\tweb\n");
+        assert_eq!(
+            std::fs::metadata(&h).expect("stat").ino(),
+            ino,
+            "the same inode"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

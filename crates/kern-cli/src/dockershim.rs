@@ -309,6 +309,8 @@ const VOLUME_LS: &[Flag] = &[
     v(&["--format"], "--format"),
     v(&["-f", "--filter"], "--filter"),
 ];
+const NETWORK_CONNECT: &[Flag] = &[v(&["--alias"], "--alias")];
+
 const NETWORK_LS: &[Flag] = &[v(&["--format"], "--format")];
 const NETWORK_INSPECT: &[Flag] = &[v(&["-f", "--format"], "--format")];
 const VERSION_FLAGS: &[Flag] = &[v(&["-f", "--format"], "--format")];
@@ -677,10 +679,17 @@ fn network(args: &[String]) -> Result<Plan, Refused> {
         ),
         Some("create") => simple("network create", &["network", "create"], NONE, rest),
         Some("rm" | "remove") => simple("network rm", &["network", "rm"], NONE, rest),
+        // A running box onto, or off, another network of its stack (`kern network connect`).
+        Some("connect") => simple(
+            "network connect",
+            &["network", "connect"],
+            NETWORK_CONNECT,
+            rest,
+        ),
+        Some("disconnect") => simple("network disconnect", &["network", "disconnect"], NONE, rest),
         Some(other) => Err(Refused(format!(
-            "docker network {other}: not translated (ls, inspect, create and rm are): a kern box \
-             joins its networks when it starts. Recreate the container with `--network`, or put \
-             the services in one compose file"
+            "docker network {other}: not translated (ls, inspect, create, rm, connect and \
+             disconnect are)"
         ))),
         None => Err(Refused(
             "docker network needs a verb: ls, inspect, create, rm".to_string(),
@@ -2006,6 +2015,17 @@ mod tests {
         );
         assert_eq!(argv(Mode::Docker, &["top", "c"]), ["top", "c"]);
         assert_eq!(argv(Mode::Docker, &["container", "top", "c"]), ["top", "c"]);
+        assert_eq!(
+            argv(
+                Mode::Docker,
+                &["network", "connect", "--alias", "a", "n", "c"]
+            ),
+            ["network", "connect", "--alias", "a", "n", "c"]
+        );
+        assert_eq!(
+            argv(Mode::Docker, &["network", "disconnect", "n", "c"]),
+            ["network", "disconnect", "n", "c"]
+        );
         let r = refused(&["events"]);
         assert!(
             r.starts_with("docker events:") && r.contains("kern compat docker"),
