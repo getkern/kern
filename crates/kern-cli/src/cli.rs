@@ -2791,6 +2791,9 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
             let mut run_env: Vec<String> = Vec::new();
             let mut run_volumes: Vec<String> = Vec::new();
             let mut scale: Vec<String> = Vec::new();
+            // `compose scale SERVICE=N...`: Docker's verb, read as `up -d --no-recreate --scale`
+            // on the services it names (see where the words are split after the loop).
+            let mut scale_verb = false;
             let mut index: Option<u32> = None;
             let mut run_user: Option<String> = None;
             // `Some(false)` = `--rmi local`, `Some(true)` = `--rmi all`.
@@ -3202,6 +3205,13 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
                     // First bare word that names a verb IS the verb; the file is the first bare word
                     // that is not one (Docker puts the file behind `-f`, kern takes it positionally).
                     w => {
+                        if action.is_none() && w == "scale" {
+                            action = Some(commands::ComposeAction::Up);
+                            detach = true;
+                            no_recreate = true;
+                            scale_verb = true;
+                            continue;
+                        }
                         if action.is_none() {
                             if let Some(act) = commands::ComposeAction::from_verb(w) {
                                 action = Some(act);
@@ -3259,6 +3269,24 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
             // A BARE `kern compose` STILL PRINTS USAGE. Discovery answers "which file", not "which
             // verb", and a lone `kern compose` has named neither: guessing `up` there would start a
             // stack on a keystroke, which is the one outcome nobody would have wanted.
+            // `scale web=3 api=2` IS `up --scale web=3 --scale api=2 web api`: the replica counts
+            // of the services it names, and only those services (with their dependencies unless
+            // `--no-deps`), left running in the background, as Docker's `compose scale` does.
+            if scale_verb {
+                let (counts, names): (Vec<String>, Vec<String>) =
+                    services.drain(..).partition(|w| w.contains('='));
+                if counts.is_empty() || !names.is_empty() {
+                    return Err(Error::Usage("compose scale SERVICE=REPLICAS..."));
+                }
+                for c in counts {
+                    let (svc, n) = c.split_once('=').unwrap_or_default();
+                    if svc.is_empty() || n.parse::<u32>().is_err() {
+                        return Err(Error::Usage("compose scale SERVICE=REPLICAS..."));
+                    }
+                    services.push(svc.to_string());
+                    scale.push(c);
+                }
+            }
             let mut files_from = commands::ComposeFilesFrom::Named;
             if files.is_empty() {
                 if action.is_none() {
@@ -5036,11 +5064,9 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                         .filter(|ms| *ms > 0)
                     {
                         Some(ms) => health_interval_ms = ms,
-                        None => {
-                            return Err(Error::Usage(
-                                "--health-interval <seconds or duration> (e.g. 10, 30s, 500ms, 1m30s)",
-                            ))
-                        }
+                        None => return Err(Error::Usage(
+                            "--health-interval <seconds or duration> (e.g. 10, 30s, 500ms, 1m30s)",
+                        )),
                     }
                 }
                 // `--health-retries <n>`: consecutive failures before "unhealthy" (default 3).
@@ -6652,15 +6678,11 @@ fn unknown_compose_flag(flag: &str) -> String {
 /// What to say about a `docker compose` verb kern does not implement.
 ///
 /// EACH ONE IS A DECISION, not a gap waiting to be filled, and the sentence says which decision:
-/// `scale` is a flag of `up` here, and a stack is created by `up`. Answering either with the generic verb list
+/// a stack is created by `up`. Answering either with the generic verb list
 /// leaves the reader to work out which of sixteen words they should have typed, for a question whose
 /// answer is that the concept is absent.
 fn refused_compose_verb(verb: &str) -> Option<String> {
     let why = match verb {
-        "scale" => {
-            "`kern compose <file> up --scale SERVICE=N` sets the replica count, as \
-             `deploy.replicas` does in the file"
-        }
         "create" => {
             "a stack is created by `up`. `kern create` makes one box that is not started; for a \
              stack, `kern compose <file> pull` fetches the images and `kern compose <file> build` \
@@ -8345,9 +8367,40 @@ mod tests {
                 other => panic!("compose {verb}: expected a Compose command, got {other:?}"),
             }
         }
+        // `scale web=3 api=2` IS `up -d --no-recreate --scale ...` on those services only; a bare
+        // service name or a count that is not a number is refused, the control.
+        match p(&["compose", "f.yml", "scale", "web=3", "api=2"]) {
+            Ok((
+                _,
+                Command::Compose {
+                    action,
+                    scale,
+                    services,
+                    detach,
+                    ..
+                },
+            )) => {
+                assert_eq!(action, commands::ComposeAction::Up);
+                assert_eq!(scale, ["web=3", "api=2"]);
+                assert_eq!(services, ["web", "api"]);
+                assert!(
+                    detach,
+                    "scale leaves the services running in the background"
+                );
+            }
+            other => panic!("compose scale: {other:?}"),
+        }
+        for bad in [
+            &["compose", "f.yml", "scale", "web"][..],
+            &["compose", "f.yml", "scale", "web=x"],
+            &["compose", "f.yml", "scale"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?} must be refused");
+        }
         // REFUSED BY NAME, with the reason rather than a verb list: the concept is absent, so
         // "did you mean one of these sixteen" answers a question nobody asked.
-        for (verb, word) in [("create", "started"), ("scale", "replica")] {
+        {
+            let (verb, word) = ("create", "started");
             let err = p(&["compose", "f.yml", verb]).expect_err("{verb} must be refused");
             let msg = format!("{err}");
             assert!(msg.contains(verb), "the refusal must name the verb: {msg}");

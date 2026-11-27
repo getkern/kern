@@ -83,13 +83,12 @@ pub(crate) fn spawn_health_checker(name: String, pid: i32, hc: OwnedHealth) -> O
             // `0` is "the image said nothing", which keeps the previous behaviour exactly.
             // IN MILLISECONDS: `interval: 500ms` probed every 30 s when this slept whole seconds
             // (MEASURED, a service healthy at 1.5 s gated its dependent for 30.4 s; Docker 2.4 s).
-            let wait_ms = if hc.start_interval_ms > 0
-                && elapsed_ms < hc.start_period.saturating_mul(1000)
-            {
-                hc.start_interval_ms
-            } else {
-                hc.interval_ms
-            };
+            let wait_ms =
+                if hc.start_interval_ms > 0 && elapsed_ms < hc.start_period.saturating_mul(1000) {
+                    hc.start_interval_ms
+                } else {
+                    hc.interval_ms
+                };
             std::thread::sleep(std::time::Duration::from_millis(wait_ms));
             elapsed_ms = elapsed_ms.saturating_add(wait_ms);
         }

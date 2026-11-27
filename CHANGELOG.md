@@ -207,8 +207,18 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
 - **Compose: a volume's top-level `name:` is the name it is mounted by**, without the project prefix,
   and `down -v` removes it as the project's own.
 - **Compose: a long-form volume's `bind:` and `volume:` options are read.** `create_host_path: false`
-  on a missing source refuses the service; `subpath` and a `propagation` other than `rprivate` are
-  refused by name; `nocopy` is warned about.
+  on a missing source refuses the service, a relative one included, and nothing is created; `subpath`
+  and a `propagation` other than `rprivate` are refused by name; `nocopy` is warned about.
+- **Compose: a healthcheck `interval` under a second is kept.** `500ms` was rounded to whole seconds
+  and fell back to 30 s: a service healthy after 1.5 s held `up` for 30.4 s, now 2.0 s.
+- **Compose: `!reset` and `!override` read as Docker reads them in `config`**, beside a `<<` merge,
+  and in an override whose service holds only a reset key, which was refused.
+- **Compose: `config` prints one mount per target**, the last written, as `up` mounts it.
+- **Compose: a long-form port inside an inline list** (`ports: [{target: 80, published: "8080"}]`)
+  is published, where it was refused.
+- **Compose: an alias used before its anchor is refused**, with go-yaml's "unknown anchor" sentence.
+- **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
+  --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where
   kern kept one half of it.
 - **`kern volume ls --json`, `kern top --json` and top's volume pane say where a `--path` volume's

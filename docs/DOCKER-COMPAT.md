@@ -607,7 +607,7 @@ manual on purpose.
 
 | | |
 |---|---|
-| **Verbs** | `up`, `down`, `stop`, `start`, `restart`, `ps`, `logs`, `build`, `pull`, `config`, `watch`, `port`, `systemd`, `run`, `cp`, `exec`, `wait`, `events`, `images`, `push`, `rm`, `top`, `version`, `kill`. `create` (a stack is created by `up`; `kern create` makes one box) and `scale` (`up --scale`) are refused by name |
+| **Verbs** | `up`, `down`, `stop`, `start`, `restart`, `ps`, `logs`, `build`, `pull`, `config`, `watch`, `port`, `systemd`, `run`, `cp`, `exec`, `wait`, `events`, `images`, `push`, `rm`, `top`, `version`, `kill`, `scale` (`up -d --no-recreate --scale` on the services it names). `create` (a stack is created by `up`; `kern create` makes one box) is refused by name |
 | **`up`** | `-d`, `--wait`, `--wait-timeout`, `--exit-code-from`, `--abort-on-container-exit`, `--no-deps`, `--build`, `--no-build` (both as Docker for a service with `image:` and `build:`; see below), `--quiet-pull`, `--force-recreate`, `--no-recreate`, `-V` |
 | **`down` / `run`** | `-v`, `--remove-orphans`, `-t`, `--rmi local\|all` · `-d`, `--rm`, `-T`, `--name`, `--entrypoint`, `-e`, `--user`, `--pull`, `--no-deps` |
 | **`logs` / `ps`** | `--tail`, `-f`, `-t`, `--since`, `--until`, `--no-log-prefix` · `-q`, `--services`, `--format json` (Docker's field names plus `Publishers`), a template, or `table ...`; Docker's table by default |

@@ -3456,9 +3456,10 @@ pub fn stop_with_grace(
         if let Some(cg) = &box_cgroup {
             let _ = std::fs::write(cg.join("cgroup.freeze"), "0");
         }
-        let outcome = if let Some(code) =
-            crate::commands::stop_managed_unit_with_exit(&b.name, Some(grace.unwrap_or(b.stop_grace)))
-        {
+        let outcome = if let Some(code) = crate::commands::stop_managed_unit_with_exit(
+            &b.name,
+            Some(grace.unwrap_or(b.stop_grace)),
+        ) {
             // systemd owns the lifecycle and has torn the unit down; the run's code is systemd's
             // (see `stop_managed_unit_with_exit`), else kern's record, else the historical 137.
             Teardown::Gone(code.or_else(|| registry::box_exit(b.pid, b.starttime)))

@@ -6478,7 +6478,15 @@ fn stop_unit_within(unit: &str, grace: Option<u64>) {
 fn unit_main_exit(unit: &str) -> Option<i32> {
     let out = std::process::Command::new("systemctl")
         .envs(kern_isolation::manager_envs())
-        .args(["--user", "show", "-p", "ExecMainCode", "-p", "ExecMainStatus", unit])
+        .args([
+            "--user",
+            "show",
+            "-p",
+            "ExecMainCode",
+            "-p",
+            "ExecMainStatus",
+            unit,
+        ])
         .stderr(std::process::Stdio::null())
         .output()
         .ok()
@@ -7554,6 +7562,9 @@ pub const COMPOSE_VERBS: &[(&str, ComposeAction)] = &[
     // `kill` is Docker's: at once, or the signal `-s` names. It used to be `stop` under a second
     // name, waiting each box's grace, while docs/DOCKER-COMPAT.md called it immediate.
     ("kill", ComposeAction::Kill),
+    // `scale SERVICE=N...` is `up -d --no-recreate --scale` on the services it names: the parser
+    // rewrites it before this table is read, and the entry keeps it in the help text.
+    ("scale", ComposeAction::Up),
 ];
 
 impl ComposeAction {
