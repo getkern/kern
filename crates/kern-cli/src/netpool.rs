@@ -164,6 +164,13 @@ impl NetSlot {
         self.holder
     }
 
+    /// Whether the holder is still alive, from its pidfd (a zero-timeout poll: no wait). A slot
+    /// claimed with no pidfd was refused by `claim_one`, so `None` here does not occur; it answers
+    /// "alive" so a box keeps the slot it was given rather than lose it on a missing descriptor.
+    pub(crate) fn holder_alive(&self) -> bool {
+        self.pin.as_ref().is_none_or(|p| !p.wait_exit(0))
+    }
+
     /// The box this slot was taken for has ended: its pasta, its holder and its directory go.
     pub(crate) fn release(&mut self) {
         if !self.armed {

@@ -7822,9 +7822,14 @@ pub fn run_in_sandbox_with<F: FnOnce(i32) -> Option<i32>>(
         };
         let (user, net) = (open_ns("user"), open_ns("net"));
         if user < 0 || net < 0 {
-            return Err(Error::Unsupported(
-                "pod holder is gone (create the pod first with `kern pod create`)",
-            ));
+            // A PREPARED NETWORK (see `kern-cli`'s `netpool`) is not a pod the user made: say what
+            // happened and what to do, not "create the pod".
+            return Err(Error::Unsupported(if spec.net_slot {
+                "the network prepared for this box went away before the box could start (its \
+                 holder process ended); run the command again"
+            } else {
+                "pod holder is gone (create the pod first with `kern pod create`)"
+            }));
         }
         // The IPC namespace to join, opened from the host side beside the pod's, and entered once
         // this process is in the pod's user namespace, which owns it.

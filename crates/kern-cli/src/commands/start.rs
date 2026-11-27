@@ -3452,6 +3452,14 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         restart || restart_always || args.restart != RestartPolicy::No || args.tty,
     )
     .and_then(crate::netpool::claim);
+    // A HOLDER THAT DIED SINCE IT WAS CLAIMED IS NOT ENTERED: the box makes its own network, the path
+    // every box without a slot takes. An external run on WSL2 saw a `run -d` fail once with "pod holder
+    // is gone (create the pod first with `kern pod create`)", advice about a pod the user never made;
+    // not reproduced here (40 parallel and 40 sequential `run -d`, 40 `restart`, 20 parallel `start`),
+    // so the slot's holder is checked again at the last moment the network can still be chosen.
+    if net_slot.as_ref().is_some_and(|s| !s.holder_alive()) {
+        net_slot = None;
+    }
     if let Some(slot) = &net_slot {
         spec.pod_holder = Some(slot.holder());
         spec.net_slot = true;
