@@ -5487,8 +5487,10 @@ fn await_box_started(
     } else {
         String::new()
     };
-    // Started by `compose up`: the notices only, the stack's summary says the rest.
-    let msg = if crate::global_env("KERN_COMPOSE_LAUNCH").is_some() {
+    // Started by `compose up`: the notices only, the stack's summary says the rest. Started by
+    // `kern run -d`: the notices only, and the name on stdout, as `docker run -d` prints its id and
+    // nothing else (MEASURED, Docker 29.1.3: stderr empty).
+    let msg = if crate::global_env("KERN_COMPOSE_LAUNCH").is_some() || crate::cli::run_verb() {
         notices
     } else {
         // A published port gets a name on this machine too, as a compose service does.

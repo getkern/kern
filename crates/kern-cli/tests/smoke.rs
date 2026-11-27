@@ -3059,8 +3059,8 @@ fn kern_docker_runs_a_script_shaped_session_on_real_boxes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `kern run -d` prints the box's name alone on stdout, as `docker run -d` prints the id it made: the
-/// name kern picked is otherwise in a sentence on stderr only, and `id=$(kern run -d nginx)` empty.
+/// `kern run -d` prints the box's name alone on stdout, as `docker run -d` prints the id it made, and
+/// nothing on stderr; `id=$(kern run -d nginx)` is the name.
 /// `kern box -d` takes the name as an argument and keeps stdout empty. `kern rm -f` then prints the
 /// three names alone, its "stopped" lines on stderr.
 #[test]
@@ -3085,10 +3085,9 @@ fn run_detached_prints_the_name_and_box_does_not() {
     let (out, err) = out_err(&o);
     assert!(o.status.success(), "{err}");
     assert_eq!(out, format!("{named}\n"), "{err}");
-    assert!(
-        err.contains("started"),
-        "the narration stays on stderr: {err}"
-    );
+    // NOTHING ON STDERR, as `docker run -d` writes nothing there (measured, Docker 29.1.3); the
+    // narration is `kern box -d`'s.
+    assert!(!err.contains("started"), "`kern run -d` narrates nothing: {err}");
     let o = kern()
         .args(["run", "-d", "alpine:latest", "sleep", "30"])
         .output()
