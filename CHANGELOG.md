@@ -217,6 +217,10 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
 - **Compose: a long-form port inside an inline list** (`ports: [{target: 80, published: "8080"}]`)
   is published, where it was refused.
 - **Compose: an alias used before its anchor is refused**, with go-yaml's "unknown anchor" sentence.
+- **`kern logs` reads a box's rotated log too, and says what rotation discarded.** It read the active
+  file alone: a box that wrote 100 MiB showed 4.3 MB, exit 0, with 16 MiB more on disk. It now shows
+  the 20 MiB kept, `--tail` included, and a line on stderr names how much was rotated away and the
+  `kern config set log_max_size` that keeps more.
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where

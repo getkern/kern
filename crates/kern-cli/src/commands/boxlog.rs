@@ -330,6 +330,56 @@ pub(crate) fn idx_path(log: &std::path::Path) -> std::path::PathBuf {
     std::path::PathBuf::from(p)
 }
 
+/// How many bytes of a run's output the rotation has discarded, as decimal text: what `kern logs`
+/// says it cannot show. Absent when nothing was discarded.
+pub(crate) fn lost_path(log: &std::path::Path) -> std::path::PathBuf {
+    let mut p = log.to_path_buf().into_os_string();
+    p.push(".lost");
+    std::path::PathBuf::from(p)
+}
+
+/// The bytes [`lost_path`] records for `log`, 0 when none.
+pub(crate) fn rotated_away(log: &std::path::Path) -> u64 {
+    std::fs::read_to_string(lost_path(log))
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Add `n` to what [`lost_path`] records. Best effort: a count that cannot be written costs only
+/// the sentence `kern logs` prints, never the box's logging.
+fn record_rotated_away(log: &std::path::Path, n: u64) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if n > 0 {
+        let total = rotated_away(log).saturating_add(n);
+        // 0600, as the log it describes.
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(lost_path(log))
+        {
+            let _ = f.write_all(total.to_string().as_bytes());
+        }
+    }
+}
+
+/// The generations a rotated run keeps beside `log` (`.1` the newest), OLDEST FIRST, the order
+/// they were written in.
+pub(crate) fn rotated_generations(log: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let gen_path = |i: u32| {
+        let mut p = log.to_path_buf().into_os_string();
+        p.push(format!(".{i}"));
+        std::path::PathBuf::from(p)
+    };
+    let mut out: Vec<std::path::PathBuf> =
+        (1..=64).map(gen_path).take_while(|p| p.exists()).collect();
+    out.reverse();
+    out
+}
+
 impl CappedLog {
     fn open(path: &std::path::Path, cap: LogCap) -> Option<Self> {
         let fd = open_log(path, false);
@@ -576,6 +626,7 @@ impl CappedLog {
         // drives the offset itself (the fd is not `O_APPEND`), so a file truncated without the seek
         // would be written at the old offset and come back as a sparse hole.
         if self.files <= 1 {
+            record_rotated_away(&self.path, self.written);
             // SAFETY: `self.fd` is the log descriptor this struct owns and keeps open for its whole
             // life; both calls take it by value and write through no pointer. The `&&` orders them:
             // the seek only runs if the truncate succeeded, so the offset is never reset on a file
@@ -599,6 +650,12 @@ impl CappedLog {
             p.push(format!(".{i}"));
             std::path::PathBuf::from(p)
         };
+        // THE OLDEST GENERATION IS DISCARDED HERE, and that is counted, so `kern logs` can say what
+        // it no longer has: it returned 4 MiB of a box that wrote 100, exit 0, with no word.
+        let oldest = gen_path(self.files - 1);
+        if let Ok(m) = std::fs::metadata(&oldest) {
+            record_rotated_away(&self.path, m.len());
+        }
         for i in (1..self.files - 1).rev() {
             let _ = std::fs::rename(gen_path(i), gen_path(i + 1));
         }
@@ -1817,7 +1874,7 @@ pub(crate) fn follow_many(
 }
 
 /// The last `n` lines of `bytes` (a trailing partial line counts as one).
-fn last_lines(bytes: &[u8], n: usize) -> &[u8] {
+pub(crate) fn last_lines(bytes: &[u8], n: usize) -> &[u8] {
     if n == 0 {
         return &bytes[bytes.len()..];
     }
@@ -2195,6 +2252,7 @@ mod rotation_tests {
             for i in 1..6 {
                 let _ = std::fs::remove_file(dir.join(format!("{name}.{i}")));
             }
+            let _ = std::fs::remove_file(lost_path(&path));
             let mut log = CappedLog::open(
                 &path,
                 LogCap {
@@ -2244,6 +2302,14 @@ mod rotation_tests {
                 "exactly one index, for the active file: {found:?}"
             );
             found.retain(|f| !f.ends_with(".idx"));
+            // WHAT WAS DISCARDED IS COUNTED, to the byte: kept plus lost is what was written.
+            found.retain(|f| !f.ends_with(".lost"));
+            let kept: u64 = found
+                .iter()
+                .filter_map(|f| std::fs::metadata(dir.join(f)).ok())
+                .map(|m| m.len())
+                .sum();
+            assert_eq!(kept + rotated_away(&path), 96, "{name}: kept {kept}");
             found
         };
 

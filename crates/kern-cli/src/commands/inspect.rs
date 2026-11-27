@@ -2872,6 +2872,64 @@ fn log_head<W: std::io::Write>(
             content
         }
     };
+    // THIS RUN'S ROTATED GENERATIONS COME FIRST, oldest first: `kern logs` read the active file
+    // alone, so a box that had written past `log_max_size` showed only what followed the last
+    // rotation (MEASURED: 4.3 MB of 100 MiB, with 16 MiB more on disk beside it). With `--tail N`
+    // they fill what the active file is short of.
+    let have = shown.iter().filter(|c| **c == b'\n').count();
+    let want_more = match tail {
+        None => Some(usize::MAX),
+        Some(n) => n.checked_sub(have).filter(|m| *m > 0),
+    };
+    let mut complete = true;
+    if let Some(more) = want_more {
+        let gens = crate::commands::boxlog::rotated_generations(&path);
+        let map = |e| Error::Sandbox(format!("writing log: {e}"));
+        let mut parts: Vec<(std::path::PathBuf, Vec<u8>)> = gens
+            .into_iter()
+            .filter_map(|g| std::fs::read(&g).ok().map(|c| (g, c)))
+            .collect();
+        if more != usize::MAX {
+            // The last `more` lines across the generations, newest generation last.
+            let mut left = more;
+            for (_, c) in parts.iter_mut().rev() {
+                let lines = c.iter().filter(|b| **b == b'\n').count();
+                if left == 0 {
+                    c.clear();
+                } else if lines >= left {
+                    *c = crate::commands::boxlog::last_lines(c, left).to_vec();
+                    left = 0;
+                } else {
+                    left -= lines;
+                }
+            }
+            complete = left > 0;
+        }
+        for (g, content) in parts.iter().filter(|(_, c)| !c.is_empty()) {
+            if timestamps || window.0.is_some() || window.1.is_some() || frames {
+                let mut s = crate::commands::boxlog::Stamper::new(g, 0)
+                    .with_window(window.0, window.1, timestamps)
+                    .with_frames(frames);
+                s.push(w, content).map_err(map)?;
+                s.flush(w).map_err(map)?;
+            } else {
+                w.write_all(content).map_err(map)?;
+            }
+        }
+    } else {
+        complete = false;
+    }
+    // WHAT THE ROTATION DISCARDED IS SAID, on stderr, when the reader asked for the part it held:
+    // Docker's default log keeps everything, kern keeps `log_max_file` files of `log_max_size`.
+    let lost = crate::commands::boxlog::rotated_away(&path);
+    if complete && lost > 0 && !frames && window.0.is_none() {
+        eprintln!(
+            "kern: note: the first {} of this box's output were rotated away and are not shown: \
+             kern keeps `log_max_file` files of `log_max_size` per box (default 2 of 16m); \
+             `kern config set log_max_size 256m` keeps more for boxes started after it",
+            kern_common::fmt_bytes(lost)
+        );
+    }
     // WHERE `shown` STARTS IN THE FILE, which is what turns a byte into a time. `--tail` hands back a
     // window near the end, a plain `logs` the whole file, and both are the file's LAST `shown.len()`
     // bytes at this instant - so one subtraction covers both and neither needs `tail_file` to grow a
