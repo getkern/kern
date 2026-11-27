@@ -1044,6 +1044,15 @@ pub(crate) unsafe fn start_log_pump(path: &std::path::Path, cap: LogCap) -> Opti
         efds = [-1, -1];
     }
     let (erd, ewr) = (efds[0], efds[1]);
+    // THE LOG EXISTS BEFORE THIS RETURNS. The pump child opens it, after the fork, on its own
+    // schedule; a `kern logs` right after `kern box -d` returned could find no file and answer that
+    // the box "writes no log". MEASURED under the integration suite's parallel load: 7 tests that
+    // read a detached box's log at once failed that way, each passing alone. Created here, empty and
+    // 0600, by the process the launcher waits on; the child opens the same file and appends to it.
+    let made = super::open_log(path, false);
+    if made >= 0 {
+        libc::close(made);
+    }
     // Enlarge the pipe buffer to `PUMP_SPLICE_CHUNK` (default is 64 KiB = 16 pages). `splice` moves at
     // most what the pipe holds, so a bigger buffer means one `splice` drains up to 1 MiB instead of
     // 64 KiB - ~16x fewer syscalls under a flood, and fewer `write` wake-ups for the box. Best-effort:

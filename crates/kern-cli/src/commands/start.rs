@@ -3256,9 +3256,10 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
                 vgpio_sysfs.push(p);
             }
         }
-        let pci = crate::gpu_grant::pci_addresses_of(grant, selection)
-            .map(|a| crate::gpu_grant::pci_sysfs_paths(std::path::Path::new("/"), &a))
-            .unwrap_or_default();
+        let pci = crate::gpu_grant::pci_sysfs_paths(
+            std::path::Path::new("/"),
+            &crate::gpu_grant::pci_addresses_known(grant, selection),
+        );
         for r in pci {
             let p = std::path::Path::new("/")
                 .join(r)

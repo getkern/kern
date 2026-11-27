@@ -2410,6 +2410,15 @@ const LIST_CAP: usize = 512;
 const VOLUME_SIZES_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A tab named as the tab bar names it, any case: its index. `None` for any other word.
+/// The tab names `--tab` takes, lowercase, comma-separated: from [`TABS`], so a refusal cannot
+/// list a tab that is gone (it listed `limits` after `kern limit` was removed).
+pub(crate) fn json_tab_names() -> String {
+    TABS.iter()
+        .map(|t| t.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub(crate) fn json_tab(name: &str) -> Option<usize> {
     TABS.iter().position(|t| t.eq_ignore_ascii_case(name))
 }

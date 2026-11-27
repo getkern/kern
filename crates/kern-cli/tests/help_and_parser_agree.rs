@@ -696,7 +696,10 @@ fn every_flag_box_parses_is_advertised_in_its_help() {
         //  --copy-in         `kern compat docker` hands a created container's copied archives on.
         //  --idle            `kern cp` starts a stopped kept box on its layer, its workload idle,
         //  --layer-of        to copy through it (`boxcp`), and nothing else passes either.
+        //  --env-file-compose  `kern compose` hands a service's `env_file:` on, read with the
+        //                    `.env` rules where the CLI's `--env-file` reads values as written.
         const INTERNAL: &[&str] = &[
+            "--env-file-compose",
             "--copy-in",
             "--idle",
             "--layer-of",

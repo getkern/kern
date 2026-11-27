@@ -1127,6 +1127,15 @@ pub fn oom_group_kill_from_fd(fd: libc::c_int) -> Option<u64> {
     parse_flat_key(text, b"oom_group_kill").or_else(|| parse_flat_key(text, b"oom_kill"))
 }
 
+/// `oom_kill` alone through a `memory.events` descriptor ([`open_oom_events_fd`]): the processes of
+/// that cgroup the OOM killer ended, readable after the caller has left the host's mount namespace.
+#[must_use]
+pub fn oom_kill_from_fd(fd: libc::c_int) -> Option<u64> {
+    let mut buf = [0u8; 512];
+    let text = read_fd_raw(fd, &mut buf)?;
+    parse_flat_key(text, b"oom_kill")
+}
+
 /// `oom_kill` from the nearest ancestor of `dir` that exposes `memory.events`, `dir` itself excluded.
 fn nearest_oom_count_above(mut dir: PathBuf) -> Option<u64> {
     while dir.pop() {

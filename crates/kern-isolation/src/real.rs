@@ -7404,8 +7404,15 @@ impl Drop for WitnessRd {
 
 /// What the exec witness says, read once the box is reaped (every writer is gone, so this never
 /// blocks): `Some(false)` for a setup-failure byte (`x`, or the cgroup refusal's `1`), `Some(true)`
-/// for EOF with nothing written (the workload's exec closed it), `None` for anything else - a gated
-/// box's `P` alone - which leaves the caller on the exit code.
+/// for EOF with nothing else written (the workload's exec closed it), `None` for a byte no writer
+/// sends, which leaves the caller on the exit code.
+///
+/// A GATED BOX'S `P` THEN EOF IS A WORKLOAD THAT RAN. `P` says PID 1 is set up and held at its gate;
+/// a gate that is not released makes `exec` return, and both exec paths write `x` after it, so EOF
+/// after `P` alone is the exec closing the pipe. MEASURED before: every retry of a `--restart` box
+/// whose workload exits 125 read `P` alone as unknown and said "could not be built, or its workload
+/// exits 125"; the one way to leave `P` with no `x` is a PID 1 killed at its gate, which dies by a
+/// signal and never exits 125, the only code the answer is asked for.
 fn read_witness(fd: i32) -> Option<bool> {
     let mut buf = [0u8; 8];
     let mut seen: Vec<u8> = Vec::new();
@@ -7425,7 +7432,7 @@ fn read_witness(fd: i32) -> Option<bool> {
     }
     if seen.iter().any(|b| *b == b'x' || *b == 1) {
         Some(false)
-    } else if seen.is_empty() {
+    } else if seen.iter().all(|b| *b == READY_PREPARED) {
         Some(true)
     } else {
         None
@@ -11294,6 +11301,17 @@ pub fn exec_in_box(
     // ancestor's counter is SHARED by every box under it, so a rise says an OOM happened somewhere,
     // and only the death of THIS box's PID 1 says it happened here.
     let pid1_start = stat_state_and_start(pid1).map(|(_, st)| st);
+    // THE BOX'S OWN COUNTER, for the per-process OOM that `run` and `box` default to (owner decision
+    // 22/11, `memory.oom.group=0`): the kernel kills only the process over the cap, the box and its
+    // PID 1 stay, and the attribution above (PID 1 gone, the ancestor's group kill) never fires.
+    // MEASURED: such an exec came back `[1, 0, 0, 9]`, a kill with no OOM, so an SDK said `killed`.
+    // The box's cgroup outlives this exec in that mode, and only this box's processes raise it.
+    // THROUGH A DESCRIPTOR opened here, as the ancestor's is: after the `setns` below the host's
+    // `/sys/fs/cgroup` path is not in this process's mount namespace (MEASURED: the read came back
+    // `None`, the counter at 1).
+    let box_oom_fd = crate::cgroup::box_cgroup_dir_for_exec(pid1)
+        .and_then(|d| crate::cgroup::open_oom_events_fd(&d));
+    let box_oom_base = box_oom_fd.and_then(crate::cgroup::oom_kill_from_fd);
 
     // IS THERE A CAP TO ESCAPE AT ALL? Computed HERE, before the `setns` below, and this is the
     // input the refusal was missing.
@@ -11678,17 +11696,30 @@ pub fn exec_in_box(
             // reads is the ancestor's, which every box under it raises. A chosen exit is not a kill, and
             // `memory.oom.group=1` takes PID 1 with the command, which an OOM in a neighbour does not.
             if libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL {
-                if let (Some(fd), Some(base), Some(start)) =
-                    (oom_events_fd, oom_baseline, pid1_start)
-                {
+                let group = match (oom_events_fd, oom_baseline, pid1_start) {
+                    (Some(fd), Some(base), Some(start)) => Some((fd, base, start)),
+                    _ => None,
+                };
+                let own = box_oom_fd.zip(box_oom_base);
+                if group.is_some() || own.is_some() {
                     let mut fired = false;
+                    let mut alone = false;
                     let mut waited = 0;
                     while !fired && waited <= 400 {
-                        let pid1_gone = stat_state_and_start(pid1)
-                            .is_none_or(|(state, st)| state == 'Z' || st != start);
-                        fired = pid1_gone
-                            && crate::cgroup::oom_group_kill_from_fd(fd)
-                                .is_some_and(|now| now > base);
+                        if let Some((fd, base, start)) = group {
+                            let pid1_gone = stat_state_and_start(pid1)
+                                .is_none_or(|(state, st)| state == 'Z' || st != start);
+                            fired = pid1_gone
+                                && crate::cgroup::oom_group_kill_from_fd(fd)
+                                    .is_some_and(|now| now > base);
+                        }
+                        if !fired {
+                            if let Some((fd, base)) = own {
+                                alone = crate::cgroup::oom_kill_from_fd(fd)
+                                    .is_some_and(|now| now > base);
+                                fired = alone;
+                            }
+                        }
                         if fired {
                             break;
                         }
@@ -11699,7 +11730,13 @@ pub fn exec_in_box(
                         unsafe { libc::nanosleep(&ts, std::ptr::null_mut()) };
                         waited += 2;
                     }
-                    if fired {
+                    if fired && alone {
+                        crate::cgroup::latch_exec_oom();
+                        eprintln!(
+                            "kern: exec: this command was killed by the kernel's OOM killer, against \
+                             the box's memory cap; the box goes on. Raise it with `--memory <size>`."
+                        );
+                    } else if fired {
                         crate::cgroup::latch_exec_oom();
                         eprintln!(
                             "kern: exec: this command was killed with its box by the kernel's OOM \
@@ -11709,7 +11746,8 @@ pub fn exec_in_box(
                     }
                 }
             }
-            if let Some(fd) = oom_events_fd {
+            for fd in [oom_events_fd, box_oom_fd].into_iter().flatten() {
+                // SAFETY: each is a descriptor this function opened and closes once, here.
                 unsafe { libc::close(fd) };
             }
             Ok(code)

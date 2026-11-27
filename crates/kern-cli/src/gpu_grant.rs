@@ -3238,6 +3238,17 @@ pub fn pci_addresses_of(grant: &GpuGrant, selection: &GpuSelection) -> Option<Ve
     Some(out)
 }
 
+/// The PCI addresses of the selected cards THAT HAVE ONE, for the box's sysfs: a card the driver
+/// lists no address for has no tree to reproduce, and the others keep theirs. Not
+/// [`pci_addresses_of`], whose `None` for such a card is the `/proc` mask's "cannot be named".
+/// MEASURED on this host: a stale `/dev/nvidia1` beside the one card made that `None`, and the box of
+/// `--gpus all` got no PCI tree at all (`bus/pci/devices/<bdf>` missing, `nvidia-smi topo` lost).
+pub fn pci_addresses_known(grant: &GpuGrant, selection: &GpuSelection) -> Vec<String> {
+    cards_of(grant, selection)
+        .map(|cards| cards.iter().filter_map(|c| c.pci_address.clone()).collect())
+        .unwrap_or_default()
+}
+
 /// The sysfs a granted card needs read under `root`, RELATIVE to it, for the box to place it the way
 /// the host does: the card's own PCI device directory, its link under `sys/bus/pci/devices`, every
 /// PCI bridge above it as its ATTRIBUTE FILES and its link, and the host's CPU and NUMA topology

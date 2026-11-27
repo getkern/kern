@@ -238,6 +238,16 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   times, as Docker's daemon does.
 - **Docker API: `docker events --since/--until`** replay the last 256 events, as Docker's daemon keeps
   them, and `--until` ends the stream.
+- **`kern kill` of a box that is not running fails**, as `docker kill` does ("is not running", exit 1);
+  it answered 0 and printed the name.
+- **`kern exec` killed by the OOM killer says `oom`** on the started signal under the per-process
+  default, with "the box goes on"; it said a plain kill, so an SDK reported `killed`.
+- **A `--restart` box whose workload exits 125 says `exited 125; restarting`** from its second attempt,
+  where every attempt said "could not be built, or its workload exits 125".
+- **`--gpus all` places the card in the box's `/sys` with a stale `/dev/nvidiaN` beside it**: one card
+  the driver lists no address for removed the PCI tree of every card.
+- **`RUN --mount=type=bind,from=<stage>` builds again**: the stage's copy was refused as kern's own
+  state since the image cache became unmountable.
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where

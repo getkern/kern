@@ -372,6 +372,9 @@ pub enum Command {
         /// `-t/--timeout N`: seconds before the kill, for this stop, as `docker stop -t`. `None`
         /// keeps each box's own `--stop-timeout`.
         grace: Option<u64>,
+        /// `kern kill`: a named box that is not running is an error, as `docker kill` answers
+        /// "is not running" where `docker stop` succeeds.
+        kill: bool,
     },
     /// `kern kill -s SIGNAL <name>... | --all`: SIGNAL to each box's init, as `docker kill -s`
     /// sends it to the container's PID 1. The box is not stopped by kern: its init decides. A
@@ -1791,7 +1794,12 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
             if !all && names.is_empty() {
                 return Err(Error::Usage("stop <name>... | stop --all"));
             }
-            Command::Stop { names, all, grace }
+            Command::Stop {
+                names,
+                all,
+                grace,
+                kill: false,
+            }
         }
         // `killall`: every running box killed at once, `kill --all` under kern's own name for it.
         Some("killall") => {
@@ -1800,6 +1808,7 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
                 names: Vec::new(),
                 all: true,
                 grace: Some(0),
+                kill: true,
             }
         }
         // `pause`/`unpause` (aka `freeze`/`unfreeze`): freeze/thaw box(es) via the cgroup freezer.
@@ -2720,14 +2729,15 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
                     "--json" => json = true,
                     "--stream" => stream = true,
                     "--tab" => {
-                        for t in value("top --json --tab <overview|boxes|runs|images|builds|profiles|storage|sandboxes>[,...]")?
+                        for t in value("top --json --tab <overview|boxes|images|builds|profiles|storage|sandboxes|logs>[,...]")?
                             .split(',')
                             .map(str::trim)
                             .filter(|t| !t.is_empty())
                         {
                             tabs.push(crate::tui::json_tab(t).ok_or_else(|| {
                                 Error::Cli(format!(
-                                    "top --tab {t}: not a tab (overview, boxes, limits, images, builds, profiles, storage, sandboxes, logs)"
+                                    "top --tab {t}: not a tab ({})",
+                                    crate::tui::json_tab_names()
                                 ))
                             })?);
                         }
@@ -3801,6 +3811,7 @@ fn parse_kill(rest: &[&str]) -> Result<Command, Error> {
             names,
             all,
             grace: Some(0),
+            kill: true,
         }
     } else {
         Command::Signal { names, all, signal }
@@ -7769,7 +7780,33 @@ pub fn run(args: &[String]) -> Result<(), Error> {
             commands::with_image_platform(platform, || commands::tag(&src, &dst))
         }
         Command::Commit { box_ref, image } => commands::commit(&box_ref, &image),
-        Command::Stop { names, all, grace } => match grace {
+        Command::Stop {
+            names,
+            all,
+            grace,
+            kill,
+        } => match grace {
+            _ if kill && !all => {
+                // `docker kill` OF A CONTAINER THAT IS NOT RUNNING FAILS, where `docker stop` of
+                // one succeeds: kept boxes made `kern kill` of an exited one answer 0 and print
+                // its name (MEASURED against Docker 29.1.3, which exits 1).
+                let ended = crate::registry::list_exited();
+                if let Some(n) = names.iter().find(|n| {
+                    crate::registry::find_ref(n).is_none()
+                        && (crate::keepbox::dir_of(n).is_some_and(|d| d.join("box.rec").is_file())
+                            || ended.iter().any(|e| e.name == **n))
+                }) {
+                    return Err(Error::NotRunning(format!(
+                        "cannot kill box '{n}': it is not running"
+                    )));
+                }
+                commands::inspect::stop_with_grace(
+                    &names,
+                    all,
+                    grace,
+                    commands::DeafInit::WaitGrace,
+                )
+            }
             None => commands::stop(&names, all),
             Some(_) => commands::inspect::stop_with_grace(
                 &names,
@@ -11357,6 +11394,7 @@ mod tests {
                 names: vec!["a".into(), "b".into(), "c".into()],
                 all: false,
                 grace: None,
+                kill: false,
             }
         );
         // `-t N` / `--timeout N` / `--timeout=N` / `--time N`: Docker's grace, on `stop` only.
@@ -11373,6 +11411,7 @@ mod tests {
                     names: vec!["web".into()],
                     all: false,
                     grace: Some(0),
+                    kill: false,
                 },
                 "{args:?}"
             );
@@ -11386,6 +11425,7 @@ mod tests {
                 names: vec![],
                 all: true,
                 grace: None,
+                kill: false,
             }
         );
         // Flags are not captured as names: `stop --all x` keeps all=true and name x.
@@ -11397,6 +11437,7 @@ mod tests {
                 names: vec!["x".into()],
                 all: true,
                 grace: None,
+                kill: false,
             }
         );
     }
@@ -11481,6 +11522,7 @@ mod tests {
             names: names.iter().map(|s| (*s).to_string()).collect(),
             all,
             grace: Some(0),
+            kill: true,
         };
         for argv in [
             &["kill", "web"][..],

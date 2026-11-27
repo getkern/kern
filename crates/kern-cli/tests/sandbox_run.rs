@@ -97,72 +97,6 @@ fn find_kern_slice() -> Option<std::path::PathBuf> {
     None
 }
 
-/// The name of the capped leaf `slice` holds for the kern process `pid`, waiting up to two seconds
-/// for it to appear, or `None` if none does.
-///
-/// ASKED BY NAME AND NOT BY READING `/proc/<pid>/cgroup`, and the difference is the whole point: on
-/// the direct path the kern process stays OUTSIDE the leaf it creates (that is what keeps a whole-box
-/// OOM from taking the process that has to report it), so its own cgroup line names the caller's
-/// cgroup and never the leaf. The leaf carries `<pid>` in its NAME, which is the handle every reader
-/// of these directories uses. The first version of this helper read the proc line and skipped on a
-/// host where the property under test held perfectly.
-///
-/// It WAITS rather than sleeps a fixed time: the leaf is what the assertions are about, so landing
-/// before it exists would assert nothing and pass.
-fn wait_for_leaf_of(slice: &Path, pid: u32) -> Option<String> {
-    for _ in 0..100 {
-        if let Ok(rd) = fs::read_dir(slice) {
-            for e in rd.flatten() {
-                let n = e.file_name().to_string_lossy().into_owned();
-                if n.ends_with(&format!("-{pid}")) {
-                    return Some(n);
-                }
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    None
-}
-
-/// Does `pid` have at least one child yet? The portable "the fork has happened" signal, true on both
-/// the direct path (where kern forks the workload) and the scope path (where it forks a proxy).
-fn has_forked(pid: u32) -> bool {
-    match fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")) {
-        Ok(c) => !c.trim().is_empty(),
-        // NO `children` FILE (`CONFIG_PROC_CHILDREN=n`, the Jetson's Tegra kernel): a process whose
-        // parent is `pid`, read from `/proc/*/stat`. MEASURED there: this read false for a proxy
-        // that had forked and relayed, so the test expected a signal death and got the relay's 130.
-        Err(_) => fs::read_dir("/proc").is_ok_and(|rd| {
-            rd.flatten().any(|e| {
-                fs::read_to_string(e.path().join("stat")).is_ok_and(|st| {
-                    st.rsplit_once(')')
-                        .and_then(|(_, rest)| rest.split_whitespace().nth(1))
-                        .is_some_and(|ppid| ppid == pid.to_string())
-                })
-            })
-        }),
-    }
-}
-
-/// Does `pid` CATCH `SIGINT`, read from `SigCgt` in `/proc/<pid>/status`?
-///
-/// A fork is not readiness, and reading it as readiness is a race that only opens under load. The
-/// proxy `kern run` leaves behind installs its signal handlers AFTER forking, so between the moment
-/// a child appears and the moment `SIGINT` is caught there is a window in which the default
-/// disposition still applies and the proxy simply dies. Locally that window is too short to hit; on
-/// GitHub's runner it opened and the test read a signal death as a broken relay.
-///
-/// `SigCgt` is the kernel's own record of which signals have a handler installed, so this waits for
-/// the thing that actually has to be true rather than for a proxy of it. Bit `n-1` is signal `n`.
-fn catches_sigint(pid: u32) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/status")).is_ok_and(|st| {
-        st.lines()
-            .find_map(|l| l.strip_prefix("SigCgt:"))
-            .and_then(|h| u64::from_str_radix(h.trim(), 16).ok())
-            .is_some_and(|mask| mask & (1 << (libc::SIGINT - 1)) != 0)
-    })
-}
-
 /// A statically-linked busybox we can drop into an otherwise-empty rootfs, or `None`.
 ///
 /// IT ASKS PATH, and that is not a convenience. This probed two absolute paths and nothing else, so a
@@ -4838,65 +4772,61 @@ fn examples_output_validates_and_lists() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A resource-centric `[[vcpu]]` profile in `kern.toml`, referenced by `kern run vcpu:<name>`,
-/// applies its limits end-to-end: the whole chain (config discovery → classify → resolve → pin).
-/// Pinning to CPU 0 is observable in `/proc/self/status` regardless of cgroup delegation.
+/// A resource-centric `[[vcpu]]` profile in `kern.toml`, referenced by `vcpu:<name>` on a box,
+/// applies its limits end-to-end: the whole chain (config discovery -> classify -> resolve -> pin).
+/// Pinning to CPU 0 is observable in `/proc/self/status` regardless of cgroup delegation. It ran on
+/// `kern limit` (a host command), which kern 0.57.0 removed; the profile is a box's now.
 #[test]
-fn run_applies_vcpu_profile_from_kern_toml() {
+fn a_box_applies_a_vcpu_profile_from_kern_toml() {
+    let Some(busybox) = static_busybox() else {
+        eprintln!("skip: no busybox available");
+        return;
+    };
+    if !userns_plausible() {
+        eprintln!("skip: unprivileged user namespaces disabled");
+        return;
+    }
+    let root = build_rootfs(&busybox, "vcpuprof");
     let cfgdir = std::env::temp_dir().join(format!("kern-it-cfg-{}", std::process::id()));
     let _ = fs::create_dir_all(cfgdir.join("kern"));
     fs::write(
         cfgdir.join("kern/kern.toml"),
         // NO `memory`: the profile asks only for what the comment above promises to observe on
-        // any host. With `memory = "64m"` a host that cannot enforce it refuses the box ("--memory
-        // was requested and nothing here enforces it"), which is right, and the test then failed
-        // on an empty stdout for a reason that has nothing to do with the pin (reported on WSL2
-        // with no delegated memory controller). The memory half is covered where it is enforced.
+        // any host. With `memory = "64m"` a host that cannot enforce it refuses the box, which is
+        // right, and the test would then fail for a reason that has nothing to do with the pin.
         "[[vcpu]]\nname = \"pinned\"\nbackend = \"host\"\ncpuset = \"0\"\n",
     )
     .unwrap();
-    // Retry on empty stdout - `kern run` re-execs into a systemd scope whose piped output can come
-    // back empty under this suite's heavy parallelism (same race as `kern_out`).
-    let mut o = String::new();
-    for _ in 0..6 {
-        let out = kern()
-            .env("XDG_CONFIG_HOME", &cfgdir)
-            .args([
-                "limit",
-                "vcpu:pinned",
-                "--",
-                "grep",
-                "Cpus_allowed_list",
-                "/proc/self/status",
-            ])
-            .output()
-            .expect("run kern");
-        o = String::from_utf8_lossy(&out.stdout).into_owned();
-        if !o.trim().is_empty() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(80));
-    }
+    let out = kern()
+        .env("XDG_CONFIG_HOME", &cfgdir)
+        .args([
+            "box",
+            "--rm",
+            "vcpu:pinned",
+            "--rootfs",
+            root.to_str().unwrap(),
+            "--",
+            "/bin/busybox",
+            "grep",
+            "Cpus_allowed_list",
+            "/proc/self/status",
+        ])
+        .output()
+        .expect("run kern");
+    let o = String::from_utf8_lossy(&out.stdout).into_owned();
     let list = o
         .lines()
         .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))
         .map(str::trim)
         .unwrap_or("");
     assert_eq!(
-        list, "0",
-        "vcpu:pinned should pin to CPU 0 via the profile: {o}"
+        list,
+        "0",
+        "vcpu:pinned should pin to CPU 0 via the profile: {o} {}",
+        String::from_utf8_lossy(&out.stderr)
     );
-
-    // `vgpu:` is NOT a kern-public concept (GPU is out of this edition): it is not a profile token,
-    // so it is treated as a plain command - which doesn't exist - and the run fails, rather than
-    // being recognized as any kind of "reserved" profile.
-    let refused = kern()
-        .env("XDG_CONFIG_HOME", &cfgdir)
-        .args(["limit", "vgpu:x", "--", "true"])
-        .output()
-        .expect("run kern");
-    assert!(!refused.status.success());
     let _ = fs::remove_dir_all(&cfgdir);
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// `--cpuset-cpus` really pins the box, via `sched_setaffinity` - no cgroup `cpuset` delegation
@@ -7146,9 +7076,12 @@ fn images_lists_cached_pulls_by_original_ref() {
         stdout.contains("myrepo/app:1.0"),
         "must show the original ref from the .ok sentinel: {stdout}"
     );
+    // THE NAME is the original ref. The cache directory is a field of its own since the Docker
+    // API tells two platforms of one ref apart by it (`cache`), and that is not the name.
     assert!(
-        !stdout.contains("myrepo_app"),
-        "must not show the sanitized cache-dir name: {stdout}"
+        stdout.contains("\"image\":\"myrepo/app:1.0\"")
+            && !stdout.contains("\"image\":\"myrepo_app"),
+        "must not show the sanitized cache-dir name as the image: {stdout}"
     );
     let _ = fs::remove_dir_all(&cache);
 }
@@ -9483,9 +9416,20 @@ fn a_four_service_stack_reaches_itself_without_a_pod() {
         up.status.success(),
         "bringing the stack up must succeed: {up_err}"
     );
-    std::thread::sleep(std::time::Duration::from_millis(16000));
-    let api = tail_of("api");
-    let web = tail_of("web");
+    // POLLED, NOT SLEPT: the chain answers once every service is up and its loop has run (api
+    // waits 5 s, web 7 s, then every 2 s), and a fixed 16 s wait failed under the suite's parallel
+    // load with the stack correct (1 in 201 at four threads, passing alone 3 of 3). The deadline is
+    // what a broken chain costs; a working one returns at its first full answer.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+    let (mut api, mut web) = (String::new(), String::new());
+    while std::time::Instant::now() < deadline {
+        api = tail_of("api");
+        web = tail_of("web");
+        if api.contains("db=DB_ROW") && api.contains("cache=CACHE_HIT") && web.contains("api=CACHE_HIT") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+    }
     run(&["down"]);
     cleanup();
 
@@ -11476,293 +11420,6 @@ fn landlock_rw_enforces_the_allowlist_or_refuses_the_box() {
     }
 }
 
-/// `kern run --landlock-rw` confines writes with NO namespace, no image and no pivot_root - the one
-/// real boundary the governor verb can offer.
-///
-/// Four facts make the assertions meaningful, and each is measured rather than assumed:
-///  * `RAN` proves the command executed. Without it a host where `/bin/sh` is missing reads as a pass.
-///  * `IN-OK` proves the grant was honoured. Without it a ruleset that denies EVERYTHING reads as a pass.
-///  * `OUT-WROTE` absent is the property under test.
-///  * The control run (same script, no flag) proves the denied path was writable in the first place.
-///    Without it, a read-only `/tmp` on the test host would produce the expected output for the wrong
-///    reason.
-#[test]
-fn run_landlock_rw_confines_writes_or_refuses_to_run() {
-    let dir = std::env::temp_dir().join(format!("kern-it-ll-run-{}", std::process::id()));
-    let inside = dir.join("granted");
-    let outside = dir.join("denied");
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&inside).unwrap();
-    fs::create_dir_all(&outside).unwrap();
-    let script = format!(
-        "echo RAN; touch {}/f 2>/dev/null && echo IN-OK; touch {}/f 2>/dev/null && echo OUT-WROTE",
-        inside.display(),
-        outside.display()
-    );
-    let inside_s = inside.to_str().unwrap_or_default().to_string();
-
-    // The control FIRST, so a host that cannot write the "denied" dir at all is caught before the
-    // confined run is interpreted.
-    let ctrl = kern_out(&["limit", "--", "/bin/sh", "-c", script.as_str()]);
-    let ctrl_out = String::from_utf8_lossy(&ctrl.stdout).to_string();
-    if !ctrl_out.contains("RAN") || !ctrl_out.contains("OUT-WROTE") {
-        let _ = fs::remove_dir_all(&dir);
-        eprintln!("skip: the unconfined control could not write the denied path ({ctrl_out:?})");
-        return;
-    }
-    let _ = fs::remove_file(outside.join("f"));
-
-    let out = kern_out(&[
-        "limit",
-        "--landlock-rw",
-        inside_s.as_str(),
-        "--",
-        "/bin/sh",
-        "-c",
-        script.as_str(),
-    ]);
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    let _ = fs::remove_dir_all(&dir);
-
-    // Ask the same question kern asks, so the expectation comes from the host, never from a guess.
-    if kern_isolation::landlock_abi().is_some() {
-        assert!(
-            stdout.contains("RAN"),
-            "the command must run when the allowlist CAN be enforced. stdout={stdout:?} stderr={stderr:?}"
-        );
-        assert!(
-            stdout.contains("IN-OK"),
-            "positive control: a write INSIDE the grant must succeed, or the ruleset is denying a \
-             path it was told to permit. stdout={stdout:?} stderr={stderr:?}"
-        );
-        assert!(
-            !stdout.contains("OUT-WROTE"),
-            "a write OUTSIDE the grant must be denied by the LSM. The control run proved this same \
-             path was writable without the flag. stdout={stdout:?} stderr={stderr:?}"
-        );
-    } else {
-        // The regression this half exists to catch: `run` was told to confine and could not, and ran
-        // anyway. Unlike a resource cap, that leaves the operator's files reachable while they believe
-        // otherwise, so it must be a refusal.
-        assert!(
-            !stdout.contains("RAN"),
-            "with no Landlock on this kernel the command must be REFUSED, not run unconfined. \
-             stdout={stdout:?} stderr={stderr:?}"
-        );
-        assert!(
-            !out.status.success() && stderr.contains("--landlock-rw"),
-            "the refusal must be a non-zero exit that names the flag. stdout={stdout:?} stderr={stderr:?}"
-        );
-    }
-}
-
-/// `run` does NOT inherit the box's scratch auto-grants. Inside a box `/tmp` is a fresh tmpfs that dies
-/// with it; under `run` it is the host's own, and granting it would silently widen "confine writes to
-/// this path" into "…and all of /tmp". Asserted separately from the main test because it is the one
-/// behaviour that differs between the two verbs, and a refactor that unified the two auto-grant sets
-/// would leave every other assertion here passing.
-#[test]
-fn run_landlock_rw_does_not_grant_the_hosts_tmp() {
-    if kern_isolation::landlock_abi().is_none() {
-        eprintln!("skip: this kernel has no Landlock");
-        return;
-    }
-    let dir = std::env::temp_dir().join(format!("kern-it-ll-tmp-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    let probe = std::env::temp_dir().join(format!("kern-it-ll-probe-{}", std::process::id()));
-    let script = format!(
-        "echo RAN; touch {} 2>/dev/null && echo TMP-WROTE",
-        probe.display()
-    );
-    let dir_s = dir.to_str().unwrap_or_default().to_string();
-    let out = kern_out(&[
-        "limit",
-        "--landlock-rw",
-        dir_s.as_str(),
-        "--",
-        "/bin/sh",
-        "-c",
-        script.as_str(),
-    ]);
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let _ = fs::remove_dir_all(&dir);
-    let wrote = probe.exists();
-    let _ = fs::remove_file(&probe);
-    if !stdout.contains("RAN") {
-        eprintln!("skip: the command did not run on this host ({stdout:?})");
-        return;
-    }
-    assert!(
-        !stdout.contains("TMP-WROTE") && !wrote,
-        "the host's /tmp must NOT be auto-granted under `run`: only the named paths are writable. \
-         stdout={stdout:?}"
-    );
-}
-
-/// A `--landlock-rw` path that does not exist, or whose final component is a symlink, is SKIPPED by
-/// `landlock::add_path` (it cannot open what is not there, and it opens `O_NOFOLLOW` on purpose). On a
-/// box that silence is fail-safe: the box keeps its namespaces and the allowlist only ever tightens.
-/// Under `run` the allowlist is the entire confinement, so the same silence produces a command that can
-/// write nowhere while the operator believes they granted a directory. Both must be refusals that NAME
-/// the path, and neither may reach the workload.
-#[test]
-fn run_landlock_rw_refuses_a_path_that_cannot_be_granted() {
-    let dir = std::env::temp_dir().join(format!("kern-it-ll-bad-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    let real = dir.join("real");
-    fs::create_dir_all(&real).unwrap();
-    let link = dir.join("link");
-    let missing = dir.join("nope");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
-
-    for (path, needle) in [
-        (missing.clone(), "must already exist"),
-        (link.clone(), "is a symlink"),
-    ] {
-        let p = path.to_str().unwrap_or_default().to_string();
-        let out = kern_out(&[
-            "limit",
-            "--landlock-rw",
-            p.as_str(),
-            "--",
-            "/bin/echo",
-            "RAN",
-        ]);
-        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-        assert!(
-            !out.status.success(),
-            "--landlock-rw '{p}' must refuse, not run. stdout={stdout:?} stderr={stderr:?}"
-        );
-        assert!(
-            !stdout.contains("RAN"),
-            "--landlock-rw '{p}' must not reach the workload. stdout={stdout:?}"
-        );
-        assert!(
-            stderr.contains(needle) && stderr.contains(&p),
-            "the refusal must name the path and say why (expected {needle:?}). stderr={stderr:?}"
-        );
-    }
-    let _ = fs::remove_dir_all(&dir);
-}
-
-/// The confinement commitment: `--landlock-rw` travelling to the post-re-exec pass as argv is correct
-/// only while nothing rewrites argv, and a lost flag is indistinguishable downstream from one that was
-/// never passed. `KERN_LANDLOCK_REQUIRED` carries the predicate beside it so the impossible state
-/// (requested, but no paths) is detectable, and it must ABORT rather than exec.
-///
-/// This is the one case a clean run cannot exercise, so it is forced here: the environment is set by
-/// hand to exactly what a lost transport would look like. The three other combinations are asserted
-/// alongside it, because a belt that also fires when it should not is a worse bug than no belt.
-#[test]
-fn run_landlock_commitment_aborts_when_the_flag_did_not_survive_the_reexec() {
-    let bin = env!("CARGO_BIN_EXE_kern");
-    let marker = "WORKLOAD-RAN";
-
-    // Requested before the re-exec, absent after it: the impossible state. Must refuse.
-    let lost = std::process::Command::new(bin)
-        .args(["limit", "--", "/bin/echo", marker])
-        .env("KERN_SCOPE", "1")
-        .env("KERN_LANDLOCK_REQUIRED", "1")
-        .output();
-    let Ok(lost) = lost else {
-        eprintln!("skip: could not spawn kern");
-        return;
-    };
-    let out = String::from_utf8_lossy(&lost.stdout).to_string();
-    let err = String::from_utf8_lossy(&lost.stderr).to_string();
-    assert!(
-        !out.contains(marker),
-        "a lost confinement must not reach the workload. stdout={out:?} stderr={err:?}"
-    );
-    assert!(
-        !lost.status.success() && err.contains("--landlock-rw"),
-        "the abort must be non-zero and name the flag. stdout={out:?} stderr={err:?}"
-    );
-
-    // The three states that must NOT fire, so the belt cannot become a spurious refusal:
-    //  * inside a scope with no request at all,
-    //  * the variable inherited from a user's shell with no scope around it,
-    //  * request and paths both present.
-    let dir = std::env::temp_dir().join(format!("kern-it-ll-commit-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    let dir_s = dir.to_str().unwrap_or_default().to_string();
-    for (label, args, envs) in [
-        (
-            "in a scope, nothing requested",
-            vec!["limit", "--", "/bin/echo", marker],
-            vec![("KERN_SCOPE", "1")],
-        ),
-        (
-            "stray variable, no scope",
-            vec!["limit", "--", "/bin/echo", marker],
-            vec![("KERN_LANDLOCK_REQUIRED", "1")],
-        ),
-        (
-            "requested and carried",
-            vec![
-                "limit",
-                "--landlock-rw",
-                dir_s.as_str(),
-                "--",
-                "/bin/echo",
-                marker,
-            ],
-            vec![("KERN_SCOPE", "1"), ("KERN_LANDLOCK_REQUIRED", "1")],
-        ),
-    ] {
-        let mut c = std::process::Command::new(bin);
-        c.args(&args);
-        for (k, v) in &envs {
-            c.env(k, v);
-        }
-        let Ok(o) = c.output() else {
-            eprintln!("skip: could not spawn kern for {label}");
-            continue;
-        };
-        let so = String::from_utf8_lossy(&o.stdout).to_string();
-        let se = String::from_utf8_lossy(&o.stderr).to_string();
-        if kern_isolation::landlock_abi().is_none() && envs.len() == 2 {
-            // The third case legitimately refuses on a kernel with no Landlock, for a different reason.
-            continue;
-        }
-        assert!(
-            so.contains(marker),
-            "{label}: the belt must not fire here. stdout={so:?} stderr={se:?}"
-        );
-    }
-    let _ = fs::remove_dir_all(&dir);
-}
-
-/// An empty or missing `--landlock-rw` value is a usage error on `run`, where `box` merely skips it.
-/// The divergence is deliberate and is asserted so it cannot be "tidied up" into parity: a box that
-/// loses a grant still has namespaces, seccomp and a read-only root; `run` has none of them, so a value
-/// that silently vanishes turns a confinement request into an unconfined process.
-#[test]
-fn run_landlock_rw_rejects_an_empty_or_missing_value() {
-    for args in [
-        vec!["limit", "--landlock-rw", "", "--", "/bin/echo", "RAN"],
-        vec!["limit", "--landlock-rw", "   ", "--", "/bin/echo", "RAN"],
-        vec!["limit", "--landlock-rw"],
-    ] {
-        let out = kern_out(&args);
-        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-        assert!(
-            !out.status.success() && !stdout.contains("RAN"),
-            "{args:?} must be a usage error, not a run. stdout={stdout:?} stderr={stderr:?}"
-        );
-        assert!(
-            stderr.contains("--landlock-rw"),
-            "the usage error must name the flag. stderr={stderr:?}"
-        );
-    }
-}
-
 /// `down` COUNTS WHAT IT STOPPED, NOT WHAT IT WAS ASKED TO STOP.
 ///
 /// MEASURED before the fix: `compose down` on a stack that had never been started printed
@@ -12809,515 +12466,6 @@ fn from_an_earlier_stage_builds_an_image_that_runs_and_hides_deleted_files() {
     assert!(
         leaked.contains("clean"),
         "a file deleted behind an opaque directory must not reappear in the squashed image, got {leaked:?}"
-    );
-}
-
-/// **`kern run` is capped by a leaf it creates AND removes, without a systemd scope.**
-///
-/// `kern run` used to buy its cap with a transient `systemd-run --user --scope`, which cleaned up
-/// from outside and cost 4.12 ms of a 4.70 ms run (measured, 200 samples, the shipped extreme
-/// binary). It now caps directly under `kern.slice` and reaps the leaf itself. That trade is only
-/// sound if BOTH halves hold, so both are asserted here on one run:
-///
-///   1. the cap is REAL and is the requested value, read from the workload's own cgroup;
-///   2. nothing is left behind, read from the slice after the process is gone.
-///
-/// Half 2 alone would pass on a build that applies no cap at all, and half 1 alone would pass on a
-/// build that leaks a directory per invocation, which is what the systemd `--collect` used to
-/// prevent. Skipped where this host caps another way (no `kern.slice`), which is a host property.
-#[test]
-fn a_kern_run_is_capped_by_a_leaf_it_removes_afterwards() {
-    let Some(slice) = find_kern_slice() else {
-        eprintln!("skip: no kern.slice under this user's cgroup, so this host caps another way");
-        return;
-    };
-    // The workload reads its OWN `memory.max`, through its own `/proc/self/cgroup`. Asking the
-    // cgroup and not kern is the rule this project keeps for cap questions: a value kern prints is
-    // kern's claim, and a value the kernel exposes to the capped process is the cap.
-    let out = kern()
-        .args([
-            "limit",
-            "--memory",
-            "64m",
-            "--",
-            "sh",
-            "-c",
-            "c=$(cut -d: -f3 /proc/self/cgroup); echo \"$c\"; cat /sys/fs/cgroup$c/memory.max",
-        ])
-        .output()
-        .expect("run kern");
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut lines = text.lines();
-    let (Some(cg), Some(max)) = (lines.next(), lines.next()) else {
-        eprintln!("skip: `kern run` produced no cgroup reading here: {text:?}");
-        return;
-    };
-    let leaf = cg.rsplit('/').next().unwrap_or("");
-    if !leaf.starts_with("kern-run-") {
-        eprintln!(
-            "skip: this host did not take the direct path ({cg}), so there is no leaf of ours"
-        );
-        return;
-    }
-    assert_eq!(
-        max.trim(),
-        "67108864",
-        "`--memory 64m` must be the workload's own `memory.max`, not a larger ancestor's: {text:?}"
-    );
-    // AND THE DIRECTORY IS GONE. The `rmdir` is the parent's, in `Drop`, after the `waitpid` - the
-    // job systemd's `--collect` did on the path this replaced. A leak here is invisible to the user
-    // and accumulates one directory per `kern run`.
-    assert!(
-        !slice.join(leaf).exists(),
-        "the `kern run` leaf {leaf} must be removed when the command exits, or every run leaks a cgroup dir"
-    );
-}
-
-/// **A live `kern run` is not a box, and `kern ps` must not report it as one.**
-///
-/// `kern ps` lists every live `kern-box-*` directory it finds and WARNS that those with no registry
-/// record cannot be stopped. `kern run`'s leaf now lives in the same slice as the boxes', so the
-/// name is the only thing keeping the two apart.
-///
-/// MEASURED before the prefixes were split, with a `kern-box-run-<live pid>` placed in `kern.slice`
-/// by hand:
-///
-/// ```text
-/// kern: warning: 1 box(es) are RUNNING with no registry record, so `kern stop` cannot reach them
-/// kern:   run (supervisor pid 149338)
-/// ```
-///
-/// The assertion is on OUR pid rather than on the warning's presence, because this suite runs in
-/// parallel and another test's box may legitimately produce that line at the same moment.
-#[test]
-fn a_live_kern_run_is_not_reported_as_a_box_by_ps() {
-    let Some(slice) = find_kern_slice() else {
-        eprintln!("skip: no kern.slice under this user's cgroup, so this host caps another way");
-        return;
-    };
-    let mut child = kern()
-        .args(["limit", "--", "sleep", "5"])
-        .spawn()
-        .expect("spawn kern run");
-    let pid = child.id();
-    let leaf = wait_for_leaf_of(&slice, pid);
-    let Some(name) = leaf else {
-        let _ = child.kill();
-        let _ = child.wait();
-        eprintln!(
-            // HIS WORDS, MEASURED ON THE HOST THAT PRODUCES IT, not mine guessed from a machine where
-            // it never fires: `kern.slice` EXISTS there (so the earlier skip is not the one firing),
-            // the live `kern run` sits in `0::/init.scope`, and no leaf named after it appears. "Caps
-            // another way" claimed a second mechanism; there is none, it does not cap at all.
-            "skip: kern.slice exists, but `kern run` never moved its process into it - the process \
-             stayed in the caller's own cgroup, so no leaf named after it can appear, and nothing \
-             caps it here"
-        );
-        return;
-    };
-    let ps = kern().arg("ps").output().expect("run kern ps");
-    let _ = child.kill();
-    let _ = child.wait();
-    let seen = format!(
-        "{}{}",
-        String::from_utf8_lossy(&ps.stdout),
-        String::from_utf8_lossy(&ps.stderr)
-    );
-    // THE CONSEQUENCE FIRST, then the mechanism. What a user sees is the warning; the prefix is only
-    // how it is prevented. Asserting the prefix first would fail this test one line before it ever
-    // exercised `kern ps`, and the report would name a naming convention rather than the defect.
-    assert!(
-        !seen.contains(&format!("supervisor pid {pid}")),
-        "`kern ps` must not report a running `kern run` as an unreachable box, got:\n{seen}"
-    );
-    assert!(
-        name.starts_with("kern-run-"),
-        "a `kern run` must not land in a leaf that carries the BOX prefix, got {name}"
-    );
-}
-
-/// **A `kern run` killed by its own cap says so, and the code that says it is the one holding the
-/// leaf.**
-///
-/// The OOM message used to be printed by the scope proxy, which could only read a shared ANCESTOR's
-/// counter because `--collect` had already removed the box's own cgroup. The direct path's parent
-/// reads the leaf itself, before dropping the guard that removes it. That ordering is the whole
-/// test: read the counter one line later and it finds nothing, which is the silent 137 this message
-/// exists to end.
-///
-/// Skipped where no memory cap can bind (WSL2's default kernel, a stock Raspberry Pi OS) - there the
-/// workload is not killed at all, and that is the host, not kern.
-#[test]
-fn a_kern_run_killed_by_its_own_cap_reports_the_oom() {
-    if find_kern_slice().is_none() {
-        eprintln!("skip: no kern.slice under this user's cgroup, so this host caps another way");
-        return;
-    }
-    // A HEAP HOG WITH NO INTERPRETER, so the test does not depend on python being installed: `sh`
-    // grows a shell variable, which is an ordinary heap allocation charged to the cgroup.
-    //
-    // ⛔ `ulimit -v` FIRST, AND IT IS NOT BELT AND BRACES. The loop doubles its string forever, so
-    // the ONLY thing that ends it is a limit; writing it with the cgroup as that limit made the
-    // test's safety depend on the very thing it is testing. MEASURED on 2026-10-09 at 20:20: on one
-    // run the cap did not bind, `kern run` warned and executed anyway, this shell reached 25.5 GB in
-    // the cgroup it had inherited from the terminal, and the HOST's OOM killer took the largest
-    // process on the machine - the maintainer's editor, with every session in it.
-    //
-    // 256 MiB of address space is far above the 16 MiB cgroup cap, so where the cap binds the cgroup
-    // still kills first and this test measures exactly what it measured before. Where the cap does
-    // NOT bind, the shell dies at 256 MiB with a non-137 status and the guard below SKIPS, which is
-    // the honest outcome: nothing to assert, and no crater. kern itself now refuses that start, so
-    // this is the second of two independent stops rather than the only one.
-    let out = kern()
-        .args([
-            "limit",
-            "--memory",
-            "16m",
-            "--",
-            "sh",
-            "-c",
-            "ulimit -v 262144; s=xxxxxxxxxxxxxxxx; while :; do s=$s$s; done",
-        ])
-        .output()
-        .expect("run kern");
-    let code = out.status.code();
-    if code != Some(137) {
-        eprintln!("skip: no memory cap bound here (exit {code:?}), so nothing could be OOM-killed");
-        return;
-    }
-    let err = String::from_utf8_lossy(&out.stderr);
-    // 137 IS NOT PROOF OF WHOSE KILL IT WAS, and on a small host it may not be kern's. An external
-    // later pass saw this fail 1 run in 10 on a 7 GB WSL2 machine running the whole suite in parallel,
-    // and it does not reproduce on 31 GB (0 in 6 full runs, 0 in 15 of this test alone). The
-    // hypothesis that fits both observations is the HOST's OOM killer taking the box while the suite
-    // is at its peak, which produces the same 137 with nothing for kern to say. Unproven either way,
-    // so the message carries what a remote report needs instead of asserting a cause: the host's
-    // global OOM counter, which moves only when the kernel kills something.
-    let host_ooms = std::fs::read_to_string("/proc/vmstat")
-        .ok()
-        .and_then(|v| {
-            v.lines()
-                .find(|l| l.starts_with("oom_kill "))
-                .map(|l| l.to_string())
-        })
-        .unwrap_or_else(|| "oom_kill unavailable".to_string());
-    assert!(
-        err.contains("OOM killer"),
-        "a 137 from kern's own cap must be explained, not left as a bare signal.\n  \
-         kern said: {err:?}\n  host counter: {host_ooms}\n  \
-         If the host counter moved during this run, the kill may be the HOST's and not kern's cap, \
-         which is a defect in this test rather than in kern; report both lines either way."
-    );
-}
-
-/// **`kern run` propagates its command's exit code and forwards a fatal signal to it.**
-///
-/// Both were free while `kern run` `exec()`d in place: the workload WAS the process. The direct path
-/// forks, so the parent now has to translate the child's wait status and relay Ctrl-C, and a proxy
-/// that gets either wrong is invisible until a script depends on it. The SIGINT half asserts 130
-/// (`128 + SIGINT`) reaches the caller, which can only happen if the parent forwarded the signal and
-/// then reported the child's death rather than dying first.
-#[test]
-fn a_kern_run_reports_its_commands_exit_code_and_relays_a_signal() {
-    let out = kern()
-        .args(["limit", "--", "sh", "-c", "exit 42"])
-        .output()
-        .expect("run kern");
-    assert_eq!(
-        out.status.code(),
-        Some(42),
-        "`kern run` must exit with the command's own code, got {:?}: {}",
-        out.status.code(),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let mut child = kern()
-        .args(["limit", "--", "sleep", "30"])
-        .spawn()
-        .expect("spawn kern run");
-    // WAIT FOR THE HANDLER, NOT FOR THE FORK. Both are needed and only the second was checked: the
-    // proxy installs its `SIGINT` handler after forking, so a signal sent in between finds the
-    // DEFAULT disposition and kills the proxy outright. That window is too short to hit on a quiet
-    // desktop and wide enough on GitHub's runner, where this read a signal death as a broken relay.
-    // `SigCgt` is the kernel's own record of what has a handler, so it is the readiness that matters.
-    let mut relays = false;
-    for _ in 0..200 {
-        if has_forked(child.id()) && catches_sigint(child.id()) {
-            relays = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
-    let st = child.wait().expect("wait kern run");
-    if relays {
-        assert_eq!(
-            st.code(),
-            Some(128 + libc::SIGINT),
-            "a SIGINT to `kern run` must reach the command and come back as 130, got {st:?}"
-        );
-    } else {
-        // NO PROXY AND NO HANDLER: on a host where `kern run` neither caps nor scopes it `exec`s the
-        // workload in place, so there is nothing left to convert a signal death into a code and the
-        // process is simply killed. That is the correct behaviour there, and asserting 130 against it
-        // would be asserting the host. Stated rather than skipped, so the case is still checked.
-        assert_eq!(
-            st.code(),
-            None,
-            "with no relaying process the SIGINT must kill `kern run` outright, got {st:?}"
-        );
-    }
-}
-
-/// **An inherited `KERN_DIRECT_CAPS` is the PARENT's decision, and `kern run` must not act on it.**
-///
-/// The direct-path decision is recorded in an env var, so it survives into everything kern execs -
-/// the workload included, and so into a `kern` that workload runs. `kern run` now READS that value
-/// to decide whether to fork and which leaf to build, which is exactly what makes an inherited one
-/// harmful.
-///
-/// The discriminant is `KERN_NO_SCOPE=1`, whose documented meaning is that no scope and no
-/// delegated slice are used. It returns from the decision site BEFORE the marker is ever written, so
-/// an inherited `1` is the only thing that can be read there. MEASURED with the scrub removed:
-///
-/// ```text
-/// 0::/user.slice/user-1000.slice/user@1000.service/kern.slice/kern-run-255890
-/// ```
-///
-/// where the command should have stayed in the caller's own cgroup. `kern box` has scrubbed at its
-/// entry since the marker existed; `run` did not need to until it started reading the value.
-#[test]
-fn a_kern_run_does_not_inherit_its_parents_direct_path_decision() {
-    if find_kern_slice().is_none() {
-        eprintln!(
-            "skip: no kern.slice under this user's cgroup, so there is nothing to be lured into"
-        );
-        return;
-    }
-    let out = kern()
-        .args(["limit", "--", "cat", "/proc/self/cgroup"])
-        .env("KERN_NO_SCOPE", "1")
-        .env("KERN_DIRECT_CAPS", "1") // the poison: a decision this invocation never made
-        .env("KERN_ALLOW_UNCAPPED", "1") // KERN_NO_SCOPE is deliberate here; silence its warning
-        .output()
-        .expect("run kern");
-    let cg = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    assert!(
-        !cg.is_empty(),
-        "the command must have run: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        !cg.contains("kern.slice"),
-        "`KERN_NO_SCOPE=1` must not cap through kern.slice on an INHERITED marker, got {cg}"
-    );
-    // AND NOTHING IS ASSERTED ABOUT THE SLICE'S CONTENTS, deliberately. The first version of this
-    // test also required `kern.slice` to hold zero `kern-run-*` leaves, which is a property of a
-    // SHARED directory and not of this invocation: under the suite's parallelism the other `kern run`
-    // tests have their own leaves in it at that instant, and the assertion read 2 where it demanded 0.
-    // A test that fails because a sibling test is running is worse than no test - the cgroup line
-    // above is this invocation's own evidence, and it is what goes red when the scrub is removed.
-}
-
-/// **A `kern run` cleans up after a `kern run` that was killed before it could clean up itself.**
-///
-/// The leaf is removed by the parent's `Drop` on every ordinary exit, so the only way one survives is
-/// a parent that never ran it: a SIGKILL, an OOM, a power cut. `kern box` self-heals that through
-/// `sweep_orphans_off_hot_path`, called by its launcher AFTER the box is spawned. Nothing on the
-/// `run` path called it at all, so on a machine that only ever runs `kern run` those leaves
-/// accumulated until a `kern box` or a `kern gc` came along.
-///
-/// The sweep now runs in `run`'s own parent while it waits on the workload, which is why this test
-/// asserts a dead-owner leaf disappears across an ORDINARY `kern run` and not across a `gc`.
-///
-/// The owner pid is one verified absent from `/proc`, not merely a large number: `pid_max` varies by
-/// kernel, and a pid above it can never exist, which would make the test pass for the wrong reason.
-#[test]
-fn a_kern_run_sweeps_a_leaf_left_by_a_kern_run_that_was_killed() {
-    // ASK THE VERB WHERE IT CAPS, because every cheaper way of guessing has now been wrong once.
-    //
-    // First this looked for `kern.slice` on the filesystem and planted there. That is not the
-    // question: `apply_limits` uses `kern.slice` only when placement into it is PERMITTED, and falls
-    // back to the caller's own cgroup when cgroup v2 delegation containment refuses the migration.
-    // On GitHub's runner the directory exists, the cap binds in the caller's cgroup instead, the
-    // sweep correctly scans that one, and a leaf planted in `kern.slice` is never looked at. The
-    // second version measured that a cap is built at all: necessary, and still not enough, because
-    // it proved the sweep RUNS without proving WHERE.
-    //
-    // So the workload reports its own cgroup, and the parent of that leaf is by construction the
-    // directory this verb caps and sweeps in. One reading, no inference.
-    let reported = kern()
-        .args([
-            "run",
-            "-m",
-            "64m",
-            "--",
-            "/bin/sh",
-            "-c",
-            "sed -n 's/^0:://p' /proc/self/cgroup",
-        ])
-        .output();
-    let leaf = reported
-        .as_ref()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    // It must be a leaf THIS VERB named. Without a `kern-run-` component the caller's own cgroup was
-    // echoed back, meaning no capped leaf was built and there is nothing here to sweep.
-    let Some(slice) = leaf
-        .rsplit_once('/')
-        .filter(|(_, n)| n.starts_with("kern-run-"))
-        .map(|(parent, _)| std::path::PathBuf::from(format!("/sys/fs/cgroup{parent}")))
-        .filter(|p| p.is_dir())
-    else {
-        eprintln!("skip: `kern run` built no capped leaf of its own here ({leaf:?}), so it forks no reaper and sweeps nothing");
-        return;
-    };
-    let dead = (2u32..2_000_000)
-        .rev()
-        .find(|pid| !Path::new(&format!("/proc/{pid}")).exists())
-        .expect("a pid that is not in use");
-    let orphan = slice.join(format!("kern-run-{dead}"));
-    if fs::create_dir(&orphan).is_err() {
-        eprintln!("skip: cannot create a cgroup dir under {slice:?} on this host");
-        return;
-    }
-    // UP TO TEN RUNS, because the per-start sweep examines at most `SWEEP_LIMIT` entries so that its
-    // cost stays O(1): under this suite's parallelism the slice can hold more than that at the
-    // instant of any one run, and the planted dir is then simply not among the ones looked at. Ten
-    // bounded attempts is still a statement about the sweep - with the call removed, no number of
-    // runs clears it - and it is not a statement about which entry a single readdir happened to
-    // reach.
-    let mut gone = false;
-    for _ in 0..10 {
-        let _ = kern().args(["limit", "--", "/bin/true"]).output();
-        if !orphan.exists() {
-            gone = true;
-            break;
-        }
-    }
-    // COUNTED BEFORE THE CLEANUP, because the other way this can fail is the bounded sweep never
-    // reaching the planted entry: it examines at most `SWEEP_LIMIT` per run, and under this suite's
-    // parallelism the slice can hold more. A bare "was not reaped" cannot tell that apart from "the
-    // sweep never ran", which is exactly the ambiguity that cost a CI round to resolve by hand.
-    let crowd = fs::read_dir(&slice).map(|d| d.count()).unwrap_or(0);
-    let _ = fs::remove_dir(&orphan);
-    assert!(
-        gone,
-        "a dead-owner `kern run` leaf must be reaped by a later `kern run`, or a host that only ever \
-         runs this verb accumulates one directory per killed launcher. The slice held {crowd} \
-         entries at the end; the sweep examines at most 128 per run, so a number near or above that \
-         means the planted dir was never looked at rather than never swept"
-    );
-}
-
-/// **A plain `kern run` under its DEFAULT cap must say nothing, and the check that decides it must
-/// read the WORKLOAD's cgroup rather than its own.**
-///
-/// `kern run` keeps this process OUTSIDE the capped leaf whenever it forks, so that a whole-box OOM
-/// cannot take the process that has to report it. The "no RAM ceiling" notice therefore cannot be
-/// answered from `/proc/self/cgroup`: that names a cgroup which is uncapped BY CONSTRUCTION.
-///
-/// MEASURED against a build with the directory argument replaced by `None`, which is the whole of
-/// the defect this pins: every plain `kern run` printed
-///
-/// ```text
-/// kern: warning: KERN_NO_SCOPE skipped the systemd scope, and with it kern's DEFAULT memory cap -
-/// this command runs with no RAM ceiling and no OOM backstop ...
-/// ```
-///
-/// over a workload whose own `memory.max` read 536870912, and named a variable that was not set.
-///
-/// The assertion is paired: the notice must be absent AND the cap must really be there. Absence
-/// alone would pass on a build that stopped applying the default altogether, which is the failure
-/// the notice exists to report.
-#[test]
-fn a_default_capped_kern_run_is_silent_and_the_cap_is_really_there() {
-    let out = kern()
-        .args([
-            "limit",
-            "--",
-            "sh",
-            "-c",
-            "c=$(cut -d: -f3 /proc/self/cgroup); cat /sys/fs/cgroup$c/memory.max",
-        ])
-        .env_remove("KERN_QUIET")
-        .env_remove("KERN_ALLOW_UNCAPPED")
-        .env_remove("KERN_NO_SCOPE")
-        .output()
-        .expect("run kern");
-    let err = String::from_utf8_lossy(&out.stderr).into_owned();
-    let cap = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if cap.is_empty() || cap == "max" {
-        eprintln!(
-            "skip: no memory cap binds on this host, so there is nothing to stay quiet about"
-        );
-        return;
-    }
-    assert_eq!(
-        cap, "536870912",
-        "a plain `kern run` must carry kern's 512 MiB default in the WORKLOAD's own cgroup: {err}"
-    );
-    assert!(
-        !err.contains("no RAM ceiling"),
-        "the default cap is in force, so nothing may claim otherwise. This fires when the check \
-         reads the supervisor's cgroup instead of the workload's: {err}"
-    );
-}
-
-/// **The uncapped notice must name the reason it can actually name.**
-///
-/// One message used to serve every way of reaching this branch, and it said "unset KERN_NO_SCOPE to
-/// get the default back". `KERN_NO_SCOPE` is only one of them: a host with no systemd user manager
-/// whose own cgroup cannot hold a capped child gets here too, and there that sentence names a
-/// variable the user never set and a remedy that changes nothing. An instruction that cannot work
-/// is worse than none, because it ends the reader's search at the wrong place.
-///
-/// Both halves are asserted in the same test, because either alone is satisfiable by a build that
-/// prints one message unconditionally.
-#[test]
-fn the_uncapped_notice_names_the_cause_it_can_name_and_not_the_other_one() {
-    // WITH the opt-out: the variable is the cause, so the message must name it.
-    let opted_out = kern()
-        .args(["limit", "--", "/bin/true"])
-        .env("KERN_NO_SCOPE", "1")
-        .env_remove("KERN_QUIET")
-        .env_remove("KERN_ALLOW_UNCAPPED")
-        .output()
-        .expect("run kern");
-    let a = String::from_utf8_lossy(&opted_out.stderr).into_owned();
-    if !a.contains("no RAM ceiling") {
-        eprintln!("skip: a cap still binds under KERN_NO_SCOPE here, so the notice is correct to stay quiet");
-        return;
-    }
-    assert!(
-        a.contains("KERN_NO_SCOPE"),
-        "with the opt-out set, the notice must name it as the cause: {a}"
-    );
-    // WITHOUT it, and with no user manager reachable. `XDG_RUNTIME_DIR` pointing at a directory with
-    // no `systemd` socket in it is what makes `user_systemd_present()` false, so this is a controlled
-    // input rather than a host property: it reproduces on any host, including one that does have a
-    // manager.
-    let nomgr = std::env::temp_dir().join(format!("kern-nomgr-{}", std::process::id()));
-    let _ = fs::create_dir_all(&nomgr);
-    let out = kern()
-        .args(["limit", "--", "/bin/true"])
-        .env("XDG_RUNTIME_DIR", &nomgr)
-        .env("DBUS_SESSION_BUS_ADDRESS", "")
-        .env_remove("KERN_NO_SCOPE")
-        .env_remove("KERN_QUIET")
-        .env_remove("KERN_ALLOW_UNCAPPED")
-        .output()
-        .expect("run kern");
-    let b = String::from_utf8_lossy(&out.stderr).into_owned();
-    let _ = fs::remove_dir_all(&nomgr);
-    if !b.contains("no RAM ceiling") {
-        eprintln!("skip: this host still capped the run with no user manager, so the branch was not reached");
-        return;
-    }
-    assert!(
-        !b.contains("KERN_NO_SCOPE"),
-        "with the opt-out UNSET, the notice must not blame it, or it sends the reader after a \
-         variable they never set: {b}"
     );
 }
 

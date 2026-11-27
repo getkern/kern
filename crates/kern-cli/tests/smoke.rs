@@ -203,7 +203,8 @@ fn bare_kern_shows_the_short_banner() {
     let out = kern().output().expect("run kern");
     assert!(out.status.success());
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.contains("kern box"), "banner should mention `kern box`");
+    // `kern run` leads since 0.57.0 (`kern run` = `kern box`, Docker's semantics).
+    assert!(s.contains("kern run"), "banner should mention `kern run`");
     assert!(s.contains("--help"), "banner should point to --help");
     // The long OPTIONS-for-box reference belongs to `--help`, not the bare banner.
     assert!(!s.contains("--cpuset-cpus"), "bare banner must stay short");
@@ -1051,10 +1052,11 @@ fn the_started_signal_carries_the_oom_verdict_and_the_workload_signal() {
     );
 }
 
-/// `kern exec` puts the OOM verdict on `KERN_STARTED_FD` too, for a command killed WITH ITS BOX.
+/// `kern exec` puts the OOM verdict on `KERN_STARTED_FD` too, for a command the OOM killer ended.
 ///
-/// `memory.oom.group=1` makes an OOM take the whole box, so a command run with `kern exec` dies with
-/// it. The exec path attributed that kill and printed a sentence, but wrote nothing to the caller's
+/// A `kern box` OOM is per process since 22/11 (`memory.oom.group=0`, as Docker): the command over
+/// the cap dies and the box goes on, and the verdict is read from the box's own `oom_kill` counter.
+/// With `--oom-group` (every SDK sandbox) the OOM takes the whole box and the command with it. The exec path attributed that kill and printed a sentence, but wrote nothing to the caller's
 /// descriptor, so an SDK could only read the 137: MEASURED, a resident sandbox reported
 /// `bytearray(400 << 20)` under a 128 MiB cap as `killed`, where a fresh box says `oom`.
 ///
@@ -2240,12 +2242,15 @@ fn an_image_volume_gets_an_anonymous_volume_that_goes_with_the_box() {
     let while_kept = anon();
     // A box that leaves nothing (foreground, not kept, no --rm) takes its volume with it: the next
     // box of the name must start fresh, as a new docker container does (Grok's round 6, case 22).
+    // `kern box`, which keeps nothing: `kern run` keeps its box as `docker run` keeps its container
+    // since 0.57.0, and with it the anonymous volume, until `rm -v`.
     let fg_name = format!("kfg{}", std::process::id());
     let fg = k(&[
-        "run",
-        "--name",
+        "box",
         &fg_name,
+        "--image",
         &tag,
+        "--",
         "sh",
         "-c",
         "echo CHANGED > /data/f",
@@ -2630,8 +2635,7 @@ fn build_check_reports_without_building_and_its_status_is_the_answer() {
             .expect("run kern build --check")
     };
 
-    // A FILE THAT BUILDS: exit 0, every acted-on line reported, and the one kern drops named as
-    // dropped rather than passed over in silence.
+    // A FILE THAT BUILDS: exit 0, every acted-on line reported.
     write(
         "Dockerfile",
         "FROM alpine:3.19\nVOLUME /data\nEXPOSE 8080\nRUN true\n",
@@ -2644,9 +2648,13 @@ fn build_check_reports_without_building_and_its_status_is_the_answer() {
         text.contains("EXPOSE"),
         "an honoured line is listed: {text}"
     );
+    // VOLUME IS ACTED ON since 23/11 (an anonymous volume, as Docker makes one), and no instruction
+    // is dropped today: the summary says so rather than leaving a reader to count.
     assert!(
-        text.contains("dropped") && text.contains("VOLUME"),
-        "the line kern does not act on must be NAMED: {text}"
+        text.lines()
+            .any(|l| l.contains("ok") && l.contains("VOLUME"))
+            && text.contains("0 it does not"),
+        "VOLUME is honoured and nothing is dropped: {text}"
     );
 
     // NOTHING WAS BUILT. The verb's whole point is that it costs nothing, so the image it would
@@ -3024,7 +3032,9 @@ fn kern_docker_runs_a_script_shaped_session_on_real_boxes() {
     let (out, err) = out_err(&o);
     assert!(o.status.success(), "{err}");
     assert_eq!(out, "hi");
-    assert!(err.contains("run without --network"), "{err}");
+    // NOTHING ON STDERR, as `docker run`: it is `kern run` since 0.57.0, whose network is Docker's
+    // default, so the note the translation to `kern box` printed has nothing left to say.
+    assert!(err.is_empty(), "{err}");
     let o = run(&["run", "-d", "alpine:latest", "sleep", "60"]);
     let (out, err) = out_err(&o);
     assert!(o.status.success(), "{err}");
@@ -3322,7 +3332,6 @@ fn top_json_is_a_versioned_frame_and_the_stream_one_a_line() {
         "\"gpus\":[",
         "\"boxes\":[",
         "\"counts\":{",
-        "\"runs\":{",
         "\"services\":{\"docker_api\":",
     ] {
         assert!(frame.contains(key), "{key} missing: {frame}");

@@ -1132,7 +1132,18 @@ pub fn image_cache_overlap(src: &Path) -> Option<PathBuf> {
     let cache = fs::canonicalize(cache).unwrap_or_else(|_| cache.to_path_buf());
     let build_cache = crate::commands::build_cache_root();
     let build_cache = fs::canonicalize(&build_cache).unwrap_or(build_cache);
-    (mount_refused_by_path(src, &cache) == Some(true) && !src.starts_with(&build_cache))
+    // THE SCRATCH OF THE BUILD THAT STARTED THIS BOX, and no other: a RUN step is a `kern box`
+    // child of its build, and `RUN --mount=type=bind,from=<stage>` binds a copy the build made in
+    // `<images>/.build-<build pid>`. MEASURED: refused as kern's own state since the image cache
+    // became unmountable, so a Dockerfile binding from a stage stopped building. A box whose parent
+    // is not a build (a shell, an SDK) has no such directory to match, and stays refused.
+    let scratch = crate::commands::cache_dir()
+        .join(format!(".build-{}", std::os::unix::process::parent_id()));
+    let scratch = fs::canonicalize(&scratch).ok();
+    let from_own_build = scratch.as_ref().is_some_and(|d| src.starts_with(d));
+    (mount_refused_by_path(src, &cache) == Some(true)
+        && !src.starts_with(&build_cache)
+        && !from_own_build)
         .then_some(cache)
 }
 
