@@ -301,6 +301,7 @@ const BUILD: &[Flag] = &[
     v(&["--platform"], "--platform"),
     v(&["--secret"], "--secret"),
     v(&["--ssh"], "--ssh"),
+    v(&["--build-context"], "--build-context"),
     b(&["-q", "--quiet"], "--quiet"),
     v(&["--progress"], "--progress"),
 ];
@@ -2019,6 +2020,14 @@ mod tests {
         );
         assert_eq!(argv(Mode::Docker, &["top", "c"]), ["top", "c"]);
         assert_eq!(argv(Mode::Docker, &["attach", "c"]), ["attach", "c"]);
+        let b = argv(
+            Mode::Docker,
+            &["build", "--build-context", "x=./d", "-t", "i", "."],
+        );
+        assert!(
+            b.windows(2).any(|w| w == ["--build-context", "x=./d"]),
+            "{b:?}"
+        );
         assert_eq!(argv(Mode::Docker, &["container", "top", "c"]), ["top", "c"]);
         assert_eq!(
             argv(

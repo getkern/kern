@@ -44,6 +44,73 @@ pub(crate) struct BuildInputs {
     secrets: HashMap<String, SecretSource>,
     ssh: HashMap<String, SshSource>,
     no_cache: bool,
+    contexts: HashMap<String, NamedContext>,
+}
+
+/// A `--build-context name=...` (buildx's named contexts): a directory, or an image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NamedContext {
+    Dir(PathBuf),
+    Image(String),
+}
+
+/// Read one `--build-context` value: `name=<dir>` (relative to where kern was run, as buildx reads
+/// it) or `name=docker-image://<ref>`. The other schemes buildx has (`oci-layout://`, a git or
+/// HTTP URL) are refused by name rather than read as a directory of that spelling.
+fn parse_context_spec(spec: &str) -> Result<(String, NamedContext), Error> {
+    let usage = || {
+        Error::Build(format!(
+            "--build-context {spec}: expected <name>=<dir> or <name>=docker-image://<ref>"
+        ))
+    };
+    let (name, value) = spec.split_once('=').ok_or_else(usage)?;
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b':'))
+        || value.is_empty()
+    {
+        return Err(usage());
+    }
+    if let Some(r) = value.strip_prefix("docker-image://") {
+        if r.is_empty() {
+            return Err(usage());
+        }
+        return Ok((name.to_string(), NamedContext::Image(r.to_string())));
+    }
+    for scheme in ["oci-layout://", "https://", "http://", "git@", "git://"] {
+        if value.starts_with(scheme) {
+            return Err(Error::Build(format!(
+                "--build-context {spec}: a `{scheme}` context is not read by kern; a directory \
+                 or docker-image://<ref> is"
+            )));
+        }
+    }
+    let dir = std::path::absolute(value)
+        .map_err(|e| Error::Build(format!("--build-context {spec}: {e}")))?;
+    if !dir.is_dir() {
+        return Err(Error::Build(format!(
+            "--build-context {spec}: {} is not a directory",
+            dir.display()
+        )));
+    }
+    Ok((name.to_string(), NamedContext::Dir(dir)))
+}
+
+/// The named context `name`, when the build was given one.
+pub(crate) fn named_context(name: &str) -> Option<NamedContext> {
+    inputs().contexts.get(name).cloned()
+}
+
+/// The overlay chain a `--from=`/`from=` names that is NOT an earlier stage (the parser and the
+/// stage rewrite have taken those): a named context first, as buildx resolves one before the image
+/// of the same spelling, a directory being a chain of one; else the image, pulled if need be.
+pub(crate) fn chain_of(from: &str) -> Result<Vec<String>, Error> {
+    match named_context(from) {
+        Some(NamedContext::Dir(d)) => Ok(vec![d.to_string_lossy().into_owned()]),
+        Some(NamedContext::Image(r)) => crate::commands::resolve_image(&r).map(|(l, _)| l),
+        None => crate::commands::resolve_image(from).map(|(l, _)| l),
+    }
 }
 
 static INPUTS: std::sync::OnceLock<BuildInputs> = std::sync::OnceLock::new();
@@ -66,6 +133,7 @@ pub(crate) fn set_build_inputs(
     secrets: &[String],
     ssh: &[String],
     no_cache: bool,
+    contexts: &[String],
 ) -> Result<(), Error> {
     let mut b = BuildInputs {
         no_cache,
@@ -78,6 +146,10 @@ pub(crate) fn set_build_inputs(
     for s in ssh {
         let (id, src) = parse_ssh_spec(s)?;
         b.ssh.insert(id, src);
+    }
+    for c in contexts {
+        let (name, ctx) = parse_context_spec(c)?;
+        b.contexts.insert(name, ctx);
     }
     let _ = INPUTS.set(b);
     Ok(())
@@ -499,7 +571,7 @@ fn cache_mount(
 /// and `RUN --mount=type=bind,from=s,source=/c` listed and read that host directory; as a cache
 /// mount the step wrote into it, and the poisoned entry served every later build of that id.
 fn copy_out_of_image(from: &str, source: &str, scratch: &Path) -> Result<PathBuf, Error> {
-    let (lower, _) = crate::commands::resolve_image(from)?;
+    let lower = chain_of(from)?;
     let _ = std::fs::remove_dir_all(scratch);
     std::fs::create_dir_all(scratch)
         .map_err(|e| Error::Build(format!("RUN --mount from={from} scratch: {e}")))?;
@@ -953,5 +1025,37 @@ mod tests {
             ..secret
         };
         assert!(mount_cache_key(&bind, || "content-hash".into()).contains("content-hash"));
+    }
+}
+
+#[cfg(test)]
+mod build_context_tests {
+    use super::*;
+
+    /// `--build-context` reads buildx's two kinds kern builds from, and refuses the others by name.
+    #[test]
+    fn a_named_context_is_a_directory_or_an_image_and_nothing_else() {
+        let dir = std::env::temp_dir();
+        let (n, c) = parse_context_spec(&format!("extra={}", dir.display())).expect("dir");
+        assert_eq!(n, "extra");
+        assert!(matches!(c, NamedContext::Dir(_)));
+        assert_eq!(
+            parse_context_spec("base=docker-image://alpine:3.19").expect("image"),
+            (
+                "base".to_string(),
+                NamedContext::Image("alpine:3.19".to_string())
+            )
+        );
+        for bad in ["nope", "=x", "x=", "x=docker-image://"] {
+            assert!(parse_context_spec(bad).is_err(), "{bad}");
+        }
+        let e = parse_context_spec("x=https://github.com/a/b")
+            .expect_err("a URL")
+            .to_string();
+        assert!(e.contains("https://"), "{e}");
+        let e = parse_context_spec("x=/surely/not/a/dir/9")
+            .expect_err("missing")
+            .to_string();
+        assert!(e.contains("not a directory"), "{e}");
     }
 }

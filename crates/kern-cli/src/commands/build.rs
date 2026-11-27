@@ -875,7 +875,13 @@ fn build_one(args: BuildArgs) -> Result<(), Error> {
     let bmap = build_arg_map(&args)?;
     let instrs = crate::dockerfile::parse(&text, &bmap).map_err(Error::Build)?;
     // Read before anything runs, so a malformed `--secret` fails the build at its first line.
-    super::buildmounts::set_build_inputs(args.secrets, args.ssh, args.no_cache)?;
+    super::buildmounts::set_build_inputs(
+        args.secrets,
+        args.ssh,
+        args.no_cache,
+        args.build_contexts,
+    )?;
+    let instrs = from_named_contexts(instrs)?;
 
     let cache = cache_dir();
     own_only_dir(&cache).map_err(|e| Error::Oci(format!("cache dir: {e}")))?;
@@ -2721,4 +2727,39 @@ impl Drop for SigpipeIgnored {
     fn drop(&mut self) {
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     }
+}
+
+/// `FROM <name>` where `<name>` is a `--build-context`, as buildx reads it: a `docker-image://`
+/// context replaces the reference, a stage of that name defined EARLIER keeps it (it is that stage,
+/// as for `COPY --from`), and a directory context is refused by name (kern builds on an image).
+fn from_named_contexts(
+    instrs: Vec<crate::dockerfile::Instr>,
+) -> Result<Vec<crate::dockerfile::Instr>, Error> {
+    use super::buildmounts::{named_context, NamedContext};
+    use crate::dockerfile::Instr;
+    let mut stages: Vec<String> = Vec::new();
+    let mut out = Vec::with_capacity(instrs.len());
+    for ins in instrs {
+        match ins {
+            Instr::From { image, as_name } => {
+                let is_stage = stages.iter().any(|s| s.eq_ignore_ascii_case(&image));
+                let image = match (is_stage, named_context(&image)) {
+                    (false, Some(NamedContext::Image(r))) => r,
+                    (false, Some(NamedContext::Dir(d))) => return Err(Error::Build(format!(
+                        "FROM {image}: the build context '{image}' is a directory ({}), and kern \
+                             builds a stage on an image; name an image (docker-image://<ref>), or \
+                             COPY --from={image} into one",
+                        d.display()
+                    ))),
+                    _ => image,
+                };
+                if let Some(n) = &as_name {
+                    stages.push(n.clone());
+                }
+                out.push(Instr::From { image, as_name });
+            }
+            other => out.push(other),
+        }
+    }
+    Ok(out)
 }

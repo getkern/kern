@@ -465,6 +465,8 @@ pub enum Command {
         no_cache: bool,
         /// `--platform <os/arch>`, as many as given: the platforms to build for (none: this machine).
         platforms: Vec<String>,
+        /// `--build-context name=<dir>|docker-image://<ref>`, as many as given (buildx's flag).
+        build_contexts: Vec<String>,
     },
     /// `kern pod create <name> [--no-outbound] [--no-uid-range] [--bridge <cidr>]` / `pod ls` / `pod rm
     /// <name>`: a pod is a shared network, either one namespace or one bridge.
@@ -4402,7 +4404,14 @@ const NO_VALUE_FLAGS: &[&str] = &[
 const EXEC_VALUE_FLAGS: &[&str] = &["--env", "--user", "--workdir"];
 const EXEC_NO_VALUE_FLAGS: &[&str] = &["--detach", "--interactive", "--tty"];
 const PULL_VALUE_FLAGS: &[&str] = &["--dest", "--platform"];
-const BUILD_VALUE_FLAGS: &[&str] = &["--build-arg", "--file", "--platform", "--tag", "--target"];
+const BUILD_VALUE_FLAGS: &[&str] = &[
+    "--build-arg",
+    "--build-context",
+    "--file",
+    "--platform",
+    "--tag",
+    "--target",
+];
 const BUILD_NO_VALUE_FLAGS: &[&str] = &["--check", "--quiet"];
 
 fn split_equals_flags<'a>(
@@ -7105,6 +7114,7 @@ fn parse_build(rest: &[&str]) -> Result<Command, Error> {
     let mut quiet = false;
     let mut secrets: Vec<String> = Vec::new();
     let mut ssh: Vec<String> = Vec::new();
+    let mut build_contexts: Vec<String> = Vec::new();
     let mut no_cache = false;
     let mut platforms: Vec<String> = Vec::new();
     let mut i = 1; // rest[0] == "build"
@@ -7174,11 +7184,15 @@ fn parse_build(rest: &[&str]) -> Result<Command, Error> {
             "--secret" => secrets.push(value("--secret id=<id>[,src=<file>|,env=<VAR>]")?),
             "--ssh" => ssh.push(value("--ssh default|<id>[=<socket>|<key>]")?),
             "--no-cache" => no_cache = true,
+            // `--build-context name=<dir>|docker-image://<ref>`: buildx's named contexts, read by
+            // `COPY --from=name`, `RUN --mount=from=name` and `FROM name` (see `buildmounts`).
+            "--build-context" => build_contexts
+                .push(value("--build-context <name>=<dir>|docker-image://<ref>")?),
             // NAMED, because "unknown build flag" sent a reader to re-read their whole command line
             // to find which word kern meant.
             s if s.starts_with('-') && s != "-" => {
                 return Err(Error::Build(format!(
-                    "unknown build flag '{s}' - `kern build` takes -t/--tag, -f/--file, --build-arg, --target, --platform, --secret, --ssh, --no-cache, -q/--quiet, --check"
+                    "unknown build flag '{s}' - `kern build` takes -t/--tag, -f/--file, --build-arg, --build-context, --target, --platform, --secret, --ssh, --no-cache, -q/--quiet, --check"
                 )))
             }
             s if context.is_none() => context = Some(s.to_string()),
@@ -7205,6 +7219,7 @@ fn parse_build(rest: &[&str]) -> Result<Command, Error> {
         ssh,
         no_cache,
         platforms,
+        build_contexts,
     })
 }
 
@@ -7661,6 +7676,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
             ssh,
             no_cache,
             platforms,
+            build_contexts,
         } => {
             // `-` as the context or the `-f`: stdin, as `docker build` reads it. The guard keeps the
             // directory it was written to until the build is done, and removes it after.
@@ -7681,6 +7697,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
                 ssh: &ssh,
                 no_cache,
                 platforms: &platforms,
+                build_contexts: &build_contexts,
             };
             // ONE ARGUMENT STRUCT FOR BOTH, so `--check` resolves the Dockerfile, the context and
             // the build args through exactly the fields a real build does: a report about a

@@ -8319,6 +8319,12 @@ fn build_value(
         .map(|p| scalar_str(p.trim()))
         .filter(|p| !p.is_empty())
         .collect();
+    // `build.additional_contexts:` (a map or a `name=value` list), the named contexts
+    // `COPY --from=<name>` reads. It reached `config` and was dropped before the build.
+    let additional_contexts = node
+        .child("additional_contexts")
+        .map(|n| kv_pairs_from(n, Some(dotenv)))
+        .unwrap_or_default();
     (
         BuildDirective {
             context,
@@ -8328,6 +8334,7 @@ fn build_value(
             secrets,
             ssh,
             platforms,
+            additional_contexts,
         },
         missing,
     )
@@ -12288,6 +12295,22 @@ mod tests {
                 bs.len()
             ),
         }
+    }
+
+    /// `build.additional_contexts:` reaches the build, map or list, as `name=value` (it reached
+    /// `config` only); the build-arg parse beside it is the control.
+    #[test]
+    fn additional_contexts_reach_the_build() {
+        let b = parse(
+            "services:\n  app:\n    build:\n      context: .\n      additional_contexts:\n        extra: ./extra\n        base: docker-image://alpine:3.19\n      args: [A=1]\n",
+        )
+        .expect("parses");
+        let bd = b[0].build.as_ref().expect("a build");
+        assert_eq!(
+            bd.additional_contexts,
+            ["extra=./extra", "base=docker-image://alpine:3.19"]
+        );
+        assert_eq!(bd.args, ["A=1"]);
     }
 
     /// AN ALIAS BEFORE ITS ANCHOR is refused with go-yaml's sentence, as a value, a merge and an

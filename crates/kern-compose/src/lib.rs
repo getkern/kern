@@ -67,6 +67,9 @@ pub struct BuildDirective {
     pub ssh: Vec<String>,
     /// `build.platforms:` - the platforms to build for, as `kern build --platform` takes them.
     pub platforms: Vec<String>,
+    /// `build.additional_contexts:` - `name=value`, value a directory relative to the compose file
+    /// or `docker-image://<ref>`: `kern build --build-context`.
+    pub additional_contexts: Vec<String>,
 }
 
 /// One `build.secrets:` entry.

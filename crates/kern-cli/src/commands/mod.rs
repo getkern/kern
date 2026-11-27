@@ -5266,6 +5266,8 @@ pub struct BuildArgs<'a> {
     /// image that is the WRONG image, with nothing said, so the name is resolved against the file's
     /// stage names and an unknown one is refused rather than approximated.
     pub target: Option<&'a str>,
+    /// `--build-context name=<dir>|docker-image://<ref>` (buildx's named contexts).
+    pub build_contexts: &'a [String],
 }
 
 /// Execute a MULTI-STAGE build. Each stage is built in order via the ordinary single-stage `build_run`
@@ -5399,13 +5401,17 @@ fn prepare_stage(
                                 image_chains.entry(img.clone())
                             {
                                 // Pull (if not cached) + resolve the external image's overlay chain -
-                                // the SAME path `FROM`/`--image` use (`resolve_image` → `pull_to_cache`).
-                                // Runs synchronously on the single-threaded build main, so the confined
-                                // copy that follows keeps the fork-safety invariant.
-                                let (lower, _cfg) = resolve_image(img)?;
-                                slot.insert(lower);
+                                // the SAME path `FROM`/`--image` use (`resolve_image` → `pull_to_cache`),
+                                // or the `--build-context` of that name (a directory is a chain of one,
+                                // so the same confined copy reads it). Runs synchronously on the
+                                // single-threaded build main, so the copy keeps the fork-safety invariant.
+                                slot.insert(buildmounts::chain_of(img)?);
                             }
-                            (image_chains[img].clone(), format!("image '{img}'"))
+                            let label = match buildmounts::named_context(img) {
+                                Some(_) => format!("build context '{img}'"),
+                                None => format!("image '{img}'"),
+                            };
+                            (image_chains[img].clone(), label)
                         }
                     };
                     if !pulled_from_stage {
@@ -7071,6 +7077,32 @@ pub(crate) fn resolve_builds_for(
         }
         for a in &bd.args {
             cmd.arg("--build-arg").arg(a); // already ${VAR}-interpolated by the parser (guard 2)
+        }
+        // `build.additional_contexts:`: `--build-context`. A directory resolves against the compose
+        // file and stays inside the project, as every path in the file does; an image passes on.
+        for ac in &bd.additional_contexts {
+            let Some((name, value)) = ac.split_once('=') else {
+                continue;
+            };
+            if value.contains("://") {
+                cmd.arg("--build-context").arg(ac);
+                continue;
+            }
+            let abs = std::fs::canonicalize(base.join(value)).map_err(|e| {
+                Error::Compose(format!(
+                    "service '{}': build additional_contexts '{name}' {value}: {e}",
+                    b.name
+                ))
+            })?;
+            if !abs.starts_with(&root) {
+                return Err(Error::Compose(format!(
+                    "service '{}': build additional_contexts '{name}' {value} is outside the \
+                     project (refused){WIDEN_HINT}",
+                    b.name
+                )));
+            }
+            cmd.arg("--build-context")
+                .arg(format!("{name}={}", abs.to_string_lossy()));
         }
         // `build.secrets:` and `build.ssh:`, for `RUN --mount=type=secret|ssh` (see `buildmounts`).
         // A secret FILE resolves against the compose file and stays inside the project, as every

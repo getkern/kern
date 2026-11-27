@@ -259,6 +259,9 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   sequence", exit 1), and the box's exit code when it ends. `-di` gives a detached box an stdin
   without a terminal. Through `compat docker`'s CLI and kern's Docker API too; `inspect` reports
   `Tty` and `OpenStdin`.
+- **`kern build --build-context name=<dir>|docker-image://<ref>`**, buildx's named contexts, read by
+  `COPY --from=name`, `RUN --mount=from=name` and `FROM name`; compose's `build.additional_contexts`
+  and `docker build --build-context` under `compat docker` pass them on.
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where
