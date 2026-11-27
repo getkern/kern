@@ -3411,10 +3411,15 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         // nameserver line at all, which is the same as it had before it asked.
         memory_low: args.memory_reservation,
         cpu_weight: args.cpu_weight,
-        dns: if args.dns.is_empty() {
-            inherited_nameservers
-        } else {
+        // `--egress-allow` WITHOUT `--dns`: the egress pump's own name server, which answers every
+        // name with the address its transparent door listens behind (see `egress`); the box has no
+        // other way to look a name up.
+        dns: if !args.dns.is_empty() {
             args.dns.to_vec()
+        } else if !args.egress_allow.is_empty() {
+            vec!["127.0.0.1".to_string()]
+        } else {
+            inherited_nameservers
         },
         dns_search: args.dns_search.to_vec(),
         dns_options: args.dns_options.to_vec(),

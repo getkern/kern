@@ -262,6 +262,10 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
 - **`kern build --build-context name=<dir>|docker-image://<ref>`**, buildx's named contexts, read by
   `COPY --from=name`, `RUN --mount=from=name` and `FROM name`; compose's `build.additional_contexts`
   and `docker build --build-context` under `compat docker` pass them on.
+- **`--egress-allow` works for clients that ignore `HTTPS_PROXY`**: Node's `fetch` and `https.get`
+  without `NODE_USE_ENV_PROXY`, Java. A name server and a redirect of TCP 80/443 inside the box send
+  them to the same filtering proxy, which reads the name from the SNI or the `Host`; the TLS session
+  stays the box's own, and every other port and address stays unreachable.
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where

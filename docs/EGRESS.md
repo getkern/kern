@@ -45,7 +45,7 @@ Some addresses no rule opens, `0.0.0.0/0` included: loopback, link-local (the cl
 `169.254.169.254`), multicast, broadcast and unspecified. A list kern cannot read is refused before the
 box starts (`--egress-deny '*'` too: that is a box without a network).
 
-## The client inside the box has to speak proxy
+## The client inside the box: with the proxy variables or without
 
 kern hands the box the allowlist as a **forward proxy** and exports `http_proxy`, `https_proxy` and
 their uppercase spellings into its environment, so anything that honours those variables works with
@@ -72,6 +72,16 @@ hands the answer back to the box. Measured with `--egress-allow pypi.org` on bus
 A host not on the list is refused either way. The difference that remains: with `curl` the TLS session
 is the box's own; with busybox `wget` it is the proxy's, which checks the certificate as `curl` on the
 host does.
+
+A client that ignores the variables reaches the same proxy. The box's `resolv.conf` names a name
+server of kern's inside the box (unless `--dns` names another), which answers every name with
+`198.18.0.1`, an address of the box's own loopback (198.18.0.0/15 is reserved and never routed); a rule
+in the box's network namespace sends its TCP 80 and 443 to kern, which reads the name the client asked
+for (the TLS SNI, the HTTP `Host`) and asks the proxy for it. The TLS session is the box's own, with the
+site's certificate; the proxy's checks are the same, and a name off the list gets a refused connection.
+Measured with `--egress-allow example.com`, every proxy variable unset: Node 22 and 24 `fetch` and
+`https.get` 200, Python `urllib` 200, `github.com` refused; any other port of `198.18.0.1` and any other
+address stay unreachable. `KERN_EGRESS_TRANSPARENT=0` keeps the proxy door alone.
 
 ## Keys the box never holds: `--egress-secret`
 
@@ -137,9 +147,10 @@ host, matched by exact name (a subdomain gets no key). The host is added to `--e
    host-local service, and it tunnels **only ports 80 and 443**, so an allowlisted host's `:22` or
    `:6379` is not reachable.
 
-Because the box has no route except the proxy (point 1), a workload that simply ignores `HTTP_PROXY` and
-tries to open a raw socket to `evil.com:443` gets `ENETUNREACH`: there is nowhere for the packet to go.
-The proxy is not a suggestion; it is the only door.
+Because the box has no route except the proxy (point 1), a workload that opens a raw socket to an
+address it chose (`1.1.1.1:443`) gets `ENETUNREACH`: there is nowhere for the packet to go. One that
+connects by name reaches the proxy through the transparent door above, under the same checks. The
+proxy is the only door.
 
 ## What it does NOT stop (state it plainly)
 

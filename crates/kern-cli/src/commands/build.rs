@@ -2745,12 +2745,14 @@ fn from_named_contexts(
                 let is_stage = stages.iter().any(|s| s.eq_ignore_ascii_case(&image));
                 let image = match (is_stage, named_context(&image)) {
                     (false, Some(NamedContext::Image(r))) => r,
-                    (false, Some(NamedContext::Dir(d))) => return Err(Error::Build(format!(
+                    (false, Some(NamedContext::Dir(d))) => {
+                        return Err(Error::Build(format!(
                         "FROM {image}: the build context '{image}' is a directory ({}), and kern \
                              builds a stage on an image; name an image (docker-image://<ref>), or \
                              COPY --from={image} into one",
                         d.display()
-                    ))),
+                    )))
+                    }
                     _ => image,
                 };
                 if let Some(n) = &as_name {

@@ -1173,6 +1173,13 @@ fn pump_main(box_pid1: i32, box_port: u16, sock_path: &std::path::Path, ready_fd
             unsafe { libc::_exit(1) };
         }
     };
+    // AND THE TRANSPARENT DOOR, before the workload runs: a client that ignores `HTTPS_PROXY` reaches
+    // the same proxy (see `transparent_egress`). Best effort: the proxy door above stands either way.
+    // `KERN_EGRESS_TRANSPARENT=0`: the proxy door alone, for A/B measuring and for telling the two
+    // doors apart when one misbehaves.
+    if crate::global_env("KERN_EGRESS_TRANSPARENT").is_none_or(|v| v != "0") {
+        transparent_egress(sock_path);
+    }
     // LISTENING. Tell the launcher, which is holding the box's workload until it hears this: without
     // the byte it refuses the box rather than running it with a dead proxy behind `http_proxy`. Every
     // failure path above exits instead, and the exit closes this pipe, which the launcher reads as EOF.
@@ -1202,6 +1209,262 @@ fn pump_main(box_pid1: i32, box_port: u16, sock_path: &std::path::Path, ready_fd
         }
     }
     unsafe { libc::_exit(0) }
+}
+
+// ---- TRANSPARENT EGRESS ----------------------------------------------------------------------
+//
+// MEASURED BEFORE (26/11, kern 0.57 of the branch): with `--egress-allow example.com`, Node 22 and
+// 24 `fetch` and `https.get` failed with EAI_AGAIN: they ignore `HTTPS_PROXY` and the box has no DNS,
+// while busybox `wget` and Python's `urllib` went through the proxy. Node and Java are what agents
+// are written in, so the door has to work without the variables:
+//
+// - every name the box looks up resolves to `EGRESS_ADDR` (a DNS answer of this pump's own, on
+//   127.0.0.1:53; the box's `resolv.conf` names it), so the POLICY stays the proxy's alone: a name
+//   off the allowlist gets an address and then a refused connection, as through the proxy door;
+// - `EGRESS_ADDR` is a local address of the box's `lo`, and a `nat` rule of the box's own sends its
+//   TCP 80 and 443 to two listeners of this pump on ephemeral ports of 127.0.0.1 (no port a workload
+//   could want is taken);
+// - those listeners read the name the client is after (the TLS SNI, the HTTP `Host`) and ask the
+//   proxy for it with a `CONNECT`, then relay the bytes as they are: TLS stays end to end, with the
+//   site's own certificate, and the proxy's checks (allowlist, public addresses only) all apply.
+
+/// The SNI host name of a TLS ClientHello at the start of `buf`, `None` when the record is not one
+/// or not complete yet. Bounded by the lengths it reads, so a hostile client cannot make it read
+/// past `buf`.
+pub(crate) fn tls_sni(buf: &[u8]) -> Option<String> {
+    let rec_len = usize::from(u16::from_be_bytes([*buf.get(3)?, *buf.get(4)?]));
+    if *buf.first()? != 0x16 || buf.len() < 5 + rec_len {
+        return None;
+    }
+    let hs = buf.get(5..5 + rec_len)?;
+    if *hs.first()? != 0x01 {
+        return None;
+    }
+    // handshake header (4), version (2), random (32), session id
+    let mut i = 4 + 2 + 32;
+    let sid = usize::from(*hs.get(i)?);
+    i += 1 + sid;
+    let cs = usize::from(u16::from_be_bytes([*hs.get(i)?, *hs.get(i + 1)?]));
+    i += 2 + cs;
+    let cm = usize::from(*hs.get(i)?);
+    i += 1 + cm;
+    let ext_len = usize::from(u16::from_be_bytes([*hs.get(i)?, *hs.get(i + 1)?]));
+    i += 2;
+    let end = i.checked_add(ext_len)?.min(hs.len());
+    while i + 4 <= end {
+        let kind = u16::from_be_bytes([*hs.get(i)?, *hs.get(i + 1)?]);
+        let len = usize::from(u16::from_be_bytes([*hs.get(i + 2)?, *hs.get(i + 3)?]));
+        let body = hs.get(i + 4..i + 4 + len)?;
+        if kind == 0 {
+            // server_name_list: length (2), then entries of type (1), length (2), name
+            let mut j = 2;
+            while j + 3 <= body.len() {
+                let t = *body.get(j)?;
+                let n = usize::from(u16::from_be_bytes([*body.get(j + 1)?, *body.get(j + 2)?]));
+                let name = body.get(j + 3..j + 3 + n)?;
+                if t == 0 {
+                    let s = std::str::from_utf8(name).ok()?;
+                    return valid_host(s).then(|| s.to_ascii_lowercase());
+                }
+                j += 3 + n;
+            }
+            return None;
+        }
+        i += 4 + len;
+    }
+    None
+}
+
+/// A host name as a CONNECT may carry it: letters, digits, `-` and `.`, no more than DNS allows.
+fn valid_host(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 253
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+}
+
+/// The `Host` of an HTTP request whose headers are complete in `buf` (its port dropped), `None`
+/// before `\r\n\r\n` or without one.
+pub(crate) fn http_host(buf: &[u8]) -> Option<String> {
+    let end = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(buf.get(..end)?).ok()?;
+    head.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        if !k.trim().eq_ignore_ascii_case("host") {
+            return None;
+        }
+        let v = v.trim();
+        let host = v.rsplit_once(':').map_or(v, |(h, p)| {
+            if p.bytes().all(|b| b.is_ascii_digit()) {
+                h
+            } else {
+                v
+            }
+        });
+        valid_host(host).then(|| host.to_ascii_lowercase())
+    })
+}
+
+/// The answer to one DNS query: every `A` question is `EGRESS_ADDR` (TTL 5), anything else an
+/// empty NOERROR, so a client tries IPv4 and the proxy decides. `None` for what is not a query.
+pub(crate) fn dns_answer(q: &[u8]) -> Option<Vec<u8>> {
+    if q.len() < 12 || q.get(2)? & 0x80 != 0 {
+        return None;
+    }
+    if u16::from_be_bytes([*q.get(4)?, *q.get(5)?]) != 1 {
+        return None;
+    }
+    // The question: labels to a zero, then type and class.
+    let mut i = 12;
+    loop {
+        let l = usize::from(*q.get(i)?);
+        if l == 0 {
+            i += 1;
+            break;
+        }
+        if l > 63 {
+            return None;
+        }
+        i += 1 + l;
+    }
+    let qtype = u16::from_be_bytes([*q.get(i)?, *q.get(i + 1)?]);
+    let question = q.get(12..i + 4)?;
+    let a = qtype == 1;
+    let mut r = Vec::with_capacity(question.len() + 32);
+    r.extend_from_slice(q.get(..2)?);
+    // QR, the RD it asked, RA; NOERROR.
+    r.extend_from_slice(&[0x81 | (q.get(2)? & 0x01), 0x80]);
+    r.extend_from_slice(&[0, 1, 0, u8::from(a), 0, 0, 0, 0]);
+    r.extend_from_slice(question);
+    if a {
+        r.extend_from_slice(&[0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 5, 0, 4]);
+        r.extend_from_slice(&kern_isolation::nft::EGRESS_ADDR);
+    }
+    Some(r)
+}
+
+/// Fork a child of the pump that runs `serve` and dies with the pump.
+fn serve_child(serve: impl FnOnce()) {
+    // SAFETY: the pump is single-threaded here; the child serves and `_exit`s.
+    let c = unsafe { libc::fork() };
+    if c == 0 {
+        // SAFETY: plain calls on this process; `_exit` on the way out.
+        unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
+        drop_signals();
+        serve();
+        unsafe { libc::_exit(0) };
+    }
+}
+
+/// One redirected connection: the name from its first bytes, a `CONNECT` for it, then the relay.
+fn transparent_relay(mut client: std::net::TcpStream, sock_path: &std::path::Path, port: u16) {
+    let _ = client.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let host = loop {
+        let got = if port == 443 {
+            tls_sni(&buf)
+        } else {
+            http_host(&buf)
+        };
+        if got.is_some() || buf.len() > 16 * 1024 {
+            break got;
+        }
+        match client.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.extend_from_slice(chunk.get(..n).unwrap_or_default()),
+        }
+    };
+    let Some(host) = host else { return };
+    let _ = client.set_read_timeout(None);
+    let Ok(mut up) = UnixStream::connect(sock_path) else {
+        return;
+    };
+    if up
+        .write_all(
+            format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n").as_bytes(),
+        )
+        .is_err()
+    {
+        return;
+    }
+    // The proxy's answer, to its blank line; anything but a 200 ends the connection.
+    let mut head: Vec<u8> = Vec::new();
+    let mut one = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && head.len() < 8192 {
+        match up.read(&mut one) {
+            Ok(1) => head.push(one[0]),
+            _ => return,
+        }
+    }
+    if !head.starts_with(b"HTTP/1.1 200") && !head.starts_with(b"HTTP/1.0 200") {
+        return;
+    }
+    if up.write_all(&buf).is_err() {
+        return;
+    }
+    pump_streams(client, up);
+}
+
+/// Set up the transparent door in the box's network namespace this pump is in. Each step that
+/// fails leaves the box with the proxy door only, and says so once.
+fn transparent_egress(sock_path: &std::path::Path) {
+    let note = |what: &str| {
+        eprintln!(
+            "kern: note: egress: a client that ignores HTTPS_PROXY gets no route in this box ({what}); \
+             one that reads it goes through the proxy as before"
+        );
+    };
+    let addr = std::net::Ipv4Addr::from(kern_isolation::nft::EGRESS_ADDR);
+    if !kern_isolation::iface_set_ipv4("lo:egress", addr, std::net::Ipv4Addr::BROADCAST)
+        || !kern_isolation::iface_up("lo:egress")
+    {
+        note("its address could not be set on lo");
+        return;
+    }
+    let (Ok(l80), Ok(l443)) = (
+        std::net::TcpListener::bind(("127.0.0.1", 0)),
+        std::net::TcpListener::bind(("127.0.0.1", 0)),
+    ) else {
+        note("its listeners could not bind");
+        return;
+    };
+    let (Ok(a80), Ok(a443)) = (l80.local_addr(), l443.local_addr()) else {
+        return;
+    };
+    if let Err(e) = kern_isolation::nft::install_egress_redirect_here(a80.port(), a443.port()) {
+        note(&format!("nftables: {e}"));
+        return;
+    }
+    match std::net::UdpSocket::bind(("127.0.0.1", 53)) {
+        Ok(dns) => serve_child(move || {
+            let mut q = [0u8; 512];
+            loop {
+                let Ok((n, from)) = dns.recv_from(&mut q) else {
+                    continue;
+                };
+                if let Some(r) = q.get(..n).and_then(dns_answer) {
+                    let _ = dns.send_to(&r, from);
+                }
+            }
+        }),
+        Err(e) => note(&format!("its name server could not bind 127.0.0.1:53: {e}")),
+    }
+    for (listener, port) in [(l80, 80u16), (l443, 443u16)] {
+        let sp = sock_path.to_path_buf();
+        serve_child(move || {
+            for conn in listener.incoming() {
+                let Ok(client) = conn else { continue };
+                // SAFETY: one fork per connection, as the proxy door's loop does.
+                let c = unsafe { libc::fork() };
+                if c == 0 {
+                    transparent_relay(client, &sp, port);
+                    unsafe { libc::_exit(0) };
+                }
+                // The parent's copy of the accepted socket goes with `client` here.
+            }
+        });
+    }
 }
 
 /// Join the box's NETWORK namespace (and, when needed, its USER namespace first), but NEVER its PID
@@ -1845,5 +2108,60 @@ mod tests {
             host_of_authority("user@[2606:4700::1]:443"),
             Some("2606:4700::1".into())
         );
+    }
+}
+
+#[cfg(test)]
+mod transparent_tests {
+    use super::*;
+
+    /// A REAL ClientHello (OpenSSL 3's `s_client -servername example.com`, captured), its SNI read;
+    /// every prefix of it is incomplete (`None`), the case a client's first segment is.
+    #[test]
+    fn the_sni_of_a_real_client_hello_is_read_and_a_prefix_is_not() {
+        let hello = include_bytes!("testdata/clienthello-example.com.bin");
+        assert_eq!(tls_sni(hello).as_deref(), Some("example.com"));
+        for n in [0, 4, 5, 40, hello.len() - 1] {
+            assert_eq!(tls_sni(&hello[..n]), None, "{n} bytes");
+        }
+        // Not a handshake record at all.
+        assert_eq!(tls_sni(b"GET / HTTP/1.1\r\n\r\n"), None);
+    }
+
+    #[test]
+    fn the_http_host_is_read_without_its_port_and_only_once_the_head_is_complete() {
+        assert_eq!(
+            http_host(b"GET / HTTP/1.1\r\nHost: Example.com:8080\r\nA: b\r\n\r\n").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(http_host(b"GET / HTTP/1.1\r\nHost: example.com\r\n"), None);
+        assert_eq!(
+            http_host(b"GET / HTTP/1.1\r\nHost: a b\r\n\r\n"),
+            None,
+            "not a host name"
+        );
+    }
+
+    /// Every `A` is the egress address; an `AAAA` is an empty NOERROR; a response is no question.
+    #[test]
+    fn the_name_server_answers_every_a_with_the_egress_address() {
+        // id 0x1234, RD, one question: example.com A IN
+        let mut q = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        q.extend_from_slice(b"\x07example\x03com\x00");
+        q.extend_from_slice(&[0, 1, 0, 1]);
+        let r = dns_answer(&q).expect("an answer");
+        assert_eq!(&r[..2], &[0x12, 0x34]);
+        assert_eq!(r[3] & 0x0f, 0, "NOERROR");
+        assert_eq!(&r[6..8], &[0, 1], "one answer");
+        assert!(r.ends_with(&kern_isolation::nft::EGRESS_ADDR));
+        let mut aaaa = q.clone();
+        let n = aaaa.len();
+        aaaa[n - 3] = 28;
+        let r = dns_answer(&aaaa).expect("an answer");
+        assert_eq!(&r[6..8], &[0, 0], "no AAAA answer");
+        let mut resp = q.clone();
+        resp[2] |= 0x80;
+        assert_eq!(dns_answer(&resp), None);
+        assert_eq!(dns_answer(&q[..10]), None);
     }
 }

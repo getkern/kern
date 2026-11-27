@@ -536,6 +536,66 @@ fn table_batch(ifname: &str) -> (Vec<u8>, u32) {
     b.finish()
 }
 
+/// The address a box with `--egress-allow` resolves every name to (198.18.0.0/15 is reserved for
+/// benchmarking, RFC 2544, and never routed), and on which its TCP 80 and 443 are redirected to the
+/// egress pump: see [`egress_redirect_batch`].
+pub const EGRESS_ADDR: [u8; 4] = [198, 18, 0, 1];
+
+const NFTA_REDIR_REG_PROTO_MIN: u16 = 1;
+const EGRESS_TABLE: &str = "kern_egress";
+
+/// TRANSPARENT EGRESS, as one batch: in an `inet` table of its own, a `nat` chain on the output
+/// hook redirects TCP to [`EGRESS_ADDR`] port 80 to `to80` and 443 to `to443`, the pump's two
+/// listeners on 127.0.0.1. So a client that ignores `HTTPS_PROXY` (Node's `fetch`, Java) reaches
+/// the same filtering proxy, which reads the name from the SNI or the `Host`, and every other port
+/// stays unroutable. PURE: what goes on the wire, for a test to read.
+fn egress_redirect_batch(to80: u16, to443: u16) -> (Vec<u8>, u32) {
+    let mut b = Batch::new();
+    b.msg(NFT_MSG_NEWTABLE, NLM_F_CREATE, |m| {
+        attr_str(m, NFTA_TABLE_NAME, EGRESS_TABLE)
+    });
+    b.msg(NFT_MSG_NEWCHAIN, NLM_F_CREATE, |m| {
+        attr_str(m, NFTA_CHAIN_TABLE, EGRESS_TABLE);
+        attr_str(m, NFTA_CHAIN_NAME, "out");
+        nest(m, NFTA_CHAIN_HOOK, |h| {
+            attr_u32(h, NFTA_HOOK_HOOKNUM, NF_INET_LOCAL_OUT);
+            // NF_IP_PRI_NAT_DST, where a destination NAT on locally generated packets runs.
+            attr_u32(h, NFTA_HOOK_PRIORITY, (-100i32) as u32);
+        });
+        attr_str(m, NFTA_CHAIN_TYPE, "nat");
+    });
+    for (port, to) in [(80u16, to80), (443u16, to443)] {
+        b.msg(NFT_MSG_NEWRULE, NLM_F_CREATE | NLM_F_APPEND, |m| {
+            attr_str(m, NFTA_RULE_TABLE, EGRESS_TABLE);
+            attr_str(m, NFTA_RULE_CHAIN, "out");
+            nest(m, NFTA_RULE_EXPRESSIONS, |e| {
+                meta(e, NFT_META_NFPROTO, REG_1);
+                cmp_eq(e, REG_1, &[NFPROTO_IPV4]);
+                meta(e, NFT_META_L4PROTO, REG_1);
+                cmp_eq(e, REG_1, &[6]);
+                payload(e, NFT_PAYLOAD_NETWORK_HEADER, 16, 4, REG_1);
+                cmp_eq(e, REG_1, &EGRESS_ADDR);
+                payload(e, NFT_PAYLOAD_TRANSPORT_HEADER, 2, 2, REG_1);
+                cmp_eq(e, REG_1, &port.to_be_bytes());
+                expr(e, "immediate", |d| {
+                    attr_u32(d, NFTA_IMMEDIATE_DREG, REG_1);
+                    nest(d, NFTA_IMMEDIATE_DATA, |v| {
+                        attr(v, NFTA_DATA_VALUE, &to.to_be_bytes())
+                    });
+                });
+                expr(e, "redir", |d| attr_u32(d, NFTA_REDIR_REG_PROTO_MIN, REG_1));
+            });
+        });
+    }
+    b.finish()
+}
+
+/// Install [`egress_redirect_batch`] in the network namespace this process is in.
+pub fn install_egress_redirect_here(to80: u16, to443: u16) -> io::Result<()> {
+    let (batch, acks) = egress_redirect_batch(to80, to443);
+    send_batch(&batch, acks)
+}
+
 /// Send a batch on a fresh `NETLINK_NETFILTER` socket of THIS network namespace and read its `acks`
 /// acknowledgements; the first error is the answer. Bounded by a one-second receive timeout.
 fn send_batch(batch: &[u8], acks: u32) -> io::Result<()> {
@@ -1318,6 +1378,18 @@ mod against_a_stand_in {
     /// THE `nft` TOOL CAN READ WHAT KERN WROTE. The kernel takes a set with no key type; `nft` aborts
     /// printing a rule that looks it up (Grok's round 6, case 37). In a namespace of its own, with the
     /// host's `nft`: the listing exits 0 and names the key's types.
+    #[test]
+    fn the_egress_redirect_names_its_address_ports_and_a_nat_chain() {
+        let (batch, acks) = egress_redirect_batch(3129, 3130);
+        // A table, a chain and two rules, each acknowledged.
+        assert_eq!(acks, 4);
+        let has = |needle: &[u8]| batch.windows(needle.len()).any(|w| w == needle);
+        assert!(has(b"kern_egress\0") && has(b"nat\0") && has(b"redir\0"));
+        assert!(has(&EGRESS_ADDR), "the address the rules match");
+        assert!(has(&3129u16.to_be_bytes()) && has(&3130u16.to_be_bytes()));
+        assert!(has(&80u16.to_be_bytes()) && has(&443u16.to_be_bytes()));
+    }
+
     #[test]
     fn the_nft_tool_lists_the_rules_kern_writes() {
         let Some(nft) = ["/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft"]
