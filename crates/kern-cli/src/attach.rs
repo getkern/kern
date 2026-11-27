@@ -82,7 +82,8 @@ pub(crate) fn start_broker(name: &str, pid: i32, tty: bool) -> Option<RawFd> {
         return None;
     }
     if child == 0 {
-        broker(listener, wr, rd, pid);
+        let size = if tty { size_path(name, pid) } else { None };
+        broker(listener, wr, rd, pid, &sock, size.as_deref());
     }
     drop(listener);
     // SAFETY: the broker holds its own copy of the write end.
@@ -93,13 +94,30 @@ pub(crate) fn start_broker(name: &str, pid: i32, tty: bool) -> Option<RawFd> {
 /// The broker's whole life: every byte a client sends goes into `wr`. It keeps NO other descriptor
 /// of the supervisor's, because the launcher reads the readiness and notice pipes to their EOF and a
 /// copy held here would keep `kern run -d` from returning; its stdio is `/dev/null`.
-fn broker(listener: std::os::unix::net::UnixListener, wr: RawFd, rd: RawFd, supervisor: i32) -> ! {
+fn broker(
+    listener: std::os::unix::net::UnixListener,
+    wr: RawFd,
+    rd: RawFd,
+    supervisor: i32,
+    sock: &Path,
+    size: Option<&Path>,
+) -> ! {
     use std::io::Read;
+    // THE FILES GO WITH THE SUPERVISOR, however it ends: a `kern rm -f` takes it down before it
+    // reaches its own cleanup (MEASURED: the socket stayed), so the broker, which outlives it by at
+    // most one poll, removes them. Its parent changing is the supervisor gone.
+    let leave = || -> ! {
+        let _ = std::fs::remove_file(sock);
+        if let Some(p) = size {
+            let _ = std::fs::remove_file(p);
+        }
+        // SAFETY: leaving the process.
+        unsafe { libc::_exit(0) }
+    };
     // SAFETY: plain syscalls on this process's own state; `_exit` on every way out.
     unsafe {
-        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
         if libc::getppid() != supervisor {
-            libc::_exit(0);
+            leave();
         }
         libc::close(rd);
         let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
@@ -135,7 +153,11 @@ fn broker(listener: std::os::unix::net::UnixListener, wr: RawFd, rd: RawFd, supe
             })
             .collect();
         // SAFETY: `pfds` is a live vector of exactly the length passed.
-        let n = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, -1) };
+        let n = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, 500) };
+        // SAFETY: getppid has no preconditions.
+        if unsafe { libc::getppid() } != supervisor {
+            leave();
+        }
         if n < 0 {
             if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                 continue;
