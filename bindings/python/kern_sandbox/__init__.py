@@ -2779,6 +2779,13 @@ _FORGED_CUT_NOTICE = re.compile(
 
 _ANSI_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
 _CONTROL_BYTES = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+# THE BIDI CONTROLS THAT REORDER TEXT (embeddings, overrides and isolates: U+202A-202E, U+2066-2069,
+# the "Trojan Source" set). A cell printing `\u202e` makes what follows READ BACKWARDS to a human
+# looking at the reply, while the model sees the characters in their real order: the two readers of
+# one answer disagree about what it says. MEASURED: left in the MCP reply 3 of 3. Shown by NAME
+# (`<U+202E>`) rather than removed, so the reader learns the output carried one. The letter marks
+# (LRM, RLM, ALM) only attach a direction to their neighbours and are kept: Hebrew and Arabic use them.
+_BIDI_CONTROLS = re.compile("[\u202a-\u202e\u2066-\u2069]")
 
 
 def _neutralise_terminal(text: str) -> str:
@@ -2795,7 +2802,8 @@ def _neutralise_terminal(text: str) -> str:
     from a program legitimately printing the same characters without destroying real output.
     """
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return _CONTROL_BYTES.sub("", _ANSI_ESCAPES.sub("", text))
+    text = _CONTROL_BYTES.sub("", _ANSI_ESCAPES.sub("", text))
+    return _BIDI_CONTROLS.sub(lambda m: f"<U+{ord(m.group()):04X}>", text)
 
 
 def _parse_started_bytes(sig: bytes) -> "tuple[bool, int, int | None, int | None]":

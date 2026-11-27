@@ -2137,3 +2137,11 @@ def test_a_cancelled_queued_call_does_not_run(monkeypatch):
     _drive(server, _req("tools/call", mid=3, name="run_code", arguments={"code": "print(1)"}), monkeypatch)
     _drive(server, _req("tools/call", mid=4, name="run_code", arguments={"code": "print(1)"}), monkeypatch)
     assert ran == [4], ran
+
+
+def test_bidi_controls_in_box_output_are_shown_by_name():
+    """A reordering control (`U+202E` and its family) is shown as `<U+202E>`, so a human and a model
+    read the same order; Hebrew with an RLM keeps its mark, the control that only the reordering set
+    is touched. MEASURED before: U+202E left in the MCP reply 3 of 3."""
+    out = M._neutralise_terminal("ok \u202egnp.exe\u2066x\u2069 \u05e9\u05dc\u05d5\u05dd\u200f")
+    assert out == "ok <U+202E>gnp.exe<U+2066>x<U+2069> \u05e9\u05dc\u05d5\u05dd\u200f"

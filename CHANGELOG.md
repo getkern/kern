@@ -229,6 +229,9 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   kern's error.
 - **MCP: a line that is not JSON is answered**, `-32700` with `"id": null` as JSON-RPC 2.0 says, where
   it got no answer; a line whose id can be read still gets the error under that id.
+- **MCP and LangChain: a bidi control in a box's output is shown by name** (`<U+202E>`), so the text
+  a person reads and the text the model reads are in the same order; Hebrew and Arabic letter marks
+  are kept.
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where
