@@ -172,8 +172,14 @@ impl Error {
             // A refusal that names its own remedy (a taken PORT says who holds it and what frees it)
             // gets no generic line about names under it; measured on `compose up` with a port held by
             // a dev server, the hint said "`kern stop <name>` frees the name" about a port.
+            // `kern run` keeps its box (as `docker run` keeps the container), so stopping it does not
+            // free the name there: `rm -f` does, which is Docker's answer to the same conflict.
             Error::AlreadyRunning(msg) => (!msg.contains('`')).then(|| {
-                "run `kern ps` to see running boxes; `kern stop <name>` frees the name".into()
+                if crate::cli::run_verb() {
+                    "run `kern ps` to see running boxes; `kern rm -f <name>` frees the name".into()
+                } else {
+                    "run `kern ps` to see running boxes; `kern stop <name>` frees the name".into()
+                }
             }),
             // A volume error that already carries its own remedy needs no generic pointer under it:
             // printing "run `kern volume ls`" beneath two paste-ready commands is noise, and noise

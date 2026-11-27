@@ -21,6 +21,13 @@ both halves of that rule, so removing one from the parser fails the build by nam
 
 ## Unreleased
 
+**`kern run` keeps its box until `kern rm`, unless `--rm`.** A box of `kern run` left nothing to start
+again: `restart` and `start` answered "not a kept box", `cp` and `rename` failed once it had exited, its
+name was free for the next `run --name`, and `--volumes-from` lost it. It is now kept, as a container
+is: `start`, `start -a`, `restart`, `cp`, `rename` and `--volumes-from` work on it, `kern ps -a` lists
+it, a second `run --name` with its name is refused, and `kern rm` (now also taking `-v`) removes it.
+`kern box` is unchanged. `-v /path` with one field makes an anonymous volume, removed with the box.
+
 **An image cached by an older kern keeps its entrypoint.** A config blob that could not be fetched (a
 token that expired on a slow line, a refused download) was taken as an image that declares nothing:
 the pull cached it without its entrypoint, and re-reading an entry cached by v0.56.0 could write that

@@ -2408,6 +2408,17 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
                 }
             }
             let previous = crate::keepbox::read(&dir);
+            // `kern run` AND A NAME ALREADY TAKEN: refused, as `docker run --name` is ("The container
+            // name is already in use"). `kern box --keep` reusing its own layer is that verb's
+            // contract; `run` keeps its boxes only because Docker does, so it must not also adopt a
+            // box it did not make. `kern start` replays the record as `box`, so it is not refused.
+            if crate::cli::run_verb() && previous.is_some() {
+                return Err(Error::Sandbox(format!(
+                    "the name '{n}' is already in use by a box `kern ps -a` lists: `kern rm {n}` \
+                     removes it, `kern start {n}` starts it again, or give this one another --name",
+                    n = name.as_str()
+                )));
+            }
             // A DIFFERENT IMAGE ON AN EXISTING LAYER IS REFUSED, because a kept layer is a DELTA and
             // a delta only means something on the base it was written against. MEASURED: `kern box
             // m1 --image alpine:3.19 --keep` then `kern box m1 --image debian:12 --keep` ran the

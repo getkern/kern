@@ -198,7 +198,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
     {c}create{z} [OPTIONS] IMAGE [CMD...]                                A kept box recorded and not started (box's options, --name N); prints its name
     {c}start{z} [-a] <name>...                                           Run a `box --keep`/`create` box again, on the layer it left behind; -a follows its output
     {c}restart{z} [-t N] <name>...                                       Stop a kept box and start it again, or start it if stopped (N: seconds before the kill)
-    {c}rm{z} [-f] <name>...                                              Remove a stopped or exited box and its record (`--keep`: its layer too); -f stops a running one first. Prints each name removed
+    {c}rm{z} [-f] [-v] <name>...                                         Remove a stopped or exited box, its record, its layer and its anonymous volumes (-v is accepted: they always go); -f stops a running one first. Prints each name removed
     {c}rename{z} <old> <new>                                             Give a box (running or kept) a new name
     {c}update{z} [--memory M] [--cpus N] [--pids-limit P] [--timeout S] <box>  Change a box's caps: live when running (needs delegated cgroup), and a kept box's record
                                                                      --timeout S: a running detached box ends S seconds from now (0: no deadline)
@@ -310,15 +310,16 @@ fn help_text(p: &crate::ui::Palette) -> String {
                         ro|readonly, tmpfs-size=<sz>. A type= that disagrees with its src is
                         refused rather than reinterpreted
     --name <box>        Name the box (the same field as the positional name; pass one, not both)
-    --rm                Leave no exit record: `kern ps -a` will not list it and `kern wait` has
-                        nothing to read. Without it a detached (-d) box leaves one for an hour; a
-                        foreground box leaves none either way (keep one with --keep)
-    --keep              Keep this box's writable layer after it exits, under
+    --rm                Remove the box when it exits, as `docker run --rm` does. `kern run`
+                        without it keeps the box (--keep below) until `kern rm`, as Docker keeps a
+                        container. `kern box` keeps nothing unless asked; without --rm a detached
+                        (-d) box leaves an exit record for an hour so `kern wait` can read it
+    --keep              Keep this box's writable layer after it exits (the default of `kern run`), under
                         $XDG_DATA_HOME/kern/boxes/<name>, and record its command line: `kern start
                         <name>` runs it again on the same files, `kern restart` stops and starts
                         it, `kern rm <name>` removes it, `rename`, `diff` and `update` act on it,
-                        and `kern ps -a` lists it. Without this a box leaves nothing behind, which is
-                        the default; the layer is yours to delete and `gc` will not touch it.
+                        and `kern ps -a` lists it. Without it a `kern box` leaves nothing behind;
+                        the layer is yours to delete and `gc` will not touch it.
                         `--rm` does NOT undo it: that flag drops the hour-long exit breadcrumb, and
                         the layer is the thing `--keep` asked to survive. One image per layer: the
                         same name with another `--image` is refused, because a layer is a delta of

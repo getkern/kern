@@ -2442,8 +2442,20 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
         // `rm <name>...`: removes a KEPT box. Deliberately not an alias of `stop`: Docker's `rm`
         // refuses a running container, and so does this, naming `stop` instead of killing anything.
         Some("rm") => {
-            reject_unknown_flags("rm", &rest, &["-f", "--force"])?;
-            let force = rest.iter().skip(1).any(|a| *a == "-f" || *a == "--force");
+            // `-v`/`--volumes` is ACCEPTED AND IS ALREADY WHAT kern DOES: a box's anonymous volumes
+            // always go with it (see `remove_kept`), because their names are stable and the next
+            // box of that name would find the old data. Refusing the flag made `docker rm -fv`
+            // muscle memory fail and leave every box in place (MEASURED: `kern rm -f -v` on three
+            // boxes, rc 1, all three still listed).
+            reject_unknown_flags(
+                "rm",
+                &rest,
+                &["-f", "--force", "-v", "--volumes", "-fv", "-vf"],
+            )?;
+            let force = rest
+                .iter()
+                .skip(1)
+                .any(|a| matches!(*a, "-f" | "--force" | "-fv" | "-vf"));
             let names: Vec<String> = rest
                 .iter()
                 .skip(1)
@@ -2452,7 +2464,7 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
                 .collect();
             if names.is_empty() {
                 return Err(Error::Usage(
-                    "rm <name>...  (a stopped box created with `box --keep`)",
+                    "rm [-f] [-v] <name>...  (a stopped box: `kern run` without --rm, `create`, or `box --keep`)",
                 ));
             }
             Command::Rm { names, force }
@@ -5847,14 +5859,35 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                 egress_allow.push(s.host.clone());
             }
         }
+        // The name is optional (Docker-style): omit it and kern assigns `box-<pid>`, so a quick
+        // `kern box --image alpine -- sh` needs no invented name.
+        let box_name = name
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("box-{}", std::process::id()));
+        // `-v /data`, ONE FIELD: an anonymous volume at /data, as `docker run -v /data` makes one. It
+        // was refused as "1 `:`-separated fields" (MEASURED against Docker 29.1.3: `run --name r -v
+        // /dati alpine sh -c 'echo vol > /dati/x'` then `run --rm --volumes-from r alpine cat
+        // /dati/x` printed `vol` there). It becomes the anonymous volume an image's `VOLUME /data`
+        // gets ([`crate::volume::anon_name`]): the same name at every start of this box, removed
+        // with it by `--rm` and `rm -v`.
+        let volumes: Vec<String> = volumes
+            .into_iter()
+            .map(|v| {
+                if v.starts_with('/') && !v.contains(':') {
+                    let dest = match v.trim_end_matches('/') {
+                        "" => "/".to_string(),
+                        d => d.to_string(),
+                    };
+                    format!("{}:{dest}", crate::volume::anon_name(&box_name, &dest))
+                } else {
+                    v
+                }
+            })
+            .collect();
         Command::BoxRun {
             rm,
-            // The name is optional (Docker-style): omit it and kern assigns `box-<pid>`, so a quick
-            // `kern box --image alpine -- sh` needs no invented name.
             name_given: name.is_some(),
-            name: name
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("box-{}", std::process::id())),
+            name: box_name,
             rootfs,
             image,
             pull,
@@ -6067,6 +6100,16 @@ pub(crate) fn run_to_box(rest: &[&str]) -> Result<Vec<String>, Error> {
         break;
     }
     let command = rest.get(i..).unwrap_or_default();
+    // A CONTAINER OF `docker run` STAYS UNTIL `rm`, and so does a box of `kern run` now: without `--rm`
+    // it is kept, so `start`, `restart`, `cp`, `rename`, `--volumes-from` and its name outlive the
+    // process, as they do for Docker's container. MEASURED before (an external run on WSL2 against
+    // Docker 29.2.1, 10 tries each): `restart` of a `run -d` box failed 10/10 ("is not a kept box"),
+    // `start` after it exited failed 10/10 ("no kept box"), the name was free again for a second
+    // `run --name`, and `--volumes-from` could not find it once it had exited; `create` + `start` did
+    // all of it 10/10, because `create` keeps. Only before the command, where options end.
+    if !argv.iter().any(|a| *a == "--rm" || *a == "--keep") {
+        argv.push("--keep");
+    }
     match image {
         Some(img) if img.starts_with('/') || img.starts_with("./") || img.starts_with("../") => {
             return Err(Error::Cli(format!(
