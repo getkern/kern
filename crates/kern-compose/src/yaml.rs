@@ -2241,12 +2241,73 @@ fn descend_mut<'a>(root: &'a mut Node, path: &[usize]) -> &'a mut Node {
 /// `<<: *name` mapping, cloning the recorded node and resolving IT too - all spending one shared
 /// `MAX_ANCHOR_NODES` budget, so a self-referential bomb is refused rather than followed.
 fn resolve_anchors(root: &mut Node) -> Result<(), String> {
+    // AN ALIAS NEEDS ITS ANCHOR EARLIER IN THE FILE, as go-yaml reads it: the collection below is
+    // over the whole tree, so `environment: *env` above `x-env: &env` resolved, where Docker refuses
+    // the file (MEASURED 3 of 3, Compose 5.0.2: "yaml: unknown anchor 'env' referenced").
+    check_anchor_order(root, &mut std::collections::HashSet::new())?;
     let mut anchors: std::collections::HashMap<String, Node> = std::collections::HashMap::new();
     collect_anchors(root, &mut anchors);
     // Always apply - even with no anchors defined, a stray `*alias` must surface as a clear "unknown
     // anchor" error, never reach a box as the literal string `*alias`.
     let mut budget = MAX_ANCHOR_NODES;
     apply_anchors(root, &anchors, &mut budget)
+}
+
+/// Walk `node` in document order, an anchor counting from where it is written: every alias the
+/// resolver would expand (a `*x` value or item, a `<<` merge, an alias inside a flow collection)
+/// must name an anchor already seen. Reads the tree before [`collect_anchors`] takes the markers.
+fn check_anchor_order(
+    node: &Node,
+    seen: &mut std::collections::HashSet<String>,
+) -> Result<(), String> {
+    fn used(name: &str, seen: &std::collections::HashSet<String>) -> Result<(), String> {
+        if seen.contains(name) {
+            Ok(())
+        } else {
+            Err(format!("yaml: unknown anchor '{name}' referenced"))
+        }
+    }
+    fn flow(text: &str, seen: &mut std::collections::HashSet<String>) -> Result<(), String> {
+        let t = text.trim();
+        if let Some(name) = t.strip_prefix('*') {
+            return used(name.trim(), seen);
+        }
+        if t.starts_with('{') && t.ends_with('}') {
+            return check_anchor_order(&parse_inline_table(t), seen);
+        }
+        if let Some(inner) = t.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+            for item in split_top_commas(inner) {
+                flow(item, seen)?;
+            }
+        }
+        Ok(())
+    }
+    if let Some(name) = &node.anchor {
+        seen.insert(name.clone());
+    }
+    if let Some(sc) = &node.scalar {
+        flow(sc, seen)?;
+    }
+    for (key, child) in &node.children {
+        if key == "<<" {
+            for name in merge_alias_names(child.scalar.as_deref().unwrap_or_default()) {
+                used(&name, seen)?;
+            }
+        } else {
+            check_anchor_order(child, seen)?;
+        }
+    }
+    for item in &node.items {
+        let t = item.trim_start();
+        match t.strip_prefix('&') {
+            Some(after) => {
+                let len = after.find(char::is_whitespace).unwrap_or(after.len());
+                seen.insert(after[..len].to_string());
+            }
+            None => flow(t, seen)?,
+        }
+    }
+    Ok(())
 }
 
 /// Record `&name` → the node it decorates (its children already stripped of their own markers),
@@ -12231,6 +12292,23 @@ mod tests {
         }
     }
 
+    /// AN ALIAS BEFORE ITS ANCHOR is refused with go-yaml's sentence, as a value, a merge and an
+    /// item of an inline list (MEASURED 3 of 3, Compose 5.0.2); the same file with the anchor
+    /// moved first parses, the control that the ORDER is what is refused.
+    #[test]
+    fn an_alias_before_its_anchor_is_refused() {
+        for (text, name) in [
+            ("services:\n  web:\n    image: alpine\n    environment: *env\nx-env: &env\n  A: \"1\"\n", "env"),
+            ("services:\n  web:\n    <<: *base\nx-base: &base\n  image: alpine\n", "base"),
+            ("services:\n  web:\n    image: alpine\n    command: [*c, \"x\"]\nx-c: &c echo\n", "c"),
+        ] {
+            let err = parse(text).expect_err("refused");
+            assert_eq!(err, format!("yaml: unknown anchor '{name}' referenced"));
+        }
+        parse("x-c: &c echo\nservices:\n  web:\n    image: alpine\n    command: [*c, \"x\"]\n")
+            .expect("the anchor first parses");
+    }
+
     /// A LONG FORM INSIDE AN INLINE LIST is a port like the block form's (MEASURED: refused 3 of 3,
     /// Docker publishes it), the string beside it still reads, and the same mapping as a block
     /// item gives the same spec, the control that only the inline list was the gap.
@@ -12246,7 +12324,11 @@ mod tests {
         .expect("parses");
         assert_eq!(inline[0].ports, block[0].ports);
         assert_eq!(inline[0].ports.len(), 2, "{:?}", inline[0].ports);
-        assert!(inline[0].ports[0].contains("18092:80"), "{:?}", inline[0].ports);
+        assert!(
+            inline[0].ports[0].contains("18092:80"),
+            "{:?}",
+            inline[0].ports
+        );
     }
 
     #[test]
@@ -12290,8 +12372,8 @@ mod tests {
         let b2 = &boxes(si)[0];
         assert_eq!(b2.health_start_interval.as_deref(), Some("5000ms"));
         assert_eq!(b2.health_interval.as_deref(), Some("300000ms")); // e il suo gemello resta quello che era
-                                                   // THE CONTROL: a file that does not ask for it leaves it unset, and the steady interval
-                                                   // governs from the first probe exactly as before.
+                                                                     // THE CONTROL: a file that does not ask for it leaves it unset, and the steady interval
+                                                                     // governs from the first probe exactly as before.
         assert_eq!(b.health_start_interval, None);
         // `start_period` 0 (no grace) is legitimate and must reach the box as `0`, not be dropped -
         // for EVERY zero spelling, not just `0s` (the old literal whitelist dropped `0m`/`0h`).

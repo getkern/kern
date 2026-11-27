@@ -4167,13 +4167,21 @@ mod dotenv_tests {
             "x-base: &base\n  image: img\n  ports: ['18082:80']\n",
             "services:\n  web:\n    <<: *base\n    ports: !reset []\n",
         );
-        let b = parse_stack_file_at(merged, &DotEnv::default(), StackNet::Pod, None)
-            .expect("parses");
-        assert_eq!(b[0].ports, vec!["18082:80".to_string()], "the merge refilled it");
+        let b =
+            parse_stack_file_at(merged, &DotEnv::default(), StackNet::Pod, None).expect("parses");
+        assert_eq!(
+            b[0].ports,
+            vec!["18082:80".to_string()],
+            "the merge refilled it"
+        );
         let alone = "services:\n  web:\n    image: img\n    ports: !reset ['18084:80']\n";
-        let b = parse_stack_file_at(alone, &DotEnv::default(), StackNet::Pod, None)
-            .expect("parses");
-        assert!(b[0].ports.is_empty(), "no merge, the reset removes it: {:?}", b[0].ports);
+        let b =
+            parse_stack_file_at(alone, &DotEnv::default(), StackNet::Pod, None).expect("parses");
+        assert!(
+            b[0].ports.is_empty(),
+            "no merge, the reset removes it: {:?}",
+            b[0].ports
+        );
         // An override whose service holds ONLY a reset key is an empty mapping, which merges.
         let only = "services:\n  web:\n    ports: !reset ['18086:80']\n";
         let drop = merge_tag_keys(only).expect("tags read");
