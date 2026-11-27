@@ -8184,7 +8184,15 @@ pub fn run_in_sandbox_with<F: FnOnce(i32) -> Option<i32>>(
     // its own death. A FOREGROUND box is the user's own process and nothing else would carry their
     // signal inwards, so it forwards; behind a supervisor the box is signalled directly and a forward
     // would be a second delivery, so it only survives. Same discriminant as the PDEATHSIG above.
-    if die_with_parent {
+    //
+    // ⛔ EXCEPT UNDER systemd, which is not such a supervisor. A `--restart` unit runs this process as
+    // its MainPID with `KillMode=mixed`: `systemctl stop` SIGTERMs THIS process only, nothing signals the
+    // box, so swallowing it left the box running to `TimeoutStopSec` and its SIGKILL. MEASURED: a
+    // `--restart=always` box whose shell traps SIGTERM and exits 0, stopped through systemd, ended
+    // "code=killed, status=9" (exit 137) where Docker's `stop` records 0. Forwarded, it gets the signal
+    // `docker stop` sends. The OOM case that made swallowing the rule elsewhere does not arise here: the
+    // unit says `OOMPolicy=continue`, so systemd sends nothing on an OOM kill.
+    if die_with_parent || crate::cgroup::env_flag("KERN_MANAGED") {
         forward_signals_to_the_box(pid);
     } else {
         keep_waiting_through_signals();

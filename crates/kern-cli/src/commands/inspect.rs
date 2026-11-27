@@ -3283,7 +3283,12 @@ pub fn stop_with_grace(
             // stopped for good, where before this hold existed the runner simply died and the init
             // reparented and reaped itself. An exit code is not worth turning a self-healing case
             // into a leak, so those boxes keep the unguarded read.
-            if grace.unwrap_or(b.stop_grace) > 0 && !b.orphaned && !b.cgroup.is_empty() {
+            // NOT a box systemd runs: its supervisor must reap the box and exit for the unit to stop.
+            if grace.unwrap_or(b.stop_grace) > 0
+                && !b.orphaned
+                && !b.cgroup.is_empty()
+                && !crate::commands::is_managed_box(&b.name)
+            {
                 ReaperHold::new(b.pid, b.pid1_recorded)
             } else {
                 ReaperHold(None)
@@ -3293,6 +3298,13 @@ pub fn stop_with_grace(
     // The supervisors whose workload this stop saw exit: waited for once their reapers are released.
     let mut finished: Vec<(i32, u64)> = Vec::new();
     for b in &targets {
+        // ⛔ A BOX systemd RUNS IS SIGNALLED BY systemd ONLY (the teardown below). Signalled here too,
+        // it exited, `Restart=always` started it again, and the unit's stop then killed the NEW run:
+        // MEASURED, `exit 137` recorded for a workload that exited 0 or 7, and a SIGTERM delivered
+        // twice to one that ignores it.
+        if crate::commands::is_managed_box(&b.name) {
+            continue;
+        }
         if grace.unwrap_or(b.stop_grace) > 0 {
             let sig = if b.stop_signal > 0 {
                 b.stop_signal
@@ -3378,10 +3390,12 @@ pub fn stop_with_grace(
         if let Some(cg) = &box_cgroup {
             let _ = std::fs::write(cg.join("cgroup.freeze"), "0");
         }
-        let outcome = if stop_managed_unit(&b.name) {
-            // systemd owns the lifecycle and has torn the unit down: gone, but its exit code went to
-            // the journal, not to us, so it records like any teardown we did not observe.
-            Teardown::Gone(None)
+        let outcome = if let Some(code) =
+            crate::commands::stop_managed_unit_with_exit(&b.name, Some(grace.unwrap_or(b.stop_grace)))
+        {
+            // systemd owns the lifecycle and has torn the unit down; the run's code is systemd's
+            // (see `stop_managed_unit_with_exit`), else kern's record, else the historical 137.
+            Teardown::Gone(code.or_else(|| registry::box_exit(b.pid, b.starttime)))
         } else if b.pid1_recorded > 0 && b.live_pid1().is_none() {
             // ⛔ THE WORKLOAD IS ALREADY GONE: phase 1's signal ended it before this loop reached
             // the box. With no reaper hold (a box without a dedicated cgroup has none) the

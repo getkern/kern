@@ -6588,6 +6588,10 @@ fn install_persistent_box(
     // SIGKILL anything still in the cgroup after a bounded grace - otherwise a box whose init ignores
     // SIGTERM (PID 1 in its own namespace) would stall the whole 90s default `TimeoutStopSec`.
     svc.push_str("KillMode=mixed\nTimeoutStopSec=10\n");
+    // The run forwards systemd's SIGTERM to the box (see `forward_signals_to_the_box`'s caller); on an
+    // OOM kill systemd must then send nothing, or its relayed SIGTERM can reach the workload before the
+    // kernel's `oom.group` kill and record 143 for an OOM. A newer manager's default is `stop`.
+    svc.push_str("OOMPolicy=continue\n");
     if let Some(m) = memory {
         // Mirror `--memory-swap-max` (default 0 = swap off) so the RAM cap is a hard total, instead
         // of silently pinning swap to 0 and negating a `--memory-swap-max` the user did pass.

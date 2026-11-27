@@ -6434,13 +6434,82 @@ fn managed_unit_path(name: &str) -> Option<PathBuf> {
 /// If `name` is a persistent (systemd-managed) box, stop + disable its unit and remove the unit file
 /// so it neither restarts nor returns at reboot. Returns `true` if a unit was found and torn down.
 fn stop_managed_unit(name: &str) -> bool {
-    let Some(path) = managed_unit_path(name) else {
-        return false;
+    stop_managed_unit_with_exit(name, None).is_some()
+}
+
+/// Whether `name` runs as a systemd unit kern wrote (`--restart`): stopped through systemd only.
+pub(crate) fn is_managed_box(name: &str) -> bool {
+    managed_unit_path(name).is_some_and(|p| is_kern_managed_unit(&p))
+}
+
+/// `systemctl --user stop unit`, SIGKILLed after `grace` when it has not finished, as `docker stop -t`
+/// kills after its grace. `None`: the unit's own `TimeoutStopSec`. Polled every 20 ms.
+fn stop_unit_within(unit: &str, grace: Option<u64>) {
+    let Some(secs) = grace else {
+        systemctl_user(&["stop", unit]);
+        return;
     };
+    let child = std::process::Command::new("systemctl")
+        .envs(kern_isolation::manager_envs())
+        .args(["--user", "stop", unit])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                systemctl_user(&["kill", "--signal=SIGKILL", unit]);
+                let _ = child.wait();
+                return;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    }
+}
+
+/// The exit code systemd recorded for a unit's last run: its own status when the main process exited,
+/// `128 + signal` when a signal ended it, `None` when systemd has none (it never exited).
+fn unit_main_exit(unit: &str) -> Option<i32> {
+    let out = std::process::Command::new("systemctl")
+        .envs(kern_isolation::manager_envs())
+        .args(["--user", "show", "-p", "ExecMainCode", "-p", "ExecMainStatus", unit])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let field = |key: &str| -> Option<i32> {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key))
+            .and_then(|v| v.trim().parse().ok())
+    };
+    // `ExecMainCode` is the `si_code` of the main process's end: 1 exited, 2 killed, 3 dumped.
+    match (field("ExecMainCode=")?, field("ExecMainStatus=")?) {
+        (1, status) => Some(status),
+        (2 | 3, signal) if signal > 0 => Some(128 + signal),
+        _ => None,
+    }
+}
+
+/// [`stop_managed_unit`], and the exit code of the run it stopped: `None` when `name` has no unit of
+/// kern's, `Some(None)` when systemd recorded no exit for it.
+///
+/// THE CODE COMES FROM systemd BECAUSE ONLY systemd HAS IT. A unit runs `kern box` in the foreground,
+/// and a foreground box reports its code as its own exit status rather than in kern's registry: `stop`
+/// found nothing there and recorded 137. MEASURED: a `--restart=always` box whose shell traps SIGTERM
+/// and exits 0 was listed `exit 137` while systemd's `ExecMainStatus` said 0; Docker records 0. Read
+/// after the stop and before the unit is removed, while systemd still holds it.
+pub(crate) fn stop_managed_unit_with_exit(name: &str, grace: Option<u64>) -> Option<Option<i32>> {
+    let path = managed_unit_path(name)?;
     // Last line of defence, deliberately duplicated with the callers' filter: this function DELETES,
     // and a future caller that forgets to filter must not be able to remove a stranger's unit.
     if !is_kern_managed_unit(&path) {
-        return false;
+        return None;
     }
     let unit = unit_file_name(name);
     // A HANDOVER STILL AIMED AT THIS NAME goes first (a box renamed to it while it ran): left, it
@@ -6459,7 +6528,14 @@ fn stop_managed_unit(name: &str) -> bool {
         let _ = std::fs::remove_file(&handover);
         systemctl_user(&["reset-failed", &h]);
     }
-    systemctl_user(&["disable", "--now", &unit]);
+    // STOP THROUGH systemd, which SIGTERMs the run (its kern forwards it to the box), then disable:
+    // an explicit stop is never restarted, whatever `Restart=` says.
+    stop_unit_within(&unit, grace);
+    // READ BEFORE `disable`, which reloads the unit files: a unit that stopped successfully loses its
+    // `ExecMain*` there (MEASURED, `ExecMainCode=1 ExecMainStatus=0` then `0 0`), while a failed one
+    // keeps them, so a clean exit read as "no exit" and was recorded 137.
+    let code = unit_main_exit(&unit);
+    systemctl_user(&["disable", &unit]);
     // Clear any lingering `failed` state so the removed unit doesn't leave a ghost in `systemctl
     // --user status`; then delete the unit file and reload so systemd forgets it entirely.
     systemctl_user(&["reset-failed", &unit]);
@@ -6468,7 +6544,7 @@ fn stop_managed_unit(name: &str) -> bool {
     // AND ONCE MORE AFTER THE RELOAD: a run that ended between the stop and the removal leaves the
     // unit `failed`, which the reset above came too early for; a `not-found` unit resets as well.
     systemctl_user(&["reset-failed", &unit]);
-    true
+    Some(code)
 }
 
 /// The handover unit files ([`unit_text_handover`]) that start `name`'s unit.
