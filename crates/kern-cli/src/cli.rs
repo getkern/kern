@@ -1133,6 +1133,19 @@ const REJECT_MEMORY_SWAP: &str =
 /// pass the slice starting AT that subcommand, so `pod ls --x` and `volume ls --x` reach the same
 /// rule as `ps --x`. Shared rather than restated: a refusal expressed twice drifts, and the drift is
 /// invisible precisely because both spellings look right.
+/// A sweep over every ended box takes no box name, as `docker container prune` "accepts no
+/// arguments": a name it ignored made `kern prune web` remove the logs of EVERY ended box, which the
+/// reader of that line did not ask for. `rest[0]` is the verb itself.
+fn reject_operands(verb: &str, rest: &[&str]) -> Result<(), Error> {
+    match rest.iter().skip(1).find(|a| !a.starts_with('-')) {
+        Some(extra) => Err(Error::Cli(format!(
+            "{verb} accepts no arguments ('{extra}'): it sweeps what every ended box left; one box's \
+             leftovers go with `kern rm {extra}`"
+        ))),
+        None => Ok(()),
+    }
+}
+
 pub(crate) fn reject_unknown_flags(
     verb: &str,
     args: &[&str],
@@ -2256,11 +2269,13 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
         // `prune`: GC leftover logs/health/registry files of boxes no longer running.
         Some("prune") => {
             reject_unknown_flags("prune", &rest, &[])?;
+            reject_operands("prune", &rest)?;
             Command::Prune
         }
         // `gc [--images]`: prune dead-box leftovers (+ the image cache with `--images`).
         Some("gc") => {
             reject_unknown_flags("gc", &rest, &["--images"])?;
+            reject_operands("gc", &rest)?;
             Command::Gc {
                 images: rest.contains(&"--images"),
             }
@@ -11450,6 +11465,13 @@ mod tests {
         ));
         // `prune` takes no args.
         assert_eq!(parse(&["prune".into()]).unwrap().1, Command::Prune);
+        // ...and refuses a name rather than sweeping every ended box for it.
+        for verb in ["prune", "gc"] {
+            match parse(&[verb.into(), "web".into()]) {
+                Err(Error::Cli(m)) => assert!(m.contains("accepts no arguments ('web')"), "{m}"),
+                other => panic!("{verb} web must be refused: {other:?}"),
+            }
+        }
     }
 
     /// `bench` was the one verb that neither refused an unknown flag nor carried `--bind-rootfs`

@@ -1058,7 +1058,7 @@ fn a_killed_foreground_launcher_takes_its_health_checker_with_it() {
         .output();
     let _ = kern()
         .env("XDG_RUNTIME_DIR", &xdg)
-        .args(["prune", &name])
+        .args(["rm", "-f", &name])
         .output();
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&xdg);
@@ -1224,11 +1224,11 @@ fn a_foreground_box_evaluates_its_health_check() {
         .output();
     let _ = kern()
         .env("XDG_RUNTIME_DIR", &xdg)
-        .args(["prune", "hc-detached"])
+        .args(["rm", "-f", "hc-detached"])
         .output();
     let _ = kern()
         .env("XDG_RUNTIME_DIR", &xdg)
-        .args(["prune", "hc-foreground"])
+        .args(["rm", "-f", "hc-foreground"])
         .output();
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&xdg);
@@ -1328,7 +1328,7 @@ fn an_init_that_ignores_the_stop_signal_is_given_its_grace() {
     for n in ["grace-ign", "grace-dfl"] {
         let _ = kern()
             .env("XDG_RUNTIME_DIR", &xdg)
-            .args(["prune", n])
+            .args(["rm", "-f", n])
             .output();
     }
     let _ = fs::remove_dir_all(&root);
@@ -1424,7 +1424,7 @@ fn a_command_in_a_box_sees_the_boxs_name_in_hostname() {
         .output();
     let _ = kern()
         .env("XDG_RUNTIME_DIR", &xdg)
-        .args(["prune", &name])
+        .args(["rm", "-f", &name])
         .output();
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&xdg);
@@ -1596,7 +1596,7 @@ fn a_health_probe_cannot_read_what_the_workload_cannot() {
     for n in ["pr-secret", "pr-public"] {
         let _ = kern()
             .env("XDG_RUNTIME_DIR", &xdg)
-            .args(["prune", n])
+            .args(["rm", "-f", n])
             .output();
     }
     let _ = fs::remove_dir_all(&root);
@@ -1738,7 +1738,7 @@ fn a_health_probe_runs_in_the_boxs_working_directory() {
     for n in ["hc-wd-rel", "hc-wd-absent"] {
         let _ = kern()
             .env("XDG_RUNTIME_DIR", &xdg)
-            .args(["prune", n])
+            .args(["rm", "-f", n])
             .output();
     }
     let _ = fs::remove_dir_all(&root);
@@ -1873,7 +1873,7 @@ fn an_exec_form_health_check_passes_in_a_rootfs_with_no_shell() {
     for n in ["hc-exec", "hc-shell"] {
         let _ = kern()
             .env("XDG_RUNTIME_DIR", &xdg)
-            .args(["prune", n])
+            .args(["rm", "-f", n])
             .output();
     }
     let _ = fs::remove_dir_all(&root);
@@ -3950,10 +3950,16 @@ fn inspect_shows_detail_then_prune_reclaims_logs() {
     let rootfs = root.to_str().unwrap();
     let xdg = std::env::temp_dir().join(format!("kern-it-insp-{}", std::process::id()));
     let _ = fs::create_dir_all(&xdg);
+    // ITS OWN DATA HOME: the global `prune` below reclaims every ended box's log under
+    // `$XDG_DATA_HOME`, and the suite shares one data home across its threads, so a prune here
+    // removed the logs of boxes other tests were still reading (6 reds at 28 threads).
+    let data = std::env::temp_dir().join(format!("kern-it-insp-data-{}", std::process::id()));
+    let _ = fs::create_dir_all(&data);
 
     // A detached box that lives ~2s.
     let out = kern()
         .env("XDG_RUNTIME_DIR", &xdg)
+        .env("XDG_DATA_HOME", &data)
         .args([
             "box",
             "insp",
@@ -3984,6 +3990,7 @@ fn inspect_shows_detail_then_prune_reclaims_logs() {
     for _ in 0..40 {
         let o = kern()
             .env("XDG_RUNTIME_DIR", &xdg)
+            .env("XDG_DATA_HOME", &data)
             .args(["inspect", "insp", "--json"])
             .output()
             .expect("run kern");
@@ -4003,6 +4010,7 @@ fn inspect_shows_detail_then_prune_reclaims_logs() {
     // Inspecting a name that isn't running fails (and would carry the `kern ps` hint).
     let miss = kern()
         .env("XDG_RUNTIME_DIR", &xdg)
+        .env("XDG_DATA_HOME", &data)
         .args(["inspect", "ghost"])
         .output()
         .expect("run kern");
@@ -4012,6 +4020,7 @@ fn inspect_shows_detail_then_prune_reclaims_logs() {
     for _ in 0..60 {
         let after = kern()
             .env("XDG_RUNTIME_DIR", &xdg)
+            .env("XDG_DATA_HOME", &data)
             .args(["ps", "--json"])
             .output()
             .expect("run kern");
@@ -4028,6 +4037,7 @@ fn inspect_shows_detail_then_prune_reclaims_logs() {
     // couple of rounds). Bounded, so a real never-clearing leak still fails.
     let pruned = kern()
         .env("XDG_RUNTIME_DIR", &xdg)
+        .env("XDG_DATA_HOME", &data)
         .args(["prune"])
         .output()
         .expect("run kern");
@@ -4037,6 +4047,7 @@ fn inspect_shows_detail_then_prune_reclaims_logs() {
     for _ in 0..20 {
         let again = kern()
             .env("XDG_RUNTIME_DIR", &xdg)
+            .env("XDG_DATA_HOME", &data)
             .args(["prune"])
             .output()
             .expect("run kern");
@@ -4054,6 +4065,7 @@ fn inspect_shows_detail_then_prune_reclaims_logs() {
 
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&xdg);
+    let _ = fs::remove_dir_all(&data);
 }
 
 #[test]
@@ -12981,7 +12993,7 @@ fn a_non_root_workload_can_reopen_dev_stdout() {
             .output();
         let _ = kern()
             .env("XDG_RUNTIME_DIR", &xdg)
-            .args(["prune", n])
+            .args(["rm", "-f", n])
             .output();
     }
     let _ = fs::remove_dir_all(&root);
