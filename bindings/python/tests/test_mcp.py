@@ -1435,10 +1435,12 @@ def test_main_answers_a_well_formed_request(monkeypatch):
 
 
 def test_main_skips_malformed_json_and_keeps_serving(monkeypatch):
-    """A single bad frame must not end the session: the next message still has to be answered."""
+    """A single bad frame must not end the session: the next message still has to be answered. The bad
+    frame itself, with no id to recover, is answered `-32700` with `"id": null`, JSON-RPC 2.0's rule
+    for a parse error (it got no answer at all, 3 of 3)."""
     stdin = "{not json at all\n" + json.dumps(_req("ping", mid=9)) + "\n"
     replies = _lines(_run_main(stdin, monkeypatch))
-    assert len(replies) == 1 and replies[0]["id"] == 9
+    assert [(r["id"], (r.get("error") or {}).get("code")) for r in replies] == [(None, -32700), (9, None)]
 
 
 def test_main_skips_blank_lines(monkeypatch):
@@ -1521,8 +1523,11 @@ def test_main_refuses_nan_and_infinity_and_never_writes_them(monkeypatch):
         raise ValueError(name)
 
     replies = [json.loads(ln, parse_constant=refuse) for ln in raw.split("\n") if ln.strip()]
-    assert [(r["id"], (r.get("error") or {}).get("code")) for r in replies] == [(8, -32700), (9, None)]
-    assert "-Infinity is not JSON" in replies[0]["error"]["message"]
+    # `"id": NaN` is no id, so that line is answered with the null id; the `-Infinity` line keeps its 8.
+    assert [(r["id"], (r.get("error") or {}).get("code")) for r in replies] == [
+        (None, -32700), (8, -32700), (9, None),
+    ]
+    assert "-Infinity is not JSON" in replies[1]["error"]["message"]
 
 
 @pytest.mark.parametrize("mid", ["true", "1.5", "null", "[1]", '{"a": 1}'])
@@ -1542,7 +1547,8 @@ def test_main_survives_deeply_nested_json(monkeypatch):
     deep = "[" * 100_000 + "]" * 100_000
     stdin = deep + "\n" + json.dumps(_req("ping", mid=11)) + "\n"
     replies = _lines(_run_main(stdin, monkeypatch))
-    assert len(replies) == 1 and replies[0]["id"] == 11
+    # The deep frame has no id, so it is answered with the null one; the ping after it still is.
+    assert [(r["id"], (r.get("error") or {}).get("code")) for r in replies] == [(None, -32700), (11, None)]
 
 
 def test_main_survives_a_handler_that_raises(monkeypatch):

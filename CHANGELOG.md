@@ -227,6 +227,8 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
 - **A pull whose token expired mid-layer prints kern's note alone**: curl's raw `error: 401` line no
   longer appears above a pull that then succeeds; a blob that really fails carries curl's sentence in
   kern's error.
+- **MCP: a line that is not JSON is answered**, `-32700` with `"id": null` as JSON-RPC 2.0 says, where
+  it got no answer; a line whose id can be read still gets the error under that id.
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where

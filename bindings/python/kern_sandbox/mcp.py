@@ -1058,17 +1058,25 @@ def main() -> None:
                     # on one line, a frame cut short, and a line that is not JSON each got NO reply, and
                     # the server answered the next well-formed line normally, so nothing marked the loss.
                     # Nothing on the line runs - it is not one message, so which part was meant cannot be
-                    # known - and each id gets -32700. With no id there is no reply: MCP's error schema
-                    # requires the request's id, so JSON-RPC's `"id": null` form is not available here.
+                    # known - and each id gets -32700.
+                    #
+                    # WITH NO ID ON THE LINE THE ANSWER CARRIES `"id": null`, which is JSON-RPC 2.0's
+                    # rule for a parse error (section 5: "If there was an error in detecting the id in
+                    # the Request object, it MUST be Null"). MEASURED before (3 of 3): a line that is not
+                    # JSON got no answer at all, so a client could not tell a server that dropped it
+                    # from one still working. MCP 2025-11-25 makes the error's id optional for the same
+                    # case; null is the form this server's 2024-11-05 JSON-RPC base defines.
                     why = _clip(str(e), _MAX_NAME)
-                    for mid in _unparsed_ids(line):
-                        server._error(
-                            mid,
-                            -32700,
-                            f"this line is not ONE JSON-RPC message ({why}), so nothing on it ran. The "
-                            f"stdio transport carries exactly one message per line, each ending in a "
-                            f"newline",
-                        )
+                    said = (
+                        f"this line is not ONE JSON-RPC message ({why}), so nothing on it ran. The "
+                        f"stdio transport carries exactly one message per line, each ending in a "
+                        f"newline"
+                    )
+                    ids = _unparsed_ids(line)
+                    for mid in ids:
+                        server._error(mid, -32700, said)
+                    if not ids:
+                        server._send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": said}})
                     continue
                 if not isinstance(msg, dict):
                     continue
