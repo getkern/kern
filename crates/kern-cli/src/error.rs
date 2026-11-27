@@ -247,11 +247,22 @@ impl Error {
             Error::Build(msg) if msg.starts_with("no build ") => {
                 Some("run `kern builds` to list build ids".into())
             }
-            Error::Build(_) => Some(
-                "build: the Dockerfile must start with FROM (ARG may precede it); COPY/ADD paths \
-                 stay inside the image"
-                    .into(),
-            ),
+            // ONLY UNDER THE TWO MISTAKES IT IS ABOUT: a file without its FROM, and a COPY/ADD path
+            // that leaves the context or the image. Under every build error it read as the cause of
+            // a `--build-context` refusal, a missing image, anything (measured).
+            Error::Build(msg)
+                if msg.contains("no FROM")
+                    || msg.contains("must be FROM")
+                    || msg.contains("escapes the build context")
+                    || msg.contains("escapes the image rootfs") =>
+            {
+                Some(
+                    "build: the Dockerfile must start with FROM (ARG may precede it); COPY/ADD \
+                     paths stay inside the context and the image"
+                        .into(),
+                )
+            }
+            Error::Build(_) => None,
             // The refusals of a key that places kern's data (`data_dir`, `logs_dir`, ...) name the
             // directory and what to do with it; a pointer to the profiles would send the reader to
             // the wrong part of the file.
@@ -388,9 +399,16 @@ mod tests {
         let miss = Error::Build("no build '1-2'".into()).hint().unwrap();
         assert!(miss.contains("kern builds"));
         assert!(!miss.contains("FROM"));
-        // A real build error keeps the Dockerfile hint.
-        let real = Error::Build("RUN failed (exit 1)".into()).hint().unwrap();
+        // The Dockerfile hint is for the mistakes it names, and for no other build error.
+        let real = Error::Build("Dockerfile has no FROM instruction".into()).hint().unwrap();
         assert!(real.contains("FROM"));
+        let out = Error::Build("COPY source '../x' escapes the build context".into()).hint();
+        assert!(out.is_some_and(|h| h.contains("context")));
+        assert_eq!(Error::Build("RUN failed (exit 1)".into()).hint(), None);
+        assert_eq!(
+            Error::Build("--build-context nope: expected <name>=<dir>".into()).hint(),
+            None
+        );
     }
 
     /// **Every process-creation failure site in the isolation crate reaches the fork branch, and the
