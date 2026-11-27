@@ -622,7 +622,7 @@ impl EgressPlan {
     /// or their files, and nowhere else: a rule that cannot be resolved stops the start, because a
     /// box that was promised a key and runs without it fails later in a way that names nothing. For a
     /// detached box this runs in the launcher, so the refusal reaches the caller's terminal.
-    fn from_args(args: &BoxRunArgs) -> Result<Option<Self>, Error> {
+    pub(crate) fn from_args(args: &BoxRunArgs) -> Result<Option<Self>, Error> {
         if args.egress_allow.is_empty() {
             return Ok(None);
         }
@@ -643,7 +643,7 @@ impl EgressPlan {
     /// Start the proxy and the pump. Call it in the HOST pid namespace, BEFORE `run_in_sandbox_with`
     /// makes the box's (see the comment at the foreground site for the deadlock that placement
     /// avoids). Fail-closed: on any failure the box simply has no outbound, and says so.
-    fn arm(&self) -> Option<crate::egress::EgressPending> {
+    pub(crate) fn arm(&self) -> Option<crate::egress::EgressPending> {
         match crate::egress::spawn(&self.allow, &self.deny, &self.secrets, EGRESS_PROXY_PORT) {
             Ok(p) => Some(p),
             Err(e) => {
@@ -660,7 +660,7 @@ impl EgressPlan {
 /// for the attempt's life. `Some(why)` when the pump never came up: PID 1 is then SIGKILLed before
 /// the workload's exec, because a box whose proxy is dead has no outbound at all, not even to the
 /// hosts it was given, and would fail with a `Connection refused` that names neither cause nor flag.
-fn deliver_egress(
+pub(crate) fn deliver_egress(
     pending: &mut Option<crate::egress::EgressPending>,
     guard: &mut Option<crate::egress::EgressFilter>,
     pid1: i32,
@@ -3714,7 +3714,10 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         // session. An interactive box never registers, so duplicate `-it` names stay allowed,
         // exactly as before the claim existed.
         drop(name_claim);
-        return run_box_interactive(spec, scratch, ports, args.timeout);
+        // `-it --egress-allow`: the same filter, gate and pump as the foreground box. MEASURED before:
+        // npm and `wget` in an `-it` box got "connection refused" from 127.0.0.1:3128, no proxy.
+        let egress = EgressPlan::from_args(&args)?;
+        return run_box_interactive(spec, scratch, ports, args.timeout, egress.as_ref());
     }
     // A persistent box (`--restart always`) is started by systemd in the foreground - systemd is the
     // supervisor. Send its output to the per-box log and register it so `kern ps`/`logs`/`stop` still

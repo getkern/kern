@@ -3087,7 +3087,10 @@ fn run_detached_prints_the_name_and_box_does_not() {
     assert_eq!(out, format!("{named}\n"), "{err}");
     // NOTHING ON STDERR, as `docker run -d` writes nothing there (measured, Docker 29.1.3); the
     // narration is `kern box -d`'s.
-    assert!(!err.contains("started"), "`kern run -d` narrates nothing: {err}");
+    assert!(
+        !err.contains("started"),
+        "`kern run -d` narrates nothing: {err}"
+    );
     let o = kern()
         .args(["run", "-d", "alpine:latest", "sleep", "30"])
         .output()

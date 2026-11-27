@@ -269,6 +269,8 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
 - **`kern run` fails as `docker run` fails**: exit 125 for kern's own error (an image that does not
   exist, an unknown flag), the workload's code otherwise; `kern run -d` writes the name on stdout and
   nothing on stderr.
+- **`kern run -it --egress-allow` has its proxy**: an interactive box got no filter at all, so npm and
+  `wget` were refused by `127.0.0.1:3128`.
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where

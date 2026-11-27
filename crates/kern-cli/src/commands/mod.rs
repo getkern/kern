@@ -1116,6 +1116,7 @@ fn run_box_interactive(
     scratch: Option<PathBuf>,
     ports: &[kern_isolation::PortMap],
     timeout: u64,
+    egress: Option<&EgressPlan>,
 ) -> Result<(), Error> {
     let pty = crate::pty::open().map_err(|e| Error::Sandbox(format!("openpty: {e}")))?;
     spec.tty_slave = Some(pty.slave);
@@ -1136,11 +1137,23 @@ fn run_box_interactive(
     let timeout_wd = (timeout > 0)
         .then(|| spawn_foreground_timeout(timeout))
         .flatten();
+    // `--egress-allow`: armed here, before the fork, as the foreground box arms it (the helpers must
+    // be this process's children in the host pid namespace), delivered PID 1 below, and the
+    // workload held at its gate until the pump listens.
+    let mut egress_pending = egress.and_then(EgressPlan::arm);
+    let mut egress_guard: Option<crate::egress::EgressFilter> = None;
+    let mut egress_failed: Option<String> = None;
+    let mut egress_gate = egress_pending.as_ref().and_then(|_| EgressGate::arm());
     let result = run_in_sandbox_with(
         &spec,
         None,
         |pid1| {
             feed_timeout_pid(timeout_wd, pid1);
+            if let Some(e) = deliver_egress(&mut egress_pending, &mut egress_guard, pid1) {
+                egress_failed = Some(e);
+            } else if let Some(gate) = egress_gate.as_mut() {
+                gate.release();
+            }
             // The child sends at most once and closes; `recv_fd` answers `None` on EOF, so a box
             // that never got there costs one non-blocking-ish read and the host pty stays in charge.
             let m = spec.pty_sock_parent.and_then(kern_isolation::recv_fd)?;
@@ -1158,8 +1171,14 @@ fn run_box_interactive(
         false,
     );
     cancel_foreground_timeout(timeout_wd);
+    drop(egress_gate);
+    // The box is over: its egress helpers go now (this path leaves through `process::exit`).
+    drop(egress_guard);
     if let Some(ref prev) = saved {
         crate::pty::restore(0, prev);
+    }
+    if let Some(msg) = egress_failed.take() {
+        return Err(Error::Sandbox(msg));
     }
     unsafe {
         libc::close(pty.master);
