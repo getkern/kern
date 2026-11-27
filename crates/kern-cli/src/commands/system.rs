@@ -437,7 +437,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
     --pids-limit <N>    Cap the box's process count (pids.max), fork-bomb containment
     --io-weight <N>     cgroup-v2 io.weight, relative I/O priority (1-10000; best-effort)
     --nice <n>          Scheduling niceness for the box workload (-20 high … 19 low)
-    --env-file <file>   Load K=V lines from a file into the box env (repeatable; --env wins)
+    --env-file <file>   Load K=V lines into the box env, values as written, as Docker's CLI (repeatable; --env wins)
     --config <path>     Use this kern.toml for resource-profile tokens (vcpu:/vgpio:/vdisk:)
     --show-config       Print the resolved box configuration and exit (a dry run)
     -q, --quiet         Suppress the foreground status line

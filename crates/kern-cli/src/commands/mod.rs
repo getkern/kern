@@ -414,8 +414,11 @@ pub struct BoxRunArgs<'a> {
     pub health_timeout: u64,
     /// `--health-action <restart|stop|none>`: what to do when a box turns unhealthy.
     pub health_action: Option<&'a str>,
-    /// `--env-file <file>` (repeatable): read `K=V` lines into the box environment.
+    /// `--env-file <file>` (repeatable): read `K=V` lines into the box environment, as the Docker
+    /// CLI reads them (see [`parse_cli_env_files`]).
     pub env_file: &'a [String],
+    /// `--env-file-compose <file>`: a compose service's `env_file:`, read with the `.env` rules.
+    pub env_file_compose: &'a [String],
     /// `--timeout <sec>`: auto-stop the box after this many seconds (0 = no timeout).
     pub timeout: u64,
     /// `--nice <n>`: scheduling niceness for the box workload.
@@ -2342,8 +2345,53 @@ pub(crate) fn image_envs(specs: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Parse `--env-file PATH` files with Docker's `.env` rules, through the compose crate's reader -
-/// the ONE implementation of that format. Later files (and `--env`) override earlier keys by list
+/// Parse `--env-file PATH` as the DOCKER CLI does (`opts.ParseEnvFile`), which is not the `.env`
+/// format: each line is `KEY=value` with the value AS WRITTEN (quotes, ` #` and trailing spaces
+/// kept), a bare `KEY` takes kern's own environment and is dropped when unset, leading whitespace,
+/// blank lines and `#` lines are skipped, a BOM opens the file, and a name that is empty or holds a
+/// space or tab is refused with Docker's sentence. MEASURED on Docker 29.1.3: `Q="quote"` gives
+/// `"quote"`, which kern gave as `quote`, applying the compose rules to the CLI flag.
+fn parse_cli_env_files(paths: &[String]) -> Result<Vec<(String, String)>, Error> {
+    let mut out = Vec::new();
+    for p in paths {
+        let bytes = crate::secret::read_host_file_for_box(p, "--env-file")?;
+        let body = String::from_utf8(bytes)
+            .map_err(|_| Error::Sandbox(format!("--env-file '{p}' is not valid UTF-8")))?;
+        let body = body.strip_prefix('\u{feff}').unwrap_or(&body);
+        for raw in body.lines() {
+            let line = raw.trim_start();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (name, value) = match line.split_once('=') {
+                Some((k, v)) => (k, Some(v)),
+                None => (line, None),
+            };
+            if name.is_empty() {
+                return Err(Error::Sandbox(format!(
+                    "invalid env file ({p}): no variable name on line '{line}'"
+                )));
+            }
+            if name.contains([' ', '\t']) {
+                return Err(Error::Sandbox(format!(
+                    "invalid env file ({p}): variable '{name}' contains whitespaces"
+                )));
+            }
+            match value {
+                Some(v) => out.push((name.to_string(), v.to_string())),
+                None => {
+                    if let Ok(v) = crate::global_env_str(name) {
+                        out.push((name.to_string(), v));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Parse a compose service's `env_file:` (`--env-file-compose`) with Docker's `.env` rules, through
+/// the compose crate's reader - the ONE implementation of that format. Later files (and `--env`) override earlier keys by list
 /// order; a line that binds nothing is refused by name rather than skipped.
 fn parse_env_files(paths: &[String]) -> Result<Vec<(String, String)>, Error> {
     let mut out = Vec::new();

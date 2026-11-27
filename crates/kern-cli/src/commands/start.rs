@@ -2200,8 +2200,10 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         )?,
     };
     let (ipc_from, shm_dir) = share_ipc(&args, &name, pod_holder, &pod_label)?;
-    // `--env-file` first (K=V lines from a file), then `--env` on top (explicit wins).
-    let mut env = parse_env_files(args.env_file)?;
+    // A compose service's `env_file:` (the `.env` rules), then the CLI's `--env-file` (Docker's
+    // CLI rules), then `--env`.
+    let mut env = parse_env_files(args.env_file_compose)?;
+    env.extend(parse_cli_env_files(args.env_file)?);
     env.extend(parse_envs(args.env)?);
     point_the_box_at_the_egress_proxy(&args, &mut env)?;
     // Fold resource profiles (`vcpu:name` …) into the caps - explicit flags win - before capping.

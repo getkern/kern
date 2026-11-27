@@ -1019,8 +1019,10 @@ impl ComposeBox {
         if let Some(kv) = self.port_env() {
             cmd.arg("--env").arg(kv);
         }
+        // `--env-file-compose`, not `--env-file`: a service's `env_file:` is read with the `.env`
+        // rules, and the Docker CLI's flag reads values as written.
         for v in &self.env_file {
-            cmd.arg("--env-file").arg(v);
+            cmd.arg("--env-file-compose").arg(v);
         }
         for v in &self.ports {
             cmd.arg("--publish").arg(v);
@@ -3170,7 +3172,9 @@ mod tests {
             .any(|w| w == ["--secret", "db-pw:/run/secrets/db"]));
         assert!(args.windows(2).any(|w| w == ["--cap-add", "NET_ADMIN"]));
         assert!(args.windows(2).any(|w| w == ["--cap-drop", "ALL"]));
-        assert!(args.windows(2).any(|w| w == ["--env-file", "/etc/app.env"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--env-file-compose", "/etc/app.env"]));
         assert!(args
             .windows(2)
             .any(|w| w == ["--publish", "127.0.0.1:8080:80"]));

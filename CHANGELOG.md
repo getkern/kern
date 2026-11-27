@@ -221,6 +221,9 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   file alone: a box that wrote 100 MiB showed 4.3 MB, exit 0, with 16 MiB more on disk. It now shows
   the 20 MiB kept, `--tail` included, and a line on stderr names how much was rotated away and the
   `kern config set log_max_size` that keeps more.
+- **`--env-file` reads a file as the Docker CLI does**: `Q="quote"` gives `"quote"`, a ` #` stays in
+  the value, and a name with a space is refused with Docker's sentence. A compose service's `env_file:`
+  keeps the `.env` rules (quotes stripped, comments removed), as Docker Compose reads it.
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where

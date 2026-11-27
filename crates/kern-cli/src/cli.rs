@@ -322,6 +322,8 @@ pub enum Command {
         health_action: Option<String>,
         /// `--env-file <file>` (repeatable): read `K=V` lines from a file into the box's environment.
         env_file: Vec<String>,
+        /// `--env-file-compose <file>` (internal, repeatable): a compose service's `env_file:`.
+        env_file_compose: Vec<String>,
         /// `--timeout <sec>`: stop the box automatically after this many seconds (0 = no timeout).
         ///
         /// N is when the SIGTERM lands, NOT when the process is gone: a workload that ignores it
@@ -4236,6 +4238,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--entrypoint",
     "--env",
     "--env-file",
+    "--env-file-compose",
     "--gpus",
     "--group-add",
     "--health-action",
@@ -4437,6 +4440,7 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
     let mut health_timeout = 0u64;
     let mut health_action: Option<String> = None;
     let mut env_file: Vec<String> = Vec::new();
+    let mut env_file_compose: Vec<String> = Vec::new();
     let mut timeout = 0u64;
     let mut nice: Option<i64> = None;
     let mut io_weight: Option<u64> = None;
@@ -5136,6 +5140,15 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                     match rest.get(i) {
                         Some(v) => env_file.push((*v).to_string()),
                         None => return Err(Error::Usage("--env-file <file>")),
+                    }
+                }
+                // A compose service's `env_file:`, which the `.env` rules read (quotes stripped,
+                // ` #` comments, `${VAR}`); `--env-file` is the Docker CLI's, read as written.
+                "--env-file-compose" => {
+                    i += 1;
+                    match rest.get(i) {
+                        Some(v) => env_file_compose.push((*v).to_string()),
+                        None => return Err(Error::Usage("--env-file-compose <file>")),
                     }
                 }
                 // `--timeout <sec>`: auto-stop the box after N seconds.
@@ -6024,6 +6037,7 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
             health_timeout,
             health_action,
             env_file,
+            env_file_compose,
             timeout,
             nice,
             io_weight,
@@ -7315,6 +7329,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
             health_timeout,
             health_action,
             env_file,
+            env_file_compose,
             timeout,
             nice,
             io_weight,
@@ -7461,6 +7476,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
                     health_timeout,
                     health_action: health_action.as_deref(),
                     env_file: &env_file,
+                    env_file_compose: &env_file_compose,
                     timeout,
                     nice,
                     io_weight,

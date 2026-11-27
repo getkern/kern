@@ -8140,6 +8140,55 @@ fn an_env_file_is_read_with_dockers_rules_not_a_second_parser() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `--env-file` READS AS THE DOCKER CLI READS (Docker 29.1.3, measured value by value): quotes,
+/// ` #` and trailing spaces stay in the value, leading whitespace and a BOM go, a bare name with no
+/// value in kern's environment is dropped, and a name with a space or no name is refused with
+/// Docker's sentence. The `.env` reader beside it still strips the quotes, the control that the
+/// two flags now read the same line differently.
+#[test]
+fn the_cli_env_file_keeps_values_as_written() {
+    let _g = crate::env_guard();
+    let dir = std::env::temp_dir().join(format!("kern-cli-envfile-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("env");
+    std::fs::write(
+        &path,
+        "\u{feff}Q=\"quote\"\nS='single'\n  H=x # comment\nT=trail  \n# c\n\nI= lead\nKERN_TEST_SURELY_UNSET_9\n",
+    )
+    .expect("write");
+    let file = [path.to_string_lossy().into_owned()];
+    let pairs = super::parse_cli_env_files(&file).expect("parses");
+    let want: Vec<(String, String)> = [
+        ("Q", "\"quote\""),
+        ("S", "'single'"),
+        ("H", "x # comment"),
+        ("T", "trail  "),
+        ("I", " lead"),
+    ]
+    .iter()
+    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+    .collect();
+    assert_eq!(pairs, want);
+    std::fs::write(&path, "Q=\"quote\"\n").expect("write");
+    let dotenv = super::parse_env_files(&file).expect("parses");
+    assert!(
+        dotenv.contains(&("Q".to_string(), "quote".to_string())),
+        "{dotenv:?}"
+    );
+    for (body, said) in [
+        ("export X=1\n", "variable 'export X' contains whitespaces"),
+        ("SP = x\n", "variable 'SP ' contains whitespaces"),
+        ("=x\n", "no variable name on line '=x'"),
+    ] {
+        std::fs::write(&path, body).expect("write");
+        let err = super::parse_cli_env_files(&file)
+            .expect_err("refused")
+            .to_string();
+        assert!(err.contains(said), "{body:?}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The opaque probe DECLINES TO FORK when this process has more than one thread.
 ///
 /// After `fork()` in a threaded process only async-signal-safe calls are legal: an allocation whose
