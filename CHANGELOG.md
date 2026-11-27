@@ -21,6 +21,18 @@ both halves of that rule, so removing one from the parser fails the build by nam
 
 ## Unreleased
 
+**An image cached by an older kern keeps its entrypoint.** A config blob that could not be fetched (a
+token that expired on a slow line, a refused download) was taken as an image that declares nothing:
+the pull cached it without its entrypoint, and re-reading an entry cached by v0.56.0 could write that
+over the good one, so `run -d nginx` exec'd `/bin/sh` and exited 0. The pull now asks once more with a
+new token and fails if the config still cannot be read, and the re-read keeps the cached config when it
+fails or when the tag has been pushed again since.
+
+**`--egress-allow`: Node's `fetch` and the box's own loopback work.** The box gets
+`NODE_USE_ENV_PROXY=1` and `NO_PROXY=localhost,127.0.0.1,::1` (each unless it sets its own): `fetch`
+on Node 22 and 24 failed with `EAI_AGAIN`, and a request to a server on the box's own `127.0.0.1` was
+answered 403 by the proxy.
+
 **Breaking: `kern run` runs an image; what it did before is gone.** `kern run [options] <image>
 [command...]` is `kern box` with an image to run: the options are `box`'s, the first other word
 is the image and everything after it the command, the name is `--name` or one kern picks, and `kern

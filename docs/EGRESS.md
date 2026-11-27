@@ -51,6 +51,14 @@ kern hands the box the allowlist as a **forward proxy** and exports `http_proxy`
 their uppercase spellings into its environment, so anything that honours those variables works with
 no change: `curl`, `pip`, `npm`, Go, Python's `urllib` and `requests`.
 
+Two more are set unless the box's own `-e` or env file sets them, and neither opens a way out (the box
+has no route but the proxy, so a different value can only make its own requests fail):
+
+- `NO_PROXY` / `no_proxy` = `localhost,127.0.0.1,::1`: the box's own loopback is not sent to the proxy,
+  which refuses loopback, so a workload reaches a server it started itself.
+- `NODE_USE_ENV_PROXY=1`: Node's `fetch` and `https.get` use the proxy variables only when asked (Node 24,
+  and 22.21 on). Node 22 prints an `UNDICI-EHPA` "experimental" warning on stderr; Node 24 does not.
+
 Busybox's `wget`, Alpine's default, does not open a `CONNECT` tunnel for HTTPS through a proxy: it
 sends the whole `https://` URL to the proxy instead. The proxy answers that form itself: it makes the
 HTTPS request to the allowlisted host, over the same vetted and pinned leg a secret uses (below), and

@@ -702,6 +702,30 @@ fn point_the_box_at_the_egress_proxy(
     for k in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
         env.push((k.to_string(), proxy.clone()));
     }
+    // TWO MORE VARIABLES, each set only when the caller did not set it: neither opens a way out, because
+    // the box's netns has no route but the proxy, so a caller's own value can only make its own requests
+    // fail, never leak.
+    //
+    // NO_PROXY: the box's OWN loopback. Without it every client sent `http://127.0.0.1:8000` to the
+    // proxy, which refuses loopback by design, so an agent could not reach the server it had just
+    // started in its own box. MEASURED, python:3.12-alpine with `--egress-allow example.com`:
+    // `http.server` on 8000, urllib to 127.0.0.1 and to localhost both 403 from the proxy, example.com 200.
+    //
+    // NODE_USE_ENV_PROXY: Node's `fetch` and `https.get` ignore HTTP(S)_PROXY unless asked (Node 24,
+    // and 22.21 on, read this variable). MEASURED, node:22 and node:24 with `--egress-allow
+    // example.com`: `fetch` failed EAI_AGAIN (the box has no resolver of its own), and returned 200 with
+    // this set. Node is the language of most coding agents.
+    let set_by_caller = |k: &str| env.iter().any(|(name, _)| name == k);
+    let mut extra: Vec<(String, String)> = Vec::with_capacity(3);
+    for k in ["NO_PROXY", "no_proxy"] {
+        if !set_by_caller(k) {
+            extra.push((k.to_string(), "localhost,127.0.0.1,::1".to_string()));
+        }
+    }
+    if !set_by_caller("NODE_USE_ENV_PROXY") {
+        extra.push(("NODE_USE_ENV_PROXY".to_string(), "1".to_string()));
+    }
+    env.extend(extra);
     Ok(())
 }
 
