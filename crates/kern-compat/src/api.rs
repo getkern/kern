@@ -4282,6 +4282,11 @@ fn start_attached(bin: &Path, name: &str, c: &Created, to: mpsc::Sender<Started>
                 kern_wait_code(&bin, &watched)
             };
             crate::events::publish(&event_of("die", &watched, &created, Some(code)));
+            // A `--rm` CONTAINER IS GONE NOW, and Docker says so after its `die` (`destroy`);
+            // kern's stream stopped at `die`, so a client waiting for the removal never saw it.
+            if created.auto_remove {
+                crate::events::destroyed(&watched);
+            }
             run_end(&watched, code);
         });
     if reaper.is_err() {
@@ -4352,6 +4357,11 @@ fn start_foreground(bin: &Path, name: &str, c: &Created, to: mpsc::Sender<Starte
             let code = exit_code(&mut child);
             tty_forget(&watched);
             crate::events::publish(&event_of("die", &watched, &created, Some(code)));
+            // A `--rm` CONTAINER IS GONE NOW, and Docker says so after its `die` (`destroy`);
+            // kern's stream stopped at `die`, so a client waiting for the removal never saw it.
+            if created.auto_remove {
+                crate::events::destroyed(&watched);
+            }
             run_end(&watched, code);
         });
     if reaper.is_err() {
@@ -4599,6 +4609,12 @@ fn watch_die_with(
                 // Asked BEFORE the `die` is settled, which is what wakes a restart waiting for it.
                 let follow = forever && !in_set(&API_RESTART, &now);
                 crate::events::publish_named("die", &now, Some(code));
+                // A detached `--rm` container is gone after its `die`, Docker's `destroy`. ASKED, not
+                // assumed from `auto_remove`: that flag is also set for every box a stream found
+                // running (to read its code with `__wait-removed`), which may well be kept.
+                if auto_remove && !kern_boxes(&bin).iter().any(|(n, _)| *n == now) {
+                    crate::events::destroyed(&now);
+                }
                 die_settled(&now);
                 let next = if follow {
                     next_supervisor(&bin, &now, supervisor, gen)
