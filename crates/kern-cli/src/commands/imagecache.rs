@@ -507,14 +507,26 @@ fn refresh_image_config(
     let scratch = cache.join(format!("{safe}.cfg-{}", std::process::id()));
     let fetched = kern_oci::fetch_image_config(image, &scratch, None);
     let _ = std::fs::remove_dir_all(&scratch);
+    let cached = read_image_config(cfgfile);
     let config = match fetched {
+        // ⛔ ONLY THE CONFIG OF THE IMAGE THAT IS IN THE CACHE. The tag is read again from the registry,
+        // and a tag moves: the config of a newer push describes files these layers do not have (its
+        // entrypoint, env, user, workdir). The old sidecar recorded which config it came from, so a
+        // different digest keeps the cached config, which is the one these layers were built with.
+        Ok(c) if cached.digest.is_some() && c.digest != cached.digest => {
+            eprintln!(
+                "kern: note: '{image}' has been pushed again since it was cached; keeping the cached \
+                 config, which matches the cached files - `--pull always` fetches the new image"
+            );
+            cached
+        }
         Ok(c) => c,
         Err(e) => {
             eprintln!(
                 "kern: note: could not re-read the config of '{image}' ({e}); keeping the cached one \
                  - `--pull always` re-fetches the image"
             );
-            read_image_config(cfgfile)
+            cached
         }
     };
     replace_image_config(cache, safe, cfgfile, &config);

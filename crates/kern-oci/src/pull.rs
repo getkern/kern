@@ -397,7 +397,7 @@ pub fn fetch_image_config(
 ) -> Result<ImageConfig, OciError> {
     let r = resolve_manifest(image, platform, false)?;
     std::fs::create_dir_all(scratch).map_err(|e| OciError::Extract(e.to_string()))?;
-    let mut config = fetch_config(&r.registry, &r.repo, &r.manifest, &r.auth, scratch);
+    let mut config = fetch_config(&r.registry, &r.repo, &r.manifest, &r.auth, scratch)?;
     config.repo_digest = r.repo_digest;
     Ok(config)
 }
@@ -459,7 +459,11 @@ pub fn remote_record_for(
 ) -> Result<(RemoteDigests, Vec<HistoryEntry>), OciError> {
     let r = resolve_manifest(image, platform, false)?;
     let config = config_digest_of(&r)?;
-    let mut history = fetch_config(&r.registry, &r.repo, &r.manifest, &r.auth, scratch).history;
+    // The history is a description, not something a box runs: an entry whose config cannot be read
+    // keeps the digests it was asked for and shows no steps.
+    let mut history = fetch_config(&r.registry, &r.repo, &r.manifest, &r.auth, scratch)
+        .map(|c| c.history)
+        .unwrap_or_default();
     attach_layer_sizes(&mut history, &r.manifest);
     Ok((
         RemoteDigests {
@@ -540,8 +544,9 @@ pub fn pull(
     // during the 3.25 GB layer and the batch that followed was refused 401 for every blob it asked.
     download_large_layers_ranged(&registry, &repo, &manifest, &layers, &auth, dest);
     // The image's runtime config (entrypoint/env/…) - now usually already fetched above; `fetch_config`
-    // reuses the pre-downloaded tmp when present. Best-effort: a missing/odd config yields defaults.
-    let mut config = fetch_config(&registry, &repo, &manifest, &auth, dest);
+    // reuses the pre-downloaded tmp when present. A config that cannot be read FAILS THE PULL: an image
+    // cached without its entrypoint runs `/bin/sh` on every later start (see `fetch_config`).
+    let mut config = fetch_config(&registry, &repo, &manifest, &auth, dest)?;
     config.repo_digest = repo_digest;
     attach_layer_sizes(&mut config.history, &manifest);
     // PREFETCH: download layer K+1 concurrently while layer K is verified + extracted + merged. The
@@ -616,16 +621,30 @@ pub fn pull(
 /// any failure (missing descriptor, network, digest mismatch) returns the default config rather than
 /// failing the pull - the box just falls back to a shell / the user's flags. The blob is
 /// sha256-verified against its digest before use, like every other blob.
+/// The image's runtime config (entrypoint, cmd, env, workdir, user, ...), size-capped and sha256-verified.
+///
+/// ⛔ AN ERROR, NEVER AN EMPTY CONFIG. This returned `ImageConfig::default()` for every failure - a
+/// refused download, a token that expired under a slow pull, a body over the cap, a digest that did not
+/// match - and an empty config is indistinguishable from an image that declares nothing. The pull then
+/// cached the image without its entrypoint, and the upgrade path stamped the empty config over a good
+/// one, so every later `run -d` of that image exec'd `/bin/sh` and exited 0. MEASURED on a Mac's Lima
+/// VM on 2026-11-26: nginx:alpine cached by v0.56.0, run by the next kern, `exit 0` with `/bin/sh` as
+/// its command and the published port never up, until `--pull always`. The pull on that line had just
+/// printed the registry's 401 for an expired token.
+///
+/// A REFUSED DOWNLOAD IS ASKED AGAIN ONCE WITH A NEW TOKEN, as the layers already are
+/// (`curl_download_resilient`): Docker Hub's token is minted for the manifest and can expire before
+/// the config blob is asked for on a slow line.
 fn fetch_config(
     registry: &str,
     repo: &str,
     manifest: &str,
     auth: &Auth,
     dest: &Path,
-) -> ImageConfig {
-    let Some(digest) = object_after(manifest, "config").and_then(|d| first_str(d, "digest")) else {
-        return ImageConfig::default();
-    };
+) -> Result<ImageConfig, OciError> {
+    let digest = object_after(manifest, "config")
+        .and_then(|d| first_str(d, "digest"))
+        .ok_or_else(|| manifest_error(manifest, registry, repo))?;
     let tmp = dest.join(".kern-image-config.json");
     let tmp_s = tmp.to_string_lossy().into_owned();
     let url = format!("{}/v2/{repo}/blobs/{digest}", reg_base(registry));
@@ -633,25 +652,32 @@ fn fetch_config(
     // `--max-filesize` only aborts a transfer whose length is known in advance, so a hostile registry
     // could stream a huge Content-Length-less body. A real config blob is a few KB; refuse over 4 MB.
     const MAX_CONFIG_BYTES: u64 = 4_000_000;
-    let within_cap = || {
-        std::fs::metadata(&tmp)
-            .map(|m| m.len() <= MAX_CONFIG_BYTES)
-            .unwrap_or(false)
-    };
-    // `tmp.exists()` = the one-connection batch pre-download already fetched it; else fetch it now.
-    // Either way it is size-capped AND sha256-verified below before we read it.
-    let parsed = if (tmp.exists() || download_blob_quiet(&url, &tmp_s, auth).is_ok())
-        && within_cap()
-        && verify_digest(&tmp, &digest).is_ok()
-    {
-        let mut c = parse_image_config(&std::fs::read_to_string(&tmp).unwrap_or_default());
+    let result = (|| {
+        // `tmp.exists()` = the one-connection batch pre-download already fetched it; else fetch it now.
+        if !tmp.exists() {
+            if let Err(first) = download_blob_quiet(&url, &tmp_s, auth) {
+                let _ = std::fs::remove_file(&tmp);
+                let fresh = discover_auth(registry, repo).map_err(|_| first)?;
+                download_blob_quiet(&url, &tmp_s, &fresh)?;
+            }
+        }
+        let len = std::fs::metadata(&tmp)
+            .map_err(|e| OciError::Extract(format!("image config of {repo}: {e}")))?
+            .len();
+        if len > MAX_CONFIG_BYTES {
+            return Err(OciError::Registry(format!(
+                "image config of {repo} is {len} bytes, over the {MAX_CONFIG_BYTES}-byte cap"
+            )));
+        }
+        verify_digest(&tmp, &digest)?;
+        let body = std::fs::read_to_string(&tmp)
+            .map_err(|e| OciError::Extract(format!("image config of {repo}: {e}")))?;
+        let mut c = parse_image_config(&body);
         c.digest = Some(digest.to_string());
-        c
-    } else {
-        ImageConfig::default()
-    };
+        Ok(c)
+    })();
     let _ = std::fs::remove_file(&tmp);
-    parsed
+    result
 }
 
 /// Run `curl <base> [Authorization: Bearer …] -- <url>`, routing Basic credentials off-argv (`-K`
