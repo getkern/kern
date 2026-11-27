@@ -4831,6 +4831,52 @@ pub enum ExecAs<'a> {
     User(&'a str),
 }
 
+/// `kern exec -d <name> ...`: start the command in the box and return at once, its output
+/// discarded, as `docker exec -d` does. The same `kern exec` runs it, in a child with its stdio on
+/// /dev/null and in its own process group (a Ctrl-C to this terminal is not its), so everything
+/// `exec` decides (identity, cgroup, namespaces) is decided once. What would fail in the child
+/// without a word is checked here first: a box that is not running, or paused.
+pub fn exec_detached(
+    name: &str,
+    command: &[String],
+    env: &[String],
+    workdir: Option<&str>,
+    user: Option<&str>,
+) -> Result<(), Error> {
+    use std::os::unix::process::CommandExt;
+    let parsed = BoxName::parse(name).map_err(Error::InvalidBox)?;
+    let inst = registry::find_ref(parsed.as_str())
+        .ok_or_else(|| Error::NotRunning(format!("no running box named '{}'", parsed.as_str())))?;
+    if registry::is_paused(inst.cgroup_pid()) {
+        return Err(Error::Sandbox(format!(
+            "box '{}' is paused, so an exec would never be scheduled - `kern unpause {}` first",
+            parsed.as_str(),
+            parsed.as_str()
+        )));
+    }
+    let exe = std::env::current_exe()
+        .map_err(|e| Error::Sandbox(format!("exec -d: finding kern itself: {e}")))?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("exec");
+    if let Some(u) = user {
+        cmd.args(["-u", u]);
+    }
+    for e in env {
+        cmd.args(["-e", e]);
+    }
+    if let Some(w) = workdir {
+        cmd.args(["-w", w]);
+    }
+    cmd.arg(&inst.name).arg("--").args(command);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    cmd.spawn()
+        .map_err(|e| Error::Sandbox(format!("exec -d: starting the command: {e}")))?;
+    Ok(())
+}
+
 /// `kern exec <name> [-u <user>] [--env K=V] [--workdir <dir>] [-- cmd...]` - run a command inside an
 /// already-running box, joining its namespaces. Defaults to `/bin/sh`. Propagates the exit code. `who`
 /// picks the identity; see [`ExecAs`].

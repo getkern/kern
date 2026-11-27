@@ -362,6 +362,8 @@ pub enum Command {
         /// `-u`/`--user <user[:group]>`: run as this account of the BOX, each half a name or a number.
         /// `None` is box root.
         user: Option<String>,
+        /// `-d`/`--detach`: start the command and return, its output discarded, as `docker exec -d`.
+        detach: bool,
     },
     /// `kern stop <name>... | --all`: stop running box(es) by name, or every running box.
     Stop {
@@ -849,6 +851,10 @@ pub enum Command {
     },
     /// `kern top`: live auto-refreshing box monitor.
     Top,
+    /// `kern top <name>`: the processes of one box, `ps -ef`'s columns, as `docker top` prints them.
+    TopBox {
+        name: String,
+    },
     /// `kern top --json [--tab LIST] [--stream [--interval S]]`: the same frames as JSON, one a line.
     TopJson {
         tabs: Vec<usize>,
@@ -2673,6 +2679,20 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
         // `top`: live box monitor.
         // `--json` is what a program reads: one frame, or `--stream` one a line (NDJSON); `--tab`
         // adds the records of those tabs (the expensive ones are read only when asked, as on screen).
+        // `kern top <name>`: one box's processes, Docker's `docker top`. A word that is not a flag
+        // names a box; the TUI takes only flags, so the two cannot be confused.
+        Some("top") if rest.get(1).is_some_and(|w| !w.starts_with('-')) => {
+            if rest.len() > 2 {
+                return Err(Error::Cli(
+                    "top <name>: kern reads the box's processes itself and takes no `ps` options \
+                     after the name (Docker hands them to `ps`)"
+                        .to_string(),
+                ));
+            }
+            Command::TopBox {
+                name: rest.get(1).map(|w| (*w).to_string()).unwrap_or_default(),
+            }
+        }
         Some("top") => {
             let mut json = false;
             let mut stream = false;
@@ -4354,7 +4374,7 @@ const NO_VALUE_FLAGS: &[&str] = &[
 /// value `i += 1` and these do not all agree. `build` takes its values through a helper closure,
 /// and `exec`'s `--interactive` arm is empty.
 const EXEC_VALUE_FLAGS: &[&str] = &["--env", "--user", "--workdir"];
-const EXEC_NO_VALUE_FLAGS: &[&str] = &["--interactive", "--tty"];
+const EXEC_NO_VALUE_FLAGS: &[&str] = &["--detach", "--interactive", "--tty"];
 const PULL_VALUE_FLAGS: &[&str] = &["--dest", "--platform"];
 const BUILD_VALUE_FLAGS: &[&str] = &["--build-arg", "--file", "--platform", "--tag", "--target"];
 const BUILD_NO_VALUE_FLAGS: &[&str] = &["--check", "--quiet"];
@@ -6267,6 +6287,7 @@ fn parse_exec(rest: &[&str]) -> Result<Command, Error> {
     let mut user: Option<String> = None;
     let mut command: Vec<String> = Vec::new();
     let mut tty = false;
+    let mut detach = false;
     let mut after_dd = false;
     let mut i = 1; // rest[0] == "exec"
     while i < rest.len() {
@@ -6315,6 +6336,7 @@ fn parse_exec(rest: &[&str]) -> Result<Command, Error> {
                 // for a PTY. `-it`/`-ti` ask for both and get both.
                 "-it" | "-ti" | "-t" | "--tty" => tty = true,
                 "-i" | "--interactive" => {}
+                "-d" | "--detach" => detach = true,
                 s if s.starts_with('-') => {
                     return Err(Error::Cli(format!(
                         "exec: unknown flag {s:?} - run `kern exec --help` for what it accepts"
@@ -6349,6 +6371,7 @@ fn parse_exec(rest: &[&str]) -> Result<Command, Error> {
             workdir,
             tty,
             user,
+            detach,
         }),
         None => Err(Error::Usage("exec <name> [--] [cmd...]")),
     }
@@ -7507,8 +7530,18 @@ pub fn run(args: &[String]) -> Result<(), Error> {
             command,
             env,
             workdir,
+            user,
+            detach: true,
+            ..
+        } => commands::exec_detached(&name, &command, &env, workdir.as_deref(), user.as_deref()),
+        Command::Exec {
+            name,
+            command,
+            env,
+            workdir,
             tty,
             user,
+            detach: false,
         } => commands::exec(
             &name,
             &command,
@@ -7850,6 +7883,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
         Command::Logout { registry } => crate::auth::logout(registry.as_deref()),
         Command::Completions { shell } => crate::completions::completions(&shell),
         Command::Top => commands::top(),
+        Command::TopBox { name } => commands::top_box(&name),
         Command::TopJson {
             tabs,
             stream,

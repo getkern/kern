@@ -3086,6 +3086,55 @@ pub fn attach(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// `kern top <name>`: every process of a running box, in `ps -ef`'s columns with host pids, as
+/// `docker top` prints them (columns at least 20 wide, 3 spaces apart: the CLI's tabwriter). Read
+/// from the host's /proc by the same function kern's Docker API answers `GET /containers/{id}/top`
+/// with, so the two cannot disagree.
+pub fn top_box(name: &str) -> Result<(), Error> {
+    use std::io::Write;
+    let inst = registry::find_ref(name)
+        .ok_or_else(|| Error::NotRunning(format!("no running box named '{name}'")))?;
+    let rows = inst
+        .live_pid1()
+        .and_then(kern_compat::box_processes)
+        .ok_or_else(|| Error::NotRunning(format!("box '{}' is not running", inst.name)))?;
+    let titles: Vec<String> = kern_compat::TOP_TITLES
+        .iter()
+        .map(|t| (*t).to_string())
+        .collect();
+    let all: Vec<&Vec<String>> = std::iter::once(&titles).chain(rows.iter()).collect();
+    let cols = titles.len();
+    let widths: Vec<usize> = (0..cols)
+        .map(|c| {
+            all.iter()
+                .map(|r| r.get(c).map_or(0, |v| v.chars().count()))
+                .max()
+                .unwrap_or(0)
+                .saturating_add(3)
+                .max(20)
+        })
+        .collect();
+    let mut out = String::new();
+    for r in all {
+        let mut line = String::new();
+        for (c, w) in widths.iter().enumerate() {
+            let v = r.get(c).map_or("", String::as_str);
+            if c + 1 == cols {
+                line.push_str(v);
+            } else {
+                line.push_str(v);
+                line.push_str(&" ".repeat(w.saturating_sub(v.chars().count())));
+            }
+        }
+        out.push_str(crate::ui::scrub(&line).trim_end());
+        out.push('\n');
+    }
+    std::io::stdout()
+        .lock()
+        .write_all(out.as_bytes())
+        .map_err(|e| Error::Sandbox(format!("writing: {e}")))
+}
+
 /// `kern top` - live, auto-refreshing view of running boxes (name, pid, uptime, mem, cpu%).
 /// Reads the registry + each box's cgroup every second; exit with Ctrl-C.
 /// `kern top` - an interactive task-manager TUI (tabs, live refresh, keyboard nav) when stdout is

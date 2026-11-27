@@ -2448,6 +2448,66 @@ fn image_history(bin: &Path, name: &str) -> Response {
 // ---------------------------------------------------------------------------------------------
 // containers/{id}/top: `docker top`, read from the host's /proc as Docker's daemon reads it.
 
+/// `HH:MM` of a unix time in the HOST's time zone, as `ps -ef` prints `STIME` for Docker's daemon.
+/// It was cut from the UTC timestamp, an hour off here (12:45 for a box started at 13:45 CET).
+fn local_hh_mm(t: u64) -> String {
+    let Ok(secs) = libc::time_t::try_from(t) else {
+        return String::new();
+    };
+    // SAFETY: `tm` is a plain C struct for which all-zero is a valid value; `localtime_r` writes
+    // only into it and reads `secs` through a pointer to a live local.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
+        return String::new();
+    }
+    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+}
+
+/// The column names of [`box_processes`], `ps -ef`'s.
+pub const TOP_TITLES: [&str; 8] = ["UID", "PID", "PPID", "C", "STIME", "TTY", "TIME", "CMD"];
+
+/// Every process in the pid namespace `pid1` is in, in pid order, one row of [`TOP_TITLES`] each,
+/// with host pids, as Docker's daemon gives `docker top`. `None` when `pid1` is gone.
+pub fn box_processes(pid1: i32) -> Option<Vec<Vec<String>>> {
+    let ns = std::fs::read_link(format!("/proc/{pid1}/ns/pid")).ok()?;
+    // SAFETY: sysconf has no preconditions.
+    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).unwrap_or(100);
+    let boot = std::fs::read_to_string("/proc/stat")
+        .unwrap_or_default()
+        .lines()
+        .find_map(|l| l.strip_prefix("btime "))
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let mut rows: Vec<(i32, Vec<String>)> = std::fs::read_dir("/proc")
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+                .filter(|p| std::fs::read_link(format!("/proc/{p}/ns/pid")).is_ok_and(|n| n == ns))
+                .filter_map(|p| Some((p, ps_row(p, hz, boot)?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    rows.sort_by_key(|(p, _)| *p);
+    // THE HOST'S ACCOUNT NAME, as `ps -ef` prints it on the host for Docker's daemon (`root`, not
+    // `0`); a uid with no line in the host's /etc/passwd stays a number, as `ps` leaves it.
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    let name_of = |uid: &str| {
+        passwd.lines().find_map(|l| {
+            let mut f = l.split(':');
+            let name = f.next()?;
+            (f.nth(1)? == uid).then(|| name.to_string())
+        })
+    };
+    for (_, r) in &mut rows {
+        if let Some(slot) = r.first_mut() {
+            if let Some(n) = name_of(slot) {
+                *slot = n;
+            }
+        }
+    }
+    Some(rows.into_iter().map(|(_, r)| r).collect())
+}
+
 /// One process of a box, as `ps -ef` prints it: `UID PID PPID C STIME TTY TIME CMD`.
 fn ps_row(pid: i32, hz: u64, boot: u64) -> Option<Vec<String>> {
     use std::os::unix::fs::MetadataExt;
@@ -2478,13 +2538,12 @@ fn ps_row(pid: i32, hz: u64, boot: u64) -> Option<Vec<String>> {
         })
         .filter(|c| !c.is_empty())
         .unwrap_or(comm);
-    let hm = rfc3339(start);
     Some(vec![
         uid.to_string(),
         pid.to_string(),
         ppid.to_string(),
         "0".into(),
-        hm.get(11..16).unwrap_or("").to_string(),
+        local_hh_mm(start),
         "?".into(),
         format!(
             "{:02}:{:02}:{:02}",
@@ -2513,35 +2572,17 @@ fn container_top(bin: &Path, id: &str) -> Response {
     let Some(pid1) = pid1 else {
         return error(409, &format!("Container {id} is not running"));
     };
-    let Ok(ns) = std::fs::read_link(format!("/proc/{pid1}/ns/pid")) else {
+    let Some(rows) = box_processes(pid1) else {
         return error(409, &format!("Container {id} is not running"));
     };
-    // SAFETY: sysconf has no preconditions.
-    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).unwrap_or(100);
-    let boot = std::fs::read_to_string("/proc/stat")
-        .unwrap_or_default()
-        .lines()
-        .find_map(|l| l.strip_prefix("btime "))
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(0);
-    let mut rows: Vec<(i32, Vec<String>)> = std::fs::read_dir("/proc")
-        .map(|d| {
-            d.flatten()
-                .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
-                .filter(|p| std::fs::read_link(format!("/proc/{p}/ns/pid")).is_ok_and(|n| n == ns))
-                .filter_map(|p| Some((p, ps_row(p, hz, boot)?)))
-                .collect()
-        })
-        .unwrap_or_default();
-    rows.sort_by_key(|(p, _)| *p);
-    let titles = ["UID", "PID", "PPID", "C", "STIME", "TTY", "TIME", "CMD"]
+    let titles = TOP_TITLES
         .iter()
         .map(|t| json_str(t))
         .collect::<Vec<_>>()
         .join(",");
     let procs = rows
         .iter()
-        .map(|(_, r)| {
+        .map(|r| {
             format!(
                 "[{}]",
                 r.iter().map(|c| json_str(c)).collect::<Vec<_>>().join(",")

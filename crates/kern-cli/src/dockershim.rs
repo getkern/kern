@@ -236,6 +236,7 @@ const CREATE: &[Flag] = &[
 ];
 
 const EXEC: &[Flag] = &[
+    b(&["-d", "--detach"], "--detach"),
     b(&["-i", "--interactive"], "-i"),
     b(&["-t", "--tty"], "-t"),
     v(&["-e", "--env"], "--env"),
@@ -677,7 +678,9 @@ fn network(args: &[String]) -> Result<Plan, Refused> {
         Some("create") => simple("network create", &["network", "create"], NONE, rest),
         Some("rm" | "remove") => simple("network rm", &["network", "rm"], NONE, rest),
         Some(other) => Err(Refused(format!(
-            "docker network {other}: not translated (ls, inspect, create and rm are)"
+            "docker network {other}: not translated (ls, inspect, create and rm are): a kern box \
+             joins its networks when it starts. Recreate the container with `--network`, or put \
+             the services in one compose file"
         ))),
         None => Err(Refused(
             "docker network needs a verb: ls, inspect, create, rm".to_string(),
@@ -718,6 +721,17 @@ fn verb(name: &str, args: &[String]) -> Result<Plan, Refused> {
         "history" => simple("history", &["image", "history"], HISTORY, args),
         "cp" => simple("cp", &["cp"], CP, args),
         "stats" => simple("stats", &["stats"], STATS, args),
+        // `docker top <c>` is `kern top <c>`, the same `ps -ef` columns read from /proc; Docker's
+        // `ps` options after the name are refused there, by name.
+        "top" => simple("top", &["top"], NONE, args),
+        // `kern events` is kern's own format (`<time> box start <name>`), which a script reading
+        // `docker events` would misread; the Docker one is kern's Docker API's, refused by name.
+        "events" => Err(Refused(
+            "docker events: kern's `kern events` prints its own format, not Docker's; Docker's \
+             stream (with --since, --until, --filter, --format) is kern's Docker API, which the \
+             docker CLI reaches under `kern compat docker -- <your command>`"
+                .to_string(),
+        )),
         "wait" => simple("wait", &["wait"], NONE, args),
         "rename" => simple("rename", &["rename"], NONE, args),
         "port" => simple("port", &["port"], NONE, args),
@@ -738,7 +752,7 @@ fn verb(name: &str, args: &[String]) -> Result<Plan, Refused> {
                 Some("rm" | "remove") => verb("rm", rest),
                 Some(
                     s @ ("run" | "create" | "exec" | "logs" | "inspect" | "stop" | "restart"
-                    | "start" | "kill" | "cp" | "stats" | "wait" | "rename" | "port"),
+                    | "start" | "kill" | "cp" | "stats" | "wait" | "rename" | "port" | "top"),
                 ) => verb(s, rest),
                 Some(other) => Err(Refused(format!("docker container {other}: not translated"))),
                 None => Err(Refused("docker container needs a verb".to_string())),
@@ -1985,8 +1999,18 @@ mod tests {
         );
         let r = refused(&["run", "-dP", "img"]);
         assert!(r.contains("-P (in -dP)"), "{r}");
-        let r = refused(&["exec", "-d", "c", "true"]);
-        assert!(r.starts_with("docker exec -d:"), "{r}");
+        // `exec -d` and `top` are kern's own now (`kern exec --detach`, `kern top <name>`).
+        assert_eq!(
+            argv(Mode::Docker, &["exec", "-d", "c", "true"]),
+            ["exec", "--detach", "c", "--", "true"]
+        );
+        assert_eq!(argv(Mode::Docker, &["top", "c"]), ["top", "c"]);
+        assert_eq!(argv(Mode::Docker, &["container", "top", "c"]), ["top", "c"]);
+        let r = refused(&["events"]);
+        assert!(
+            r.starts_with("docker events:") && r.contains("kern compat docker"),
+            "{r}"
+        );
         let r = refused(&["images", "-q"]);
         assert!(r.starts_with("docker images -q:"), "{r}");
         let r = refused(&["run", "--rm=maybe", "img"]);

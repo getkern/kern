@@ -232,6 +232,12 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
 - **MCP and LangChain: a bidi control in a box's output is shown by name** (`<U+202E>`), so the text
   a person reads and the text the model reads are in the same order; Hebrew and Arabic letter marks
   are kept.
+- **`kern exec -d`** starts the command in the box and returns (1 ms), and **`kern top <name>`** lists a
+  box's processes in `ps -ef`'s columns; `docker exec -d` and `docker top` under `kern compat docker`
+  translate to them. `docker top` through kern's Docker API prints the host's account names and local
+  times, as Docker's daemon does.
+- **Docker API: `docker events --since/--until`** replay the last 256 events, as Docker's daemon keeps
+  them, and `--until` ends the stream.
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where

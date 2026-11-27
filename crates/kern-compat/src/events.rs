@@ -105,10 +105,7 @@ pub(crate) fn renamed(old: &str, new: &str) {
             exit: None,
         };
         // Published without touching META again: its labels carry `oldName`, the container's do not.
-        let line = to_json(&e);
-        if let Ok(mut subs) = SUBSCRIBERS.lock() {
-            subs.retain(|s| s.send(line.clone()).is_ok());
-        }
+        deliver(&e);
     }
 }
 
@@ -133,6 +130,35 @@ pub(crate) fn destroyed(name: &str) {
 /// The streams open now. A sender whose stream has gone is dropped at the next publish.
 static SUBSCRIBERS: Mutex<Vec<Sender<String>>> = Mutex::new(Vec::new());
 
+/// How many past events a `since` can be answered from: Docker's daemon keeps the same number in
+/// memory (`eventsLimit`), and like it, this server's are gone when it stops.
+const HISTORY_LEN: usize = 256;
+
+/// The last [`HISTORY_LEN`] events, `(timeNano, line)`, oldest first. ONE LOCK ORDER, history then
+/// subscribers, in [`deliver`] and in [`events`]: a stream that replays the history and then
+/// subscribes sees every event once, none lost between the two and none twice.
+static HISTORY: Mutex<std::collections::VecDeque<(u128, String)>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+/// Encode `e` once, keep it in the history and send it to every open stream.
+fn deliver(e: &Event) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let line = to_json(e, now);
+    let Ok(mut hist) = HISTORY.lock() else {
+        return;
+    };
+    if hist.len() >= HISTORY_LEN {
+        hist.pop_front();
+    }
+    hist.push_back((now.as_nanos(), line.clone()));
+    if let Ok(mut subs) = SUBSCRIBERS.lock() {
+        // Each stream applies its own filters to the line, so one encoding serves them all.
+        subs.retain(|s| s.send(line.clone()).is_ok());
+    }
+}
+
 /// Send `e` to every open stream whose filters take it.
 pub(crate) fn publish(e: &Event) {
     if !e.action.starts_with("exec_") && e.action != "destroy" {
@@ -141,22 +167,11 @@ pub(crate) fn publish(e: &Event) {
             m.insert(e.name.clone(), (e.image.clone(), e.labels.clone()));
         }
     }
-    let line = to_json(e);
-    let Ok(mut subs) = SUBSCRIBERS.lock() else {
-        return;
-    };
-    if subs.is_empty() {
-        return;
-    }
-    // Each stream applies its own filters to the line, so one encoding serves them all.
-    subs.retain(|s| s.send(line.clone()).is_ok());
+    deliver(e);
 }
 
-fn to_json(e: &Event) -> String {
+fn to_json(e: &Event, since: Duration) -> String {
     let id = id_of(&e.name);
-    let since = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
     let mut attrs = vec![
         format!("\"image\":{}", json_str(&e.image)),
         format!("\"name\":{}", json_str(&e.name)),
@@ -180,10 +195,30 @@ fn to_json(e: &Event) -> String {
     )
 }
 
+/// A `since`/`until` of the API, as the docker CLI sends it: unix seconds with an optional
+/// fraction (`1795783956.123456789`), the CLI having already turned `10m` or a date into that.
+/// In nanoseconds; `None` for a value that is not one.
+fn api_time_nanos(v: &str) -> Option<u128> {
+    let (secs, frac) = v.split_once('.').unwrap_or((v, ""));
+    let secs: u128 = secs.parse().ok()?;
+    if !frac.bytes().all(|b| b.is_ascii_digit()) || frac.len() > 9 {
+        return None;
+    }
+    let frac_ns: u128 = if frac.is_empty() {
+        0
+    } else {
+        format!("{frac:0<9}").parse().ok()?
+    };
+    secs.checked_mul(1_000_000_000)?.checked_add(frac_ns)
+}
+
 /// The filters of an event stream: `type` (only `container` has events here), `event`,
-/// `container` (a name, or an id or its prefix), `label` (`k` or `k=v`) and `image`. Another one,
-/// and `since`/`until` (there is no history to replay and no end to stop at), are refused by name.
+/// `container` (a name, or an id or its prefix), `label` (`k` or `k=v`) and `image`; another one
+/// is refused by name. `since` replays the events still kept (see [`HISTORY_LEN`]) from that time,
+/// and `until` ends the stream at that time, as Docker's daemon does.
 struct Filters {
+    since: Option<u128>,
+    until: Option<u128>,
     types: Vec<String>,
     events: Vec<String>,
     containers: Vec<String>,
@@ -193,13 +228,15 @@ struct Filters {
 
 impl Filters {
     fn parse(req: &Request) -> Result<Self, String> {
-        for p in ["since", "until"] {
-            if req.param(p).is_some_and(|v| !v.is_empty()) {
-                return Err(format!(
-                    "events {p}=: not translated by kern-serve (it streams what happens from now on)"
-                ));
+        let time = |p: &str| -> Result<Option<u128>, String> {
+            match req.param(p).filter(|v| !v.is_empty()) {
+                None => Ok(None),
+                Some(v) => api_time_nanos(v).map(Some).ok_or_else(|| {
+                    format!("events {p}={v}: not a time (unix seconds, as the docker CLI sends it)")
+                }),
             }
-        }
+        };
+        let (since, until) = (time("since")?, time("until")?);
         let f = match req.param("filters").filter(|f| !f.is_empty()) {
             Some(f) => json::parse(f).map_err(|e| format!("invalid filters: {e}"))?,
             None => Value::Null,
@@ -213,6 +250,8 @@ impl Filters {
             return Err(format!("events filter {k:?}: not translated by kern-serve"));
         }
         Ok(Self {
+            since,
+            until,
             types: filter_values(&f, "type"),
             events: filter_values(&f, "event"),
             containers: filter_values(&f, "container"),
@@ -259,26 +298,71 @@ pub(crate) fn events(req: &Request) -> Response {
         Err(e) => return error(400, &e),
     };
     let (tx, rx) = mpsc::channel();
-    match SUBSCRIBERS.lock() {
-        Ok(mut subs) => subs.push(tx),
-        Err(_) => return error(500, "the event stream's subscriber list is poisoned"),
-    }
+    // THE PAST, THEN THE PRESENT, under the history lock that `deliver` takes first: nothing
+    // published between the replay and the subscription is lost or sent twice.
+    let past: Vec<String> = {
+        let Ok(hist) = HISTORY.lock() else {
+            return error(500, "the event history is poisoned");
+        };
+        let replay: Vec<String> = match filters.since {
+            Some(since) => hist
+                .iter()
+                .filter(|(t, _)| *t >= since && filters.until.is_none_or(|u| *t <= u))
+                .map(|(_, l)| l.clone())
+                .collect(),
+            None => Vec::new(),
+        };
+        match SUBSCRIBERS.lock() {
+            Ok(mut subs) => subs.push(tx),
+            Err(_) => return error(500, "the event stream's subscriber list is poisoned"),
+        }
+        replay
+    };
     Response::Stream {
         status: 200,
         content_type: "application/json",
         upgrade: false,
         extra: Vec::new(),
-        writer: Box::new(move |w: &mut crate::Out| stream(&rx, &filters, w)),
+        writer: Box::new(move |w: &mut crate::Out| stream(&rx, &filters, &past, w)),
     }
 }
 
 /// How often a stream with nothing to send checks that its client is still there.
 const IDLE_CHECK: Duration = Duration::from_millis(500);
 
-fn stream(rx: &Receiver<String>, filters: &Filters, w: &mut crate::Out) {
+fn stream(rx: &Receiver<String>, filters: &Filters, past: &[String], w: &mut crate::Out) {
     use std::io::Write;
+    let now_ns = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    };
+    for line in past {
+        let keep = json::parse(line).is_ok_and(|e| filters.keeps(&e));
+        if keep && writeln!(w, "{line}").is_err() {
+            return;
+        }
+    }
+    if w.flush().is_err() {
+        return;
+    }
     loop {
-        match rx.recv_timeout(IDLE_CHECK) {
+        // `until` IN THE PAST OR REACHED ends the stream, which is how `docker events --since 1m
+        // --until 0s` returns at all.
+        let wait = match filters.until {
+            Some(u) => {
+                let now = now_ns();
+                if now >= u {
+                    return;
+                }
+                IDLE_CHECK.min(Duration::from_nanos(
+                    u64::try_from(u - now).unwrap_or(u64::MAX),
+                ))
+            }
+            None => IDLE_CHECK,
+        };
+        match rx.recv_timeout(wait) {
             Ok(line) => {
                 let keep = json::parse(&line).is_ok_and(|e| filters.keeps(&e));
                 if keep && (writeln!(w, "{line}").is_err() || w.flush().is_err()) {
@@ -342,7 +426,7 @@ mod tests {
                 .collect(),
             exit: None,
         };
-        json::parse(&to_json(&e)).unwrap()
+        json::parse(&to_json(&e, Duration::from_secs(1))).unwrap()
     }
 
     /// The event is Docker's shape: what Dev Containers reads (`Action`, the labels in
@@ -387,7 +471,12 @@ mod tests {
         assert!(f(r#"{"type":["container"]}"#).keeps(&ev));
         assert!(!f(r#"{"type":["image"]}"#).keeps(&ev));
         assert!(Filters::parse(&req(&[("filters", r#"{"network":["n"]}"#)])).is_err());
-        assert!(Filters::parse(&req(&[("since", "1700000000")])).is_err());
+        // `since`/`until` in the CLI's unix seconds are read; text that is not a time is refused.
+        let t = Filters::parse(&req(&[("since", "1700000000.5"), ("until", "1700000001")]))
+            .expect("times");
+        assert_eq!(t.since, Some(1_700_000_000_500_000_000));
+        assert_eq!(t.until, Some(1_700_000_001_000_000_000));
+        assert!(Filters::parse(&req(&[("since", "10m")])).is_err());
         assert!(Filters::parse(&req(&[("filters", "{bad")])).is_err());
     }
 
@@ -403,7 +492,7 @@ mod tests {
             labels: vec![("execID".into(), "ab12".into())],
             exit: None,
         };
-        let ev = json::parse(&to_json(&e)).unwrap();
+        let ev = json::parse(&to_json(&e, Duration::from_secs(1))).unwrap();
         let f = |q: &str| Filters::parse(&req(&[("filters", q)])).unwrap();
         assert!(f(r#"{"event":["exec_start"]}"#).keeps(&ev));
         assert!(f(r#"{"event":["exec_start: true"]}"#).keeps(&ev));
