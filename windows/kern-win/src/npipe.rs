@@ -82,6 +82,7 @@ mod imp {
         ) -> Handle;
         fn ConnectNamedPipe(pipe: Handle, overlapped: *mut Overlapped) -> Bool;
         fn DisconnectNamedPipe(pipe: Handle) -> Bool;
+        fn FlushFileBuffers(h: Handle) -> Bool;
         fn CloseHandle(h: Handle) -> Bool;
         fn GetLastError() -> u32;
         fn CreateEventW(sa: *mut c_void, manual: Bool, initial: Bool, name: *const u16) -> Handle;
@@ -487,14 +488,24 @@ mod imp {
                 }
             }
         }
-        // The answer side ended: stop the read still waiting on the client, then close.
+        // The answer side ended. ⛔ NOT `DisconnectNamedPipe`, which DISCARDS what the client has not
+        // read yet and fails its next read with ERROR_PIPE_NOT_CONNECTED instead of an end of stream.
+        // MEASURED by an external run on Windows with docker.exe against this pipe: `docker exec ...
+        // redis-cli ping` printed PONG and exited 1, 3/3, "No process is on the other end of the
+        // pipe", and `exec true` / `exec ... exit 7` exited 1 too, where Docker Desktop's pipe gave
+        // 0 and 7. The client reads the exec's stream until it ends, then asks for the exit code; it
+        // never got the end. So: every byte to the client first (`FlushFileBuffers` returns once the
+        // client has read them), then the handle is CLOSED, which the client reads as the end of the
+        // stream (ERROR_BROKEN_PIPE, an EOF to Go's winio), as a server that closes its end does.
+        // SAFETY: a connected instance owned here; blocks until the client has read what was written.
+        unsafe { FlushFileBuffers(pipe.0) };
+        // Then stop the read still waiting on the client.
         // SAFETY: cancels this process's I/O on the pipe; the reader's wait then returns.
         unsafe { CancelIoEx(pipe.0, std::ptr::null_mut()) };
         let _ = lift.join();
         let _ = child.kill();
         let _ = child.wait();
-        // SAFETY: a connected instance; the Arc's last owner closes it on drop.
-        unsafe { DisconnectNamedPipe(pipe.0) };
+        // The handle closes when the Arc's last owner drops it, at the end of this function.
     }
 
     /// Serve `\\.\pipe\kern-docker` until stopped. `wsl_prefix` is the `wsl.exe` argv that reaches
