@@ -7204,8 +7204,16 @@ fn ports_value(node: &Node, svc: &str) -> Vec<String> {
 
     // Block or inline list of entries.
     let entries: Vec<String> = if let Some(sc) = &node.scalar {
-        if sc.trim_start().starts_with('[') {
-            parse_inline_list(sc)
+        let t = sc.trim();
+        if let Some(inner) = t.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+            // AN INLINE LIST HOLDS LONG FORMS TOO (`[{target: 80, published: "8080"}, "81:81"]`),
+            // rebuilt like a block item: passed as text, the mapping was refused as a port spec
+            // (MEASURED 3 of 3; Docker publishes it).
+            split_top_commas(inner)
+                .into_iter()
+                .filter(|it| !it.trim().is_empty())
+                .map(|it| reconstruct_port_item(it, svc))
+                .collect()
         } else {
             vec![scalar_str(sc)]
         }
@@ -12221,6 +12229,24 @@ mod tests {
                 bs.len()
             ),
         }
+    }
+
+    /// A LONG FORM INSIDE AN INLINE LIST is a port like the block form's (MEASURED: refused 3 of 3,
+    /// Docker publishes it), the string beside it still reads, and the same mapping as a block
+    /// item gives the same spec, the control that only the inline list was the gap.
+    #[test]
+    fn a_long_form_port_inside_an_inline_list_is_published() {
+        let inline = parse(
+            "services:\n  web:\n    image: alpine\n    ports: [{target: 80, published: \"18092\", protocol: udp}, \"18093:81\"]\n",
+        )
+        .expect("parses");
+        let block = parse(
+            "services:\n  web:\n    image: alpine\n    ports:\n      - {target: 80, published: \"18092\", protocol: udp}\n      - \"18093:81\"\n",
+        )
+        .expect("parses");
+        assert_eq!(inline[0].ports, block[0].ports);
+        assert_eq!(inline[0].ports.len(), 2, "{:?}", inline[0].ports);
+        assert!(inline[0].ports[0].contains("18092:80"), "{:?}", inline[0].ports);
     }
 
     #[test]
