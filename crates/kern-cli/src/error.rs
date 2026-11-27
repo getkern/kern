@@ -400,7 +400,9 @@ mod tests {
         assert!(miss.contains("kern builds"));
         assert!(!miss.contains("FROM"));
         // The Dockerfile hint is for the mistakes it names, and for no other build error.
-        let real = Error::Build("Dockerfile has no FROM instruction".into()).hint().unwrap();
+        let real = Error::Build("Dockerfile has no FROM instruction".into())
+            .hint()
+            .unwrap();
         assert!(real.contains("FROM"));
         let out = Error::Build("COPY source '../x' escapes the build context".into()).hint();
         assert!(out.is_some_and(|h| h.contains("context")));

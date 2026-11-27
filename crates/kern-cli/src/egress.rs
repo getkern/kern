@@ -1231,11 +1231,30 @@ fn pump_main(box_pid1: i32, box_port: u16, sock_path: &std::path::Path, ready_fd
 /// The SNI host name of a TLS ClientHello at the start of `buf`, `None` when the record is not one
 /// or not complete yet. Bounded by the lengths it reads, so a hostile client cannot make it read
 /// past `buf`.
+#[cfg(test)]
 pub(crate) fn tls_sni(buf: &[u8]) -> Option<String> {
-    let rec_len = usize::from(u16::from_be_bytes([*buf.get(3)?, *buf.get(4)?]));
-    if *buf.first()? != 0x16 || buf.len() < 5 + rec_len {
+    tls_sni_state(buf).flatten()
+}
+
+/// [`tls_sni`] telling the two `None`s apart: `None` while the ClientHello is not complete yet,
+/// `Some(None)` once it is (or is not one at all) and names no server. A client sends no SNI for an
+/// IP address (RFC 6066), and waiting for one there held the connection to the client's timeout
+/// (MEASURED: 10 s for `169.254.169.254`, where a name off the list was refused in 7 ms).
+pub(crate) fn tls_sni_state(buf: &[u8]) -> Option<Option<String>> {
+    let (Some(&first), Some(&a), Some(&b)) = (buf.first(), buf.get(3), buf.get(4)) else {
+        return (buf.first().is_some_and(|f| *f != 0x16)).then_some(None);
+    };
+    if first != 0x16 {
+        return Some(None);
+    }
+    let rec_len = usize::from(u16::from_be_bytes([a, b]));
+    if buf.len() < 5 + rec_len {
         return None;
     }
+    Some(sni_of_record(buf, rec_len))
+}
+
+fn sni_of_record(buf: &[u8], rec_len: usize) -> Option<String> {
     let hs = buf.get(5..5 + rec_len)?;
     if *hs.first()? != 0x01 {
         return None;
@@ -1362,13 +1381,17 @@ fn transparent_relay(mut client: std::net::TcpStream, sock_path: &std::path::Pat
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     let host = loop {
+        // 443: once the ClientHello is whole, its SNI or nothing (`Some(None)` ends at once).
         let got = if port == 443 {
-            tls_sni(&buf)
+            tls_sni_state(&buf)
         } else {
-            http_host(&buf)
+            http_host(&buf).map(Some)
         };
-        if got.is_some() || buf.len() > 16 * 1024 {
-            break got;
+        if let Some(done) = got {
+            break done;
+        }
+        if buf.len() > 16 * 1024 {
+            break None;
         }
         match client.read(&mut chunk) {
             Ok(0) | Err(_) => return,
@@ -2124,8 +2147,18 @@ mod transparent_tests {
         for n in [0, 4, 5, 40, hello.len() - 1] {
             assert_eq!(tls_sni(&hello[..n]), None, "{n} bytes");
         }
-        // Not a handshake record at all.
+        // Not a handshake record at all, and decided as soon as the first byte says so.
         assert_eq!(tls_sni(b"GET / HTTP/1.1\r\n\r\n"), None);
+        assert_eq!(tls_sni_state(b"G"), Some(None));
+        // Incomplete is not "no name"; complete without the extension is.
+        assert_eq!(tls_sni_state(&hello[..40]), None);
+        assert_eq!(tls_sni_state(hello), Some(Some("example.com".to_string())));
+        let bare = include_bytes!("testdata/clienthello-no-sni.bin");
+        assert_eq!(
+            tls_sni_state(bare),
+            Some(None),
+            "a whole ClientHello with no name ends at once"
+        );
     }
 
     #[test]
