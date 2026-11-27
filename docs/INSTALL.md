@@ -183,7 +183,10 @@ profile, `uidmap` (so images that switch to a service user, such as nginx and re
 puts `kern` in `~/.local/bin` on the Mac. Measured on an Apple Silicon Mac: about two and a half
 minutes from nothing to a box running.
 That `kern` starts the VM when it is stopped and runs kern in it; under your home the current
-directory is the same path in the VM, so `-v "$PWD:/w"` works as on Linux. `KERN_VM` names the VM
+directory is the same path in the VM, so `-v "$PWD:/w"` works as on Linux. The VM sees your home and
+nothing else of the Mac, so kern refuses a bind source outside it (`/tmp`, `/Volumes/...`) with a message
+rather than mounting an empty directory, and your shell's environment reaches kern, so `-e TOKEN` and
+`${VAR}` in a compose file read the Mac's values. `KERN_VM` names the VM
 (default `kern`), `KERN_LIMA_ARGS` adds `limactl start` flags (`--vm-type qemu` on an Intel Mac
 without `vz`). To remove it: `rm ~/.local/bin/kern && ~/.kern/lima/bin/limactl delete --force kern && rm -r ~/.kern`.
 

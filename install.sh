@@ -165,22 +165,41 @@ if [ -z "$p" ] || ! kill -0 "$p" 2>/dev/null; then
   limactl start --tty=false "$vm" >/dev/null 2>&1 ||
     { echo "kern: could not start the Lima VM $vm (run: limactl start $vm)" >&2; exit 125; }
 fi
+q() { R=; s=$1; while :; do case $s in *"'"*) R="$R${s%%"'"*}'\\''"; s=${s#*"'"} ;; *) R="'$R$s'"; break ;; esac; done; }
+# What the VM shares with this Mac: the home, mounted at the same path. kern refuses a bind source
+# outside it instead of giving the box an empty directory of the VM's there.
+shared=$HOME
+e=
+q "KERN_HOST_SHARED=$shared"; e="$e $R"
 case "$PWD" in
   "$HOME" | "$HOME"/*) w=$PWD ;;
-  *) w= ;;
+  *) w=; q "KERN_HOST_CWD=$PWD"; e="$e $R" ;;
 esac
+# THE MAC'S ENVIRONMENT, so `-e TOKEN` and `${VAR}` in a compose file read what they read on Linux;
+# minus what describes this Mac rather than the work (its paths, shell, terminal, locale, session).
+for n in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
+  case $n in
+    PATH | HOME | SHELL | USER | LOGNAME | PWD | OLDPWD | SHLVL | TMPDIR | TERM | TERM_* | COLORTERM | \
+      LANG | LC_* | SSH_* | XPC_* | __CF* | XDG_* | KERN_BIN | KERN_HOST_* | LIMA_* | HOMEBREW_* | \
+      INFOPATH | MANPATH | COMMAND_MODE | SECURITYSESSIONID | LaunchInstanceID | MallocNanoZone | \
+      OSLogRateLimit | ZDOTDIR | PS1 | PS2 | _ ) continue ;;
+  esac
+  eval "[ -n \"\${$n+set}\" ]" || continue
+  eval "v=\${$n}"
+  q "$n=$v"; e="$e $R"
+done
 # Fast path: ssh over the connection Lima keeps open (12 ms, against 40 ms for `limactl shell`).
 # ssh joins its arguments into one line for the remote shell, so each one is single-quoted here.
 if [ -r "$d/ssh.config" ] && grep -qx "Host lima-$vm" "$d/ssh.config" 2>/dev/null; then
-  q() { R=; s=$1; while :; do case $s in *"'"*) R="$R${s%%"'"*}'\\''"; s=${s#*"'"} ;; *) R="'$R$s'"; break ;; esac; done; }
-  c='exec /usr/local/bin/kern'
+  c="exec env$e /usr/local/bin/kern"
   for a in "$@"; do q "$a"; c="$c $R"; done
   if [ -n "$w" ]; then q "$w"; c="cd $R || exit 125; $c"; fi
   t=-T; [ -t 0 ] && [ -t 1 ] && t=-t
   exec ssh -F "$d/ssh.config" -q "$t" "lima-$vm" "$c"
 fi
-if [ -n "$w" ]; then exec limactl shell --workdir "$w" "$vm" /usr/local/bin/kern "$@"; fi
-exec limactl shell "$vm" /usr/local/bin/kern "$@"
+# `$e` holds single-quoted words, so eval reads them back exactly; "$@" stays the caller's arguments.
+if [ -n "$w" ]; then eval "exec limactl shell --workdir \"\$w\" \"\$vm\" env$e /usr/local/bin/kern \"\$@\""; fi
+eval "exec limactl shell \"\$vm\" env$e /usr/local/bin/kern \"\$@\""
 SHIM
   } > "${shimdir}/kern"
   chmod 755 "${shimdir}/kern"

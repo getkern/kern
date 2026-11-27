@@ -6789,6 +6789,20 @@ fn generated_box_name() -> String {
 /// The refusal when discovery found nothing, naming every name it tried and both ways to say it
 /// explicitly.
 fn no_compose_file_here() -> Error {
+    // ON A MAC, A DIRECTORY THE VM DOES NOT SHARE. The macOS shim starts kern in the VM's home when the
+    // Mac's current directory is outside what the VM shares, and passes the Mac's one as
+    // `KERN_HOST_CWD`: "no compose file in this directory" was false there, the file was in a directory
+    // kern could not see. MEASURED on a Mac mini, `kern compose up` from /tmp with compose.yml in it.
+    if let Some(cwd) = crate::global_env("KERN_HOST_CWD") {
+        let shared = crate::global_env("KERN_HOST_SHARED")
+            .map(|s| s.to_string_lossy().replace(':', ", "))
+            .unwrap_or_default();
+        return Error::Compose(format!(
+            "this directory on the Mac ({}) is outside what kern's VM shares with it ({shared}), so \
+             kern cannot read a compose file here: `cd` to a folder under your home and run it there",
+            cwd.to_string_lossy()
+        ));
+    }
     Error::Compose(format!(
         "no compose file in this directory (looked for {}) - name one with \
          `kern compose <file> <verb>` or `-f <file>`",

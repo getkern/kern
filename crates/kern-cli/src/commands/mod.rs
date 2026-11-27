@@ -2136,6 +2136,11 @@ pub(crate) fn resolve_volume(
         let source = match crate::volume::classify(source) {
             crate::volume::SourceKind::Named => crate::volume::resolve_named(source)?,
             crate::volume::SourceKind::Path => {
+                // BEFORE THE CREATION BELOW: on a Mac it would make the VM's empty directory where
+                // the Mac's files were meant to be (see `mac_unshared_source`).
+                if let Some(msg) = mac_unshared_source(s, source) {
+                    return Err(Error::Sandbox(msg));
+                }
                 // A MISSING SOURCE IS CREATED, WHICH IS WHAT DOCKER DOES and what compose files are
                 // written against: "if you bind-mount a directory that does not yet exist, Docker
                 // creates it on the host for you". kern refused, and a file that relies on it
@@ -9223,6 +9228,81 @@ pub(crate) fn host_ipc_source_refusal(shown: &str, canon: &std::path::Path) -> O
         ));
     }
     None
+}
+
+/// A bind source the Mac's VM cannot see, when kern runs there behind the macOS shim.
+///
+/// On a Mac kern runs in a Linux VM that shares the user's home with the Mac and nothing else; the
+/// shim says which Mac directories are shared in `KERN_HOST_SHARED` (colon-separated, absolute). A
+/// path outside them exists on the Mac and not in the VM, and the branch that follows CREATES a missing
+/// source: the box got an empty directory of the VM's where the Mac's files were meant to be, and
+/// nothing said so. MEASURED on a Mac mini: `-v /tmp/cx-out:/x` with a file in `/tmp/cx-out` on the Mac,
+/// `ls /x` in the box empty, `cat /x/f.txt` "No such file or directory".
+///
+/// The macOS spellings `/tmp`, `/var` and `/etc` are the Mac's `/private/...` and are compared as such,
+/// so a shared `/private/tmp` covers `/tmp/x`. A relative source is resolved against the directory kern
+/// was started in, which the shim leaves at the VM's home when the Mac's current directory is not
+/// shared; `KERN_HOST_CWD` carries the Mac's one so the message can name it. Unset outside the shim, so
+/// a Linux host is never checked.
+pub(crate) fn mac_unshared_source(shown: &str, source: &str) -> Option<String> {
+    let shared = crate::global_env("KERN_HOST_SHARED")?;
+    let shared = shared.to_string_lossy().into_owned();
+    let roots: Vec<std::path::PathBuf> = shared
+        .split(':')
+        .filter(|r| r.starts_with('/'))
+        .map(|r| lexical_normalize(std::path::Path::new(r)))
+        .collect();
+    if roots.is_empty() {
+        return None;
+    }
+    let mac_cwd = crate::global_env("KERN_HOST_CWD").map(|c| c.to_string_lossy().into_owned());
+    let absolute = if source.starts_with('/') {
+        std::path::PathBuf::from(source)
+    } else {
+        match &mac_cwd {
+            // The Mac's own directory is not shared: the relative path is relative to IT.
+            Some(cwd) => std::path::Path::new(cwd).join(source),
+            None => std::env::current_dir().ok()?.join(source),
+        }
+    };
+    let shown_path = lexical_normalize(&absolute);
+    let mut path = shown_path.clone();
+    for alias in ["tmp", "var", "etc"] {
+        if let Ok(rest) = path.strip_prefix(format!("/{alias}")) {
+            path = std::path::Path::new("/private").join(alias).join(rest);
+            break;
+        }
+    }
+    if roots.iter().any(|r| path.starts_with(r)) {
+        return None;
+    }
+    let list = roots
+        .iter()
+        .map(|r| r.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "{shown}: {} is on the Mac outside what kern's VM shares with it ({list}), so the box would \
+         get an empty directory of the VM's there instead of your files. Use a folder under your \
+         home, where the Mac and the VM see the same files",
+        shown_path.display()
+    ))
+}
+
+/// `.` and `..` removed without touching the filesystem (the path may not exist yet); `..` above the
+/// root stays at the root.
+fn lexical_normalize(path: &std::path::Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::from("/");
+    for c in path.components() {
+        match c {
+            std::path::Component::Normal(p) => out.push(p),
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The refusal for a bind source under `/dev` that is not on this host, or `None` for any other
