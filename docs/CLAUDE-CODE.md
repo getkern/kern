@@ -13,7 +13,8 @@ kern run --rm -it -v "$PWD:/work" -w /work \
   --egress-allow registry.npmjs.org --egress-allow api.anthropic.com \
   --egress-secret host=api.anthropic.com,header=x-api-key,env=ANTHROPIC_API_KEY \
   -e ANTHROPIC_BASE_URL=http://api.anthropic.com -e ANTHROPIC_API_KEY=unused \
-  node:22 bash -c 'npm i -g @anthropic-ai/claude-code && claude'
+  node:22 bash -c 'npm i -g @anthropic-ai/claude-code &&
+    echo "{\"hasCompletedOnboarding\":true}" > ~/.claude.json && claude'
 ```
 
 What each part does:
@@ -26,6 +27,14 @@ What each part does:
   The box sends its requests to `http://api.anthropic.com` without the key; kern's proxy adds the
   `x-api-key` header and sends them on over HTTPS. The box's environment holds `unused`, so code
   running in it cannot print, log or send the key anywhere.
+- `hasCompletedOnboarding`: Claude Code's first-run setup checks its connection with an HTTPS request
+  of its own to `api.anthropic.com` and to its sign-in host, ignoring `ANTHROPIC_BASE_URL`. kern's
+  proxy does not open an HTTPS tunnel to a host it adds a key to, because a tunnel would let the box
+  talk to that host with a key of its own, so the check fails and Claude Code exits. Marking the setup
+  as done skips the check; everything else goes through `ANTHROPIC_BASE_URL`.
+
+When it starts, Claude Code asks whether to trust `/work` and whether to use the `ANTHROPIC_API_KEY`
+it found (`unused`): answer Yes to both. The key it then sends is the one kern adds.
 
 ## Leave it running and come back
 
@@ -40,7 +49,8 @@ kern logs agent              # what it printed meanwhile
 kern rm -f agent             # done
 ```
 
-`kern attach` enters the box's terminal at your window's size, as `docker attach` does. The box keeps
+In its shell, install and start Claude Code with the same line as in the first form. `kern attach`
+enters the box's terminal at your window's size, as `docker attach` does. The box keeps
 running when you detach and when you close the terminal.
 
 ## On a Mac
@@ -55,4 +65,7 @@ shell: the install from npm succeeded in the box (with `-it` too), `claude --ver
 `claude -p` reached the API and came back with Anthropic's own "Invalid API key", and the box's
 environment held no copy of the key. The proxy adding the header itself is measured against an echo
 server in [EGRESS.md](EGRESS.md). The detached form: `ls /work` through `kern attach` listed the
-project's file, and Ctrl-P Ctrl-Q left the box running.
+project's file, and Ctrl-P Ctrl-Q left the box running. The interactive interface, in a terminal
+of 120x40: without `hasCompletedOnboarding` it stopped at "Unable to connect to Anthropic services"
+(`ERR_PROXY_TUNNEL`); with it, the two questions above came up, a message typed at the prompt was
+answered by Anthropic's "Invalid API key", and the box was gone after the exit.
