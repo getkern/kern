@@ -165,21 +165,20 @@ Every option: [docs/MCP.md](docs/MCP.md).
 
 ## Run a whole stack: your `docker-compose.yml`, unchanged
 
-```toml
-# stack.toml - one table per service, keys spelled like the `kern box` flags
-[box.cache]
-image = "redis:7-alpine"
-
-[box.web]
-image      = "nginx:alpine"
-ports      = ["8080:80"]
-depends_on = ["cache"]
+```yaml
+# compose.yaml
+services:
+  web:
+    image: nginx:alpine
+    ports: ["8080:80"]
+  cache:
+    image: redis:7-alpine
 ```
 
 ```sh
-kern compose stack.toml up            # start it (or point it at your compose.yaml)
-kern compose stack.toml ps            # what is running, and what each service publishes
-kern compose stack.toml port web 80   # the host address serving a port
+kern compose up -d      # in the folder of the file
+kern compose ps         # what runs, and what each service publishes
+kern compose down
 ```
 
 Each service gets its own network namespace and they reach each other by name.
