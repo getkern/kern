@@ -25,9 +25,8 @@ the release notes will be in [CHANGELOG.md](CHANGELOG.md).
 
 ## In development
 
-- **`brew install kern`**: a Homebrew formula that brings Lima and makes kern's VM at the first
-  command, proposed to Homebrew once v0.61.0 is out. Until then the one-line install works on a
-  Mac, with or without Homebrew.
+- **VM tier**: a microVM boundary for hostile, multi-tenant code, as its own command
+  ([SECURITY.md](SECURITY.md)).
 - **kern desktop**: a desktop app for kern. One-click install (on Windows it sets up the WSL
   distro), your boxes and stacks with their logs and ports, a tray icon, and `kern doctor`'s
   findings explained.
@@ -46,9 +45,6 @@ In this order:
 5. **Local clusters from cluster tools**: their nodes run in a kern VM.
 6. **kern desktop with all of the above**, and kern on macOS in its own VM on Apple silicon,
    with sandboxes callable from the Mac.
-
-- **VM tier**: a microVM boundary for hostile, multi-tenant code, as its own command
-  ([SECURITY.md](SECURITY.md)). Developed alongside the list above.
 
 ## Under consideration
 
