@@ -680,16 +680,70 @@ fn fetch_config(
     result
 }
 
+/// A request header for curl in a 0600 file, passed as `-H @<path>`: never on curl's command line,
+/// which every user of the machine can read in `/proc/<pid>/cmdline` while curl runs. A registry's
+/// Bearer token went there, and for a push its scope is the repository's WRITE access. Created new
+/// (`O_EXCL`, no link followed) in the temporary directory, removed when dropped.
+pub(crate) struct HeaderFile {
+    path: std::path::PathBuf,
+    arg: String,
+}
+
+impl HeaderFile {
+    pub(crate) fn new(header: &str) -> Result<Self, OciError> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let path =
+            std::env::temp_dir().join(format!(".kern-hdr-{}-{nanos}-{n}", std::process::id()));
+        let fail = |e: std::io::Error| OciError::Tool("curl", format!("auth header file: {e}"));
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+            .map_err(fail)?;
+        let made = Self {
+            arg: format!("@{}", path.display()),
+            path,
+        };
+        f.write_all(header.as_bytes())
+            .and_then(|()| f.write_all(b"\n"))
+            .map_err(fail)?;
+        Ok(made)
+    }
+
+    /// The value for curl's `-H`: `@<path>`.
+    pub(crate) fn arg(&self) -> &str {
+        &self.arg
+    }
+}
+
+impl Drop for HeaderFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// Run `curl <base> [Authorization: Bearer …] -- <url>`, routing Basic credentials off-argv (`-K`
 /// STDIN config) exactly like every other request - the ONE place the "Basic creds never in argv"
 /// decision is made for GET-style fetches (manifest + config blob). Returns curl's stdout (empty
 /// when `base` already redirects the body to a file with `-o`).
 pub(crate) fn curl_authed(base: &[&str], url: &str, auth: &Auth) -> Result<Vec<u8>, OciError> {
-    let bearer = auth.bearer_header();
+    let bearer = auth
+        .bearer_header()
+        .map(|h| HeaderFile::new(&h))
+        .transpose()?;
     let mut args: Vec<&str> = base.to_vec();
     if let Some(b) = &bearer {
         args.push("-H");
-        args.push(b);
+        args.push(b.arg());
     }
     args.push("--");
     args.push(url);
@@ -1482,8 +1536,23 @@ fn curl_download_code(
             "-o",
             tmp,
         ]);
-    if let Some(h) = auth.bearer_header() {
-        cmd.args(["-H", &h]);
+    // Held to the end of this function: curl reads the file when it starts.
+    let header_file = match auth
+        .bearer_header()
+        .map(|h| HeaderFile::new(&h))
+        .transpose()
+    {
+        Ok(f) => f,
+        Err(e) => {
+            return Err(CurlFail {
+                exit: None,
+                http: 0,
+                said: e.to_string(),
+            })
+        }
+    };
+    if let Some(h) = &header_file {
+        cmd.args(["-H", h.arg()]);
     }
     // This re-hand-rolls the `-K -` STDIN plumbing that `net::curl_with_config` owns because it needs
     // a different I/O shape: stream to `-o tmp`, the status on stdout and curl's `-S` errors captured
@@ -1541,11 +1610,15 @@ fn download_blobs_oneconn(
         return;
     }
     // Basic creds go off-argv via `-K` stdin; do NOT reshape that into a `--next` chain - fall back.
-    let bearer = match auth {
+    let bearer_file = match auth {
         Auth::Basic { .. } => return,
-        Auth::Bearer(t) => Some(format!("Authorization: Bearer {t}")),
+        Auth::Bearer(t) => match HeaderFile::new(&format!("Authorization: Bearer {t}")) {
+            Ok(f) => Some(f),
+            Err(_) => return,
+        },
         Auth::None => None,
     };
+    let bearer: Option<&str> = bearer_file.as_ref().map(HeaderFile::arg);
     // (url, tmp_path) for the config blob (if present) then each layer, in order - the exact tmp paths
     // `fetch_config` and `download_layer` expect.
     let mut blobs: Vec<(String, std::path::PathBuf)> = Vec::new();
@@ -1618,9 +1691,9 @@ fn download_blobs_oneconn(
         args.push(MAX_LAYER_DOWNLOAD_BYTES);
         args.push("-o");
         args.push(tmp_strs[i].as_str());
-        if let Some(h) = &bearer {
+        if let Some(h) = bearer {
             args.push("-H");
-            args.push(h.as_str());
+            args.push(h);
         }
         // The URL goes POSITIONAL (no `--`): a leading `--` ends option parsing for the segment and
         // then swallows the following `--next` (breaking every later segment's `-o`, sending its body
@@ -1789,8 +1862,9 @@ fn download_ranged(
     plan: &[(u64, u64)],
     header: &dyn Fn() -> Option<String>,
 ) -> bool {
-    let first_header = header();
-    let bearer = first_header.as_deref();
+    // The header goes to curl in a file (see `HeaderFile`), held until every range has run.
+    let first_header = header().and_then(|h| HeaderFile::new(&h).ok());
+    let bearer = first_header.as_ref().map(HeaderFile::arg);
     let part = |j: usize| tmp.with_extension(format!("part{j}"));
     let cleanup = || {
         for j in 0..plan.len() {
@@ -1847,12 +1921,12 @@ fn download_ranged(
     let retry_header = if firsts.iter().all(|ok| *ok) {
         None
     } else {
-        header()
+        header().and_then(|h| HeaderFile::new(&h).ok())
     };
     let whole = firsts
         .iter()
         .enumerate()
-        .all(|(j, ok)| *ok || run(j, retry_header.as_deref()));
+        .all(|(j, ok)| *ok || run(j, retry_header.as_ref().map(HeaderFile::arg)));
     if !whole {
         cleanup();
         return false;
