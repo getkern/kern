@@ -1430,6 +1430,26 @@ fn joined(net_ref: &str, box_ref: &str) -> Result<Joined, Error> {
             inst.name
         )));
     }
+    // A BOX IN ANOTHER BOX'S NETWORK NAMESPACE (`--network container:<box>`) has no network of its
+    // own to connect: an interface added there is the other box's, which then has a network its
+    // record does not know, and a `disconnect` of it says "not connected". Docker refuses it
+    // ("container sharing network namespace with another container or host cannot be connected
+    // to any other network"), and so does kern, naming the box it shares with.
+    if let Some(own) = ns(pid1) {
+        // The box that OWNS the namespace started first (a box can only join one that runs), so
+        // only a box with an earlier member is the joiner; the owner itself connects as any box.
+        if let Some(other) = crate::registry::list().into_iter().find(|o| {
+            o.name != inst.name
+                && (o.started, o.starttime) < (inst.started, inst.starttime)
+                && o.live_pid1().and_then(ns).as_ref() == Some(&own)
+        }) {
+            return Err(Error::Cli(format!(
+                "box '{}' shares the network namespace of box '{}' (--network container:{}), so it \
+                 cannot be connected to another network; connect '{}' instead",
+                inst.name, other.name, other.name, other.name
+            )));
+        }
+    }
     let nets = crate::pod::bridge_networks(&stack);
     let net = match &network {
         Some(n) => nets.into_iter().find(|x| &x.network == n),

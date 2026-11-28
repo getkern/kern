@@ -593,7 +593,7 @@ fn serve_one(conn: &UnixStream) -> i32 {
 }
 
 /// The uid of the process on the other end of `c`.
-fn peer_uid(c: &UnixStream) -> Option<libc::uid_t> {
+pub(crate) fn peer_uid(c: &UnixStream) -> Option<libc::uid_t> {
     let mut cred = libc::ucred {
         pid: 0,
         uid: 0,

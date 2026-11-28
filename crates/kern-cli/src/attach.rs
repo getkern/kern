@@ -52,11 +52,12 @@ pub(crate) fn start_broker(name: &str, pid: i32, tty: bool) -> Option<RawFd> {
     use std::os::unix::net::UnixListener;
     let sock = socket_path(name, pid)?;
     let _ = std::fs::remove_file(&sock);
-    let listener = UnixListener::bind(&sock).ok()?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
-    }
+    // 0600 FROM THE BIND, not after it: there is no moment the socket is open to another user.
+    // SAFETY: umask has no preconditions; the previous mask is put back right after the bind.
+    let old = unsafe { libc::umask(0o077) };
+    let bound = UnixListener::bind(&sock);
+    unsafe { libc::umask(old) };
+    let listener = bound.ok()?;
     if tty {
         if let Some(sp) = size_path(name, pid) {
             write_size(&sp, 80, 24);
@@ -181,7 +182,12 @@ fn broker(
         }
         if pfds.first().is_some_and(|p| p.revents & libc::POLLIN != 0) {
             if let Ok((c, _)) = listener.accept() {
-                if clients.len() < 16 {
+                // ONLY THIS USER enters the box's terminal: the socket's directory is 0700 and the
+                // socket 0600, and the peer's own credentials are asked as well, so a copy of the
+                // path with looser modes (or a mount of the directory elsewhere) admits nobody else.
+                // SAFETY: getuid has no preconditions.
+                let me = unsafe { libc::getuid() };
+                if clients.len() < 16 && crate::launch::peer_uid(&c) == Some(me) {
                     clients.push(c);
                 }
             }
