@@ -19,7 +19,7 @@ bubblewrap is a sandbox **launcher**; kern is a **runtime**. bwrap has no OCI im
 (`ps`/`stop`/`exec`/`stats`), no resource profiles, no Python/Node SDK, no faults-as-data, no compose,
 and a simpler seccomp posture. They are in the same speed class: measured together in one session
 they read 2.7 ms each, and kern is applying a memory and PID cap there that bwrap does not apply at
-all ([BENCHMARKS.md](../BENCHMARKS.md)). Speed is not the point anyway: the value is the runtime
+all ([BENCHMARKS.md](BENCHMARKS.md)). Speed is not the point anyway: the value is the runtime
 around the namespaces, not the raw primitive. If all you need is to
 unshare a few namespaces and exec, bwrap is a fine, smaller tool.
 
@@ -134,7 +134,7 @@ Not at this cost: one call measured at about a twentieth of `docker run --rm`, a
 is CPython starting inside the box. The SDK hides even that two ways: a prewarm pool starts the next box
 before it is asked for, and `Sandbox.kernel()` keeps one interpreter warm across cells, so the start is
 paid once and in-memory state carries over. The method and the numbers are in
-[BENCHMARKS.md](../BENCHMARKS.md).
+[BENCHMARKS.md](BENCHMARKS.md).
 
 ## Why does `kern --version` print `0.0.0` from a source build?
 

@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCOPE = [
     "README.md",
     "SECURITY.md",
-    "CONTRIBUTING.md",
+    ".github/CONTRIBUTING.md",
     "bindings/python/README.md",
     "bindings/node/README.md",
     "integrations/pi/README.md",

@@ -1,12 +1,12 @@
 # Roadmap
 
-Nothing here is a commitment or a date. Shipped work is in [CHANGELOG.md](CHANGELOG.md).
+Nothing here is a commitment or a date. Shipped work is in [CHANGELOG.md](../CHANGELOG.md).
 
 ## Next release: v0.61.0
 
 Done and tested on Linux and on a Mac, in the branch
 [`docker-shim_2026-11-20_1405`](https://github.com/getkern/kern/tree/docker-shim_2026-11-20_1405);
-the release notes will be in [CHANGELOG.md](CHANGELOG.md).
+the release notes will be in [CHANGELOG.md](../CHANGELOG.md).
 
 - **`kern run` runs an image**, as `docker run` does, and keeps its box until `kern rm` unless
   `--rm`; a box's default network is a NAT of its own.
@@ -26,7 +26,7 @@ the release notes will be in [CHANGELOG.md](CHANGELOG.md).
 ## In development
 
 - **VM tier**: a microVM boundary for hostile, multi-tenant code, as its own command
-  ([SECURITY.md](SECURITY.md)).
+  ([SECURITY.md](../SECURITY.md)).
 - **kern desktop**: a desktop app for kern. One-click install (on Windows it sets up the WSL
   distro), your boxes and stacks with their logs and ports, a tray icon, and `kern doctor`'s
   findings explained.

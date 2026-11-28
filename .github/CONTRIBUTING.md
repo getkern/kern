@@ -5,9 +5,9 @@ a sandbox), so the bar on the sandbox/OCI paths is high, and the tests are the p
 
 ## Before you start
 
-- **CLA required.** All contributions are under the [CLA](docs/CLA.md), accepted on your first PR.
+- **CLA required.** All contributions are under the [CLA](../docs/CLA.md), accepted on your first PR.
   This keeps relicensing/stewardship options open for the project.
-- Read [ARCHITECTURE.md](docs/ARCHITECTURE.md). Match the surrounding code's idioms.
+- Read [ARCHITECTURE.md](../docs/ARCHITECTURE.md). Match the surrounding code's idioms.
 
 ## Workflow
 

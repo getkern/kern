@@ -109,7 +109,7 @@ calls would cost about 29 s.
 So the container is the unit of a call rather than a thing you provision, and per call is the
 default because it is cheaper than the bookkeeping to avoid it. Where state genuinely has to carry,
 a `Sandbox()` kept open shares `/workspace` across those fresh boxes, and `kernel()` holds one warm
-interpreter: both are measured in [docs/SANDBOX.md](docs/SANDBOX.md).
+interpreter: both are measured in [docs/SANDBOX.md](SANDBOX.md).
 
 ## Against nono, by model rather than by verb
 

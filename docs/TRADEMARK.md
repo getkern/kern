@@ -43,7 +43,7 @@ owners. In particular, **Docker and Docker Compose are trademarks of Docker, Inc
 connected to this project in any way.
 
 The same restraint applies inward: kern describes what kern does. A comparison belongs here only
-when it comes with the measurement that supports it, in [BENCHMARKS.md](../BENCHMARKS.md) or the README,
+when it comes with the measurement that supports it, in [BENCHMARKS.md](BENCHMARKS.md) or the README,
 never as an unqualified claim about what another tool cannot do.
 
 ## Why this exists

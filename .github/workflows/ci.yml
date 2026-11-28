@@ -807,6 +807,6 @@ jobs:
         with:
           tool: cargo-deny,cargo-audit
       - name: cargo-deny
-        run: cargo deny check
+        run: cargo deny check --config .github/deny.toml
       - name: cargo-audit
         run: cargo audit
