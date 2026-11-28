@@ -5498,6 +5498,55 @@ fn exec_inspect(id: &str) -> Response {
 /// makes no network, no volume and no image (build is not translated, a pull carries no client
 /// label), so nothing matches and the answer is Docker's empty one. A prune without a label
 /// filter would reach kern's own networks and volumes, which this API does not translate.
+/// `POST /containers/prune`: every stopped container goes, through `kern container prune`, which is
+/// that verb. A FILTER IS REFUSED BY NAME: kern's prune has none, and answering 200 after removing
+/// every stopped container when the caller asked for those with one label would remove what it
+/// meant to keep.
+fn containers_prune(bin: &Path, req: &Request) -> Response {
+    let filtered = req
+        .param("filters")
+        .and_then(|f| json::parse(f).ok())
+        .is_some_and(|f| f.as_object().is_some_and(|o| !o.is_empty()));
+    if filtered {
+        return not_translated(
+            "container prune with filters (kern prunes every stopped container)",
+        );
+    }
+    let (code, out, err) = kern(bin, &["container", "prune", "-f", "--reclaimed-bytes"]);
+    if code != 0 {
+        return error(500, &kern_error(&err));
+    }
+    let (deleted, space) = parse_container_prune(&out);
+    let ids: Vec<String> = deleted.iter().map(|n| json_str(n)).collect();
+    json_response(
+        200,
+        format!(
+            "{{\"ContainersDeleted\":[{}],\"SpaceReclaimed\":{space}}}",
+            ids.join(",")
+        ),
+    )
+}
+
+/// The names `kern container prune` printed under "Deleted Containers:", and its byte total. PURE.
+fn parse_container_prune(out: &str) -> (Vec<String>, u64) {
+    let mut names = Vec::new();
+    let mut space = 0;
+    let mut in_list = false;
+    for line in out.lines() {
+        if line == "Deleted Containers:" {
+            in_list = true;
+        } else if let Some(n) = line.strip_prefix("Total reclaimed space: ") {
+            space = n.trim().parse().unwrap_or(0);
+            in_list = false;
+        } else if line.is_empty() {
+            in_list = false;
+        } else if in_list {
+            names.push(line.to_string());
+        }
+    }
+    (names, space)
+}
+
 fn labelled_prune(kind: &str, req: &Request) -> Response {
     let labelled = req
         .param("filters")
@@ -6076,6 +6125,7 @@ pub(crate) fn handle(req: &Request, bin: &Path) -> Response {
             Some(name) => tty_resize(&name, req, Some(bin)),
             None => error(404, &format!("No such container: {id}")),
         },
+        ("POST", ["containers", "prune"]) => containers_prune(bin, req),
         ("POST", [kind @ ("networks" | "volumes" | "images"), "prune"]) => {
             labelled_prune(kind, req)
         }
@@ -7002,6 +7052,20 @@ mod tests {
         ] {
             assert!(image_object_members(bad).is_none(), "{bad:?}");
         }
+    }
+
+    /// What `kern container prune` prints becomes `ContainersDeleted` and `SpaceReclaimed`.
+    #[test]
+    fn container_prune_output_is_read_into_names_and_bytes() {
+        let out = "Deleted Containers:\na\nb-1\n\nTotal reclaimed space: 587\n";
+        assert_eq!(
+            parse_container_prune(out),
+            (vec!["a".to_string(), "b-1".to_string()], 587)
+        );
+        assert_eq!(
+            parse_container_prune("Total reclaimed space: 0\n"),
+            (Vec::new(), 0)
+        );
     }
 
     /// A prune filtered by label (Testcontainers' reaper with Ryuk off) answers Docker's empty

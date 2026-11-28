@@ -268,6 +268,9 @@ const RM: &[Flag] = &[
     b(&["-v", "--volumes"], "--volumes"),
 ];
 const STOP: &[Flag] = &[v(&["-t", "--time", "--timeout"], "--time")];
+/// `docker container prune`: `--filter` is not here, so it is refused by name (kern's prune has no
+/// filter, and removing every stopped container for a filtered request removes what was kept).
+const CONTAINER_PRUNE: &[Flag] = &[b(&["-f", "--force"], "--force")];
 const START: &[Flag] = &[b(&["-a", "--attach"], "--attach")];
 const IMAGES: &[Flag] = &[
     b(&["--digests"], "--digests"),
@@ -763,6 +766,12 @@ fn verb(name: &str, args: &[String]) -> Result<Plan, Refused> {
             match sub {
                 Some("ls" | "list" | "ps") => verb("ps", rest),
                 Some("rm" | "remove") => verb("rm", rest),
+                Some("prune") => simple(
+                    "container prune",
+                    &["container", "prune"],
+                    CONTAINER_PRUNE,
+                    rest,
+                ),
                 Some(
                     s @ ("run" | "create" | "exec" | "logs" | "inspect" | "stop" | "restart"
                     | "start" | "kill" | "cp" | "stats" | "wait" | "rename" | "port" | "top"
@@ -2029,6 +2038,11 @@ mod tests {
             "{b:?}"
         );
         assert_eq!(argv(Mode::Docker, &["container", "top", "c"]), ["top", "c"]);
+        assert_eq!(
+            argv(Mode::Docker, &["container", "prune", "-f"]),
+            ["container", "prune", "--force"]
+        );
+        assert!(refused(&["container", "prune", "--filter", "label=a"]).contains("--filter"));
         assert_eq!(
             argv(
                 Mode::Docker,

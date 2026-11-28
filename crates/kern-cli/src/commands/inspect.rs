@@ -4489,6 +4489,62 @@ pub fn remove_kept(names: &[String], force: bool) -> Result<(), Error> {
     )))
 }
 
+/// `kern container prune [-f]`: remove every STOPPED box, as `docker container prune` removes every
+/// stopped container: the kept boxes and the exited ones `kern ps -a` lists, never a running box and
+/// never one its `--restart` unit is about to start again (Docker skips a restarting container too).
+/// Asks first, as Docker does (`[y/N]`, anything but y/Y is no); `-f` does not ask.
+///
+/// Each one goes through [`remove_kept`], so a pruned box loses exactly what `kern rm` takes from
+/// it (record, layer, logs, anonymous volumes) and nothing a second path could forget.
+pub fn container_prune(force: bool, exact_bytes: bool) -> Result<(), Error> {
+    use std::io::{BufRead, Write};
+    let mut names: std::collections::BTreeSet<String> = crate::keepbox::list_matching(|_| true)
+        .into_iter()
+        .map(|k| k.name)
+        .collect();
+    names.extend(
+        registry::list_exited()
+            .into_iter()
+            .map(|x| x.name)
+            .filter(|n| kern_common::BoxName::parse(n).is_ok()),
+    );
+    let stopped: Vec<String> = names
+        .into_iter()
+        .filter(|n| registry::find_ref(n).is_none())
+        .filter(|n| !managed_unit_path(n).is_some_and(|p| is_kern_managed_unit(&p)))
+        .collect();
+    if !force {
+        eprint!(
+            "WARNING! This will remove all stopped containers.\nAre you sure you want to continue? [y/N] "
+        );
+        let _ = std::io::stderr().flush();
+        let mut answer = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut answer);
+        if !matches!(answer.trim(), "y" | "Y") {
+            return Ok(());
+        }
+    }
+    // Measured BEFORE the removal: afterwards there is nothing left to measure.
+    let freed: u64 = stopped
+        .iter()
+        .filter_map(|n| crate::keepbox::dir_of(n))
+        .map(|d| super::imagecache::dir_size(&d))
+        .sum();
+    if !stopped.is_empty() {
+        println!("Deleted Containers:");
+    }
+    let out = remove_kept(&stopped, false);
+    if !stopped.is_empty() {
+        println!();
+    }
+    if exact_bytes {
+        println!("Total reclaimed space: {freed}");
+    } else {
+        println!("Total reclaimed space: {}", human_bytes(freed));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
 

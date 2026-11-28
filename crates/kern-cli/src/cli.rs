@@ -746,6 +746,11 @@ pub enum Command {
     },
     /// `kern prune`: garbage-collect leftover logs/health/registry files of boxes no longer running.
     Prune,
+    /// `container prune [-f]`: remove every stopped box, as `docker container prune`.
+    ContainerPrune {
+        force: bool,
+        bytes: bool,
+    },
     /// `kern gc [--images]`: `prune` + optionally reclaim the pulled-image cache.
     Gc {
         images: bool,
@@ -1325,10 +1330,9 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
         // which one. The cost of the alternative is measured elsewhere in this file, where two
         // paths answering one input differently is the divergence class treated as a defect.
         // `container <verb>`: Docker's grouping of the box verbs, onto kern's own (one parser each,
-        // as `image <verb>`). `container ls|list|ps` is `ps`. Three are refused by name, because
-        // kern's verb of that name does something else: `run` (kern's `run` caps a host process;
-        // Docker's is `kern box`), `top` (kern's is the task manager) and `prune` (kern's removes a
-        // stopped box's leftovers, Docker's removes stopped containers).
+        // as `image <verb>`). `container ls|list|ps` is `ps`. Two differ from kern's verb of the same
+        // name and are Docker's here: `top` needs a box (kern's bare `top` is the task manager), and
+        // `prune` removes every stopped box (kern's `prune` removes ended boxes' leftovers).
         Some("container") => {
             let sub = rest.get(1).copied().unwrap_or_default();
             let mapped = match sub {
@@ -1337,21 +1341,34 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
                 v @ ("attach" | "commit" | "cp" | "create" | "diff" | "exec" | "export"
                 | "inspect" | "kill" | "logs" | "pause" | "port" | "rename" | "restart"
                 | "start" | "stats" | "stop" | "unpause" | "update" | "wait" | "run") => v,
+                // `container top <name>` is `top <name>`, as `docker container top` is `docker top`;
+                // with no name it is refused, because kern's bare `top` is the task manager.
                 "top" => {
-                    return Err(Error::Cli(
-                        "container top: kern's `top` is the task manager; a stack's processes are \
-                         `kern compose <file> top`, a box's are `kern exec <box> ps`"
-                            .to_string(),
-                    ))
+                    if rest.len() < 3 {
+                        return Err(Error::Usage("container top <name>"));
+                    }
+                    "top"
                 }
+                // `container prune` is Docker's (every stopped box), which kern's `prune` is not.
                 "prune" => {
-                    return Err(Error::Cli(
-                        "container prune has no alias: `kern prune` removes stopped boxes' \
-                         leftovers, not kept boxes; `kern rm <name>` removes a kept box"
-                            .to_string(),
-                    ))
+                    let tail: Vec<&str> = rest.iter().skip(1).copied().collect();
+                    // `--reclaimed-bytes` is kern's Docker API asking for the exact byte count it
+                    // answers as `SpaceReclaimed`; not a Docker flag, and not in the help.
+                    reject_unknown_flags(
+                        "container prune",
+                        &tail,
+                        &["-f", "--force", "--reclaimed-bytes"],
+                    )?;
+                    reject_operands("container prune", &tail)?;
+                    return Ok((
+                        opts,
+                        Command::ContainerPrune {
+                            force: tail.iter().any(|a| matches!(*a, "-f" | "--force")),
+                            bytes: tail.contains(&"--reclaimed-bytes"),
+                        },
+                    ));
                 }
-                "" => return Err(Error::Usage("container ls|run|create|start|stop|restart|rm|exec|logs|cp|diff|commit|export|inspect|kill|pause|unpause|port|rename|stats|update|wait|attach")),
+                "" => return Err(Error::Usage("container ls|run|create|start|stop|restart|rm|prune|exec|logs|top|cp|diff|commit|export|inspect|kill|pause|unpause|port|rename|stats|update|wait|attach")),
                 other => {
                     return Err(Error::Cli(format!(
                         "container {other}: not a kern verb (`kern container` with no verb lists them)"
@@ -7986,6 +8003,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
             commands::inspect_formatted(&name, json, format.as_deref())
         }),
         Command::Prune => commands::prune(),
+        Command::ContainerPrune { force, bytes } => commands::container_prune(force, bytes),
         Command::Gc { images } => commands::gc(images),
         Command::Doctor => crate::doctor::doctor(),
         Command::DoctorApparmorProfile => crate::doctor::print_apparmor_profile(),
