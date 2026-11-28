@@ -574,15 +574,24 @@ fn in_kerns_wsl_distro() -> bool {
 }
 
 /// `kern proxy trust`.
+/// Whether this kern runs in the Mac's VM, whose browsers are the Mac's: the shim says which Mac
+/// directories it shares (`KERN_HOST_SHARED`), and the Mac's `kern` adds the authority to the login
+/// keychain right after `kern proxy trust` here.
+fn in_the_macs_vm() -> bool {
+    crate::global_env("KERN_HOST_SHARED").is_some()
+}
+
 pub(crate) fn trust() -> Result<(), Error> {
     let p = paths().ok_or_else(|| Error::Cli("proxy trust: no home directory".to_string()))?;
     let wsl = in_kerns_wsl_distro();
-    let stores = if wsl { Vec::new() } else { stores() };
+    let mac = in_the_macs_vm();
+    // The VM has no browsers of its own: what trusts the authority is the Mac's keychain.
+    let stores = if wsl || mac { Vec::new() } else { stores() };
     let tool = certutil_tool();
-    // NOTHING IS MADE when nothing can be trusted: browsers are there and the tool is not.
-    if !stores.is_empty() && tool.is_none() {
-        return Err(Error::Cli(format!("proxy trust: {CERTUTIL_HINT}")));
-    }
+    // WITHOUT certutil THE NAMES STILL GET HTTPS, and the browsers wait for it. A stock Ubuntu
+    // desktop has no certutil (measured), and refusing there left HTTPS off for curl, Node and Python
+    // too, which take the authority by its path; what is missing is said, with how to finish.
+    let browsers_wait = !stores.is_empty() && tool.is_none();
     ensure_authority(&p)?;
     let name = stored_name(&p);
     let mut added: Vec<String> = Vec::new();
@@ -655,6 +664,15 @@ pub(crate) fn trust() -> Result<(), Error> {
     let port = crate::localrouter::running_tls_port()
         .map(|p| p.to_string())
         .unwrap_or_else(|| "8443".to_string());
+    if mac {
+        // The Mac's `kern` (the shim) reads the authority back with `__local-ca` and adds it to the
+        // login keychain, where Safari, Chrome and Firefox on macOS look for it.
+        println!(
+            "kern: https://<service>.<project>.localhost:{port}/ is on in the VM; the Mac's browsers \
+             trust it once it is in your login keychain, which the kern command on the Mac does next."
+        );
+        return Ok(());
+    }
     if wsl {
         // The browsers are Windows': `kern.exe` adds the CA to the user's store right after this when
         // `kern proxy trust` was typed in PowerShell, and says so.
@@ -677,6 +695,15 @@ pub(crate) fn trust() -> Result<(), Error> {
             .collect::<Vec<_>>()
             .join(", ")
     };
+    if browsers_wait {
+        println!(
+            "kern: https://<service>.<project>.localhost:{port}/ is on; `curl --cacert {}` (or \
+             NODE_EXTRA_CA_CERTS, REQUESTS_CA_BUNDLE) reaches it. `kern proxy untrust` takes it back.",
+            p.cert.display()
+        );
+        eprintln!("kern: your browsers do not trust it yet: {CERTUTIL_HINT}");
+        return Ok(());
+    }
     println!(
         "kern: https://<service>.<project>.localhost:{port}/ is on, trusted in {into}. \
          `kern proxy untrust` takes it back."

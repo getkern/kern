@@ -298,6 +298,12 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   connection; each egress door serves at most 512 connections at once.
 - **`kern network connect --alias` takes a name**, and not the name another member answers to.
 - **`kern stop` of a box with `--user` leaves no NAT process behind.**
+- **HTTPS for the `.localhost` names on a Mac**: `kern proxy trust` adds the local authority to the
+  login keychain (Safari, Chrome, Firefox), and `untrust` takes it out; the VM serves the names on
+  443, so the URL has no port. On Linux without NSS's `certutil` the names get HTTPS anyway for
+  curl, Node and Python, and kern says what the browsers need.
+- **`kern compat docker status|enable|disable` with arguments is refused** instead of being run as a
+  program of that name.
 - **`[kern] net_pool` sets how many networks are kept ready** (default 1, 0 turns the pool off, at
   most 8, about 29 MB each): with 3, a burst of three boxes starts in 7 ms instead of 18. Lowering
   it removes the ready ones past the new number at once; `kern info` shows ready and kept.

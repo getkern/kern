@@ -197,7 +197,16 @@ Measured (2026-11-21) with an authority made the same way and a control authorit
 Ubuntu 24.04 and in both WSL distros measured, an ordinary user cannot bind 443, so the port is 8443.
 
 Writing those stores needs NSS's `certutil`, which a stock Ubuntu desktop does not have: without it
-`kern proxy trust` says what to install (`libnss3-tools`, `nss-tools`, `nss`) and makes nothing.
+the names still answer HTTPS for `curl --cacert <ca.pem>`, Node (`NODE_EXTRA_CA_CERTS`) and Python
+(`REQUESTS_CA_BUNDLE`), and `kern proxy trust` says what to install (`libnss3-tools`, `nss-tools`,
+`nss`) for the browsers; run it again once it is there.
+
+On a Mac, `kern proxy trust` makes the authority in kern's VM and adds it to your login keychain,
+which Safari and Chrome read, and Firefox too with its default of reading the system's roots; macOS
+asks for your password in a window, so it is run in Terminal (over ssh macOS refuses, and kern takes
+the certificate out again and says so). The VM may bind 443, so the URL has no port:
+`https://web.shop.localhost/`, measured to answer from the Mac with the authority given to curl.
+`kern proxy untrust` takes it out of the keychain too.
 
 On Windows, `kern proxy trust` in PowerShell also adds the authority to the certificate store of your
 Windows user, which Windows asks you to confirm; in a session with no desktop (over ssh) Windows

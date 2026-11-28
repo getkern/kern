@@ -282,7 +282,43 @@ c="$c exec /usr/local/bin/kern"
 for a in "$@"; do q "$a"; c="$c $R"; done
 # Fast path: ssh over the connection Lima keeps open (12 ms, against 40 ms for `limactl shell`).
 # ssh joins its arguments into one line for the remote shell, so each one is single-quoted above.
-if [ -r "$d/ssh.config" ] && grep -qx "Host lima-$vm" "$d/ssh.config" 2>/dev/null; then
+fast=
+if [ -r "$d/ssh.config" ] && grep -qx "Host lima-$vm" "$d/ssh.config" 2>/dev/null; then fast=1; fi
+vm_run() {
+  if [ -n "$fast" ]; then ssh -F "$d/ssh.config" -q -T "lima-$vm" "$1"; else limactl shell "$vm" sh -c "$1"; fi
+}
+# HTTPS FOR THE .localhost NAMES: the VM makes the authority and serves the names, and the browsers
+# that must trust it are the Mac's, which read the login keychain. So `kern proxy trust` adds it there
+# after the VM has made it, and `untrust` takes it out; macOS asks for the password in a window.
+case "$1 $2" in
+  "proxy trust" | "proxy untrust")
+    kc="$HOME/Library/Keychains/login.keychain-db"
+    ca_name=$(vm_run '/usr/local/bin/kern __local-ca' 2>/dev/null | sed -n 1p)
+    vm_run "$c" || exit $?
+    if [ "$2" = untrust ]; then
+      [ -n "$ca_name" ] && while security delete-certificate -c "$ca_name" "$kc" >/dev/null 2>&1; do :; done
+      echo "kern: the local CA is out of your login keychain too"
+      exit 0
+    fi
+    pem="$ed/kern-local-ca.pem"
+    ca=$(vm_run '/usr/local/bin/kern __local-ca' 2>/dev/null)
+    ca_name=$(printf '%s\n' "$ca" | sed -n 1p)
+    printf '%s\n' "$ca" | sed 1d > "$pem"
+    [ -s "$pem" ] || { echo "kern: the VM gave no local CA back" >&2; exit 1; }
+    [ -n "$ca_name" ] && while security delete-certificate -c "$ca_name" "$kc" >/dev/null 2>&1; do :; done
+    if security add-trusted-cert -r trustRoot -p ssl -k "$kc" "$pem"; then
+      rm -f "$pem"
+      echo "kern: trusted in your login keychain: Safari and Chrome on this Mac, and Firefox where it reads the system's roots (its default)"
+      exit 0
+    fi
+    rm -f "$pem"
+    # Refused trust still leaves the certificate imported: taken out, so nothing is left half done.
+    [ -n "$ca_name" ] && while security delete-certificate -c "$ca_name" "$kc" >/dev/null 2>&1; do :; done
+    echo "kern: your login keychain did not take the local CA (macOS asks for your password in a window: run \`kern proxy trust\` in Terminal, not over ssh)" >&2
+    exit 1
+    ;;
+esac
+if [ -n "$fast" ]; then
   t=-T; [ -t 0 ] && [ -t 1 ] && t=-t
   exec ssh -F "$d/ssh.config" -q "$t" "lima-$vm" "$c"
 fi
