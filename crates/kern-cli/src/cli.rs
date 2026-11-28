@@ -658,6 +658,10 @@ pub enum Command {
         images: Vec<String>,
         out: Option<String>,
     },
+    /// `load --from-docker <image>...`: images out of Docker's own engine (`docker save`).
+    LoadFromDocker {
+        images: Vec<String>,
+    },
     /// `kern load [-i file]`: import an image from a `docker save`-format tar (file or stdin).
     Load {
         input: Option<String>,
@@ -1752,16 +1756,34 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
         }
         Some("load") => {
             let mut input = None;
+            let mut from_docker: Vec<String> = Vec::new();
+            let mut docker = false;
             let mut it = rest.iter().skip(1);
             while let Some(a) = it.next() {
                 match *a {
                     "-i" | "--input" => {
                         input = Some(it.next().ok_or(Error::Usage("load -i <file>"))?.to_string())
                     }
-                    _ => return Err(Error::Usage("load [-i <file>]")),
+                    // kern's own flag (Docker has no such one): the images from Docker's engine.
+                    "--from-docker" => docker = true,
+                    i if docker && !i.starts_with('-') => from_docker.push(i.to_string()),
+                    _ => {
+                        return Err(Error::Usage(
+                            "load [-i <file>] | load --from-docker <image>...",
+                        ))
+                    }
                 }
             }
-            Command::Load { input }
+            if docker {
+                if from_docker.is_empty() || input.is_some() {
+                    return Err(Error::Usage("load --from-docker <image>..."));
+                }
+                Command::LoadFromDocker {
+                    images: from_docker,
+                }
+            } else {
+                Command::Load { input }
+            }
         }
         Some("builds") => {
             let mut json = false;
@@ -7901,6 +7923,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
         Command::Rmi { images, force } => commands::image_rm_with(&images, force),
         Command::Save { images, out } => commands::save(&images, out.as_deref()),
         Command::Load { input } => commands::load(input.as_deref()),
+        Command::LoadFromDocker { images } => commands::load_from_docker(&images),
         Command::Builds {
             json,
             filter,
@@ -11487,6 +11510,18 @@ mod tests {
         ));
         // `prune` takes no args.
         assert_eq!(parse(&["prune".into()]).unwrap().1, Command::Prune);
+        // `load --from-docker` takes images, and only images.
+        let p = |v: &[&str]| parse(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(matches!(
+            p(&["load", "--from-docker", "a:1", "b:2"]).map(|r| r.1),
+            Ok(Command::LoadFromDocker { images }) if images == ["a:1", "b:2"]
+        ));
+        assert!(p(&["load", "--from-docker"]).is_err());
+        assert!(p(&["load", "--from-docker", "a", "-i", "f.tar"]).is_err());
+        assert!(matches!(
+            p(&["image", "load", "--from-docker", "a"]).map(|r| r.1),
+            Ok(Command::LoadFromDocker { .. })
+        ));
         // ...and refuses a name rather than sweeping every ended box for it.
         for verb in ["prune", "gc"] {
             match parse(&[verb.into(), "web".into()]) {

@@ -961,6 +961,31 @@ pub(crate) fn invoked_through_registered_link(arg0: &OsStr) -> bool {
 }
 
 /// The first `docker` in PATH, which is the one a script calling `docker` gets.
+/// Docker's own `docker` and the environment that reaches Docker's engine, for a kern verb that
+/// asks Docker for something (`kern image load --from-docker`): the first `docker` in PATH that is
+/// not a link to kern, with `DOCKER_HOST` and `DOCKER_CONTEXT` removed only when they name kern's
+/// API (a remote Docker the user chose stays chosen). `None` when the only `docker` is kern's.
+pub(crate) fn dockers_own_cli() -> Option<(PathBuf, Vec<&'static str>)> {
+    let path = crate::global_env("PATH")?;
+    let cli = std::env::split_paths(&path)
+        .map(|d| d.join("docker"))
+        .find(|c| c.is_file() && !points_to_this_kern(c))?;
+    let ours = socket_path()
+        .ok()
+        .map(|s| format!("unix://{}", s.display()));
+    let mut unset = Vec::new();
+    if crate::global_env("DOCKER_HOST")
+        .and_then(|v| v.into_string().ok())
+        .is_some_and(|v| Some(&v) == ours.as_ref())
+    {
+        unset.push("DOCKER_HOST");
+    }
+    if crate::global_env("DOCKER_CONTEXT").is_some_and(|v| v == "kern") {
+        unset.push("DOCKER_CONTEXT");
+    }
+    Some((cli, unset))
+}
+
 fn docker_in_path() -> Option<PathBuf> {
     invoked_path(OsStr::new("docker"), crate::global_env("PATH"))
 }

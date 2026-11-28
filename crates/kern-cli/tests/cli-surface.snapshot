@@ -25,7 +25,7 @@ COMMANDS:
     image history <image> [--json] [--no-trunc] [-q] [--platform P] The image's steps, newest first, with each layer's compressed size
     rmi [-f] <image>...                                            Remove cached images (frees unshared layers); -f also one a box uses
     save <image>... [-o file]                                      Export images to one tar (the common image-archive format)
-    load [-i file]                                                 Import an image from a tar (the common image-archive format)
+    load [-i file] | --from-docker <image>...                      Import an image from a tar, or from Docker's own engine (`docker save`; Docker is only read)
     builds [<tag>] [--status S] [-n N] [--json]                    List past builds; S is ok|warn|failed|running|interrupted
     build logs|inspect|rm|prune <id>                               Inspect/manage build-history records
 

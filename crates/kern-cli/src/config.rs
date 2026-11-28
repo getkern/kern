@@ -4967,7 +4967,10 @@ mod retention_settings_tests {
         }
         for v in ["9", "300", "\"2\"", "-1"] {
             let mut k = KernSettings::default();
-            assert!(apply_kern(&mut k, "net_pool", v).is_err(), "{v} must be refused");
+            assert!(
+                apply_kern(&mut k, "net_pool", v).is_err(),
+                "{v} must be refused"
+            );
         }
     }
 

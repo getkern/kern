@@ -1144,6 +1144,44 @@ fn clear_for_replace(cache: &std::path::Path, stem: &str) {
     }
 }
 
+/// `kern image load --from-docker <image>...`: images out of Docker's own engine into kern's cache,
+/// through `docker save` to an archive in the cache and kern's `load` of it, for someone who has
+/// Docker and tries kern beside it. Nothing of Docker's changes: `save` only reads.
+pub fn load_from_docker(images: &[String]) -> Result<(), Error> {
+    let (cli, unset) = crate::dockershim::dockers_own_cli().ok_or_else(|| {
+        Error::Cli(
+            "load --from-docker: no Docker CLI here (the only `docker` in PATH is kern's), so there \
+             is no Docker engine to take images from"
+                .to_string(),
+        )
+    })?;
+    let cache = cache_dir();
+    own_only_dir(&cache).map_err(|e| Error::Oci(format!("cache dir: {e}")))?;
+    let tar = cache.join(format!(".from-docker-{}.tar", std::process::id()));
+    let _ = std::fs::remove_file(&tar);
+    let mut cmd = std::process::Command::new(&cli);
+    cmd.arg("save").arg("-o").arg(&tar).arg("--").args(images);
+    for v in unset {
+        cmd.env_remove(v);
+    }
+    let out = cmd
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| Error::Cli(format!("load --from-docker: {}: {e}", cli.display())))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&tar);
+        let said = String::from_utf8_lossy(&out.stderr);
+        return Err(Error::Cli(format!(
+            "load --from-docker: `docker save` failed: {}",
+            said.trim()
+        )));
+    }
+    let tar_s = tar.to_string_lossy().into_owned();
+    let r = load(Some(&tar_s));
+    let _ = std::fs::remove_file(&tar);
+    r
+}
+
 pub fn load(input: Option<&str>) -> Result<(), Error> {
     let cache = cache_dir();
     own_only_dir(&cache).map_err(|e| Error::Oci(format!("cache dir: {e}")))?;
