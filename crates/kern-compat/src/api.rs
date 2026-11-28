@@ -1375,6 +1375,18 @@ fn now() -> u64 {
 // The Docker shapes of what kern reports.
 
 /// kern's `ports` field (`127.0.0.1:56679->80, 0.0.0.0:8080->443/tcp`) as Docker's
+/// The network a box with no pod is on, as Docker names it: `none` for `--network none`, else
+/// `bridge`, Docker's default. A box of kern's has a NAT of its own there, not an address on a
+/// bridge it shares, so its entry carries no `IPAddress` (as Docker's does for a network that gives
+/// none); before, `Networks` was `{}` and a client iterating it found no network at all.
+fn default_network_of(name: &str) -> Option<&'static str> {
+    let argv = kept_argv(name);
+    let none = argv
+        .windows(2)
+        .any(|w| w[0] == "--network" && w[1] == "none");
+    Some(if none { "none" } else { "bridge" })
+}
+
 /// `NetworkSettings.Ports`: `{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"56679"}]}`.
 fn ports_json(ports: &str, exposed: &[String]) -> String {
     let mut map: Vec<(String, Vec<(String, String)>)> = Vec::new();
@@ -1593,7 +1605,11 @@ fn inspect(bin: &Path, name: &str) -> Response {
     let oom_killed = v.get("oom_killed").and_then(Value::as_bool) == Some(true);
     // The pod the box is in is its network; the aliases are the ones its create asked for.
     let pod = v.get("pod").and_then(Value::as_str).unwrap_or_default();
-    let nets = crate::netvol::container_networks_json(name, Some(pod), &net_aliases(name));
+    let nets = crate::netvol::container_networks_json(
+        name,
+        Some(pod).filter(|p| !p.is_empty()).or_else(|| default_network_of(name)),
+        &net_aliases(name),
+    );
     let exit_code = v.get("exit_code").and_then(Value::as_i64).unwrap_or(0);
     // Docker's `RestartCount`, which kern records per run (0 for a box that never restarted).
     let restart_count = v.get("restart_count").and_then(Value::as_i64).unwrap_or(0);
@@ -1819,7 +1835,7 @@ fn list(bin: &Path, req: &Request) -> Response {
             // compose's second `up` reads the networks from THIS list to decide whether a container
             // must be recreated. MEASURED before: the field was absent and the docker compose v5
             // client crashed with a nil pointer (`checkExpectedNetworks`).
-            "{{\"Id\":{},\"Names\":[{}],\"Image\":{},\"ImageID\":{},\"Command\":{},\"Created\":{},\"State\":{},\"Status\":{},\"Ports\":[{}],\"Labels\":{},\"HostConfig\":{{\"NetworkMode\":{}}},\"NetworkSettings\":{{\"Networks\":{}}},\"Mounts\":{}}}",
+            "{{\"Id\":{},\"Names\":[{}],\"Image\":{},\"ImageID\":{},\"Command\":{},\"Created\":{},\"State\":{},\"Status\":{},\"Ports\":[{}],\"Labels\":{},\"HostConfig\":{{\"NetworkMode\":{}}},\"NetworkSettings\":{{\"Networks\":{}}},\"Mounts\":{},\"Health\":{{\"Status\":{},\"FailingStreak\":0}}}}",
             json_str(&id_of(&name)),
             json_str(&format!("/{name}")),
             json_str(v.get("image").and_then(Value::as_str).unwrap_or_default()),
@@ -1857,8 +1873,19 @@ fn list(bin: &Path, req: &Request) -> Response {
             ports.join(","),
             labels_json(&labels),
             json_str(if pod.is_empty() { "default" } else { pod }),
-            crate::netvol::container_networks_json(&name, Some(pod), &net_aliases(&name)),
-            mounts_json(&kept_argv(&name))
+            crate::netvol::container_networks_json(
+                &name,
+                Some(pod)
+                    .filter(|p| !p.is_empty())
+                    .or_else(|| default_network_of(&name)),
+                &net_aliases(&name),
+            ),
+            mounts_json(&kept_argv(&name)),
+            // Docker's summary always carries it: `none` with no healthcheck.
+            json_str(match v.get("health").and_then(Value::as_str).unwrap_or_default() {
+                h @ ("healthy" | "unhealthy" | "starting") => h,
+                _ => "none",
+            })
         ));
     }
     if all {

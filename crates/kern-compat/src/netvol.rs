@@ -619,6 +619,10 @@ fn network_disconnect(bin: &Path, id: &str, req: &Request) -> Response {
     )
 }
 
+/// The endpoint fields Docker writes for every network a container is on and kern has no value for:
+/// what Docker itself writes when they are unset (no IPv6, no driver options, no IPAM request).
+const EMPTY_ENDPOINT_FIELDS: &str = "\"IPAMConfig\":null,\"Links\":null,\"DriverOpts\":null,\"GwPriority\":0,\"IPv6Gateway\":\"\",\"GlobalIPv6Address\":\"\",\"GlobalIPv6PrefixLen\":0";
+
 /// The `NetworkSettings.Networks` of `container`: every compose project network it is on, each with
 /// its address on that network's bridge (`10.89.<bridge>.0/24`, the bridge `.1`), or else the one
 /// `net` with its `aliases`, as [`networks_json`] says it.
@@ -637,7 +641,7 @@ pub(crate) fn container_networks_json(
             let a: Vec<String> = als.iter().map(|x| json_str(x)).collect();
             let o = ip.octets();
             format!(
-                "{}:{{\"Aliases\":[{a}],\"DNSNames\":[{a}],\"NetworkID\":{},\"EndpointID\":\"\",\"Gateway\":\"{}.{}.{}.1\",\"IPAddress\":\"{ip}\",\"IPPrefixLen\":24,\"MacAddress\":\"\"}}",
+                "{}:{{\"Aliases\":[{a}],\"DNSNames\":[{a}],\"NetworkID\":{},\"EndpointID\":\"\",\"Gateway\":\"{}.{}.{}.1\",\"IPAddress\":\"{ip}\",\"IPPrefixLen\":24,\"MacAddress\":\"\",{EMPTY_ENDPOINT_FIELDS}}}",
                 json_str(n),
                 json_str(&network_id(n)),
                 o[0],
@@ -657,7 +661,7 @@ pub(crate) fn networks_json(net: Option<&str>, aliases: &[String]) -> String {
         Some(n) => {
             let a: Vec<String> = aliases.iter().map(|x| json_str(x)).collect();
             format!(
-                "{{{}:{{\"Aliases\":[{}],\"DNSNames\":[{}],\"NetworkID\":{},\"EndpointID\":\"\",\"Gateway\":\"\",\"IPAddress\":\"\",\"IPPrefixLen\":0,\"MacAddress\":\"\"}}}}",
+                "{{{}:{{\"Aliases\":[{}],\"DNSNames\":[{}],\"NetworkID\":{},\"EndpointID\":\"\",\"Gateway\":\"\",\"IPAddress\":\"\",\"IPPrefixLen\":0,\"MacAddress\":\"\",{EMPTY_ENDPOINT_FIELDS}}}}}",
                 json_str(n),
                 a.join(","),
                 a.join(","),
