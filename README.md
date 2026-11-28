@@ -24,14 +24,28 @@
 
 </div>
 
+## Install and quickstart
+
+<img src="assets/os/linux.svg" alt="Linux, x86_64 or aarch64"> <img src="assets/os/macos.svg" alt="macOS, in a Linux VM">
+
 ```sh
-# Linux and macOS. Windows below.
 curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh
 ```
 
----
+<img src="assets/os/windows.svg" alt="Windows, through WSL2">
 
-## Quickstart
+```powershell
+irm https://raw.githubusercontent.com/getkern/kern/main/install.ps1 | iex
+```
+
+On macOS kern runs in a small Lima VM the install makes (Ubuntu 24.04 minimal, about 200 MB,
+once); `kern` on the Mac runs it there, in the current directory, and Kern Sandbox works from the
+Mac too.
+
+`kern doctor` checks the host and says what to fix; Ubuntu 23.10 and newer need one root step first:
+[docs/INSTALL.md](docs/INSTALL.md#linux).
+
+### A container
 
 A shell in a real image:
 
@@ -48,7 +62,7 @@ kern run -d --name hello -p 8088:80 nginx:alpine
 Code you don't trust, locked down:
 
 ```sh
-kern run --rm --security-profile untrusted python:3.12-slim python3 -c "print('hi')"
+kern run --rm --security-profile untrusted alpine echo hi
 ```
 
 What is running:
@@ -60,6 +74,20 @@ kern ps
 `--security-profile untrusted` is the seccomp allowlist, `--cap-drop ALL` and `--read-only` in one
 flag. Your compose file: [below](#run-a-whole-stack-your-docker-composeyml-unchanged).
 [examples/](examples/) holds 93 runnable scripts, one per thing kern does.
+
+### A sandbox, from Python
+
+```sh
+pip install -U kern-sandbox
+```
+
+```python
+import kern_sandbox as kern
+
+print(kern.run_code("print(6 * 7)").stdout)   # 42
+```
+
+Node, a session that keeps state, GPUs and MCP: [below](#kern-sandbox-run-an-agents-code-from-python-or-node).
 
 ## What kern is
 
@@ -76,33 +104,6 @@ agent's code runs in, called from Python, Node or any MCP client. kern calls a c
 - **Full NVIDIA GPU support**: `--gpus all`, `--gpus 2`, `--gpus device=0,1`,
   and compose's `deploy.resources.reservations.devices`, on Linux and WSL2.
 - **The tools you expect**: `ps`, `logs`, `exec`, `stats`, `inspect`, `top`, `doctor`.
-
-## Install
-
-<img src="assets/os/linux.svg" alt="Linux, x86_64 or aarch64">
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh
-```
-
-<img src="assets/os/windows.svg" alt="Windows, through WSL2">
-
-```powershell
-irm https://raw.githubusercontent.com/getkern/kern/main/install.ps1 | iex
-```
-
-<img src="assets/os/macos.svg" alt="macOS, in a Linux VM">
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh
-```
-
-On macOS kern runs in a small Lima VM, created automatically (Ubuntu 24.04 minimal, about 200 MB to
-download, once), with no Docker inside; `kern` on the Mac runs it there, in the current directory. Kern Sandbox goes in the VM, with the code that calls
-it: `limactl shell kern`, then `pip install kern-sandbox` there.
-
-Then `kern doctor` checks the host and says what to fix. Ubuntu 23.10 and newer need one root step
-first: [docs/INSTALL.md](docs/INSTALL.md#linux).
 
 ## Kern Sandbox: run an agent's code from Python or Node
 
