@@ -6077,6 +6077,24 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                 }
             })
             .collect();
+        // A SANDBOX FROM AN SDK THAT DID NOT SAY: no network. Before this version a box had none
+        // unless asked, and the SDKs up to 0.3.0 relied on that for `network=False`, passing nothing;
+        // a box now gets a NAT by default, as Docker's does, so the same call from those SDKs got the
+        // internet. MEASURED by an external round (Grok 21): kern-sandbox 0.3.0 with
+        // `network=False` reached example.com. A box named as the SDKs name theirs (`pysbx-`,
+        // `jssbx-`, `kern-sbx-`) that asks for no network in any way keeps the old default. The
+        // SDKs of this version pass `--network none` themselves; `--net`, `--network`, `--pod` and
+        // `--egress-*` still decide when given.
+        let net_asked = rest.iter().take_while(|a| **a != "--").any(|a| {
+            matches!(*a, "--net" | "--network" | "--pod")
+                || a.starts_with("--net=")
+                || a.starts_with("--network=")
+                || a.starts_with("--egress-")
+        });
+        if !net_asked && crate::history::kind_of(&box_name) != "box" {
+            net_none = true;
+            share_net = false;
+        }
         Command::BoxRun {
             rm,
             name_given: name.is_some(),
@@ -10064,6 +10082,39 @@ mod tests {
         let p = |a: &[&str]| parse(&a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
         assert!(p(&["compose", "f.yml", "logs", "--no-color"]).is_ok());
         assert!(p(&["compose", "f.yml", "up", "-d", "--no-color"]).is_ok());
+    }
+
+    /// A box named as the SDKs name theirs keeps no network unless it asks: the SDKs up to 0.3.0
+    /// relied on that for `network=False`. Any other box gets the NAT, and an SDK box that asks
+    /// gets what it asks.
+    #[test]
+    fn an_sdk_named_box_that_asks_no_network_has_none() {
+        let p = |a: &[&str]| parse(&a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
+        let net = |a: &[&str]| match p(a).unwrap().1 {
+            Command::BoxRun {
+                net_none,
+                share_net,
+                ..
+            } => (net_none, share_net),
+            _ => panic!("not a box"),
+        };
+        assert_eq!(
+            net(&["box", "pysbx-0123456789ab", "--image", "alpine"]),
+            (true, false)
+        );
+        assert_eq!(
+            net(&["box", "jssbx-0123456789ab", "--image", "alpine"]),
+            (true, false)
+        );
+        assert_eq!(
+            net(&["box", "kern-sbx-k0", "--image", "alpine"]),
+            (true, false)
+        );
+        assert_eq!(
+            net(&["box", "pysbx-0123456789ab", "--image", "alpine", "--net"]),
+            (false, true)
+        );
+        assert_eq!(net(&["box", "web", "--image", "alpine"]), (false, false));
     }
 
     #[test]

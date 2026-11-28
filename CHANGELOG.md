@@ -68,7 +68,9 @@ interface but `lo` and no `/etc/resolv.conf`; a box that names no network now ge
 a compose file says it. The NAT costs one pasta per box, about 11 ms of its start (14.7 ms against
 4.0 ms with `--network none`). A service the host binds to `127.0.0.1` stays out of reach, by the
 gateway, the host's LAN address or `host-gateway` (measured with a canary). The Python and Node
-sandboxes and the Rust `Sandbox` builder ask for `--network none` and are isolated as before.
+sandboxes and the Rust `Sandbox` builder ask for `--network none` and are isolated as before, and so
+is a sandbox from an older SDK (0.3.0 and before, which asked nothing): a box named as the SDKs name
+theirs (`pysbx-`, `jssbx-`, `kern-sbx-`) that asks for no network keeps none.
 
 **Breaking: An OOM kills the process the kernel picks, and the box goes on.** kern wrote
 `memory.oom.group=1` on every box, so an `exec` that ran out of memory took the whole box with it
