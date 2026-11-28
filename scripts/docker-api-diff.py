@@ -7,8 +7,9 @@ SHAPE is compared, not the values: every key path with the JSON type at it. A ke
 kern does not is what a client may read and not find; a type that differs is what a client may
 read wrongly. Values differ by nature (IDs, times, sizes) and are not compared.
 
-Docker is only asked to run one container of its own, named `kapidiff-docker`, which this script
-removes by name; nothing else of Docker's is touched (no prune, no image removed).
+Docker is only asked to make one container, one volume and one network of its own, all named
+`kapidiff-docker`, which this script removes by name; nothing else of Docker's is touched (no prune,
+no image removed). Lists are filtered to those, so both sides list the same things.
 
     python3 scripts/docker-api-diff.py [--kern target/release/kern] [--docker /var/run/docker.sock]
 
@@ -127,13 +128,27 @@ def main():
         call(dsock, "POST", f"/images/create?fromImage={IMAGE.split(':')[0]}&tag={IMAGE.split(':')[1]}")
         for sock in (dsock, ksock):
             call(sock, "DELETE", f"/containers/{names[sock]}?force=1")
+            call(sock, "DELETE", f"/volumes/{names[sock]}")
+            call(sock, "DELETE", f"/networks/{names[sock]}")
+        # THE SAME FIXTURES ON BOTH SIDES, so a list compares like with like: a Docker with volumes
+        # and a kern with none differ in data, not in shape. Lists are filtered to them.
+        only = "%7B%22label%22%3A%5B%22kapidiff%3D1%22%5D%7D"
         steps = [
+            ("POST /volumes/create", "POST", "/volumes/create",
+             {"Name": "{name}", "Labels": {"kapidiff": "1"}}),
+            ("POST /networks/create", "POST", "/networks/create",
+             {"Name": "{name}", "Labels": {"kapidiff": "1"}}),
+            ("GET /volumes (fixture)", "GET", f"/volumes?filters={only}", None),
+            ("GET /volumes/{name}", "GET", "/volumes/{name}", None),
+            ("GET /networks (fixture)", "GET", f"/networks?filters={only}", None),
+            ("GET /networks/{id}", "GET", "/networks/{name}", None),
+            ("DELETE /volumes/{name}", "DELETE", "/volumes/{name}", None),
+            ("DELETE /networks/{id}", "DELETE", "/networks/{name}", None),
             ("GET /version", "GET", "/version", None),
             ("GET /info", "GET", "/info", None),
             ("GET /images/json", "GET", "/images/json", None),
             ("GET /images/{img}/json", "GET", f"/images/{IMAGE}/json", None),
-            ("GET /networks", "GET", "/networks", None),
-            ("GET /volumes", "GET", "/volumes", None),
+            ("GET /networks (builtins)", "GET", "/networks?filters=%7B%22name%22%3A%5B%22none%22%5D%7D", None),
             ("POST /containers/create", "POST", "/containers/create?name={name}",
              {"Image": IMAGE, "Cmd": ["sh", "-c", "echo out; echo err >&2; sleep 30"],
               "Labels": {"kapidiff": "1"}}),
@@ -152,8 +167,9 @@ def main():
             got = {}
             for sock in (dsock, ksock):
                 p = path.replace("{name}", names[sock])
+                b = json.loads(json.dumps(body).replace("{name}", names[sock])) if body else body
                 try:
-                    got[sock] = call(sock, method, p, body)
+                    got[sock] = call(sock, method, p, b)
                 except OSError as e:
                     got[sock] = (0, None, str(e).encode())
             (ds, dj, draw), (ks, kj, kraw) = got[dsock], got[ksock]
@@ -172,6 +188,8 @@ def main():
         for sock in (dsock, ksock):
             try:
                 call(sock, "DELETE", f"/containers/{names[sock]}?force=1")
+                call(sock, "DELETE", f"/volumes/{names[sock]}")
+                call(sock, "DELETE", f"/networks/{names[sock]}")
             except OSError:
                 pass
         srv.terminate()

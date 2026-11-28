@@ -234,11 +234,12 @@ fn network_json(bin: &Path, name: &str, members: &[(String, Value)]) -> String {
     });
     let _ = bin;
     format!(
-        "{{\"Name\":{},\"Id\":{},\"Created\":{},\"Scope\":\"local\",\"Driver\":{},\"EnableIPv6\":false,\"IPAM\":{{\"Driver\":\"default\",\"Options\":null,\"Config\":[{}]}},\"Internal\":{},\"Attachable\":true,\"Ingress\":false,\"ConfigFrom\":{{\"Network\":\"\"}},\"ConfigOnly\":false,\"Containers\":{{{}}},\"Options\":{{}},\"Labels\":{}}}",
+        "{{\"Name\":{},\"Id\":{},\"Created\":{},\"Scope\":\"local\",\"Driver\":{},\"EnableIPv4\":{},\"EnableIPv6\":false,\"IPAM\":{{\"Driver\":\"default\",\"Options\":null,\"Config\":[{}]}},\"Internal\":{},\"Attachable\":true,\"Ingress\":false,\"ConfigFrom\":{{\"Network\":\"\"}},\"ConfigOnly\":false,\"Containers\":{{{}}},\"Options\":{{}},\"Labels\":{}}}",
         json_str(name),
         json_str(&network_id(name)),
         json_str(&rfc3339(if m.created > 0 { m.created } else { now() })),
         json_str(driver),
+        driver == "bridge",
         ipam,
         m.internal,
         containers.join(","),

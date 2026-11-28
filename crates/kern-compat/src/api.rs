@@ -3975,6 +3975,14 @@ fn info(bin: &Path) -> Response {
     let root = kern_common::xdg_data_dir()
         .map(|d| d.join("kern").display().to_string())
         .unwrap_or_default();
+    let os_version = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("VERSION_ID="))
+                .map(|v| v.trim_matches('"').to_string())
+        })
+        .unwrap_or_default();
     let cgroup_driver = if std::path::Path::new("/run/systemd/system").exists() {
         "systemd"
     } else {
@@ -3986,10 +3994,11 @@ fn info(bin: &Path) -> Response {
     // Docker's default, and there is no swarm. MEASURED before (`scripts/docker-api-diff.py`): 90
     // key paths Docker gives that kern did not, `Images` was 0 whatever the cache held.
     let extra = format!(
-        ",\"MemoryLimit\":{memory},\"SwapLimit\":{memory},\"CpuCfsPeriod\":{cpu},\"CpuCfsQuota\":{cpu},\"CPUShares\":{cpu},\"CPUSet\":{cpuset},\"PidsLimit\":{pids},\"OomKillDisable\":false,\"IPv4Forwarding\":{forwarding},\"Debug\":false,\"NFd\":{fds},\"NGoroutines\":{threads},\"NEventsListener\":0,\"SystemTime\":{},\"LoggingDriver\":\"json-file\",\"CgroupDriver\":\"{cgroup_driver}\",\"CgroupVersion\":\"2\",\"DockerRootDir\":{},\"HttpProxy\":\"\",\"HttpsProxy\":\"\",\"NoProxy\":\"\",\"IndexServerAddress\":\"https://index.docker.io/v1/\",\"RegistryConfig\":{{\"IndexConfigs\":{{\"docker.io\":{{\"Name\":\"docker.io\",\"Mirrors\":[],\"Secure\":true,\"Official\":true}}}},\"InsecureRegistryCIDRs\":[\"::1/128\",\"127.0.0.0/8\"],\"Mirrors\":[]}},\"Runtimes\":{{\"kern\":{{\"path\":{}}}}},\"DefaultRuntime\":\"kern\",\"InitBinary\":\"\",\"InitCommit\":{{\"ID\":\"\"}},\"ContainerdCommit\":{{\"ID\":\"\"}},\"RuncCommit\":{{\"ID\":\"\"}},\"Swarm\":{{\"NodeID\":\"\",\"NodeAddr\":\"\",\"LocalNodeState\":\"inactive\",\"ControlAvailable\":false,\"Error\":\"\",\"RemoteManagers\":null}},\"Plugins\":{{\"Volume\":[\"local\"],\"Network\":[\"bridge\",\"null\"],\"Authorization\":null,\"Log\":[\"json-file\"]}},\"LiveRestoreEnabled\":true,\"Isolation\":\"\",\"ExperimentalBuild\":false,\"GenericResources\":null,\"DriverStatus\":[],\"CDISpecDirs\":[],\"DiscoveredDevices\":[],\"Warnings\":null",
+        ",\"MemoryLimit\":{memory},\"SwapLimit\":{memory},\"CpuCfsPeriod\":{cpu},\"CpuCfsQuota\":{cpu},\"CPUShares\":{cpu},\"CPUSet\":{cpuset},\"PidsLimit\":{pids},\"OomKillDisable\":false,\"IPv4Forwarding\":{forwarding},\"Debug\":false,\"NFd\":{fds},\"NGoroutines\":{threads},\"NEventsListener\":0,\"SystemTime\":{},\"LoggingDriver\":\"json-file\",\"CgroupDriver\":\"{cgroup_driver}\",\"CgroupVersion\":\"2\",\"DockerRootDir\":{},\"HttpProxy\":\"\",\"HttpsProxy\":\"\",\"NoProxy\":\"\",\"IndexServerAddress\":\"https://index.docker.io/v1/\",\"RegistryConfig\":{{\"IndexConfigs\":{{\"docker.io\":{{\"Name\":\"docker.io\",\"Mirrors\":[],\"Secure\":true,\"Official\":true}}}},\"InsecureRegistryCIDRs\":[\"::1/128\",\"127.0.0.0/8\"],\"Mirrors\":[]}},\"Runtimes\":{{\"kern\":{{\"path\":{}}}}},\"DefaultRuntime\":\"kern\",\"InitBinary\":\"\",\"InitCommit\":{{\"ID\":\"\"}},\"ContainerdCommit\":{{\"ID\":\"\"}},\"RuncCommit\":{{\"ID\":\"\"}},\"Swarm\":{{\"NodeID\":\"\",\"NodeAddr\":\"\",\"LocalNodeState\":\"inactive\",\"ControlAvailable\":false,\"Error\":\"\",\"RemoteManagers\":null}},\"Plugins\":{{\"Volume\":[\"local\"],\"Network\":[\"bridge\",\"null\"],\"Authorization\":null,\"Log\":[\"json-file\"]}},\"LiveRestoreEnabled\":true,\"Isolation\":\"\",\"OSVersion\":{},\"ExperimentalBuild\":false,\"GenericResources\":null,\"DriverStatus\":[],\"CDISpecDirs\":[],\"DiscoveredDevices\":[],\"Warnings\":null",
         json_str(&rfc3339(now())),
         json_str(&root),
         json_str(&bin.display().to_string()),
+        json_str(&os_version),
     );
     json_response(
         200,
