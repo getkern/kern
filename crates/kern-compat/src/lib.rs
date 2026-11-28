@@ -653,6 +653,36 @@ fn accept_is_transient(e: &std::io::Error) -> bool {
 /// long (systemd starts it again at the next one). Every request is run by the `kern` binary at
 /// `kern`; `attempts` is kern's `attempt/` directory, for the restarts `/events` reports. `Err` says
 /// why it could not serve.
+/// Where kern keeps its data and its image cache, as the kern binary that serves resolved them:
+/// `[kern] data_dir` and `images_dir` move them, and this server must read the same places the CLI
+/// writes. MEASURED by an external round (Grok 19, a04): with `data_dir` set, `docker inspect` of a
+/// running container read no `box.rec` and lost `Memory`, `Env` and the rest, because this crate
+/// computed `$XDG_DATA_HOME/kern` on its own. Set once before serving; unset (unit tests), the XDG
+/// defaults.
+static ROOTS: std::sync::OnceLock<(Option<PathBuf>, Option<PathBuf>)> = std::sync::OnceLock::new();
+
+/// Give the server kern's data root and cache root (`kern_xdg_root` of the CLI). Once; later calls
+/// are ignored.
+pub fn set_roots(data: Option<PathBuf>, cache: Option<PathBuf>) {
+    let _ = ROOTS.set((data, cache));
+}
+
+/// kern's data root: `$XDG_DATA_HOME/kern`, or `data_dir`.
+pub(crate) fn data_root() -> Option<PathBuf> {
+    match ROOTS.get() {
+        Some((Some(d), _)) => Some(d.clone()),
+        _ => kern_common::xdg_data_dir().map(|d| d.join("kern")),
+    }
+}
+
+/// kern's cache root: `$XDG_CACHE_HOME/kern`, or `images_dir`, or `data_dir`'s `cache/`.
+pub(crate) fn cache_root() -> Option<PathBuf> {
+    match ROOTS.get() {
+        Some((_, Some(c))) => Some(c.clone()),
+        _ => kern_common::xdg_cache_dir().map(|c| c.join("kern")),
+    }
+}
+
 pub fn serve(
     listen: Listen,
     kern: PathBuf,

@@ -1324,6 +1324,12 @@ fn serve(args: &[String]) -> Result<(), Error> {
         _ => return Err(Error::Usage("compat docker serve")),
     };
     raise_server_nofile();
+    // The places this binary reads and writes, `data_dir`/`images_dir` included: the server reads
+    // the box records and the image cache where kern put them.
+    kern_compat::set_roots(
+        crate::kern_xdg_root("XDG_DATA_HOME", ".local/share"),
+        crate::kern_xdg_root("XDG_CACHE_HOME", ".cache"),
+    );
     let attempts = crate::registry::runtime_subdir_public("attempt").ok();
     kern_compat::serve(listen, kern, idle, attempts)
         .map_err(|e| Error::Cli(format!("compat docker serve: {e}")))

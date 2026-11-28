@@ -126,12 +126,7 @@ fn avalanche(mut x: u64) -> u64 {
 static IDS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 fn ids_dir() -> Option<std::path::PathBuf> {
-    Some(
-        kern_common::xdg_cache_dir()?
-            .join("kern")
-            .join("compat-meta")
-            .join("ids"),
-    )
+    Some(crate::cache_root()?.join("compat-meta").join("ids"))
 }
 
 fn with_ids<T>(f: impl FnOnce(&mut HashMap<String, String>) -> T) -> Option<T> {
@@ -349,8 +344,8 @@ fn kept_argv(name: &str) -> Vec<String> {
     if !valid_name(name) {
         return Vec::new();
     }
-    let root = kern_common::xdg_data_dir();
-    let Some(rec) = root.map(|r| r.join("kern/boxes").join(name).join("box.rec")) else {
+    let root = crate::data_root();
+    let Some(rec) = root.map(|r| r.join("boxes").join(name).join("box.rec")) else {
         return Vec::new();
     };
     let Ok(raw) = std::fs::read(rec) else {
@@ -1536,7 +1531,7 @@ fn graph_driver_json(name: &str, rootfs: &str) -> String {
         data.push(("LowerDir".to_string(), rootfs.to_string()));
     }
     if valid_name(name) {
-        if let Some(dir) = kern_common::xdg_data_dir().map(|d| d.join("kern/boxes").join(name)) {
+        if let Some(dir) = crate::data_root().map(|d| d.join("boxes").join(name)) {
             for (k, sub) in [("UpperDir", "upper"), ("WorkDir", "work")] {
                 let p = dir.join(sub);
                 if p.is_dir() {
@@ -2503,9 +2498,9 @@ fn merged_env(stem: Option<&str>, own: &[String]) -> Vec<String> {
     let mut env = own.to_vec();
     let stem = stem.filter(|s| !s.is_empty() && !s.contains('/') && !s.starts_with('.'));
     let text = stem
-        .zip(kern_common::xdg_cache_dir())
+        .zip(crate::cache_root())
         .and_then(|(stem, c)| {
-            std::fs::read_to_string(c.join("kern/images").join(format!("{stem}.image"))).ok()
+            std::fs::read_to_string(c.join("images").join(format!("{stem}.image"))).ok()
         })
         .unwrap_or_default();
     for e in text.lines().filter_map(|l| l.strip_prefix("env\t")) {
@@ -2532,7 +2527,7 @@ fn stem_of_name<'a>(images: &'a [Value], image: &str) -> Option<&'a str> {
 /// process, 2.4 ms median here, half of what an inspect costs (MEASURED, 40 runs each).
 fn stem_of_id(id: &str) -> Option<String> {
     let hex = id.strip_prefix("sha256:")?;
-    let dir = kern_common::xdg_cache_dir()?.join("kern").join("images");
+    let dir = crate::cache_root()?.join("images");
     std::fs::read_dir(&dir)
         .ok()?
         .filter_map(Result::ok)
@@ -2586,10 +2581,7 @@ fn image_entry_id(i: &Value) -> Option<String> {
 /// Read once per change of the two files: their modification times key a memo, so a listing costs a
 /// `stat` of each per image.
 fn content_id(stem: &str) -> Option<String> {
-    content_id_in(
-        &kern_common::xdg_cache_dir()?.join("kern").join("images"),
-        stem,
-    )
+    content_id_in(&crate::cache_root()?.join("images"), stem)
 }
 
 /// The id (`sha256:<hex>`) of the cached image whose entry is `stem` in the image cache `dir`,
@@ -3233,8 +3225,8 @@ fn archive_get(bin: &Path, req: &Request, id: &str, head: bool) -> Response {
 /// container: `$XDG_CACHE_HOME/kern/compat-stage/<name>` (never the runtime dir, whose `kern/` is the
 /// registry and is never handed to a box).
 fn stage_dir(name: &str) -> Option<std::path::PathBuf> {
-    let cache = kern_common::xdg_cache_dir()?;
-    valid_name(name).then(|| cache.join("kern").join("compat-stage").join(name))
+    let cache = crate::cache_root()?;
+    valid_name(name).then(|| cache.join("compat-stage").join(name))
 }
 
 /// The container is gone: its staged archives go with it.
@@ -3558,10 +3550,10 @@ pub(crate) fn image_build(
 ) -> Response {
     use std::os::unix::fs::DirBuilderExt;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let Some(cache) = kern_common::xdg_cache_dir() else {
+    let Some(cache) = crate::cache_root() else {
         return error(500, "no cache directory for the build context");
     };
-    let root = cache.join("kern").join("compat-build");
+    let root = cache.join("compat-build");
     if let Err(e) = std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -3908,11 +3900,11 @@ fn image_inspect(bin: &Path, name: &str) -> Response {
                     &i.get("cache")
                         .and_then(Value::as_str)
                         .filter(|c| !c.is_empty() && !c.contains('/') && !c.starts_with('.'))
-                        .zip(kern_common::xdg_cache_dir())
+                        .zip(crate::cache_root())
                         .map(|(c, d)| {
                             vec![(
                                 "MergedDir".to_string(),
-                                d.join("kern/images").join(c).display().to_string(),
+                                d.join("images").join(c).display().to_string(),
                             )]
                         })
                         .unwrap_or_default()
@@ -3967,7 +3959,7 @@ fn version() -> Response {
 /// Docker's `DriverStatus` for kern's overlay: the filesystem the image cache is on, named as Docker
 /// names it, read with `statfs`. Empty when the cache is not there yet.
 fn backing_fs() -> String {
-    let Some(dir) = kern_common::xdg_cache_dir().map(|c| c.join("kern/images")) else {
+    let Some(dir) = crate::cache_root().map(|c| c.join("images")) else {
         return "[]".to_string();
     };
     let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else {
@@ -4033,8 +4025,8 @@ fn info(bin: &Path) -> Response {
     let ncpu = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    let images = kern_common::xdg_cache_dir()
-        .and_then(|c| std::fs::read_dir(c.join("kern/images")).ok())
+    let images = crate::cache_root()
+        .and_then(|c| std::fs::read_dir(c.join("images")).ok())
         .map_or(0, |d| {
             d.filter_map(Result::ok)
                 .filter(|e| {
@@ -4058,8 +4050,8 @@ fn info(bin: &Path) -> Response {
         .unwrap_or(0);
     let forwarding =
         std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward").is_ok_and(|v| v.trim() == "1");
-    let root = kern_common::xdg_data_dir()
-        .map(|d| d.join("kern").display().to_string())
+    let root = crate::data_root()
+        .map(|d| d.display().to_string())
         .unwrap_or_default();
     let os_version = std::fs::read_to_string("/etc/os-release")
         .ok()
@@ -4911,12 +4903,7 @@ fn tty_file(key: &str) -> Option<std::path::PathBuf> {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || c == b'.');
     one_component.then_some(())?;
-    Some(
-        kern_common::xdg_cache_dir()?
-            .join("kern")
-            .join("compat-tty")
-            .join(key),
-    )
+    Some(crate::cache_root()?.join("compat-tty").join(key))
 }
 
 /// Write `COLSxROWS` to `key`'s size file, atomically (a `kern` reading it on `SIGWINCH` sees the

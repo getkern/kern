@@ -33,12 +33,7 @@ fn now() -> u64 {
 
 /// `<cache>/kern/compat-meta/<kind>/`, where the labels a client gave an object are kept.
 pub(crate) fn meta_dir(kind: &str) -> Option<PathBuf> {
-    Some(
-        kern_common::xdg_cache_dir()?
-            .join("kern")
-            .join("compat-meta")
-            .join(kind),
-    )
+    Some(crate::cache_root()?.join("compat-meta").join(kind))
 }
 
 /// What this API keeps about an object kern has no field for.
