@@ -2236,13 +2236,14 @@ mod tests {
     #[test]
     fn a_subcommand_with_arguments_is_refused_not_run() {
         for w in ["status", "enable", "disable"] {
-            let args: Vec<String> = ["docker", w, "--json"]
+            // `--bogus`: `status --json` and `enable --with-cli` are forms of their own now.
+            let args: Vec<String> = ["docker", w, "--bogus"]
                 .iter()
                 .map(|s| (*s).to_string())
                 .collect();
             match compat(&args) {
                 Err(Error::Cli(m)) => assert!(m.contains("takes no arguments"), "{m}"),
-                other => panic!("{w} --json: {other:?}"),
+                other => panic!("{w} --bogus: {other:?}"),
             }
         }
     }
