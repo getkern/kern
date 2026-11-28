@@ -244,7 +244,7 @@ CASES: list[Case] = [
     # undeclared config, and a declaration whose file is gone (coverage that is not there).
     ("test-env-lock", "the declaration removed, leaving a real config unwatched",
      "scripts/test-env-lock.py",
-     replace_once('"windows/kern-win/clippy.toml": (', '"windows/kern-win/clippy.toml_DISARMED": (')),
+     replace_once('"crates/kern-win/clippy.toml": (', '"crates/kern-win/clippy.toml_DISARMED": (')),
     ("test-env-lock", "a declaration for a config that no longer exists", "scripts/test-env-lock.py",
      replace_once('DECLARED_CONFIGS = {', 'DECLARED_CONFIGS = {\n    "crates/gone/clippy.toml": "stale",')),
 

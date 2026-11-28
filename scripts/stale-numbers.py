@@ -161,7 +161,7 @@ VERSION = workspace_version()
 def excluded_manifests_agree() -> list[str]:
     """Manifests that ship in the release but cannot inherit the workspace version.
 
-    `windows/kern-win` is cross-compiled by release.yml and published as `kern-windows-x86_64.exe`,
+    `crates/kern-win` is cross-compiled by release.yml and published as `kern-windows-x86_64.exe`,
     so it ships with every release, and it sat at 0.6.7 while the workspace had moved 28 minors past
     it: that much drift on an artifact users download. Nothing surfaces that number to a user, which
     is precisely why nobody noticed. `fuzz` is exempt on purpose: 0.0.0 says "never published".
@@ -172,13 +172,13 @@ def excluded_manifests_agree() -> list[str]:
     """
     bad = []
     try:
-        with open("windows/kern-win/Cargo.toml", encoding="utf-8") as fh:
+        with open("crates/kern-win/Cargo.toml", encoding="utf-8") as fh:
             for line in fh:
                 m = re.match(r'\s*version\s*=\s*"([^"]+)"', line)
                 if m:
                     if VERSION and m.group(1) != VERSION:
                         bad.append(
-                            f"windows/kern-win/Cargo.toml is {m.group(1)}, "
+                            f"crates/kern-win/Cargo.toml is {m.group(1)}, "
                             f"the workspace is {VERSION}"
                         )
                     break
@@ -224,7 +224,7 @@ def provenance_counts_agree() -> list[str]:
         return []  # no tags here: nothing to compare against
 
     proofs = [
-        p for p in glob.glob("provenance/*.provenance.txt.ots")
+        p for p in glob.glob("docs/provenance/*.provenance.txt.ots")
         if not (here and os.path.basename(p).startswith(f"{here}."))
     ]
     try:

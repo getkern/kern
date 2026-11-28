@@ -38,7 +38,7 @@ SCOPE = [
     ".github/CONTRIBUTING.md",
     "bindings/python/README.md",
     "bindings/node/README.md",
-    "integrations/pi/README.md",
+    "bindings/pi/README.md",
 ]
 SCOPE_GLOBS = ["docs/*.md"]
 

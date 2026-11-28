@@ -22,8 +22,8 @@ pub use push::{push, push_by_digest, push_index, sha256_file, PushedManifest};
 pub use search::{search, SearchResult};
 
 /// Fuzzing surface - **not** part of the public API (hidden from docs, no stability guarantee). It
-/// exposes the pure functions that parse untrusted registry input so the `fuzz/` harness can drive
-/// them. See `fuzz/README.md`.
+/// exposes the pure functions that parse untrusted registry input so the `crates/fuzz/` harness can drive
+/// them. See `crates/fuzz/README.md`.
 #[doc(hidden)]
 pub mod __fuzz {
     /// `parse_ref` for the reference fuzzer: normalizing a reference must never change the

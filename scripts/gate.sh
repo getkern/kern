@@ -70,7 +70,7 @@ else
     printf '  %-34s %s\n' "cargo clippy (aarch64)" \
         "SKIP  target not installed: rustup target add aarch64-unknown-linux-gnu"
 fi
-# THE WINDOWS SHIM, WHICH NOTHING LINTED UNTIL NOW. `windows/kern-win` is `exclude`d from the
+# THE WINDOWS SHIM, WHICH NOTHING LINTED UNTIL NOW. `crates/kern-win` is `exclude`d from the
 # workspace, so `--all` above does not reach it and the release CI only ever ran `cargo build` on it:
 # it failed `cargo fmt --check` and carried 3 clippy errors on main, unnoticed, while shipping as
 # `kern.exe` to every Windows user. A crate that ships is a crate that is linted.
@@ -82,18 +82,18 @@ fi
 # code failed the native clippy as dead code, and only the Windows target would have caught the
 # opposite case. The release workflow builds the real Windows binary.
 step "cargo fmt --check (kern-win)" \
-    cargo fmt --manifest-path windows/kern-win/Cargo.toml --check
+    cargo fmt --manifest-path crates/kern-win/Cargo.toml --check
 step "cargo clippy (kern-win)" \
-    cargo clippy --manifest-path windows/kern-win/Cargo.toml --all-targets
+    cargo clippy --manifest-path crates/kern-win/Cargo.toml --all-targets
 if rustup target list --installed 2>/dev/null | grep -q x86_64-pc-windows-gnu; then
     step "cargo clippy (kern-win, windows)" \
-        cargo clippy --manifest-path windows/kern-win/Cargo.toml --target x86_64-pc-windows-gnu --all-targets
+        cargo clippy --manifest-path crates/kern-win/Cargo.toml --target x86_64-pc-windows-gnu --all-targets
 else
     printf '  %-34s %s\n' "cargo clippy (kern-win, windows)" \
         "SKIP  target not installed: rustup target add x86_64-pc-windows-gnu"
 fi
 step "cargo test (kern-win)" \
-    env -u KERN_BIN cargo test --manifest-path windows/kern-win/Cargo.toml
+    env -u KERN_BIN cargo test --manifest-path crates/kern-win/Cargo.toml
 echo "docs"
 for g in docker-vocabulary dockerfiles flat-continuation gen-seccomp-allowlist injection-declared \
          md-links measured-figures no-ai-slop registry-classified retired-claims stale-numbers \

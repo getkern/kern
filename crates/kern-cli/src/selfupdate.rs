@@ -1042,7 +1042,7 @@ mod tests {
         );
         // kern.exe checks its own update with the same two, and with nothing else: the code before
         // its tests carries exactly these two public keys.
-        let win = std::fs::read_to_string(root.join("windows/kern-win/src/selfupdate.rs"))
+        let win = std::fs::read_to_string(root.join("crates/kern-win/src/selfupdate.rs"))
             .unwrap_or_default();
         let code = win.split("#[cfg(test)]").next().unwrap_or_default();
         for (id, key) in RELEASE_KEYS {

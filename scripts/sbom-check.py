@@ -28,7 +28,7 @@ import sbom  # noqa: E402
 BINARIES = [
     ("getkern", "x86_64-unknown-linux-musl", None),
     ("getkern", "aarch64-unknown-linux-musl", None),
-    ("kern-win", "x86_64-pc-windows-gnu", "windows/kern-win/Cargo.toml"),
+    ("kern-win", "x86_64-pc-windows-gnu", "crates/kern-win/Cargo.toml"),
 ]
 
 

@@ -43,7 +43,7 @@ jobs:
         # step true on its own.
         run: cargo clippy --all-targets --all-features -- -D warnings
       - name: fmt, clippy and test the Windows shim
-        # `windows/kern-win` IS `exclude`d FROM THE WORKSPACE, so neither `--all` above reaches it.
+        # `crates/kern-win` IS `exclude`d FROM THE WORKSPACE, so neither `--all` above reaches it.
         # It shipped as `kern.exe` to every Windows user while failing `cargo fmt --check` and
         # carrying three clippy errors, because the only job that ever touched it (`windows` in
         # release.yml) runs `cargo build` and nothing else. `-D warnings` is spelled on the command
@@ -54,9 +54,9 @@ jobs:
         # `cfg(windows)` branches, and its tests are pure functions. The release job still builds and
         # ships the real Windows binary; this lints the source people edit.
         run: |
-          cargo fmt --manifest-path windows/kern-win/Cargo.toml --check
-          cargo clippy --manifest-path windows/kern-win/Cargo.toml --all-targets -- -D warnings
-          cargo test --manifest-path windows/kern-win/Cargo.toml
+          cargo fmt --manifest-path crates/kern-win/Cargo.toml --check
+          cargo clippy --manifest-path crates/kern-win/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path crates/kern-win/Cargo.toml
       - name: test
         run: cargo test --all --no-fail-fast
         # `--no-fail-fast` because `cargo test` otherwise stops at the first test BINARY that fails,
@@ -267,7 +267,7 @@ jobs:
 
   pi-extension:
     name: pi extension (node ${{ matrix.node }})
-    # Until this job existed, `integrations/pi` appeared in NO workflow. Its three suites and 187
+    # Until this job existed, `bindings/pi` appeared in NO workflow. Its three suites and 187
     # assertions ran only when somebody remembered to, which is how `grep` shipped broken in 0.1.1:
     # it was built against the guest workspace while pi's bundled ripgrep runs on the host, so it
     # failed on every call and every host, and nothing was watching. A later pass of the
@@ -298,28 +298,28 @@ jobs:
       - name: build kern
         run: cargo build --release -p getkern
       - name: install
-        working-directory: integrations/pi
+        working-directory: bindings/pi
         run: npm install
       - name: typecheck
-        working-directory: integrations/pi
+        working-directory: bindings/pi
         run: npm run check
       - name: the pure half, with the pi peer REMOVED
         # The point of the ./pure subpath: a stranger holding only the tarball can run the path gate.
         # Removing the peer here is what proves the split is real rather than declared.
-        working-directory: integrations/pi
+        working-directory: bindings/pi
         run: |
           rm -rf node_modules/@earendil-works
           node --experimental-strip-types test-pure.ts
       - name: reinstall the peer
-        working-directory: integrations/pi
+        working-directory: bindings/pi
         run: npm install
       - name: registration against the real pi package
-        working-directory: integrations/pi
+        working-directory: bindings/pi
         run: node --experimental-strip-types test-register.ts
       - name: the seven tools as registered, including the hostile arguments
         # The suite whose absence let two grep defects ship three days apart: everything else here
         # tests the pieces, and nothing called execute() with a path pointing out of the workspace.
-        working-directory: integrations/pi
+        working-directory: bindings/pi
         env:
           KERN_BIN: ${{ github.workspace }}/target/release/kern
         run: node --experimental-strip-types test-tools.ts
@@ -327,13 +327,13 @@ jobs:
         # The box's grep is whatever the image ships, and the two disagree: BusyBox writes a
         # different message for a bad pattern and complains about a dangling symlink where GNU is
         # quiet. That difference turned a legitimate empty result into an error here once.
-        working-directory: integrations/pi
+        working-directory: bindings/pi
         env:
           KERN_BIN: ${{ github.workspace }}/target/release/kern
           KERN_PI_IMAGE: alpine
         run: node --experimental-strip-types test-tools.ts
       - name: the three suites, against a real box
-        working-directory: integrations/pi
+        working-directory: bindings/pi
         env:
           KERN_BIN: ${{ github.workspace }}/target/release/kern
         run: |
@@ -345,7 +345,7 @@ jobs:
         # calling into it. The model is scripted by e2e-provider.ts because a model is what PRODUCES
         # a tool call, and that half tests the model; everything after the call is pi's machinery
         # and a real box. Until this existed, "works with pi" rested on a type-check.
-        working-directory: integrations/pi
+        working-directory: bindings/pi
         env:
           KERN_BIN: ${{ github.workspace }}/target/release/kern
         run: node --experimental-strip-types test-e2e.ts

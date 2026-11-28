@@ -8,7 +8,7 @@
 //!
 //! **Security posture (this is semi-trusted input - a compose from a third-party repo).**
 //!  * Never a panic on any input: only `char_indices`/byte-safe slicing, iterative (no recursion → no
-//!    stack overflow on deep nesting), and a nesting cap. Property-fuzzed (see `fuzz/`).
+//!    stack overflow on deep nesting), and a nesting cap. Property-fuzzed (see `crates/fuzz/`).
 //!  * **Anchors and merge keys ARE expanded; the billion-laughs SHAPE is refused by form.** An alias
 //!    used as a token inside an inline collection (`[*a]`, `{k: *a}`) is rejected outright, and that is
 //!    exactly the construction a bomb needs (`&a [x,x]`, `&b [*a,*a]`, `&c [*b,*b]`…): measured, a

@@ -68,7 +68,7 @@ git verify-tag v0.9.2          # GPG signature on the tag
 git rev-parse v0.9.2^{}        # must equal the commit hash in the .txt
 ```
 
-The signing key ships next to this file, and [SECURITY.md](../SECURITY.md) carries the fingerprint
+The signing key ships next to this file, and [SECURITY.md](../../SECURITY.md) carries the fingerprint
 to compare it against:
 
 ```sh
@@ -80,11 +80,11 @@ gpg --import provenance/signing-key.asc
 For whoever cuts the release, after `git tag -s vX.Y.Z && git push origin vX.Y.Z`:
 
 ```sh
-sh provenance/make-provenance.sh vX.Y.Z        # writes the .txt and stamps it (PendingAttestation)
+sh docs/provenance/make-provenance.sh vX.Y.Z        # writes the .txt and stamps it (PendingAttestation)
 git add provenance/vX.Y.Z.provenance.txt provenance/vX.Y.Z.provenance.txt.ots
 git commit -m 'chore(provenance): anchor vX.Y.Z' && git push origin main
 # hours later, once a Bitcoin block carries it:
-sh provenance/upgrade-when-ready.sh vX.Y.Z     # safe to re-run; commits only if the anchor arrived
+sh docs/provenance/upgrade-when-ready.sh vX.Y.Z     # safe to re-run; commits only if the anchor arrived
 ```
 
 `make-provenance.sh` refuses a tag that does not exist or is not GPG-signed, so the record cannot

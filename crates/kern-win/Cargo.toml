@@ -3,7 +3,7 @@
 #
 # This crate is OUTSIDE the main workspace (see the root Cargo.toml `exclude`) so the normal Linux
 # `cargo build`/`clippy`/`test` never tries to build a Windows target. The release CI cross-compiles it:
-#   cargo build --release --target x86_64-pc-windows-gnu --manifest-path windows/kern-win/Cargo.toml
+#   cargo build --release --target x86_64-pc-windows-gnu --manifest-path crates/kern-win/Cargo.toml
 # (needs the mingw-w64 toolchain + `rustup target add x86_64-pc-windows-gnu`).
 [package]
 name = "kern-win"

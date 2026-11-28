@@ -68,7 +68,7 @@ REQUIRED_METHODS = (
 # A declaration is not approval, it is visibility: the reason has to be written here, where someone
 # reading the environment rule will read it.
 DECLARED_CONFIGS = {
-    "windows/kern-win/clippy.toml": (
+    "crates/kern-win/clippy.toml": (
         "the Windows->WSL2 shim: a separate crate whose tests are pure functions in no shared "
         "process, where the prescribed remedy `crate::global_env` does not exist"
     ),

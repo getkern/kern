@@ -15,7 +15,7 @@
 # they anchor at different times. ONE Bitcoin attestation is the proof, so its presence is the
 # question, and the number of pending ones is not.
 #
-#   sh provenance/upgrade-when-ready.sh v0.7.0
+#   sh docs/provenance/upgrade-when-ready.sh v0.7.0
 set -eu
 
 TAG="${1:?usage: upgrade-when-ready.sh vX.Y.Z}"
@@ -48,7 +48,7 @@ fi
 
 echo "anchored in block(s): $blocks"
 cd "$DIR/.."
-git add "provenance/$TAG.provenance.txt.ots"
+git add "docs/provenance/$TAG.provenance.txt.ots"
 git commit -m "chore(provenance): upgrade the $TAG anchor, now in the Bitcoin chain
 
 Blocks: $blocks"

@@ -16,9 +16,9 @@ pi -e ./node_modules/kern-pi
 From a clone instead, which is what you want if you are changing it:
 
 ```sh
-cd integrations/pi && npm install
+cd bindings/pi && npm install
 cd /path/to/your/project
-pi -e /path/to/kern/integrations/pi
+pi -e /path/to/kern/bindings/pi
 ```
 
 Needs Linux and the `kern` binary on `PATH` (or `KERN_BIN` pointing at it).
@@ -101,7 +101,7 @@ that matches what you build with.
 install` fail until you name the registry:
 
 ```sh
-KERN_PI_IMAGE=node:22 KERN_PI_EGRESS=registry.npmjs.org pi -e /path/to/kern/integrations/pi
+KERN_PI_IMAGE=node:22 KERN_PI_EGRESS=registry.npmjs.org pi -e /path/to/kern/bindings/pi
 ```
 
 `KERN_PI_EGRESS` is a host allowlist and not a boolean on purpose: an agent that needs one registry
