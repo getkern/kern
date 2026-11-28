@@ -289,6 +289,11 @@ q "$ef"
 c="f=$R; n=0; until command . \"\$f\" 2>/dev/null; do n=\$((n+1)); [ \$n -lt 10 ] || { rm -f \"\$f\"; echo \"kern: the VM could not read \$f\" >&2; exit 125; }; sleep 0.05; done; rm -f \"\$f\";"
 if [ -n "$w" ]; then q "$w"; c="$c cd $R || exit 125;"; fi
 c="$c exec /usr/local/bin/kern"
+# `--with-cli` on a Mac is the Mac's docker CLI, installed here; the VM is asked only to enable.
+mac_cli=
+case "$1 $2 $3 $4" in
+  "compat docker enable --with-cli") mac_cli=1; set -- compat docker enable ;;
+esac
 for a in "$@"; do q "$a"; c="$c $R"; done
 # Fast path: ssh over the connection Lima keeps open (12 ms, against 40 ms for `limactl shell`).
 # ssh joins its arguments into one line for the remote shell, so each one is single-quoted above.
@@ -308,6 +313,10 @@ case "$1 $2 $3" in
     if [ "$3" = disable ]; then
       [ -n "$fast" ] && ssh -F "$d/ssh.config" -O cancel -L "$ks:/run/user/$(id -u)/kern/compat-docker.sock" "lima-$vm" >/dev/null 2>&1
       rm -f "$ks" "$HOME/.kern/docker-api"
+      if [ -x "$HOME/.kern/docker-cli/docker" ]; then
+        [ "$(readlink "$HOME/.local/bin/docker" 2>/dev/null)" = "$HOME/.kern/docker-cli/docker" ] && rm -f "$HOME/.local/bin/docker"
+        rm -rf "$HOME/.kern/docker-cli" && echo "  Docker's CLI that --with-cli installed is removed"
+      fi
       if [ -f "$zp" ] && grep -q '# kern compat$' "$zp"; then
         sed -i '' '/# kern compat$/d' "$zp" && echo "  DOCKER_HOST is out of $zp (a shell that set it keeps it until it closes)"
         [ -s "$zp" ] || rm -f "$zp"
@@ -329,6 +338,30 @@ case "$1 $2 $3" in
       ssh -F "$d/ssh.config" -O forward -L "$ks:/run/user/$(id -u)/kern/compat-docker.sock" "lima-$vm" >/dev/null 2>&1
     fi
     echo "  on this Mac the Docker API is $ks"
+    if [ -n "$mac_cli" ]; then
+      # Docker's static CLI for macOS, its SHA-256 written here so the release's signature covers it
+      # (measured 2026-11-28: 29.10.1, about 10 MB). Only docker/docker is kept.
+      case "$(uname -m)" in
+        arm64) carch=aarch64; csum=c4fc3a3afe720b76a23d499a8f43d5b9774a09f7b85f1af75d9005b32a7b2cf4 ;;
+        *) carch=x86_64; csum=3dc940c19679e254a9d03930af5fa03aeff14b35200b0d5945e1b018eba60e7f ;;
+      esac
+      cdir="$HOME/.kern/docker-cli"; mkdir -p "$cdir"; tgz="$cdir/.docker.tgz"
+      echo "  downloading Docker's CLI 29.10.1 for macOS ($carch, about 10 MB)"
+      if curl -fsSL --proto '=https' -o "$tgz" "https://download.docker.com/mac/static/stable/$carch/docker-29.10.1.tgz" &&
+        [ "$(shasum -a 256 "$tgz" | cut -d' ' -f1)" = "$csum" ] &&
+        tar -xzf "$tgz" -C "$cdir" --strip-components=1 docker/docker; then
+        rm -f "$tgz"
+        if ! command -v docker >/dev/null 2>&1; then
+          mkdir -p "$HOME/.local/bin" && ln -sf "$cdir/docker" "$HOME/.local/bin/docker"
+          echo "  Docker's CLI 29.10.1 is $cdir/docker (linked at ~/.local/bin/docker)"
+        else
+          echo "  Docker's CLI 29.10.1 is $cdir/docker (another docker comes first in PATH, so no link was made)"
+        fi
+      else
+        rm -f "$tgz"
+        echo "kern: Docker's CLI could not be downloaded or is not the archive kern knows; nothing installed" >&2
+      fi
+    fi
     if [ -S /var/run/docker.sock ] || [ -S "$HOME/.docker/run/docker.sock" ]; then
       if command -v docker >/dev/null 2>&1; then
         docker context inspect kern >/dev/null 2>&1 ||

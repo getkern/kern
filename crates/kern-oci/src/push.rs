@@ -288,7 +288,7 @@ fn pack_layer(
 }
 
 /// `sha256:<hex>` of a file, via `sha256sum` (coreutils). Errs if the tool is missing or fails.
-pub(crate) fn sha256_file(path: &Path) -> Result<String, OciError> {
+pub fn sha256_file(path: &Path) -> Result<String, OciError> {
     // On stdin for the reason `verify_digest` gives: with the file as an argument, a backslash in its
     // path makes `sha256sum` start the line with `\` and the parse below reject a correct hash.
     let input = std::fs::File::open(path)

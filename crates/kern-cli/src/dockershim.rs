@@ -1508,7 +1508,7 @@ fn write_unit(path: &Path, text: &str) -> Result<(), Error> {
 /// `kern compat docker enable`: a `systemd --user` socket unit on
 /// `$XDG_RUNTIME_DIR/kern/compat-docker.sock`; the server starts at the first connection and exits
 /// after a minute without one. Boxes it started keep running when it exits (`KillMode=process`).
-fn enable() -> Result<(), Error> {
+fn enable(with_cli: bool) -> Result<(), Error> {
     let (reachable, why) = systemctl_user(&["show-environment"]);
     if !reachable {
         return Err(Error::Cli(format!(
@@ -1571,7 +1571,7 @@ fn enable() -> Result<(), Error> {
     // IN THE MAC'S VM the environment to set is the Mac's: the Mac's `kern` forwards the socket to
     // ~/.kern/docker.sock there and writes its own lines, so the VM's profile is left alone.
     if crate::global_env("KERN_HOST_SHARED").is_none() {
-        for line in coexist_on(&path) {
+        for line in coexist_on(&path, with_cli) {
             println!("  {line}");
         }
     }
@@ -1714,7 +1714,7 @@ fn context_remove(cli: &Path) -> bool {
 /// What `enable` does beside the socket, said as the lines it prints. WITH a Docker engine: a
 /// `kern` context and the rule, DOCKER_HOST untouched. WITHOUT one: DOCKER_HOST in `~/.profile`
 /// (from the next login) and the line for the shell already open.
-fn coexist_on(sock: &Path) -> Vec<String> {
+fn coexist_on(sock: &Path, with_cli: bool) -> Vec<String> {
     let mut said = Vec::new();
     if docker_engine_present() {
         match dockers_own_cli() {
@@ -1743,6 +1743,13 @@ fn coexist_on(sock: &Path) -> Vec<String> {
                 p.display()
             ));
             said.push(export_line(sock));
+            if dockers_own_cli().is_none() && !with_cli {
+                said.push(format!(
+                    "no docker CLI here: `kern compat docker -- docker ...` (kern's translation) \
+                     works now, and `kern compat docker enable --with-cli` installs Docker's \
+                     {DOCKER_CLI_VERSION} (a 75 MB download, its SHA-256 fixed in kern)"
+                ));
+            }
         }
         Some((Err(e), p)) => {
             said.push(format!(
@@ -1754,6 +1761,131 @@ fn coexist_on(sock: &Path) -> Vec<String> {
         None => said.push(export_line(sock)),
     }
     said
+}
+
+// ---------------------------------------------------------------------------------------------
+// `enable --with-cli`: Docker's own docker CLI, for a host that has none, never fetched unasked.
+
+/// The docker CLI `--with-cli` installs: Docker's static build, its version and the SHA-256 of
+/// each archive written HERE, in kern's source, so the release's signature covers them (a
+/// `.sha256` beside the archive on Docker's server would come from the same place as the archive).
+/// MEASURED 2026-11-28: 29.10.1 is the latest static stable; only `docker/docker` is extracted
+/// (the archive also holds dockerd and containerd, which kern does not use).
+const DOCKER_CLI_VERSION: &str = "29.10.1";
+const DOCKER_CLI_SHA256: [(&str, &str); 2] = [
+    (
+        "x86_64",
+        "061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962",
+    ),
+    (
+        "aarch64",
+        "a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e",
+    ),
+];
+
+/// Where `--with-cli` puts the CLI: `$XDG_DATA_HOME/kern/docker-cli/docker`.
+fn docker_cli_dir() -> Option<PathBuf> {
+    crate::kern_xdg_root("XDG_DATA_HOME", ".local/share").map(|d| d.join("docker-cli"))
+}
+
+/// `~/.local/bin/docker`, the link `--with-cli` makes when no `docker` is in PATH.
+fn docker_cli_link() -> Option<PathBuf> {
+    crate::global_env("HOME").map(|h| PathBuf::from(h).join(".local/bin/docker"))
+}
+
+fn install_docker_cli() -> Result<(), Error> {
+    let fail = |e: String| Error::Cli(format!("compat docker enable --with-cli: {e}"));
+    let arch = std::env::consts::ARCH;
+    let (_, want) = DOCKER_CLI_SHA256
+        .iter()
+        .find(|(a, _)| *a == arch)
+        .ok_or_else(|| fail(format!("no Docker CLI build kern knows for {arch}")))?;
+    let dir = docker_cli_dir().ok_or_else(|| fail("no data directory".into()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| fail(format!("{}: {e}", dir.display())))?;
+    let tgz = dir.join(format!(".docker-{DOCKER_CLI_VERSION}.tgz"));
+    let url = format!(
+        "https://download.docker.com/linux/static/stable/{arch}/docker-{DOCKER_CLI_VERSION}.tgz"
+    );
+    println!(
+        "  downloading Docker's CLI {DOCKER_CLI_VERSION} for {arch} (about 75 MB, the CLI is kept)"
+    );
+    let got = std::process::Command::new("curl")
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--connect-timeout",
+            "10",
+            "-o",
+        ])
+        .arg(&tgz)
+        .arg(&url)
+        .status()
+        .map_err(|e| fail(format!("curl: {e}")))?;
+    if !got.success() {
+        let _ = std::fs::remove_file(&tgz);
+        return Err(fail(format!("could not download {url}")));
+    }
+    let digest = kern_oci::sha256_file(&tgz).map_err(|e| fail(e.to_string()));
+    if digest.as_deref().ok() != Some(format!("sha256:{want}").as_str()) {
+        let _ = std::fs::remove_file(&tgz);
+        return Err(fail(format!(
+            "{url} is not the archive kern knows (sha256 {}), so nothing is installed",
+            digest.unwrap_or_default()
+        )));
+    }
+    let x = std::process::Command::new("tar")
+        .args(["-xzf"])
+        .arg(&tgz)
+        .arg("-C")
+        .arg(&dir)
+        .args(["--strip-components=1", "docker/docker"])
+        .status()
+        .map_err(|e| fail(format!("tar: {e}")));
+    let _ = std::fs::remove_file(&tgz);
+    if !x?.success() {
+        return Err(fail("the archive did not hold docker/docker".into()));
+    }
+    let cli = dir.join("docker");
+    let linked = match (docker_in_path(), docker_cli_link()) {
+        (None, Some(link)) => {
+            if let Some(parent) = link.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&cli, &link)
+                .is_ok()
+                .then_some(link)
+        }
+        _ => None,
+    };
+    match linked {
+        Some(l) => println!("  Docker's CLI {DOCKER_CLI_VERSION} is {} (linked at {})", cli.display(), l.display()),
+        None => println!(
+            "  Docker's CLI {DOCKER_CLI_VERSION} is {} (another `docker` comes first in PATH, so no link was made)",
+            cli.display()
+        ),
+    }
+    Ok(())
+}
+
+/// What `--with-cli` installed, removed: the link when it still points at it, then the directory.
+fn remove_docker_cli() -> Option<String> {
+    let dir = docker_cli_dir()?;
+    let cli = dir.join("docker");
+    if !cli.exists() {
+        return None;
+    }
+    if let Some(link) = docker_cli_link() {
+        if std::fs::read_link(&link).is_ok_and(|t| t == cli) {
+            let _ = std::fs::remove_file(&link);
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok()?;
+    Some(format!(
+        "Docker's CLI that `--with-cli` installed is removed ({})",
+        dir.display()
+    ))
 }
 
 /// What `disable` takes away beside the socket: the `~/.profile` lines and the `kern` context.
@@ -1774,6 +1906,7 @@ fn coexist_off() -> Vec<String> {
             said.push(format!("the `{CONTEXT}` docker context is removed"));
         }
     }
+    said.extend(remove_docker_cli());
     said
 }
 
@@ -2020,7 +2153,7 @@ fn run_wrapped(cmd: &[String]) -> Result<(), Error> {
 /// `kern compat <args>`: only `docker` today.
 pub(crate) fn compat(args: &[String]) -> Result<(), Error> {
     const USAGE: &str =
-        "compat docker [--] <command> [args...] | compat docker link <dir> | compat docker unlink <dir> | compat docker status [--json] | compat docker enable | compat docker disable | compat docker serve | compat docker pipe (Windows)";
+        "compat docker [--] <command> [args...] | compat docker link <dir> | compat docker unlink <dir> | compat docker status [--json] | compat docker enable [--with-cli] | compat docker disable | compat docker serve | compat docker pipe (Windows)";
     match args.split_first() {
         Some((tool, rest)) if tool == "docker" => match rest.split_first() {
             Some((w, tail)) if w == "--" => run_wrapped(tail),
@@ -2035,7 +2168,11 @@ pub(crate) fn compat(args: &[String]) -> Result<(), Error> {
             Some((w, tail)) if w == "status" && tail.is_empty() => status(),
             Some((w, tail)) if w == "status" && tail == ["--json"] => status_json(),
             Some((w, tail)) if w == "serve" => serve(tail),
-            Some((w, tail)) if w == "enable" && tail.is_empty() => enable(),
+            Some((w, tail)) if w == "enable" && tail.is_empty() => enable(false),
+            Some((w, tail)) if w == "enable" && tail == ["--with-cli"] => {
+                enable(true)?;
+                install_docker_cli()
+            }
             Some((w, _)) if w == "pipe" => Err(Error::Cli(
                 "compat docker pipe: the named pipe for Windows programs is served by kern.exe; run it in Windows \
                  (here, Linux programs use the socket: `kern compat docker enable`)"

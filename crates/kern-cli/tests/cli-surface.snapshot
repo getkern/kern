@@ -57,7 +57,7 @@ COMMANDS:
     container prune [-f]                                           Remove every stopped kept box (asks first; -f does not), as docker container prune
     unshare [--] [CMD...]                                          Run CMD (default: your shell) with the ids a box's files carry on disk
     compat docker (-- CMD...|link <dir>|unlink <dir>|status)        Run CMD with `docker` answered by kern (kern-docker) and DOCKER_HOST on kern's API, or a recorded `docker` link
-    compat docker (enable|disable|serve)                           The Docker API on a socket of this user, answered by kern (Testcontainers)
+    compat docker (enable [--with-cli]|disable|serve|status [--json])  The Docker API on a socket of this user, answered by kern (Testcontainers);
     proxy (trust|untrust|status)                                   HTTPS for the .localhost names, with kern's own local CA
     events                                                         Stream box start/die/rename events (Ctrl-C; best-effort)
     prune                                                          Remove the leftovers of every ended box: logs, health, environment, recorded exit codes (one box: rm <name>)

@@ -211,7 +211,8 @@ fn help_text(p: &crate::ui::Palette) -> String {
     {c}unshare{z} [--] [CMD...]                                          Run CMD (default: your shell) with the ids a box's files carry on disk
                                                                      (chown/rm what a box's non-root users wrote in a bind), as podman unshare
     {c}compat docker{z} (-- CMD...|link <dir>|unlink <dir>|status)        Run CMD with `docker` answered by kern (kern-docker) and DOCKER_HOST on kern's API, or a recorded `docker` link
-    {c}compat docker{z} (enable|disable|serve)                           The Docker API on a socket of this user, answered by kern (Testcontainers)
+    {c}compat docker{z} (enable [--with-cli]|disable|serve|status [--json])  The Docker API on a socket of this user, answered by kern (Testcontainers);
+                                                                     beside Docker a `kern` docker context, else DOCKER_HOST at login; --with-cli installs Docker's CLI
                                                                      Windows programs: `kern compat docker pipe` in Windows (\\\\.\\pipe\\kern-docker)
     {c}proxy{z} (trust|untrust|status)                                   HTTPS for the .localhost names, with kern's own local CA
                                                                      (localhost names only): trust adds it to your browsers' stores, untrust

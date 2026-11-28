@@ -18,7 +18,7 @@ pub use pull::{
     HistoryEntry, ImageConfig, ImageHealthcheck, OciError, Platform, RemoteDigests, SetuidBits,
     DEFAULT_TAG, MAX_IMAGE_VOLUMES,
 };
-pub use push::{push, push_by_digest, push_index, PushedManifest};
+pub use push::{push, push_by_digest, push_index, sha256_file, PushedManifest};
 pub use search::{search, SearchResult};
 
 /// Fuzzing surface - **not** part of the public API (hidden from docs, no stability guarantee). It

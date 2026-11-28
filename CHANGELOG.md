@@ -302,6 +302,10 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   login keychain (Safari, Chrome, Firefox), and `untrust` takes it out; the VM serves the names on
   443, so the URL has no port. On Linux without NSS's `certutil` the names get HTTPS anyway for
   curl, Node and Python, and kern says what the browsers need.
+- **`kern compat docker enable --with-cli` installs Docker's own CLI** (29.10.1) where there is none:
+  the static build for Linux or macOS, checked against a SHA-256 written in kern, only the `docker`
+  binary kept and linked at `~/.local/bin/docker` when no other `docker` comes first. Never fetched
+  unasked; `disable` removes it.
 - **On a Mac, the Docker API is a socket on the Mac**: `kern compat docker enable` there forwards
   kern's API from the VM to `~/.kern/docker.sock` and puts `DOCKER_HOST` in `~/.zprofile` (or makes a
   `kern` docker context beside Docker Desktop); a new VM forwards it from its creation, an older one
