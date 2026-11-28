@@ -126,7 +126,7 @@ fn avalanche(mut x: u64) -> u64 {
 static IDS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 fn ids_dir() -> Option<std::path::PathBuf> {
-    Some(crate::cache_root()?.join("compat-meta").join("ids"))
+    Some(crate::state_root()?.join("compat-meta").join("ids"))
 }
 
 fn with_ids<T>(f: impl FnOnce(&mut HashMap<String, String>) -> T) -> Option<T> {
@@ -1223,12 +1223,68 @@ fn create_argv_gated(
         ("CpuShares", "a relative CPU share"),
         ("OomScoreAdj", "an OOM score adjustment"),
         ("CpuRealtimePeriod", "a realtime CPU period"),
+        ("CpuRealtimeRuntime", "a realtime CPU runtime"),
+        ("CpuCount", "a CPU count (Windows)"),
+        ("CpuPercent", "a CPU percentage (Windows)"),
+        ("KernelMemory", "a kernel memory limit"),
+        ("KernelMemoryTCP", "a kernel TCP memory limit"),
+        ("IOMaximumIOps", "an I/O operations cap (Windows)"),
+        ("IOMaximumBandwidth", "an I/O bandwidth cap (Windows)"),
     ] {
         if num(field).is_some() {
             warnings.push(format!(
                 "HostConfig.{field} ({what}) is not applied by kern's Docker API"
             ));
         }
+    }
+    // THE REST OF WHAT kern HAS NO FLAG FOR, said when it is SET: a list, a string or a swappiness
+    // with a value. What a plain `docker run` sends for them (null, [], "", -1) says nothing.
+    // MEASURED by an external round (Grok 19, e04): `BlkioWeightDevice` was answered 201 with
+    // `"Warnings":[]` and dropped.
+    let set_list = |k: &str| {
+        host.and_then(|h| h.get(k))
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+    };
+    for (field, what) in [
+        ("BlkioWeightDevice", "a per-device block-IO weight"),
+        ("BlkioDeviceReadBps", "a per-device read rate"),
+        ("BlkioDeviceWriteBps", "a per-device write rate"),
+        ("BlkioDeviceReadIOps", "a per-device read IOPS cap"),
+        ("BlkioDeviceWriteIOps", "a per-device write IOPS cap"),
+        ("DeviceCgroupRules", "device cgroup rules"),
+        (
+            "Links",
+            "legacy container links (a network alias reaches a container by name)",
+        ),
+    ] {
+        if set_list(field) {
+            warnings.push(format!(
+                "HostConfig.{field} ({what}) is not applied by kern's Docker API"
+            ));
+        }
+    }
+    for (field, what) in [
+        ("CpusetMems", "a memory-node set"),
+        (
+            "CgroupParent",
+            "a parent cgroup (kern places its boxes itself)",
+        ),
+    ] {
+        if text(field).is_some() {
+            warnings.push(format!(
+                "HostConfig.{field} ({what}) is not applied by kern's Docker API"
+            ));
+        }
+    }
+    if host
+        .and_then(|h| h.get("MemorySwappiness"))
+        .and_then(Value::as_i64)
+        .is_some_and(|v| (0..=100).contains(&v))
+    {
+        warnings.push(
+            "HostConfig.MemorySwappiness (a swappiness) is not applied by kern's Docker API".into(),
+        );
     }
     if host
         .and_then(|h| h.get("OomKillDisable"))
@@ -1983,6 +2039,32 @@ impl NamePattern<'_> {
             (false, true) => full.ends_with(&needle),
             (false, false) => full.contains(&needle),
         }
+    }
+}
+
+/// A `name` filter of a network or a volume list, whose names have no leading `/`: the same
+/// substring and `^`/`$` anchors as a container's. MEASURED by an external round (Grok 19): on
+/// kern, `docker network ls -q --filter name=^proj` matched nothing (the `^` was looked for as a
+/// character), so a cleanup by that filter left every network; Docker anchors it.
+pub(crate) fn bare_name_matches(p: &str, name: &str) -> bool {
+    match name_pattern(p) {
+        Some(NamePattern {
+            text,
+            start: true,
+            end: true,
+        }) => name == text,
+        Some(NamePattern {
+            text,
+            start: true,
+            end: false,
+        }) => name.starts_with(text),
+        Some(NamePattern {
+            text,
+            start: false,
+            end: true,
+        }) => name.ends_with(text),
+        Some(NamePattern { text, .. }) => name.contains(text),
+        None => name.contains(p),
     }
 }
 
@@ -3225,7 +3307,7 @@ fn archive_get(bin: &Path, req: &Request, id: &str, head: bool) -> Response {
 /// container: `$XDG_CACHE_HOME/kern/compat-stage/<name>` (never the runtime dir, whose `kern/` is the
 /// registry and is never handed to a box).
 fn stage_dir(name: &str) -> Option<std::path::PathBuf> {
-    let cache = crate::cache_root()?;
+    let cache = crate::state_root()?;
     valid_name(name).then(|| cache.join("compat-stage").join(name))
 }
 
@@ -3550,7 +3632,7 @@ pub(crate) fn image_build(
 ) -> Response {
     use std::os::unix::fs::DirBuilderExt;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let Some(cache) = crate::cache_root() else {
+    let Some(cache) = crate::state_root() else {
         return error(500, "no cache directory for the build context");
     };
     let root = cache.join("compat-build");
@@ -4903,7 +4985,7 @@ fn tty_file(key: &str) -> Option<std::path::PathBuf> {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || c == b'.');
     one_component.then_some(())?;
-    Some(crate::cache_root()?.join("compat-tty").join(key))
+    Some(crate::state_root()?.join("compat-tty").join(key))
 }
 
 /// Write `COLSxROWS` to `key`'s size file, atomically (a `kern` reading it on `SIGWINCH` sees the
@@ -6591,6 +6673,18 @@ pub(crate) fn handle(req: &Request, bin: &Path) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A network's or a volume's `name` filter anchors as Docker's does, and stays a substring
+    /// without anchors.
+    #[test]
+    fn a_bare_name_filter_takes_the_anchors() {
+        assert!(bare_name_matches("^proj", "proj_default"));
+        assert!(!bare_name_matches("^proj", "myproj_default"));
+        assert!(bare_name_matches("default$", "proj_default"));
+        assert!(bare_name_matches("^proj_default$", "proj_default"));
+        assert!(!bare_name_matches("^proj$", "proj_default"));
+        assert!(bare_name_matches("oj_de", "proj_default"));
+    }
 
     /// `argv_inspect` reads `Config` and `HostConfig` back from the argv `kern box` was given, as
     /// the create wrote it, and gives Docker's unset value for what was not asked.

@@ -659,28 +659,48 @@ fn accept_is_transient(e: &std::io::Error) -> bool {
 /// running container read no `box.rec` and lost `Memory`, `Env` and the rest, because this crate
 /// computed `$XDG_DATA_HOME/kern` on its own. Set once before serving; unset (unit tests), the XDG
 /// defaults.
-static ROOTS: std::sync::OnceLock<(Option<PathBuf>, Option<PathBuf>)> = std::sync::OnceLock::new();
+static ROOTS: std::sync::OnceLock<Roots> = std::sync::OnceLock::new();
 
-/// Give the server kern's data root and cache root (`kern_xdg_root` of the CLI). Once; later calls
-/// are ignored.
-pub fn set_roots(data: Option<PathBuf>, cache: Option<PathBuf>) {
-    let _ = ROOTS.set((data, cache));
+/// The three places, as the CLI resolves them.
+#[derive(Debug, Default)]
+pub struct Roots {
+    /// kern's data (`data_dir`, else `$XDG_DATA_HOME/kern`): box records, volumes.
+    pub data: Option<PathBuf>,
+    /// The image cache's root (`images_dir`, else `data_dir`'s `cache/`, else `$XDG_CACHE_HOME/kern`).
+    pub images: Option<PathBuf>,
+    /// Where this server keeps its own state (`data_dir`'s `cache/`, else `$XDG_CACHE_HOME/kern`):
+    /// NOT `images_dir`, which moves the images alone and may be shared by several data dirs.
+    pub state: Option<PathBuf>,
+}
+
+/// Give the server kern's roots (the CLI's `kern_xdg_root` and `data_dir`). Once; later calls are
+/// ignored.
+pub fn set_roots(roots: Roots) {
+    let _ = ROOTS.set(roots);
 }
 
 /// kern's data root: `$XDG_DATA_HOME/kern`, or `data_dir`.
 pub(crate) fn data_root() -> Option<PathBuf> {
-    match ROOTS.get() {
-        Some((Some(d), _)) => Some(d.clone()),
-        _ => kern_common::xdg_data_dir().map(|d| d.join("kern")),
-    }
+    ROOTS
+        .get()
+        .and_then(|r| r.data.clone())
+        .or_else(|| kern_common::xdg_data_dir().map(|d| d.join("kern")))
 }
 
-/// kern's cache root: `$XDG_CACHE_HOME/kern`, or `images_dir`, or `data_dir`'s `cache/`.
+/// The image cache's root: its `images/` holds the entries.
 pub(crate) fn cache_root() -> Option<PathBuf> {
-    match ROOTS.get() {
-        Some((_, Some(c))) => Some(c.clone()),
-        _ => kern_common::xdg_cache_dir().map(|c| c.join("kern")),
-    }
+    ROOTS
+        .get()
+        .and_then(|r| r.images.clone())
+        .or_else(|| kern_common::xdg_cache_dir().map(|c| c.join("kern")))
+}
+
+/// This server's own state: `compat-meta`, staged archives, build contexts, terminal sizes.
+pub(crate) fn state_root() -> Option<PathBuf> {
+    ROOTS
+        .get()
+        .and_then(|r| r.state.clone())
+        .or_else(|| kern_common::xdg_cache_dir().map(|c| c.join("kern")))
 }
 
 pub fn serve(

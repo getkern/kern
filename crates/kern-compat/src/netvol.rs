@@ -33,7 +33,7 @@ fn now() -> u64 {
 
 /// `<cache>/kern/compat-meta/<kind>/`, where the labels a client gave an object are kept.
 pub(crate) fn meta_dir(kind: &str) -> Option<PathBuf> {
-    Some(crate::cache_root()?.join("compat-meta").join(kind))
+    Some(crate::state_root()?.join("compat-meta").join(kind))
 }
 
 /// What this API keeps about an object kern has no field for.
@@ -290,7 +290,7 @@ fn network_list(bin: &Path, req: &Request) -> Response {
             } else {
                 meta_read("networks", n)
             };
-            (names.is_empty() || names.iter().any(|w| n.contains(w.as_str())))
+            (names.is_empty() || names.iter().any(|w| crate::api::bare_name_matches(w, n)))
                 && (ids.is_empty() || ids.iter().any(|w| network_id(n).starts_with(w.as_str())))
                 && (drivers.is_empty() || drivers.iter().any(|d| d == driver))
                 && (types.is_empty()
@@ -763,7 +763,7 @@ fn volume_list(bin: &Path, req: &Request) -> Response {
     let rows: Vec<String> = volume_names(bin)
         .iter()
         .filter(|n| {
-            (names.is_empty() || names.iter().any(|w| n.contains(w.as_str())))
+            (names.is_empty() || names.iter().any(|w| crate::api::bare_name_matches(w, n)))
                 && labels_match(&labels, &meta_read("volumes", n).labels)
         })
         .map(|n| volume_json(n, ""))
