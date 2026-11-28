@@ -4668,7 +4668,7 @@ fn data_choices(key: &'static str) -> Vec<DataChoice> {
 }
 
 /// `path` with the home directory written `~`, so it fits its column.
-fn tilde(path: &std::path::Path) -> String {
+pub(crate) fn tilde(path: &std::path::Path) -> String {
     crate::xdg_var("HOME")
         .and_then(|h| {
             path.strip_prefix(&h)
@@ -4927,10 +4927,11 @@ fn history_choice_line(p: &Palette, held: usize) -> String {
         .collect();
     let what = now.meaning();
     let file = crate::history::current_file()
-        .map(|f| format!(" in {}", f.display()))
+        .map(|f| format!(" in {}", tilde(&f)))
         .unwrap_or_default();
     format!(
-        "{}   {d}{what} · {held} finished sandboxes recorded{file} ·{z} {c}m{z}{d} to change{z}",
+        // Short enough for the 120 columns the tab draws: it wrapped with the path in it.
+        "{}   {d}{what} · {held}{file} ·{z} {c}m{z}{d} to change{z}",
         marks.join("  ")
     )
 }
@@ -6668,10 +6669,7 @@ mod tests {
             .filter(|m| hist.contains(*m))
             .count();
         assert!(
-            marked == 1
-                && open == 2
-                && hist.contains("300 finished sandboxes recorded")
-                && hist.contains("m to change"),
+            marked == 1 && open == 2 && hist.contains(" · 300") && hist.contains("m to change"),
             "{out}"
         );
         // THE LIVE SECTION HAS ONE HEIGHT, whatever runs: the list under it must not jump.

@@ -964,7 +964,8 @@ impl LogView {
             human_bytes(st.bytes),
             st.files,
             st.fs_type,
-            st.dir,
+            // `~` for the home, as the Sandboxes tab writes its history file.
+            crate::tui::tilde(std::path::Path::new(&st.dir)),
         );
         let line: String = line.chars().take(width.saturating_sub(4)).collect();
         format!("  {col}{line}{z}\n")
