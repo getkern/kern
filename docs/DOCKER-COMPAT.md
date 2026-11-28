@@ -63,12 +63,33 @@ the same binary, as this user, so every rule kern applies to a box applies here.
 | `kern compat docker enable` | a `systemd --user` socket unit: the server starts at the first connection (24 ms for the first answer, 9 ms after) and exits after a minute without a client; boxes it started keep running |
 | `kern compat docker disable` | the unit off and removed, the socket gone; boxes keep running |
 | `kern compat docker serve` | the same server in the foreground, until stopped: where there is no systemd user manager (WSL without systemd, CI, a bare ssh session) |
-| `kern compat docker status` | whether the socket is enabled, listening, and its server running |
+| `kern compat docker status` | whether the socket is enabled, listening, and its server running; `--json` the same as one object, with the `docker` links, which `docker` comes first in PATH, whether a Docker engine runs here, the `kern` context and the `~/.profile` lines |
+| `kern compat docker enable --with-cli` | the same, and Docker's own `docker` CLI (29.10.1, its SHA-256 fixed in kern) for a host that has none, linked at `~/.local/bin/docker` when no other `docker` is in PATH; `disable` removes it |
 
 ```sh
 kern compat docker enable
 export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/kern/compat-docker.sock TESTCONTAINERS_RYUK_DISABLED=true
 ```
+
+**Beside Docker.** `enable` looks for a Docker engine (`/var/run/docker.sock`, or rootless Docker's
+socket) and changes nothing of Docker's when there is one:
+
+- With Docker running, `DOCKER_HOST` is left alone and `enable` makes a `docker context` named `kern`,
+  not made current: `docker context use kern` points the docker CLI and VS Code at kern, `docker
+  context use default` points them back. Programs that read `DOCKER_HOST` reach kern under `kern
+  compat docker -- <command>`.
+- With no Docker engine, `enable` adds two lines to `~/.profile`, `DOCKER_HOST` naming kern's socket
+  and `TESTCONTAINERS_RYUK_DISABLED=true`, each ending in `# kern compat`, and prints the line for the
+  shell already open. `disable` takes out those lines and nothing else, and removes the context.
+- An image Docker has is copied into kern's cache with `kern image load --from-docker <image>...`
+  (Docker's own `docker save`, streamed to `kern load`).
+- A port Docker already publishes is refused at the box's start naming the Docker container that
+  holds it, so `docker stop <name>` or another `-p` is the next step.
+
+**On a Mac**, `kern compat docker enable` serves the API in kern's VM and forwards it to
+`~/.kern/docker.sock` on the Mac, at once and at every start of the VM. With Docker Desktop running
+it makes the `kern` context on the Mac; without it, `DOCKER_HOST` goes in `~/.zprofile`. `--with-cli`
+installs Docker's CLI for macOS in `~/.kern/docker-cli`. `disable` undoes all of it.
 
 The socket lives only in kern's runtime directory, which no box may mount, whole or through a
 parent. A container asking for a socket as a bind source (Testcontainers' reaper, Ryuk, asks for
