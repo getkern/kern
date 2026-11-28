@@ -184,6 +184,25 @@ pub(crate) fn network_usable(bin: &Path, name: &str) -> bool {
     crate::projnet::get(name).is_some() || network_exists(bin, name)
 }
 
+/// `GET /networks/<id>`: the network as the list gives it and, for a network on a bridge, Docker's
+/// `Status.IPAM` from kern's allocator: a `/24` whose network, gateway (`.1`) and broadcast
+/// addresses are never given, and one address per member (`.2` to `.254`).
+fn network_inspect_json(bin: &Path, name: &str) -> String {
+    let one = network_json(bin, name, &kern_boxes(bin));
+    let Some(p) = crate::projnet::get(name) else {
+        return one;
+    };
+    let in_use = 3 + p.members.len();
+    match one.strip_suffix('}') {
+        Some(head) => format!(
+            "{head},\"Status\":{{\"IPAM\":{{\"Subnets\":{{{}:{{\"IPsInUse\":{in_use},\"DynamicIPsAvailable\":{}}}}}}}}}}}",
+            json_str(&p.cidr()),
+            256usize.saturating_sub(in_use)
+        ),
+        None => one,
+    }
+}
+
 fn network_json(bin: &Path, name: &str, members: &[(String, Value)]) -> String {
     let builtin = BUILTIN.iter().find(|(n, _)| *n == name);
     let m = if builtin.is_some() {
@@ -325,11 +344,19 @@ fn network_create(bin: &Path, req: &Request) -> Response {
     let internal = body.get("Internal").and_then(Value::as_bool) == Some(true);
     let labels = labels_of_value(body.get("Labels"));
     // A COMPOSE PROJECT'S NETWORK is recorded and becomes a bridge of the project's pod when its
-    // first container is made (see `projnet`), so a service can be on several. Any other network, or
-    // one created after its project's pod was made, is a pod of its own, as before.
-    let recorded = crate::projnet::project_of(name, &labels).is_some_and(|(project, network)| {
-        crate::projnet::create(name, &project, &network, internal).is_ok()
-    });
+    // first container is made (see `projnet`), so a service can be on several. ANY OTHER NETWORK is
+    // the same with one bridge: a pod of its own name whose `default` network is the bridge, so its
+    // containers have an address on it (`10.89.0.0/24`) and reach each other by it, as on Docker's
+    // bridge network. MEASURED before: such a network was a pod whose members shared a hosts file and
+    // each kept a NAT of its own, so `NetworkSettings.Networks.<net>.IPAddress` was empty and a client
+    // connecting by address (Testcontainers' `getIpAddress()`) had none. A compose network created
+    // after its project's pod was made is still a pod of its own, as before.
+    let recorded = match crate::projnet::project_of(name, &labels) {
+        Some((project, network)) => {
+            crate::projnet::create(name, &project, &network, internal).is_ok()
+        }
+        None => crate::projnet::create(name, name, "default", internal).is_ok(),
+    };
     if !recorded {
         let mut args = vec!["pod", "create", name];
         if internal {
@@ -369,6 +396,17 @@ fn network_remove(bin: &Path, id: &str) -> Response {
         );
     }
     if crate::projnet::get(&name).is_some() {
+        // AN ACTIVE ENDPOINT IS A RUNNING CONTAINER, as Docker counts it: a network whose members
+        // are stopped, created or gone (a `docker run --rm` box removes itself when it exits, and no
+        // request of this API sees it go) is removed. MEASURED on Docker: `network rm` of a network
+        // whose only container is stopped succeeds; kern answered "active endpoints", and after a
+        // `docker run --rm --network n` it did so for a container that no longer existed.
+        let boxes = kern_boxes(bin);
+        crate::projnet::prune(bin, &name, |n| {
+            boxes
+                .iter()
+                .any(|(b, v)| b == n && crate::api::box_running(v))
+        });
         return match crate::projnet::remove(bin, &name) {
             Ok(()) => {
                 meta_forget("networks", &name);
@@ -835,7 +873,7 @@ pub(crate) fn handle(req: &Request, bin: &Path, seg: &[&str]) -> Option<Response
         ("GET", ["networks"]) => network_list(bin, req),
         ("POST", ["networks", "create"]) => network_create(bin, req),
         ("GET", ["networks", id]) => match resolve_network(bin, id) {
-            Some(n) => json_response(200, network_json(bin, &n, &kern_boxes(bin))),
+            Some(n) => json_response(200, network_inspect_json(bin, &n)),
             None => error(404, &format!("network {id} not found")),
         },
         ("DELETE", ["networks", id]) => network_remove(bin, id),

@@ -3964,6 +3964,37 @@ fn version() -> Response {
     )
 }
 
+/// Docker's `DriverStatus` for kern's overlay: the filesystem the image cache is on, named as Docker
+/// names it, read with `statfs`. Empty when the cache is not there yet.
+fn backing_fs() -> String {
+    let Some(dir) = kern_common::xdg_cache_dir().map(|c| c.join("kern/images")) else {
+        return "[]".to_string();
+    };
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else {
+        return "[]".to_string();
+    };
+    let mut st = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `path` is a NUL-terminated string that outlives the call, and `st` is a writable
+    // `statfs` the kernel fills completely when it returns 0; it is read only in that case.
+    let rc = unsafe { libc::statfs(path.as_ptr(), st.as_mut_ptr()) };
+    if rc != 0 {
+        return "[]".to_string();
+    }
+    // SAFETY: `statfs` returned 0, so every field of `st` was written.
+    let kind = unsafe { st.assume_init() }.f_type as u64;
+    let name = match kind {
+        0xEF53 => "extfs",
+        0x9123_683E => "btrfs",
+        0x5846_5342 => "xfs",
+        0x0102_1994 => "tmpfs",
+        0x2FC1_2FC1 => "zfs",
+        0x794C_7630 => "overlayfs",
+        0xF2F5_2010 => "f2fs",
+        other => return format!("[[\"Backing Filesystem\",\"{other:#x}\"]]"),
+    };
+    format!("[[\"Backing Filesystem\",\"{name}\"]]")
+}
+
 /// The cgroup controllers this user can apply limits with: those of the cgroup this server's own
 /// cgroup sits in (the user's delegated subtree, where kern places its boxes).
 fn delegated_controllers() -> Vec<String> {
@@ -4049,11 +4080,12 @@ fn info(bin: &Path) -> Response {
     // Docker's default, and there is no swarm. MEASURED before (`scripts/docker-api-diff.py`): 90
     // key paths Docker gives that kern did not, `Images` was 0 whatever the cache held.
     let extra = format!(
-        ",\"MemoryLimit\":{memory},\"SwapLimit\":{memory},\"CpuCfsPeriod\":{cpu},\"CpuCfsQuota\":{cpu},\"CPUShares\":{cpu},\"CPUSet\":{cpuset},\"PidsLimit\":{pids},\"OomKillDisable\":false,\"IPv4Forwarding\":{forwarding},\"Debug\":false,\"NFd\":{fds},\"NGoroutines\":{threads},\"NEventsListener\":0,\"SystemTime\":{},\"LoggingDriver\":\"json-file\",\"CgroupDriver\":\"{cgroup_driver}\",\"CgroupVersion\":\"2\",\"DockerRootDir\":{},\"HttpProxy\":\"\",\"HttpsProxy\":\"\",\"NoProxy\":\"\",\"IndexServerAddress\":\"https://index.docker.io/v1/\",\"RegistryConfig\":{{\"IndexConfigs\":{{\"docker.io\":{{\"Name\":\"docker.io\",\"Mirrors\":[],\"Secure\":true,\"Official\":true}}}},\"InsecureRegistryCIDRs\":[\"::1/128\",\"127.0.0.0/8\"],\"Mirrors\":[]}},\"Runtimes\":{{\"kern\":{{\"path\":{}}}}},\"DefaultRuntime\":\"kern\",\"InitBinary\":\"\",\"InitCommit\":{{\"ID\":\"\"}},\"ContainerdCommit\":{{\"ID\":\"\"}},\"RuncCommit\":{{\"ID\":\"\"}},\"Swarm\":{{\"NodeID\":\"\",\"NodeAddr\":\"\",\"LocalNodeState\":\"inactive\",\"ControlAvailable\":false,\"Error\":\"\",\"RemoteManagers\":null}},\"Plugins\":{{\"Volume\":[\"local\"],\"Network\":[\"bridge\",\"null\"],\"Authorization\":null,\"Log\":[\"json-file\"]}},\"LiveRestoreEnabled\":true,\"Isolation\":\"\",\"OSVersion\":{},\"ExperimentalBuild\":false,\"GenericResources\":null,\"DriverStatus\":[],\"CDISpecDirs\":[],\"DiscoveredDevices\":[],\"Warnings\":null",
+        ",\"MemoryLimit\":{memory},\"SwapLimit\":{memory},\"CpuCfsPeriod\":{cpu},\"CpuCfsQuota\":{cpu},\"CPUShares\":{cpu},\"CPUSet\":{cpuset},\"PidsLimit\":{pids},\"OomKillDisable\":false,\"IPv4Forwarding\":{forwarding},\"Debug\":false,\"NFd\":{fds},\"NGoroutines\":{threads},\"NEventsListener\":0,\"SystemTime\":{},\"LoggingDriver\":\"json-file\",\"CgroupDriver\":\"{cgroup_driver}\",\"CgroupVersion\":\"2\",\"DockerRootDir\":{},\"HttpProxy\":\"\",\"HttpsProxy\":\"\",\"NoProxy\":\"\",\"IndexServerAddress\":\"https://index.docker.io/v1/\",\"RegistryConfig\":{{\"IndexConfigs\":{{\"docker.io\":{{\"Name\":\"docker.io\",\"Mirrors\":[],\"Secure\":true,\"Official\":true}}}},\"InsecureRegistryCIDRs\":[\"::1/128\",\"127.0.0.0/8\"],\"Mirrors\":[]}},\"Runtimes\":{{\"kern\":{{\"path\":{}}}}},\"DefaultRuntime\":\"kern\",\"InitBinary\":\"\",\"InitCommit\":{{\"ID\":\"\"}},\"ContainerdCommit\":{{\"ID\":\"\"}},\"RuncCommit\":{{\"ID\":\"\"}},\"Swarm\":{{\"NodeID\":\"\",\"NodeAddr\":\"\",\"LocalNodeState\":\"inactive\",\"ControlAvailable\":false,\"Error\":\"\",\"RemoteManagers\":null}},\"Plugins\":{{\"Volume\":[\"local\"],\"Network\":[\"bridge\",\"null\"],\"Authorization\":null,\"Log\":[\"json-file\"]}},\"LiveRestoreEnabled\":true,\"Isolation\":\"\",\"OSVersion\":{},\"ExperimentalBuild\":false,\"GenericResources\":null,\"DriverStatus\":{},\"CDISpecDirs\":[\"/etc/cdi\",\"/var/run/cdi\"],\"DiscoveredDevices\":[],\"Warnings\":null",
         json_str(&rfc3339(now())),
         json_str(&root),
         json_str(&bin.display().to_string()),
         json_str(&os_version),
+        backing_fs(),
     );
     json_response(
         200,

@@ -466,6 +466,18 @@ pub(crate) fn networks_of(container: &str) -> Vec<(String, Ipv4Addr, Vec<String>
     v
 }
 
+/// Keep only the members of network `name` that `keep` names (see the caller in `netvol`).
+pub(crate) fn prune(bin: &Path, name: &str, keep: impl Fn(&str) -> bool) {
+    let _g = locked();
+    if let Some(mut p) = get(name) {
+        let before = p.members.len();
+        p.members.retain(|(_, n)| n.first().is_none_or(|n| keep(n)));
+        if p.members.len() != before && save(&p).is_ok() && pod_bridges(&p.project).is_some() {
+            let _ = write_record(bin, &p);
+        }
+    }
+}
+
 /// `DELETE /networks/<name>` of a project network: refused while a container is on it; the last
 /// network of a project takes the project's pod with it.
 pub(crate) fn remove(bin: &Path, name: &str) -> Result<(), (u16, String)> {

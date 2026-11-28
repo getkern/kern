@@ -75,7 +75,7 @@ def shape(v, prefix="", out=None):
         for k, x in v.items():
             # Map keys that are data, not schema (labels, env-like maps, port bindings by port).
             if prefix.split(".")[-1] in ("Labels", "Options", "Ports", "ExposedPorts", "Volumes",
-                                         "Networks", "PortBindings", "Data"):
+                                         "Networks", "PortBindings", "Data", "Subnets", "Runtimes"):
                 shape(x, f"{prefix}.*", out)
             else:
                 shape(x, f"{prefix}.{k}" if prefix else k, out)
@@ -149,7 +149,7 @@ def main():
             ("DELETE /networks/{id}", "DELETE", "/networks/{name}", None),
             ("GET /version", "GET", "/version", None),
             ("GET /info", "GET", "/info", None),
-            ("GET /images/json", "GET", "/images/json", None),
+            ("GET /images/json", "GET", "/images/json?filters=%7B%22reference%22%3A%5B%22alpine%3A3.19%22%5D%7D", None),
             ("GET /images/{img}/json", "GET", f"/images/{IMAGE}/json", None),
             ("GET /networks (builtins)", "GET", "/networks?filters=%7B%22name%22%3A%5B%22none%22%5D%7D", None),
             ("POST /containers/create", "POST", "/containers/create?name={name}",
