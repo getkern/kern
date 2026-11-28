@@ -42,8 +42,11 @@ In this order:
    with the VM tier, snapshot a VM.
 4. **`kern kube up`**: a local cluster in a kern VM, using kern as its runtime.
 5. **Local clusters from cluster tools**: their nodes run in a kern VM.
-6. **kern desktop with all of the above**, and kern on macOS in its own VM on Apple silicon,
-   with sandboxes callable from the Mac.
+6. **kern desktop with all of the above.**
+
+- **Native on macOS**: kern's own VM on Apple's Virtualization.framework, with kern's own kernel,
+  init and vsock in place of today's Lima VM: started by the first command, the Mac's folders
+  shared, the Docker API and the sandboxes on the Mac. Developed alongside the list above.
 
 ## Under consideration
 
