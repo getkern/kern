@@ -34,6 +34,8 @@ use crate::error::Error;
 const VERSION: u8 = 1;
 /// Set in the command the launcher starts, and removed by it at once: the recursion guard.
 const GUARD: &str = "KERN_LAUNCHED";
+/// How long a command whose caller vanished has to end on SIGTERM before SIGKILL.
+const GRACE_MS: i32 = 2000;
 /// The largest request read: arguments and environment of a real command are a few KiB.
 const MAX_PAYLOAD: usize = 4 << 20;
 /// The signals a caller passes on. Others (SIGKILL, SIGSTOP) cannot be caught to be passed.
@@ -44,6 +46,15 @@ const FORWARDED: [i32; 6] = [
     libc::SIGQUIT,
     libc::SIGUSR1,
     libc::SIGUSR2,
+];
+
+/// The variables that name a descriptor a caller handed kern beyond 0-2.
+const INHERITED_FDS: [&str; 5] = [
+    "KERN_ALIVE_FD",
+    "KERN_GATE_FD",
+    "KERN_ROUTER_READY_FD",
+    "KERN_SCOPE_READY_FD",
+    "KERN_STARTED_FD",
 ];
 
 /// `$XDG_RUNTIME_DIR/kern/launch.sock`: in kern's runtime root, which no box may mount.
@@ -76,6 +87,12 @@ pub(crate) fn handoff() -> Option<u8> {
     if kern_common::env_flag("KERN_SCOPE") {
         return None;
     }
+    // A CALLER THAT HANDS KERN MORE THAN ITS THREE DESCRIPTORS (the SDK's started and alive pipes,
+    // a gate, a readiness pipe) is run here: only 0-2 travel, and the launched kern would find
+    // nothing open at the number it was given.
+    if INHERITED_FDS.iter().any(|v| crate::global_env(v).is_some()) {
+        return None;
+    }
     // SAFETY: `isatty` reads the descriptor's type and nothing else.
     if (0..3).any(|fd| unsafe { libc::isatty(fd) } == 1) {
         return None;
@@ -97,9 +114,54 @@ pub(crate) fn handoff() -> Option<u8> {
         .collect();
     let request = encode(&exe, &cwd, &args, &env)?;
     let sock = UnixStream::connect(&path).ok()?;
+    // The signals are taken over BEFORE the hand-over: a signalfd that cannot be made leaves them
+    // unblocked and kern runs here, instead of a caller that could then be stopped by SIGKILL only.
+    let signals = Signals::block()?;
     // Nothing has started until the whole request is in: a launcher that reads less runs nothing.
-    send_with_fds(&sock, &request, &[0, 1, 2]).ok()?;
-    Some(wait_for_status(&sock))
+    if send_with_fds(&sock, &request, &[0, 1, 2]).is_err() {
+        signals.release();
+        return None;
+    }
+    Some(wait_for_status(&sock, &signals))
+}
+
+/// The forwarded signals, blocked and read from a signalfd while the command runs elsewhere.
+struct Signals {
+    set: libc::sigset_t,
+    fd: RawFd,
+}
+
+impl Signals {
+    /// Block [`FORWARDED`] and open a signalfd on them; `None`, with nothing changed, if either fails.
+    fn block() -> Option<Self> {
+        // SAFETY: the set is built in place and read by the calls that take it; a failure puts the
+        // mask back as it was.
+        unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            for s in FORWARDED {
+                libc::sigaddset(&mut set, s);
+            }
+            if libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) != 0 {
+                return None;
+            }
+            let fd = libc::signalfd(-1, &set, libc::SFD_CLOEXEC);
+            if fd < 0 {
+                libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+                return None;
+            }
+            Some(Self { set, fd })
+        }
+    }
+
+    /// Give the signals back: the signalfd closed, the mask as before.
+    fn release(self) {
+        // SAFETY: the descriptor and the set this owns.
+        unsafe {
+            libc::close(self.fd);
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &self.set, std::ptr::null_mut());
+        }
+    }
 }
 
 /// The request: version, length, then NUL-terminated fields: the binary, the directory, the
@@ -158,19 +220,10 @@ fn decode(body: &[u8]) -> Option<Request> {
 ///
 /// The status is two bytes: `[0, code]` for an exit, `[1, signal]` for a death by signal, which is
 /// raised here so the caller's caller (ssh) sees the same death.
-fn wait_for_status(sock: &UnixStream) -> u8 {
+fn wait_for_status(sock: &UnixStream, signals: &Signals) -> u8 {
     // The forwarded signals are BLOCKED and read from a signalfd, so passing one on is an ordinary
     // write in this loop and not code in a handler.
-    // SAFETY: the set is built in place and only read by the two calls that take it.
-    let sfd = unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        for s in FORWARDED {
-            libc::sigaddset(&mut set, s);
-        }
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        libc::signalfd(-1, &set, libc::SFD_CLOEXEC)
-    };
+    let sfd = signals.fd;
     let mut status = [0u8; 2];
     let mut have = 0usize;
     loop {
@@ -413,9 +466,24 @@ fn serve_one(conn: &UnixStream) -> i32 {
         return 1;
     }
     let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(10)));
-    let Some((body, fds)) = recv_request(conn) else {
+    let Some((body, received)) = recv_request(conn) else {
         return 1;
     };
+    // ABOVE 2 BEFORE THE FORK. A received descriptor lands on the lowest free number, which is one of
+    // 0-2 when this process has one closed; then a `dup2` onto 0 could overwrite the stdout it was
+    // about to place, and one already at its own number would keep the CLOEXEC it arrived with.
+    // Moved to 10 and up, none is any of 0-2, and `dup2` in the child clears CLOEXEC on the copy.
+    let mut fds: Vec<OwnedFd> = Vec::with_capacity(3);
+    for f in &received {
+        // SAFETY: F_DUPFD_CLOEXEC on a descriptor this process owns returns a new one or -1.
+        let hi = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+        if hi < 0 {
+            return 1;
+        }
+        // SAFETY: a descriptor the kernel just returned, owned by nothing else.
+        fds.push(unsafe { OwnedFd::from_raw_fd(hi) });
+    }
+    drop(received);
     let _ = conn.set_read_timeout(None);
     let Some((exe, cwd, args, mut env)) = decode(&body) else {
         return 1;
@@ -490,9 +558,14 @@ fn serve_one(conn: &UnixStream) -> i32 {
                     }
                     Ok(1) => {}
                     // THE CALLER IS GONE before its command: the command goes too, as it would
-                    // have with the caller (which was the command).
+                    // have with the caller (which was the command). SIGTERM first, so a kern that
+                    // set up a network or a registry entry takes them down; SIGKILL if it is still
+                    // there after the grace.
                     _ => {
-                        p.send_signal(libc::SIGKILL);
+                        p.send_signal(libc::SIGTERM);
+                        if !p.wait_exit(GRACE_MS) {
+                            p.send_signal(libc::SIGKILL);
+                        }
                         caller = -1;
                     }
                 }
