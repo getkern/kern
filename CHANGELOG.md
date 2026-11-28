@@ -302,6 +302,11 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   login keychain (Safari, Chrome, Firefox), and `untrust` takes it out; the VM serves the names on
   443, so the URL has no port. On Linux without NSS's `certutil` the names get HTTPS anyway for
   curl, Node and Python, and kern says what the browsers need.
+- **`kern compat docker enable` lives beside Docker**: with a Docker engine on the host it leaves
+  `DOCKER_HOST` alone and makes a `kern` docker context (`docker context use kern` points the CLI and
+  VS Code at kern, `docker context use default` back); with no engine it puts `DOCKER_HOST` in
+  `~/.profile` for the next logins and prints the line for the open shell. `disable` takes the
+  lines and the context out again. `kern compat docker status --json` says all of it for a program.
 - **A port Docker holds is named**: `kern run -p` and compose say which Docker container publishes
   the host port they cannot take (asked of Docker's API, read only), or that a `docker-proxy` holds
   it when this user cannot reach Docker's socket.

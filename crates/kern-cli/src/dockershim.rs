@@ -1126,6 +1126,61 @@ fn status() -> Result<(), Error> {
     Ok(())
 }
 
+/// `kern compat docker status --json`: the same facts as `status`, for a program (kern's desktop app
+/// reads it). One object; every field always present.
+fn status_json() -> Result<(), Error> {
+    use kern_common::json_str;
+    let in_path = docker_in_path();
+    let links: Vec<String> = read_links()
+        .iter()
+        .map(|l| {
+            let state = if points_to_this_kern(l) {
+                if in_path.as_deref() == Some(l.as_path()) {
+                    "active"
+                } else {
+                    "shadowed"
+                }
+            } else if std::fs::symlink_metadata(l).is_ok() {
+                "not-kern"
+            } else {
+                "gone"
+            };
+            format!(
+                "{{\"path\":{},\"state\":{}}}",
+                json_str(&l.to_string_lossy()),
+                json_str(state)
+            )
+        })
+        .collect();
+    let st = socket_state();
+    let opt = |p: Option<&Path>| p.map_or("null".to_string(), |p| json_str(&p.to_string_lossy()));
+    let docker_is_kern = in_path.as_deref().is_some_and(points_to_this_kern);
+    let context = dockers_own_cli().is_some_and(|(cli, _)| {
+        std::process::Command::new(cli)
+            .args(["context", "inspect", CONTEXT])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+    let profile = profile_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|t| t.lines().any(|l| l.ends_with(PROFILE_MARK)));
+    println!(
+        "{{\"links\":[{}],\"docker_in_path\":{},\"docker_in_path_is_kern\":{docker_is_kern},\
+         \"docker_engine\":{},\"socket\":{{\"path\":{},\"enabled\":{},\"listening\":{},\
+         \"serving\":{}}},\"context_kern\":{context},\"profile\":{profile}}}",
+        links.join(","),
+        opt(in_path.as_deref()),
+        docker_engine_present(),
+        json_str(&st.path),
+        st.enabled,
+        st.listening,
+        st.serving
+    );
+    Ok(())
+}
+
 /// The `kern doctor` row: present only when a link was made.
 pub(crate) fn doctor_row() -> Option<(bool, String, String)> {
     let links = read_links();
@@ -1510,22 +1565,228 @@ fn enable() -> Result<(), Error> {
     }
     let path = socket_path()?;
     println!(
-        "the Docker API socket is on: {}, served by kern from the first connection\n  {}",
-        path.display(),
-        export_line(&path)
+        "the Docker API socket is on: {}, served by kern from the first connection",
+        path.display()
     );
+    for line in coexist_on(&path) {
+        println!("  {line}");
+    }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Living beside Docker: what `enable` adds and `disable` takes away, besides the socket.
+
+/// The mark on every line kern adds to `~/.profile`, by which `disable` finds them again.
+const PROFILE_MARK: &str = "# kern compat";
+/// The `docker context` kern makes when a Docker engine is there: chosen with `docker context use`.
+const CONTEXT: &str = "kern";
+
+/// Whether a Docker ENGINE runs here (its socket, system or rootless): then `DOCKER_HOST` is left
+/// alone, so nothing of Docker's changes until the user chooses kern.
+fn docker_engine_present() -> bool {
+    let rootless = crate::xdg_var("XDG_RUNTIME_DIR").map(|x| x.join("docker.sock"));
+    std::iter::once(PathBuf::from("/var/run/docker.sock"))
+        .chain(rootless)
+        .any(|p| {
+            use std::os::unix::fs::FileTypeExt;
+            std::fs::metadata(&p).is_ok_and(|m| m.file_type().is_socket())
+        })
+}
+
+fn profile_path() -> Option<PathBuf> {
+    crate::global_env("HOME").map(|h| PathBuf::from(h).join(".profile"))
+}
+
+/// The lines kern puts in `~/.profile` for a host with no Docker engine: programs that read
+/// `DOCKER_HOST` (docker-py, Testcontainers, the docker CLI) reach kern from the next login on.
+fn profile_lines(sock: &Path) -> [String; 2] {
+    [
+        format!(
+            "export DOCKER_HOST=unix://{}  {PROFILE_MARK}",
+            sock.display()
+        ),
+        format!("export TESTCONTAINERS_RYUK_DISABLED=true  {PROFILE_MARK}"),
+    ]
+}
+
+/// Add [`profile_lines`] to `profile` unless they are there. `Ok(true)` when added. PURE but for the
+/// one file it reads and writes, which keeps every byte that is not a kern line.
+fn profile_add(profile: &Path, sock: &Path) -> std::io::Result<bool> {
+    let old = match std::fs::read_to_string(profile) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let lines = profile_lines(sock);
+    if lines.iter().all(|l| old.lines().any(|o| o == l)) {
+        return Ok(false);
+    }
+    let mut new: String = old
+        .lines()
+        .filter(|l| !l.ends_with(PROFILE_MARK))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    for l in &lines {
+        new.push_str(l);
+        new.push('\n');
+    }
+    std::fs::write(profile, new)?;
+    Ok(true)
+}
+
+/// Take every kern line out of `profile`. How many went.
+fn profile_remove(profile: &Path) -> std::io::Result<usize> {
+    let old = match std::fs::read_to_string(profile) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let gone = old.lines().filter(|l| l.ends_with(PROFILE_MARK)).count();
+    if gone > 0 {
+        let kept: String = old
+            .lines()
+            .filter(|l| !l.ends_with(PROFILE_MARK))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(profile, kept)?;
+    }
+    Ok(gone)
+}
+
+/// `docker context create kern` on `cli` for `sock`, unless one of that name exists. Not made the
+/// current context: Docker stays what `docker` talks to until `docker context use kern`.
+fn context_create(cli: &Path, sock: &Path) -> Result<bool, String> {
+    let exists = std::process::Command::new(cli)
+        .args(["context", "inspect", CONTEXT])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if exists {
+        return Ok(false);
+    }
+    let out = std::process::Command::new(cli)
+        .args([
+            "context",
+            "create",
+            CONTEXT,
+            "--description",
+            "kern's Docker API",
+        ])
+        .arg("--docker")
+        .arg(format!("host=unix://{}", sock.display()))
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(true)
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// `docker context rm kern`, after `docker context use default` when it was the current one.
+fn context_remove(cli: &Path) -> bool {
+    let current = std::process::Command::new(cli)
+        .args(["context", "show"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    if current.as_deref() == Some(CONTEXT) {
+        let _ = std::process::Command::new(cli)
+            .args(["context", "use", "default"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    std::process::Command::new(cli)
+        .args(["context", "rm", CONTEXT])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// What `enable` does beside the socket, said as the lines it prints. WITH a Docker engine: a
+/// `kern` context and the rule, DOCKER_HOST untouched. WITHOUT one: DOCKER_HOST in `~/.profile`
+/// (from the next login) and the line for the shell already open.
+fn coexist_on(sock: &Path) -> Vec<String> {
+    let mut said = Vec::new();
+    if docker_engine_present() {
+        match dockers_own_cli() {
+            Some((cli, _)) => match context_create(&cli, sock) {
+                Ok(_) => said.push(format!(
+                    "Docker stays the default: `docker context use {CONTEXT}` points the docker CLI \
+                     and VS Code at kern (`docker context use default` back); docker-py and \
+                     Testcontainers reach kern under `kern compat docker -- <command>`"
+                )),
+                Err(e) => said.push(format!(
+                    "Docker stays the default; the `{CONTEXT}` docker context could not be made ({e}): \
+                     `kern compat docker -- <command>` reaches kern"
+                )),
+            },
+            None => said.push(
+                "Docker stays the default; `kern compat docker -- <command>` reaches kern".to_string(),
+            ),
+        }
+        return said;
+    }
+    match profile_path().map(|p| (profile_add(&p, sock), p)) {
+        Some((Ok(_), p)) => {
+            said.push(format!(
+                "programs that read DOCKER_HOST reach kern from your next login ({} has it); in \
+                 this shell:",
+                p.display()
+            ));
+            said.push(export_line(sock));
+        }
+        Some((Err(e), p)) => {
+            said.push(format!(
+                "{} could not be written ({e}); in each shell:",
+                p.display()
+            ));
+            said.push(export_line(sock));
+        }
+        None => said.push(export_line(sock)),
+    }
+    said
+}
+
+/// What `disable` takes away beside the socket: the `~/.profile` lines and the `kern` context.
+fn coexist_off() -> Vec<String> {
+    let mut said = Vec::new();
+    if let Some(p) = profile_path() {
+        if let Ok(n) = profile_remove(&p) {
+            if n > 0 {
+                said.push(format!(
+                    "DOCKER_HOST is out of {} (a shell that set it keeps it until it closes)",
+                    p.display()
+                ));
+            }
+        }
+    }
+    if let Some((cli, _)) = dockers_own_cli() {
+        if context_remove(&cli) {
+            said.push(format!("the `{CONTEXT}` docker context is removed"));
+        }
+    }
+    said
 }
 
 /// `kern compat docker disable`: the socket unit off and both units removed.
 fn disable() -> Result<(), Error> {
     let dir = unit_dir()?;
     let files = [dir.join(SOCKET_UNIT), dir.join(SERVICE_UNIT)];
+    // What `enable` added beside the units goes whatever state the units are in.
+    let undone = coexist_off();
     if !files.iter().any(|f| is_ours(f)) {
         println!(
             "the Docker API socket is not enabled (no unit written by kern in {})",
             dir.display()
         );
+        for l in undone {
+            println!("  {l}");
+        }
         return Ok(());
     }
     let _ = systemctl_user(&["disable", "--now", SOCKET_UNIT]);
@@ -1540,6 +1801,9 @@ fn disable() -> Result<(), Error> {
     }
     let _ = systemctl_user(&["daemon-reload"]);
     println!("the Docker API socket is off; boxes it started keep running");
+    for l in undone {
+        println!("  {l}");
+    }
     Ok(())
 }
 
@@ -1747,7 +2011,7 @@ fn run_wrapped(cmd: &[String]) -> Result<(), Error> {
 /// `kern compat <args>`: only `docker` today.
 pub(crate) fn compat(args: &[String]) -> Result<(), Error> {
     const USAGE: &str =
-        "compat docker [--] <command> [args...] | compat docker link <dir> | compat docker unlink <dir> | compat docker status | compat docker enable | compat docker disable | compat docker serve | compat docker pipe (Windows)";
+        "compat docker [--] <command> [args...] | compat docker link <dir> | compat docker unlink <dir> | compat docker status [--json] | compat docker enable | compat docker disable | compat docker serve | compat docker pipe (Windows)";
     match args.split_first() {
         Some((tool, rest)) if tool == "docker" => match rest.split_first() {
             Some((w, tail)) if w == "--" => run_wrapped(tail),
@@ -1760,6 +2024,7 @@ pub(crate) fn compat(args: &[String]) -> Result<(), Error> {
                 _ => Err(Error::Usage("compat docker unlink <dir>")),
             },
             Some((w, tail)) if w == "status" && tail.is_empty() => status(),
+            Some((w, tail)) if w == "status" && tail == ["--json"] => status_json(),
             Some((w, tail)) if w == "serve" => serve(tail),
             Some((w, tail)) if w == "enable" && tail.is_empty() => enable(),
             Some((w, _)) if w == "pipe" => Err(Error::Cli(
@@ -1791,6 +2056,36 @@ pub(crate) fn compat(args: &[String]) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
+    /// `enable` adds its two lines once, keeps every other byte, and `disable` takes them out.
+    #[test]
+    fn the_profile_lines_go_in_once_and_out_whole() {
+        let d = std::env::temp_dir().join(format!("kern-prof-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&d);
+        let p = d.join(".profile");
+        let _ = std::fs::write(&p, "export A=1\n# mine\n");
+        let sock = Path::new("/run/user/1/kern/compat-docker.sock");
+        assert!(matches!(profile_add(&p, sock), Ok(true)));
+        assert!(
+            matches!(profile_add(&p, sock), Ok(false)),
+            "a second enable adds nothing"
+        );
+        let t = std::fs::read_to_string(&p).unwrap_or_default();
+        assert!(t.starts_with("export A=1\n# mine\n"), "{t}");
+        assert_eq!(
+            t.lines().filter(|l| l.ends_with(PROFILE_MARK)).count(),
+            2,
+            "{t}"
+        );
+        assert!(t.contains("export DOCKER_HOST=unix:///run/user/1/kern/compat-docker.sock"));
+        assert!(matches!(profile_remove(&p), Ok(2)));
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap_or_default(),
+            "export A=1\n# mine\n"
+        );
+        assert!(matches!(profile_remove(&d.join("absent")), Ok(0)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// `status`, `enable` and `disable` with arguments are refused, not started as a program.
     #[test]
     fn a_subcommand_with_arguments_is_refused_not_run() {
