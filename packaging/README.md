@@ -40,3 +40,19 @@ in a checkout and fails for everyone else, which is most people.
 | | what | how it reaches a user |
 |---|---|---|
 | `apparmor/kern` | AppArmor profile granting `userns`, needed on Ubuntu 23.10+ | embedded, `kern doctor --apparmor-profile` |
+
+## `homebrew/kern.rb.in`: `brew install getkern/tap/kern`
+
+The Homebrew formula for the Mac, as Colima and Podman are installed. It installs a `kern`
+command and Lima (`depends_on "lima"`); the first `kern` makes kern's Lima VM and installs that
+version of kern in it with the formula's copy of `install.sh`, and after `brew upgrade` the next
+`kern` installs the new version there. The Mac's `kern` command that `install.sh` writes lives in
+`~/.kern/brew` (`KERN_INSTALL_DIR`), and nothing is added to `~/.zshrc`: Homebrew's `bin` is on
+PATH already.
+
+It is a template: `scripts/homebrew-formula.sh vX.Y.Z` fills in the version and the SHA-256 of the
+tag's source archive, and the result is `Formula/kern.rb` of the tap repository
+`getkern/homebrew-tap`. Measured on the Mac mini (macOS 27, no Homebrew there, so the command the
+formula writes was run as written): from nothing, the first `kern run --rm alpine echo` 59 s with
+Lima and the VM made, the next `kern --version` 28 ms, an upgrade 1 s with no download,
+`~/.zshrc` untouched, and the Mac suites (31 cases, then a 10-case compose stack) all passed.

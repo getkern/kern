@@ -6,7 +6,8 @@
 #   curl -fsSL https://getkern.dev/install.sh | sh
 #
 # Honors:
-#   KERN_INSTALL_DIR   where to install (default: ~/.local/bin, or /usr/local/bin as root)
+#   KERN_INSTALL_DIR   where to install (default: ~/.local/bin, or /usr/local/bin as root; on macOS
+#                      the `kern` command for the Mac, which Homebrew's formula puts in ~/.kern/brew)
 #   KERN_VERSION       a specific tag, e.g. v0.3.0 (default: latest)
 #   KERN_RELEASE_URL   a mirror holding that release's files (with KERN_VERSION); signatures still checked
 #   KERN_VM            macOS only: the Lima VM's name (default: kern)
@@ -207,8 +208,9 @@ kern_macos() {
       systemctl --user restart kern-launcher.service' ||
     note "the launcher did not start inside the VM: kern runs, and \`kern exec\` from the Mac takes about 15 ms more"
 
-  # The `kern` command on the Mac.
-  shimdir="$HOME/.local/bin"
+  # The `kern` command on the Mac: in KERN_INSTALL_DIR when one is given (Homebrew's `kern` runs it
+  # from ~/.kern/brew and is itself what PATH finds), else in ~/.local/bin.
+  shimdir="${KERN_INSTALL_DIR:-$HOME/.local/bin}"
   mkdir -p "$shimdir"
   # The shim's own `$` must reach the file unexpanded: single quotes on purpose.
   # shellcheck disable=SC2016
@@ -217,7 +219,7 @@ kern_macos() {
     printf '%s\n' "# kern on macOS: runs kern inside the Lima VM '${vm}' (set up by kern's install.sh), starting"
     printf '%s\n' "# the VM when it is stopped. Under your home the current directory is the same path in the VM,"
     printf '%s\n' "# mounted writable; elsewhere kern runs in the VM's home."
-    printf '%s\n' "# Remove: rm ~/.local/bin/kern && limactl delete --force ${vm}"
+    printf '%s\n' "# Remove: rm ${shimdir}/kern && limactl delete --force ${vm}"
     printf '%s\n' 'PATH="$HOME/.kern/lima/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"'
     printf "vm='%s'\n" "$vm"
     sed 1d <<'SHIM'
@@ -329,8 +331,11 @@ case "$1 $2 $3" in
     fi
     mkdir -p "$HOME/.kern" && : > "$HOME/.kern/docker-api"
     # At once, on the connection Lima keeps open: the VM's socket at ~/.kern/docker.sock. The VM's
-    # own forward (made at creation, or at its next start) keeps it there across restarts.
-    if [ -n "$fast" ] && ! grep -q 'kern/compat-docker.sock' "$d/lima.yaml" 2>/dev/null; then
+    # own forward (made at creation, or at its next start) keeps it there across restarts, but only
+    # from a start on: whenever the socket is not there now, this makes it. MEASURED before: on a VM
+    # created with the forward, `disable` removed the socket and the next `enable` made none, since
+    # it asked only whether lima.yaml had the forward.
+    if [ -n "$fast" ] && [ ! -S "$ks" ]; then
       # A forward of the same path from an earlier `enable` is cancelled first: ssh refuses one it
       # already has, and the socket file it served may be gone.
       ssh -F "$d/ssh.config" -O cancel -L "$ks:/run/user/$(id -u)/kern/compat-docker.sock" "lima-$vm" >/dev/null 2>&1
@@ -417,17 +422,20 @@ SHIM
   } > "${shimdir}/kern"
   chmod 755 "${shimdir}/kern"
   info "installed $("${shimdir}/kern" --version) in the Lima VM '${vm}', called through ${shimdir}/kern"
-  case ":${PATH}:" in
-    *":${shimdir}:"*) ;;
-    *)
-      # shellcheck disable=SC2016
-      line='export PATH="$HOME/.local/bin:$PATH"'
-      if ! grep -qsxF "$line" "$HOME/.zshrc"; then
-        printf '%s\n' "$line" >> "$HOME/.zshrc"
-      fi
-      printf "${DIM}    added ~/.local/bin to PATH in ~/.zshrc: open a new terminal, or run: %s${ZZ}\n" "$line"
-      ;;
-  esac
+  # A directory the caller chose is the caller's to put on PATH (Homebrew's `kern` calls it there).
+  if [ -z "${KERN_INSTALL_DIR:-}" ]; then
+    case ":${PATH}:" in
+      *":${shimdir}:"*) ;;
+      *)
+        # shellcheck disable=SC2016
+        line='export PATH="$HOME/.local/bin:$PATH"'
+        if ! grep -qsxF "$line" "$HOME/.zshrc"; then
+          printf '%s\n' "$line" >> "$HOME/.zshrc"
+        fi
+        printf "${DIM}    added ~/.local/bin to PATH in ~/.zshrc: open a new terminal, or run: %s${ZZ}\n" "$line"
+        ;;
+    esac
+  fi
   printf "${DIM}    try: kern run --rm alpine echo hello${ZZ}\n"
 }
 

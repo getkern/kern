@@ -1,0 +1,50 @@
+# Homebrew formula for kern, the template `scripts/homebrew-formula.sh <tag>` fills in.
+# The filled formula goes in the tap repository getkern/homebrew-tap as Formula/kern.rb:
+#
+#   brew install getkern/tap/kern
+#
+# kern is a Linux runtime. On a Mac it runs in a small Lima VM, as Colima and Podman do: this
+# formula installs a `kern` command and Lima, and the first `kern` makes the VM and installs kern
+# @VERSION@ inside it with the same install.sh the one-line install runs. After `brew upgrade`, the
+# next `kern` installs the new version in the VM.
+class Kern < Formula
+  desc "Rootless container runtime and sandbox with Docker's commands"
+  homepage "https://getkern.dev"
+  url "https://github.com/getkern/kern/archive/refs/tags/v@VERSION@.tar.gz"
+  sha256 "@SHA256@"
+  license "Apache-2.0"
+
+  depends_on "lima"
+  depends_on :macos
+
+  def install
+    libexec.install "install.sh"
+    (bin/"kern").write <<~SH
+      #!/bin/sh
+      # kern from Homebrew: the Lima VM and kern @VERSION@ in it are made by the first command (and
+      # again after an upgrade), with Homebrew's copy of install.sh; then every command runs there.
+      set -eu
+      v="@VERSION@"
+      dir="$HOME/.kern/brew"
+      if [ ! -x "$dir/kern" ] || [ "$(cat "$dir/version" 2>/dev/null)" != "$v" ]; then
+        echo "kern: setting up kern $v in its Lima VM (once; after an upgrade, a few seconds)" >&2
+        KERN_INSTALL_DIR="$dir" KERN_VERSION="v$v" sh "#{libexec}/install.sh" >&2
+        printf '%s\\n' "$v" > "$dir/version"
+      fi
+      exec "$dir/kern" "$@"
+    SH
+  end
+
+  def caveats
+    <<~EOS
+      The first `kern` makes kern's Lima VM (Ubuntu 24.04 minimal, about 200 MB, once).
+      `brew uninstall kern` leaves the VM and its images; to remove them too:
+        limactl delete --force kern && rm -r ~/.kern/brew
+    EOS
+  end
+
+  test do
+    system "sh", "-n", libexec/"install.sh"
+    system "sh", "-n", bin/"kern"
+  end
+end
