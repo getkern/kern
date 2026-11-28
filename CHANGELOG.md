@@ -322,6 +322,24 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   cache (`docker save`, which only reads), for trying kern beside Docker without pulling again.
 - **`kern compat docker status|enable|disable` with arguments is refused** instead of being run as a
   program of that name.
+- **kern's Docker API answers in Docker's shape.** `docker inspect` of a container reads back what it
+  was made with (`Cmd`, `Entrypoint`, `Env` with the image's, `User`, `WorkingDir`, `Hostname`, and
+  `HostConfig`'s memory, CPU and pids limits, `PortBindings`, binds, capabilities, ulimits, the
+  masked and read-only `/proc` paths, the overlay's directories); `/info` counts the cached images
+  and says which limits this user's cgroups allow; an image has `RootFS.Layers` once pulled by this
+  version. Measured against Docker's own answers to the same requests (`scripts/docker-api-diff.py`):
+  381 differences of shape over 16 requests before, 25 now over 23 (volumes and networks added),
+  none answered with a different status.
+- **A network made through kern's Docker API is a bridge**, `10.89.0.0/24`, as a compose project's
+  networks already were: each container has an address on it (in `inspect` and `Status.IPAM`) and
+  reaches the others by it, by name and by alias; `Internal` has no way out. It was a group of
+  boxes sharing a hosts file, each with a NAT of its own and no address a client could read.
+- **`docker network rm` through kern's socket is refused only while a container on the network
+  runs**, as Docker refuses it; a stopped container, or a `docker run --rm` one that is gone, no
+  longer counts as an endpoint.
+- **On a Mac, `KERN_VERSION` installs that version's script in the VM** (it ran `main`'s whatever
+  version was asked), and `KERN_INSTALL_DIR` says where the Mac's `kern` command goes, leaving
+  `~/.zshrc` alone.
 - **`[kern] net_pool` sets how many networks are kept ready** (default 1, 0 turns the pool off, at
   most 8, about 29 MB each): with 3, a burst of three boxes starts in 7 ms instead of 18. Lowering
   it removes the ready ones past the new number at once; `kern info` shows ready and kept.
