@@ -36,17 +36,15 @@ curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh
 A rootless container runtime in one static binary, with no daemon. The same binary is the sandbox an
 agent's code runs in, called from Python, Node or any MCP client. kern calls a container a **box**.
 
-- **Real OCI images**: `pull`, `build`, `commit`, `push`, `save`/`load`. A box starts in single-digit
-  milliseconds.
-- **A sandbox for code your AI agent or LLM wrote.** It runs where it can't reach your files unless you hand
-  them over, with no network unless you ask.
+- **Containers**: real OCI images (`pull`, `build`, `commit`, `push`, `save`/`load`), and a box
+  starts in single-digit milliseconds.
+- **Your `docker-compose.yml`, unchanged**, or kern's own `stack.toml`.
+- **A sandbox for code your AI agent or LLM wrote.** It runs where it can't reach your files unless
+  you hand them over, with no network unless you ask.
 - **No daemon, and root is never required.** Six namespaces, a read-only or overlay root, a seccomp
   allowlist by default, cgroup v2 limits.
-- **Your `docker-compose.yml`, unchanged**, or kern's own `stack.toml`.
 - **Full NVIDIA GPU support**: `--gpus all`, `--gpus 2`, `--gpus device=0,1`,
   and compose's `deploy.resources.reservations.devices`, on Linux and WSL2.
-- **Limits without a sandbox.** `kern run` puts the same caps on a plain process on the host.
-  [docs/RESOURCES.md](docs/RESOURCES.md)
 - **The tools you expect**: `ps`, `logs`, `exec`, `stats`, `inspect`, `top`, `doctor`.
 
 ## Install
