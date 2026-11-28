@@ -1380,12 +1380,145 @@ fn now() -> u64 {
 /// bridge it shares, so its entry carries no `IPAddress` (as Docker's does for a network that gives
 /// none); before, `Networks` was `{}` and a client iterating it found no network at all.
 fn default_network_of(name: &str) -> Option<&'static str> {
-    let argv = kept_argv(name);
+    default_network_of_argv(&kept_argv(name))
+}
+
+fn default_network_of_argv(argv: &[String]) -> Option<&'static str> {
     let none = argv
         .windows(2)
         .any(|w| w[0] == "--network" && w[1] == "none");
     Some(if none { "none" } else { "bridge" })
 }
+
+/// What `docker inspect` reads from `Config` and `HostConfig` beyond the handful the handler builds
+/// itself, read back from the `kern box` argv the container was made with (the flags before `--`,
+/// the command after it). A field kern has no flag for is the value Docker writes when it is unset.
+/// MEASURED before (`scripts/docker-api-diff.py`): 96 key paths Docker gives that kern did not, among
+/// them `Config.Cmd`, `Config.User`, `Config.WorkingDir`, `HostConfig.Memory` and `PortBindings`. PURE.
+struct ArgvInspect {
+    /// The executable and its arguments, as Docker's top-level `Path` and `Args`.
+    path: Option<String>,
+    args: Vec<String>,
+    /// `Config` fields, each with its leading comma.
+    config: String,
+    /// `HostConfig` fields, each with its leading comma.
+    host: String,
+}
+
+fn argv_inspect(name: &str, argv: &[String]) -> ArgvInspect {
+    let cut = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+    let (flags, tail) = (&argv[..cut], argv.get(cut + 1..).unwrap_or_default());
+    let all = |names: &[&str]| -> Vec<String> {
+        flags
+            .windows(2)
+            .filter(|w| names.contains(&w[0].as_str()))
+            .map(|w| w[1].clone())
+            .collect()
+    };
+    let one = |names: &[&str]| all(names).pop();
+    let has = |f: &str| flags.iter().any(|a| a == f);
+    let arr_or_null = |v: Vec<String>| {
+        if v.is_empty() {
+            "null".to_string()
+        } else {
+            str_array(&v)
+        }
+    };
+    let bytes = |names: &[&str]| {
+        one(names)
+            .and_then(|v| kern_common::parse_binary_size(&v))
+            .unwrap_or(0)
+    };
+    let entrypoint = one(&["--entrypoint"]);
+    let (path, args) = match &entrypoint {
+        Some(e) => (Some(e.clone()), tail.to_vec()),
+        None => (
+            tail.first().cloned(),
+            tail.iter().skip(1).cloned().collect(),
+        ),
+    };
+    let detached = has("-d") || has("--detach");
+    let open_stdin = has("-i") || has("--interactive");
+    // A box's hostname is its name unless `--hostname` set one (MEASURED: `hostname` in a box).
+    let hostname = one(&["--hostname"]).unwrap_or_else(|| name.to_string());
+    let config = format!(
+        ",\"Hostname\":{},\"Domainname\":\"\",\"User\":{},\"AttachStdin\":{},\"AttachStdout\":{},\"AttachStderr\":{},\"StdinOnce\":false,\"Entrypoint\":{},\"WorkingDir\":{},\"Volumes\":null",
+        json_str(&hostname),
+        json_str(&one(&["-u", "--user"]).unwrap_or_default()),
+        open_stdin && !detached,
+        !detached,
+        !detached,
+        entrypoint.map_or_else(|| "null".to_string(), |e| str_array(&[e])),
+        json_str(&one(&["-w", "--workdir"]).unwrap_or_default()),
+    );
+    // `-p [ip:]host:container[/proto]` as Docker's `PortBindings`, whose `HostIp` is empty when none
+    // was asked (where `NetworkSettings.Ports` says where it is bound).
+    let bindings: Vec<String> = all(&["-p", "--publish"])
+        .iter()
+        .filter_map(|p| {
+            let (host, cport) = p.rsplit_once(':')?;
+            let (ip, hp) = host.rsplit_once(':').unwrap_or(("", host));
+            Some(format!("{ip}:{hp}->{cport}"))
+        })
+        .collect();
+    let memory = bytes(&["--memory", "-m"]);
+    // `/dev/shm` is sized by `--shm-size`, else by the box's `--memory` cap; unsized without both.
+    let shm = match bytes(&["--shm-size"]) {
+        0 => memory,
+        n => n,
+    };
+    let nano_cpus = one(&["--cpus"])
+        .and_then(|c| c.parse::<f64>().ok())
+        .map_or(0, |c| (c * 1e9).round() as i64);
+    let pids = one(&["--pids-limit"]).filter(|p| p.parse::<i64>().is_ok());
+    let ulimits: Vec<String> = all(&["--ulimit"])
+        .iter()
+        .filter_map(|u| {
+            let (name, lim) = u.split_once('=')?;
+            let (soft, hard) = lim.split_once(':').unwrap_or((lim, lim));
+            let (soft, hard) = (soft.parse::<i64>().ok()?, hard.parse::<i64>().ok()?);
+            Some(format!(
+                "{{\"Name\":{},\"Soft\":{soft},\"Hard\":{hard}}}",
+                json_str(name)
+            ))
+        })
+        .collect();
+    let host = format!(
+        ",\"Binds\":{},\"ContainerIDFile\":\"\",\"LogConfig\":{{\"Type\":\"json-file\",\"Config\":{{}}}},\"PortBindings\":{},\"AutoRemove\":{},\"VolumeDriver\":\"\",\"VolumesFrom\":{},\"ConsoleSize\":[0,0],\"CapAdd\":{},\"CapDrop\":{},\"CgroupnsMode\":\"private\",\"Dns\":{},\"DnsOptions\":{},\"DnsSearch\":{},\"ExtraHosts\":{},\"GroupAdd\":{},\"IpcMode\":\"private\",\"Cgroup\":\"\",\"Links\":null,\"OomScoreAdj\":0,\"PidMode\":\"\",\"PublishAllPorts\":{},\"ReadonlyRootfs\":{},\"SecurityOpt\":{},\"UTSMode\":\"\",\"UsernsMode\":\"\",\"ShmSize\":{shm},\"Runtime\":\"kern\",\"Isolation\":\"\",\"CpuShares\":0,\"Memory\":{memory},\"NanoCpus\":{nano_cpus},\"CgroupParent\":\"\",\"BlkioWeight\":0,\"BlkioWeightDevice\":null,\"BlkioDeviceReadBps\":null,\"BlkioDeviceWriteBps\":null,\"BlkioDeviceReadIOps\":null,\"BlkioDeviceWriteIOps\":null,\"CpuPeriod\":0,\"CpuQuota\":0,\"CpuRealtimePeriod\":0,\"CpuRealtimeRuntime\":0,\"CpusetCpus\":{},\"CpusetMems\":\"\",\"Devices\":null,\"DeviceCgroupRules\":null,\"DeviceRequests\":null,\"MemoryReservation\":{},\"MemorySwap\":0,\"MemorySwappiness\":null,\"OomKillDisable\":null,\"PidsLimit\":{},\"Ulimits\":{},\"CpuCount\":0,\"CpuPercent\":0,\"IOMaximumIOps\":0,\"IOMaximumBandwidth\":0,\"MaskedPaths\":[],\"ReadonlyPaths\":[]",
+        arr_or_null(all(&["-v", "--volume"])),
+        ports_json(&bindings.join(","), &[]),
+        has("--rm"),
+        arr_or_null(all(&["--volumes-from"])),
+        arr_or_null(all(&["--cap-add"])),
+        arr_or_null(all(&["--cap-drop"])),
+        arr_or_null(all(&["--dns"])),
+        arr_or_null(all(&["--dns-option"])),
+        arr_or_null(all(&["--dns-search"])),
+        arr_or_null(all(&["--add-host"])),
+        arr_or_null(all(&["--group-add"])),
+        has("-P") || has("--publish-all"),
+        has("--read-only"),
+        arr_or_null(all(&["--security-opt"])),
+        json_str(&one(&["--cpuset-cpus"]).unwrap_or_default()),
+        bytes(&["--memory-reservation"]),
+        pids.unwrap_or_else(|| "null".to_string()),
+        if ulimits.is_empty() {
+            "null".to_string()
+        } else {
+            format!("[{}]", ulimits.join(","))
+        },
+    );
+    ArgvInspect {
+        path,
+        args,
+        config,
+        host,
+    }
+}
+
+/// The top-level fields of a `docker inspect` that name host paths and labels kern has no
+/// counterpart for: what Docker writes when there is none.
+const INSPECT_EMPTY_FIELDS: &str = "\"Platform\":\"linux\",\"Driver\":\"kern\",\"GraphDriver\":{\"Name\":\"kern\",\"Data\":{}},\"MountLabel\":\"\",\"ProcessLabel\":\"\",\"AppArmorProfile\":\"\",\"ExecIDs\":null,\"ResolvConfPath\":\"\",\"HostnamePath\":\"\",\"HostsPath\":\"\",\"LogPath\":\"\"";
 
 /// `NetworkSettings.Ports`: `{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"56679"}]}`.
 fn ports_json(ports: &str, exposed: &[String]) -> String {
@@ -1538,7 +1671,13 @@ fn inspect(bin: &Path, name: &str) -> Response {
     let running_tty = || dit_box(bin, name).map_or((false, false), |(_, tty, _)| (tty, true));
     if let Some(c) = created_get(name) {
         let (net, aliases) = crate::netvol::created_network(&c.argv);
-        let nets = crate::netvol::container_networks_json(name, net.as_deref(), &aliases);
+        let nets = crate::netvol::container_networks_json(
+            name,
+            net.as_deref().or_else(|| default_network_of_argv(&c.argv)),
+            &aliases,
+        );
+        let extra = argv_inspect(name, &c.argv);
+        let images = kern_images(bin, false);
         let policy = restart_policy_json(&c.argv);
         let privileged = c.argv.iter().any(|a| a == "--privileged");
         let mounts = mounts_json(&c.argv);
@@ -1546,15 +1685,19 @@ fn inspect(bin: &Path, name: &str) -> Response {
         return json_response(
             200,
             format!(
-                "{{\"Id\":{},\"Created\":{},\"Name\":{},\"Image\":{},\"RestartCount\":0,\"State\":{{\"Status\":\"created\",\"Running\":false,\"Paused\":false,\"Restarting\":false,\"OOMKilled\":false,\"Dead\":false,\"Pid\":0,\"ExitCode\":0,\"Error\":\"\",\"StartedAt\":\"{ZERO_TIME}\",\"FinishedAt\":\"{ZERO_TIME}\"}},\"Config\":{{\"Image\":{},\"Env\":{},\"Cmd\":{},\"Labels\":{},\"Tty\":{tty},\"OpenStdin\":{open_stdin}}},\"HostConfig\":{{\"NetworkMode\":\"default\",\"Privileged\":{privileged},\"RestartPolicy\":{policy}}},\"NetworkSettings\":{{\"Ports\":{},\"IPAddress\":\"\",\"Networks\":{nets}}},\"Mounts\":{mounts}}}",
+                "{{\"Id\":{},\"Created\":{},\"Name\":{},\"Path\":{},\"Args\":{},\"Image\":{},\"RestartCount\":0,{INSPECT_EMPTY_FIELDS},\"State\":{{\"Status\":\"created\",\"Running\":false,\"Paused\":false,\"Restarting\":false,\"OOMKilled\":false,\"Dead\":false,\"Pid\":0,\"ExitCode\":0,\"Error\":\"\",\"StartedAt\":\"{ZERO_TIME}\",\"FinishedAt\":\"{ZERO_TIME}\"}},\"Config\":{{\"Image\":{},\"Env\":{},\"Cmd\":{},\"Labels\":{},\"Tty\":{tty},\"OpenStdin\":{open_stdin}{}}},\"HostConfig\":{{\"NetworkMode\":\"default\",\"Privileged\":{privileged},\"RestartPolicy\":{policy}{}}},\"NetworkSettings\":{{\"SandboxID\":\"\",\"SandboxKey\":\"\",\"Ports\":{},\"IPAddress\":\"\",\"Networks\":{nets}}},\"Mounts\":{mounts}}}",
                 json_str(&id),
                 json_str(&rfc3339(c.created)),
                 json_str(&format!("/{name}")),
-                json_str(&container_image_id(&kern_images(bin, false), &c.image)),
+                json_str(&extra.path.unwrap_or_default()),
+                str_array(&extra.args),
+                json_str(&container_image_id(&images, &c.image)),
                 json_str(&c.image),
-                str_array(&c.env),
+                str_array(&merged_env(stem_of_name(&images, &c.image), &c.env)),
                 str_array(&c.cmd),
                 labels_json(&c.labels),
+                extra.config,
+                extra.host,
                 ports_json("", &c.exposed)
             ),
         );
@@ -1607,7 +1750,9 @@ fn inspect(bin: &Path, name: &str) -> Response {
     let pod = v.get("pod").and_then(Value::as_str).unwrap_or_default();
     let nets = crate::netvol::container_networks_json(
         name,
-        Some(pod).filter(|p| !p.is_empty()).or_else(|| default_network_of(name)),
+        Some(pod)
+            .filter(|p| !p.is_empty())
+            .or_else(|| default_network_of(name)),
         &net_aliases(name),
     );
     let exit_code = v.get("exit_code").and_then(Value::as_i64).unwrap_or(0);
@@ -1631,12 +1776,40 @@ fn inspect(bin: &Path, name: &str) -> Response {
     // The image the box was started from (`kern inspect --json`'s `image`, empty for a `--rootfs`
     // box and for a box that has exited, whose record no longer holds it).
     let image_name = v.get("image").and_then(Value::as_str).unwrap_or_default();
+    let kept = kept_argv(name);
+    // The image as the box record names it, else as the argv it was kept with does (an exited box).
+    let image_name = if image_name.is_empty() {
+        let cut = kept.iter().position(|a| a == "--").unwrap_or(kept.len());
+        kept[..cut]
+            .windows(2)
+            .find(|w| w[0] == "--image")
+            .map_or("", |w| w[1].as_str())
+    } else {
+        image_name
+    };
     let image = json_str(image_name);
-    let image_id = json_str(&recorded_or_current_image_id(bin, &v, image_name));
+    // The box's image id: the one kern recorded when it started (`image_id` in `kern ps --json`),
+    // which a rebuild of the tag does not move, as Docker keeps the id a container was created
+    // from; for a record without one, the id its image's name has now. The recorded one needs no
+    // image list; only a record without one asks for it.
+    let recorded = v
+        .get("image_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    let (image_id, stem) = match recorded {
+        Some(id) => (id.to_string(), stem_of_id(id)),
+        None => {
+            let images = kern_images(bin, false);
+            (
+                container_image_id(&images, image_name),
+                stem_of_name(&images, image_name).map(str::to_string),
+            )
+        }
+    };
+    let image_id = json_str(&image_id);
     // Docker's `HostConfig.RestartPolicy`, from the argv the box was kept with, or the systemd unit
     // a standalone `always`/`unless-stopped` box runs under (its argv carries no `--restart`: systemd
     // does the restarting). MEASURED before: empty for every container.
-    let kept = kept_argv(name);
     let privileged = kept.iter().any(|a| a == "--privileged");
     let mounts = mounts_json(&kept);
     let policy = match unit_restart_policy(name) {
@@ -1644,14 +1817,24 @@ fn inspect(bin: &Path, name: &str) -> Response {
         None => restart_policy_json(&kept),
     };
     let (tty, open_stdin) = running_tty();
+    let extra = argv_inspect(name, &kept);
+    let cut = kept.iter().position(|a| a == "--").unwrap_or(kept.len());
+    let own: Vec<String> = kept[..cut]
+        .windows(2)
+        .filter(|w| w[0] == "-e" || w[0] == "--env")
+        .map(|w| w[1].clone())
+        .collect();
+    let env = merged_env(stem.as_deref(), &own);
+    let cmd: Vec<String> = kept.get(cut + 1..).unwrap_or_default().to_vec();
     json_response(
         200,
         format!(
-            "{{\"Id\":{},\"Created\":{},\"Name\":{},\"Path\":{},\"Args\":[],\"Image\":{image_id},\"RestartCount\":{restart_count},\"State\":{{\"Status\":{},\"Running\":{},\"Paused\":{paused},\"Restarting\":{restarting},\"OOMKilled\":{oom_killed},\"Dead\":false,\"Pid\":{pid},\"ExitCode\":{exit_code},\"Error\":\"\",\"StartedAt\":{},\"FinishedAt\":{}{health_json}}},\"Config\":{{\"Image\":{image},\"Labels\":{},\"Tty\":{tty},\"OpenStdin\":{open_stdin},\"Env\":[]}},\"HostConfig\":{{\"NetworkMode\":\"default\",\"Privileged\":{privileged},\"RestartPolicy\":{policy}}},\"NetworkSettings\":{{\"Ports\":{},\"IPAddress\":\"\",\"Networks\":{nets}}},\"Mounts\":{mounts}}}",
+            "{{\"Id\":{},\"Created\":{},\"Name\":{},\"Path\":{},\"Args\":{},\"Image\":{image_id},\"RestartCount\":{restart_count},{INSPECT_EMPTY_FIELDS},\"State\":{{\"Status\":{},\"Running\":{},\"Paused\":{paused},\"Restarting\":{restarting},\"OOMKilled\":{oom_killed},\"Dead\":false,\"Pid\":{pid},\"ExitCode\":{exit_code},\"Error\":\"\",\"StartedAt\":{},\"FinishedAt\":{}{health_json}}},\"Config\":{{\"Image\":{image},\"Labels\":{},\"Tty\":{tty},\"OpenStdin\":{open_stdin},\"Env\":{},\"Cmd\":{}{}}},\"HostConfig\":{{\"NetworkMode\":\"default\",\"Privileged\":{privileged},\"RestartPolicy\":{policy}{}}},\"NetworkSettings\":{{\"SandboxID\":\"\",\"SandboxKey\":\"\",\"Ports\":{},\"IPAddress\":\"\",\"Networks\":{nets}}},\"Mounts\":{mounts}}}",
             json_str(&id),
             json_str(&created),
             json_str(&format!("/{name}")),
-            json_str(command),
+            json_str(extra.path.as_deref().unwrap_or(command)),
+            str_array(&extra.args),
             json_str(if paused {
                 "paused"
             } else if restarting {
@@ -1665,6 +1848,10 @@ fn inspect(bin: &Path, name: &str) -> Response {
             json_str(&started),
             json_str(&finished),
             labels_json(&labels),
+            str_array(&env),
+            str_array(&cmd),
+            extra.config,
+            extra.host,
             ports_json(ports, &[])
         ),
     )
@@ -2268,18 +2455,54 @@ fn image_by_id_prefix<'a>(images: &'a [Value], r: &str) -> Option<&'a Value> {
     hits.next().is_none().then_some(one)
 }
 
-/// A box's image id for `inspect`: the one kern recorded when the box started (`image_id` in
-/// `kern ps --json`), which a rebuild of the tag does not move, as Docker keeps the id a container
-/// was created from; for a record without one, the id its image's name has now.
-fn recorded_or_current_image_id(bin: &Path, v: &Value, image: &str) -> String {
-    match v
-        .get("image_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-    {
-        Some(id) => id.to_string(),
-        None => container_image_id(&kern_images(bin, false), image),
+/// `Config.Env` as Docker gives it: the container's own variables, then the image's (its `.image`
+/// sidecar's `env` lines) that the container did not set. MEASURED before: only the container's,
+/// where Docker's `docker run -e X=2 alpine` reads `[X=2 PATH=...]`.
+/// `stem` is the image's cache entry ([`stem_of_name`], [`stem_of_id`]).
+fn merged_env(stem: Option<&str>, own: &[String]) -> Vec<String> {
+    let mut env = own.to_vec();
+    let stem = stem.filter(|s| !s.is_empty() && !s.contains('/') && !s.starts_with('.'));
+    let text = stem
+        .zip(kern_common::xdg_cache_dir())
+        .and_then(|(stem, c)| {
+            std::fs::read_to_string(c.join("kern/images").join(format!("{stem}.image"))).ok()
+        })
+        .unwrap_or_default();
+    for e in text.lines().filter_map(|l| l.strip_prefix("env\t")) {
+        let key = e.split_once('=').map_or(e, |(k, _)| k);
+        if !own
+            .iter()
+            .any(|o| o.split_once('=').map_or(o.as_str(), |(k, _)| k) == key)
+        {
+            env.push(e.to_string());
+        }
     }
+    env
+}
+
+/// The cache entry of the image named `image`, from one `kern images --json`.
+fn stem_of_name<'a>(images: &'a [Value], image: &str) -> Option<&'a str> {
+    cached_image_in(images, image)
+        .and_then(|i| i.get("cache"))
+        .and_then(Value::as_str)
+}
+
+/// The cache entry whose content id is `id` (`sha256:<hex>`, as a box record holds it), from the
+/// cache directory and the memo of [`content_id_in`], without a `kern images --json`: that is a
+/// process, 2.4 ms median here, half of what an inspect costs (MEASURED, 40 runs each).
+fn stem_of_id(id: &str) -> Option<String> {
+    let hex = id.strip_prefix("sha256:")?;
+    let dir = kern_common::xdg_cache_dir()?.join("kern").join("images");
+    std::fs::read_dir(&dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(".image"))
+                .map(str::to_string)
+        })
+        .find(|stem| content_id_in(&dir, stem).as_deref() == Some(hex))
 }
 
 /// The image id of a container that runs `image`, as Docker reports it: `Image` in `inspect` and
@@ -6219,6 +6442,87 @@ pub(crate) fn handle(req: &Request, bin: &Path) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// `argv_inspect` reads `Config` and `HostConfig` back from the argv `kern box` was given, as
+    /// the create wrote it, and gives Docker's unset value for what was not asked.
+    #[test]
+    fn argv_inspect_reads_the_kept_flags_back() {
+        let argv: Vec<String> = [
+            "box",
+            "c1",
+            "-d",
+            "-e",
+            "A=1",
+            "-w",
+            "/tmp",
+            "-u",
+            "1000",
+            "-p",
+            "18099:80/tcp",
+            "-v",
+            "/srv:/x:ro",
+            "--memory",
+            "64m",
+            "--cpus",
+            "0.500",
+            "--entrypoint",
+            "/bin/sh",
+            "--pids-limit",
+            "50",
+            "--read-only",
+            "--cap-drop",
+            "NET_RAW",
+            "--ulimit",
+            "nofile=1024:2048",
+            "--image",
+            "alpine",
+            "--",
+            "-c",
+            "sleep 30",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let x = argv_inspect("c1", &argv);
+        assert_eq!(x.path.as_deref(), Some("/bin/sh"));
+        assert_eq!(x.args, ["-c", "sleep 30"]);
+        let cfg = json::parse(&format!("{{{}}}", &x.config[1..])).unwrap();
+        assert_eq!(cfg.get("Hostname").and_then(Value::as_str), Some("c1"));
+        assert_eq!(cfg.get("User").and_then(Value::as_str), Some("1000"));
+        assert_eq!(cfg.get("WorkingDir").and_then(Value::as_str), Some("/tmp"));
+        assert_eq!(
+            cfg.get("AttachStdout").and_then(Value::as_bool),
+            Some(false)
+        );
+        let h = json::parse(&format!("{{{}}}", &x.host[1..])).unwrap();
+        let n = |k: &str| h.get(k).and_then(Value::as_i64);
+        assert_eq!(n("Memory"), Some(64 << 20));
+        assert_eq!(
+            n("ShmSize"),
+            Some(64 << 20),
+            "unsized shm follows the memory cap"
+        );
+        assert_eq!(n("NanoCpus"), Some(500_000_000));
+        assert_eq!(n("PidsLimit"), Some(50));
+        assert_eq!(h.get("ReadonlyRootfs").and_then(Value::as_bool), Some(true));
+        let hp = h
+            .get("PortBindings")
+            .and_then(|p| p.get("80/tcp"))
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(|b| b.get("HostPort"))
+            .and_then(Value::as_str);
+        assert_eq!(hp, Some("18099"));
+        assert!(h.get("CapAdd").is_some_and(Value::is_null));
+        // Nothing asked: Docker's unset values, and no command.
+        let bare = argv_inspect("c2", &["box".to_string(), "c2".to_string()]);
+        assert_eq!(bare.path, None);
+        let h = json::parse(&format!("{{{}}}", &bare.host[1..])).unwrap();
+        assert_eq!(h.get("Memory").and_then(Value::as_i64), Some(0));
+        assert!(h.get("PidsLimit").is_some_and(Value::is_null));
+        assert!(h.get("Binds").is_some_and(Value::is_null));
+    }
 
     /// `HostConfig.VolumesFrom` becomes `--volumes-from`, each entry as given (the handler turns an
     /// ID into a name); it was refused outright before kern had the flag.
@@ -6237,8 +6541,6 @@ mod tests {
         assert_eq!(pairs[0][1], "data");
         assert_eq!(pairs[1][1], "logs:ro");
     }
-
-    use super::*;
 
     fn body(s: &str) -> Value {
         json::parse(s).unwrap_or(Value::Null)
