@@ -4214,7 +4214,12 @@ pub(crate) fn publish_refusal(
             crate::ui::display_box_name(&b.name, &b.pod),
             b.pod
         ),
-        None => match local_listener(hp) {
+        None => match docker_holder(hp) {
+            Some((who, how)) => format!(
+                "cannot publish host port {hp}: {e} - {who} is publishing it. {how}, or publish \
+                 this one on another port"
+            ),
+            None => match local_listener(hp) {
             Some((pid, comm)) => format!(
                 "cannot publish host port {hp}: {e} - no running kern box is publishing it: process \
                  {pid} ({comm}) is listening on it. Stop it, or publish this one on another port \
@@ -4225,7 +4230,73 @@ pub(crate) fn publish_refusal(
                  so it is held by {}. `ss -ltnp | grep :{hp}` names it when it is visible",
                 unseen_holder()
             ),
+            },
         },
+    })
+}
+
+/// Who in DOCKER publishes host port `hp`, for a port kern could not take: the container, asked of
+/// Docker's API (read only: `GET /containers/json`) when this user may reach its socket, else
+/// `Docker` alone when a `docker-proxy` holds the port (its command line is readable by every user,
+/// the socket only by the `docker` group). Asked only once the publish has failed, so a box that
+/// publishes freely pays nothing for it. `None` when Docker is not the holder kern can see.
+fn docker_holder(hp: u16) -> Option<(String, String)> {
+    use std::io::{Read, Write};
+    let sock = crate::global_env("DOCKER_HOST")
+        .and_then(|v| v.into_string().ok())
+        .and_then(|v| v.strip_prefix("unix://").map(std::path::PathBuf::from))
+        .filter(|p| !p.ends_with("kern/compat-docker.sock"))
+        .unwrap_or_else(|| std::path::PathBuf::from("/var/run/docker.sock"));
+    let asked = std::os::unix::net::UnixStream::connect(&sock)
+        .ok()
+        .and_then(|mut s| {
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+            let _ = s.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+            s.write_all(b"GET /containers/json HTTP/1.0\r\nHost: docker\r\n\r\n")
+                .ok()?;
+            let mut body = Vec::new();
+            let _ = s.take(4 << 20).read_to_end(&mut body);
+            let text = String::from_utf8_lossy(&body);
+            let (_, json) = text.split_once("\r\n\r\n")?;
+            let list = kern_common::json::parse(json).ok()?;
+            list.as_array()?.iter().find_map(|c| {
+                let publishes = c.get("Ports")?.as_array()?.iter().any(|p| {
+                    p.get("PublicPort")
+                        .and_then(kern_common::json::Value::as_i64)
+                        == Some(i64::from(hp))
+                });
+                if !publishes {
+                    return None;
+                }
+                let name = c
+                    .get("Names")
+                    .and_then(|n| n.as_array()?.first()?.as_str())
+                    .map(|n| n.trim_start_matches('/').to_string())
+                    .unwrap_or_default();
+                let image = c.get("Image").and_then(|i| i.as_str()).unwrap_or_default();
+                Some((
+                    format!("Docker container '{name}' ({image})"),
+                    format!("`docker stop {name}` frees it"),
+                ))
+            })
+        });
+    if asked.is_some() {
+        return asked;
+    }
+    let want = hp.to_string();
+    std::fs::read_dir("/proc").ok()?.flatten().find_map(|e| {
+        let cmd = std::fs::read(e.path().join("cmdline")).ok()?;
+        let args: Vec<&[u8]> = cmd.split(|b| *b == 0).collect();
+        let is_proxy = args.first().is_some_and(|a| a.ends_with(b"docker-proxy"));
+        let holds = args
+            .windows(2)
+            .any(|w| w[0] == b"-host-port" && w[1] == want.as_bytes());
+        (is_proxy && holds).then(|| {
+            (
+                "Docker (its docker-proxy)".to_string(),
+                format!("`docker ps --filter publish={hp}` shows which container"),
+            )
+        })
     })
 }
 

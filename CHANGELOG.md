@@ -302,6 +302,9 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   login keychain (Safari, Chrome, Firefox), and `untrust` takes it out; the VM serves the names on
   443, so the URL has no port. On Linux without NSS's `certutil` the names get HTTPS anyway for
   curl, Node and Python, and kern says what the browsers need.
+- **A port Docker holds is named**: `kern run -p` and compose say which Docker container publishes
+  the host port they cannot take (asked of Docker's API, read only), or that a `docker-proxy` holds
+  it when this user cannot reach Docker's socket.
 - **`kern image load --from-docker <image>...`** takes images out of Docker's own engine into kern's
   cache (`docker save`, which only reads), for trying kern beside Docker without pulling again.
 - **`kern compat docker status|enable|disable` with arguments is refused** instead of being run as a
