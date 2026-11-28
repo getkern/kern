@@ -19,7 +19,7 @@ over.**
 **[The runtime](https://github.com/getkern/kern)** ·
 **[MCP server](https://github.com/getkern/kern/blob/main/docs/MCP.md)** ·
 **[Security model](https://github.com/getkern/kern/blob/main/SECURITY.md)** ·
-**[Benchmarks](https://github.com/getkern/kern/blob/main/BENCHMARKS.md)**
+**[Benchmarks](https://github.com/getkern/kern/blob/main/docs/BENCHMARKS.md)**
 
 </div>
 
@@ -242,7 +242,7 @@ picks its build from the visible card has to see the same one the later calls wi
 Most of a call's cost is CPython starting inside the box, not the box. A
 [precompiled image](https://github.com/getkern/kern/tree/main/examples/precompiled-image) removes
 the stock image's compile step, and a prewarm pool serves calls from boxes already started. Method
-and numbers: [BENCHMARKS.md](https://github.com/getkern/kern/blob/main/BENCHMARKS.md).
+and numbers: [BENCHMARKS.md](https://github.com/getkern/kern/blob/main/docs/BENCHMARKS.md).
 
 ## Current limitations
 

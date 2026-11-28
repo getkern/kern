@@ -79,7 +79,7 @@ range), which
 fork `conmon` or round-trip a daemon every run, and kern keeps **0 RAM resident** where Docker holds
 154 to 160 MB before you run anything. Full method, including where kern *ties* (I/O, cold pull, in-box
 compute overhead, all physics, not runtime), is in
-[BENCHMARKS.md](https://github.com/getkern/kern/blob/main/BENCHMARKS.md).
+[BENCHMARKS.md](https://github.com/getkern/kern/blob/main/docs/BENCHMARKS.md).
 
 ## Runs where Docker won't
 

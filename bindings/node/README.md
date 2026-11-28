@@ -18,7 +18,7 @@ over.**
 **[The runtime](https://github.com/getkern/kern)** ·
 **[MCP server](https://github.com/getkern/kern/blob/main/docs/MCP.md)** ·
 **[Security model](https://github.com/getkern/kern/blob/main/SECURITY.md)** ·
-**[Benchmarks](https://github.com/getkern/kern/blob/main/BENCHMARKS.md)**
+**[Benchmarks](https://github.com/getkern/kern/blob/main/docs/BENCHMARKS.md)**
 
 </div>
 
@@ -343,7 +343,7 @@ RUN python3 -m compileall -q -j 0 /usr/local/lib/python3.12
 
 Build it once and pass it: `run_code(..., image="my-python")`. The default stays the stock tag,
 because an SDK that silently required a custom image would be worse than one that costs 29 ms and
-says so. Measured rootless on an idle machine; [BENCHMARKS.md](https://github.com/getkern/kern/blob/main/BENCHMARKS.md) has the method.
+says so. Measured rootless on an idle machine; [BENCHMARKS.md](https://github.com/getkern/kern/blob/main/docs/BENCHMARKS.md) has the method.
 
 ## Prewarming: a box ready before the call arrives
 
