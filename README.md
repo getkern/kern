@@ -94,6 +94,7 @@ agent's code runs in, called from Python, Node or any MCP client. kern calls a c
   you hand them over, with no network unless you ask.
 - **Your `docker-compose.yml`, unchanged**, and the `docker` CLI, Testcontainers and VS Code
   through `kern compat docker`, beside Docker or without it.
+- **Every service by name**: `compose up` prints `http://<service>.<project>.localhost`.
 - **No daemon, and root is never required.** Six namespaces, a read-only or overlay root, a seccomp
   allowlist by default, cgroup v2 limits.
 - **Full NVIDIA GPU support**: `--gpus all`, `--gpus 2`, `--gpus device=0,1`,
