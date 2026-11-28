@@ -1452,11 +1452,41 @@ fn joined(net_ref: &str, box_ref: &str) -> Result<Joined, Error> {
 /// to every running member's `/etc/hosts` and the members' to its own, so names resolve both ways
 /// at once. A network of another pod is refused with the reason (a box is in one pod).
 pub fn connect(net_ref: &str, box_ref: &str, aliases: &[String]) -> Result<(), Error> {
+    // EVERY ALIAS IS A NAME, checked before anything changes: it is written into each running
+    // member's `/etc/hosts` and into the network's record, so a newline in one added a line of its
+    // own (`--alias $'x\n1.2.3.4 github.com'`). The Docker API already checked it; the CLI did not.
+    for a in aliases {
+        if kern_common::BoxName::parse(a).is_err() {
+            return Err(Error::Cli(format!(
+                "network connect --alias {a:?}: an alias is a name (letters, digits, `.`, `_`, `-`)"
+            )));
+        }
+    }
     let j = joined(net_ref, box_ref)?;
     let name = j.inst.name.clone();
     if j.attached.iter().any(|a| a.bridge == j.net.bridge) {
         return Err(Error::Cli(format!(
             "endpoint with name {name} already exists in network {net_ref}"
+        )));
+    }
+    // A NAME ANOTHER MEMBER ANSWERS TO is not taken from it: the record and every `/etc/hosts` hold
+    // one address per name, so the alias moved the other box's traffic to this one, and a later
+    // connect of that box was given this box's address (two boxes, one IP, on one bridge).
+    let own: Vec<std::net::Ipv4Addr> = j
+        .net
+        .hosts
+        .iter()
+        .filter(|(_, n)| *n == name)
+        .map(|(ip, _)| *ip)
+        .collect();
+    if let Some(a) = aliases.iter().find(|a| {
+        j.net
+            .hosts
+            .iter()
+            .any(|(ip, n)| n == *a && *n != name && !own.contains(ip))
+    }) {
+        return Err(Error::Cli(format!(
+            "network connect --alias {a}: another member of {net_ref} already answers to {a}"
         )));
     }
     let ip = crate::commands::bridge_address_for(&j.stack, &j.net, &name)?;

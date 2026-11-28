@@ -5503,14 +5503,23 @@ fn exec_inspect(id: &str) -> Response {
 /// every stopped container when the caller asked for those with one label would remove what it
 /// meant to keep.
 fn containers_prune(bin: &Path, req: &Request) -> Response {
-    let filtered = req
+    // A FILTER THAT CANNOT BE READ IS NOT "NO FILTER": answered 400, as a filter kern does not
+    // apply is answered 501. Read as absent, it made a request for the boxes with one label remove
+    // every stopped box. Absent, empty and `{}` are the unfiltered prune.
+    if let Some(f) = req
         .param("filters")
-        .and_then(|f| json::parse(f).ok())
-        .is_some_and(|f| f.as_object().is_some_and(|o| !o.is_empty()));
-    if filtered {
-        return not_translated(
-            "container prune with filters (kern prunes every stopped container)",
-        );
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+    {
+        match json::parse(f).ok().as_ref().and_then(Value::as_object) {
+            Some([]) => {}
+            Some(_) => {
+                return not_translated(
+                    "container prune with filters (kern prunes every stopped container)",
+                )
+            }
+            None => return error(400, &format!("invalid filters: {f}")),
+        }
     }
     let (code, out, err) = kern(bin, &["container", "prune", "-f", "--reclaimed-bytes"]);
     if code != 0 {
@@ -7051,6 +7060,35 @@ mod tests {
             "error: x",
         ] {
             assert!(image_object_members(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    /// A container prune with a filter it cannot read is refused (400), one with a filter kern does
+    /// not apply too (501): neither reaches `kern container prune`, which removes every stopped box.
+    #[test]
+    fn a_container_prune_filter_is_never_read_as_none() {
+        let req = |f: &str| Request {
+            method: "POST".into(),
+            path: "/containers/prune".into(),
+            query: vec![("filters".into(), f.into())],
+            body: Vec::new(),
+            upgrade: false,
+            peer: None,
+            close: false,
+        };
+        // A binary that does not exist: reaching it would answer 500, not the code asserted.
+        let bin = Path::new("/nonexistent/kern");
+        for (f, want) in [
+            ("[1]", 400),
+            ("label=x", 400),
+            ("{not json", 400),
+            (r#"{"label":["x=y"]}"#, 501),
+            (r#"{"until":["1h"]}"#, 501),
+        ] {
+            let Response::Full { status, .. } = containers_prune(bin, &req(f)) else {
+                panic!("a whole body");
+            };
+            assert_eq!(status, want, "{f}");
         }
     }
 
