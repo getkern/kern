@@ -60,7 +60,7 @@ the VM shares.
 
 ## What was measured
 
-On Linux, with kern 0.57 and Claude Code 2.1.332 in `node:22`, a deliberately invalid key in the
+On Linux, with kern 0.61 and Claude Code 2.1.332 in `node:22`, a deliberately invalid key in the
 shell: the install from npm succeeded in the box (with `-it` too), `claude --version` answered,
 `claude -p` reached the API and came back with Anthropic's own "Invalid API key", and the box's
 environment held no copy of the key. The proxy adding the header itself is measured against an echo

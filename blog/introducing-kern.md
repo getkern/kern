@@ -1,6 +1,6 @@
 # Introducing kern: a container runtime that does less, on purpose
 
-> Updated for v0.57.0: `kern run` now runs an image, as `docker run` does, and a governed host
+> Updated for v0.61.0: `kern run` now runs an image, as `docker run` does, and a governed host
 > command is `kern limit`; the commands below are written that way. kern's Rust dependencies have
 > grown past `libc` since this post (local HTTPS, signed updates): each release's `kern.spdx.json`
 > lists them with their licenses.

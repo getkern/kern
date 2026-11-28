@@ -19,7 +19,7 @@ Every frame opens with `"schema"`, and `kern version --json` reports the same nu
 `json_schema`. A reader compares that number, never the version string. Under one schema a field is
 never renamed or retyped; a field may be added, so a reader ignores keys it does not know.
 
-Schema 2 (kern 0.57.0) removed the `runs` object, the counters of `kern limit`, which went with the
+Schema 2 (kern 0.61.0) removed the `runs` object, the counters of `kern limit`, which went with the
 verb. Everything else is as in schema 1.
 
 ## A frame
