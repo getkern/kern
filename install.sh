@@ -170,8 +170,15 @@ kern_macos() {
   # shellcheck disable=SC2016
   # KERN_INSTALL_FROM_MAC: the AppArmor step below is done here, so the Linux path must not tell
   # the reader to run it by hand (it did, in the middle of a Mac install that then did it itself).
+  # THE SCRIPT OF THAT VERSION for a given KERN_VERSION (Homebrew's formula pins one), `main`'s for
+  # the latest: a pinned install never runs a script newer than the release it installs.
+  case "${KERN_VERSION:-latest}" in
+    latest) vref=main ;;
+    v*) vref="$KERN_VERSION" ;;
+    *) vref="v$KERN_VERSION" ;;
+  esac
   limactl shell "$vm" sh -c 'curl -fsSL "$1" | sudo env KERN_VERSION="$2" KERN_INSTALL_FROM_MAC=1 sh' \
-    sh "https://raw.githubusercontent.com/${REPO}/main/install.sh" "${KERN_VERSION:-latest}" ||
+    sh "https://raw.githubusercontent.com/${REPO}/${vref}/install.sh" "${KERN_VERSION:-latest}" ||
     err "installing kern inside the VM failed."
   # shellcheck disable=SC2016
   limactl shell "$vm" sh -c '

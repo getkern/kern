@@ -1,9 +1,9 @@
 #!/bin/sh
-# Fill packaging/homebrew/kern.rb.in for a release tag and print the formula, for the tap repository
-# getkern/homebrew-tap (Formula/kern.rb). The SHA-256 is of the tag's source archive as GitHub serves
-# it, which is what Homebrew downloads and checks.
+# Fill packaging/homebrew/kern.rb.in for a release tag and print the formula, for homebrew-core
+# (Formula/k/kern.rb). The SHA-256 is of the tag's source archive as GitHub serves it, which is
+# what Homebrew downloads and checks.
 #
-#   scripts/homebrew-formula.sh v0.61.0 > ../homebrew-tap/Formula/kern.rb
+#   scripts/homebrew-formula.sh v0.61.0 > kern.rb
 set -eu
 tag="${1:?usage: scripts/homebrew-formula.sh vX.Y.Z}"
 case "$tag" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "not a release tag: $tag" >&2; exit 2 ;; esac

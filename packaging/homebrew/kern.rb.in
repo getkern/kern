@@ -1,7 +1,7 @@
-# Homebrew formula for kern, the template `scripts/homebrew-formula.sh <tag>` fills in.
-# The filled formula goes in the tap repository getkern/homebrew-tap as Formula/kern.rb:
+# Homebrew formula for kern, the template `scripts/homebrew-formula.sh <tag>` fills in, for
+# homebrew-core (Formula/k/kern.rb), so that a Mac installs kern with
 #
-#   brew install getkern/tap/kern
+#   brew install kern
 #
 # kern is a Linux runtime. On a Mac it runs in a small Lima VM, as Colima and Podman do: this
 # formula installs a `kern` command and Lima, and the first `kern` makes the VM and installs kern
