@@ -10862,7 +10862,13 @@ fn hold_until_the_pod_is_gone() -> ! {
     let mut missing_in_a_row = 0u8;
     loop {
         std::thread::sleep(POLL);
-        let (next, release) = pod_holder_verdict(missing_in_a_row, dir.try_exists());
+        // ITS DIRECTORY AND KERN'S REGISTRY BESIDE IT. `<runtime>/kern/instances` exists whenever
+        // kern is in use there; a `rm -rf` of the runtime directory that raced a pool filler writing
+        // into the slot left `kern/netpool/<slot>` behind ("Directory not empty"), and the holder of
+        // that slot saw its directory and held its pasta (29 MB) for good. MEASURED: 2 of 10. Both
+        // probes keep the rule above: only a definite absence counts.
+        let probe = holder_dirs_probe(&dir);
+        let (next, release) = pod_holder_verdict(missing_in_a_row, probe);
         missing_in_a_row = next;
         // AND THE MEMBERS DECIDE, NOT ONLY THE DIRECTORY.
         //
@@ -10939,6 +10945,25 @@ fn this_netns_has_other_processes() -> bool {
         }
     }
     false
+}
+
+/// Whether the holder's directory AND the registry of the kern runtime above it exist: `Ok(false)`
+/// when either is definitely gone, `Err` when either cannot be told (kept as "there").
+fn holder_dirs_probe(dir: &std::path::Path) -> std::io::Result<bool> {
+    // A POOL SLOT ONLY (`<runtime>/kern/netpool/<slot>`): a slot is made after a box ran, when the
+    // registry exists. A pod made by `kern pod create` may come before any box, with no registry
+    // yet, and must not be released for it.
+    let parent = dir.parent();
+    let registry = parent
+        .filter(|p| p.file_name().is_some_and(|n| n == "netpool"))
+        .and_then(std::path::Path::parent)
+        .map(|k| k.join("instances"));
+    let own = dir.try_exists()?;
+    let reg = match registry {
+        Some(r) => r.try_exists()?,
+        None => true,
+    };
+    Ok(own && reg)
 }
 
 fn pod_holder_verdict(missing_in_a_row: u8, probe: std::io::Result<bool>) -> (u8, bool) {
@@ -13407,6 +13432,30 @@ mod pod_holder_watchdog_tests {
     /// underneath it, and the holder gone within 70 seconds - two polls of 30. That measurement is
     /// not repeated in the suite, because a minute of sleeping per run buys nothing this function
     /// does not decide.
+    /// A POOL SLOT is released once kern's registry beside it is gone, even with its own directory
+    /// left (a removal that raced its filler); a pod's directory alone decides for a pod, which may
+    /// exist before any box made the registry.
+    #[test]
+    fn a_pool_slot_needs_the_registry_and_a_pod_does_not() {
+        let base = std::env::temp_dir().join(format!("kern-probe-{}", std::process::id()));
+        let slot = base.join("kern/netpool/s1");
+        let pod = base.join("kern/pods/p1");
+        let _ = std::fs::create_dir_all(&slot);
+        let _ = std::fs::create_dir_all(&pod);
+        let _ = std::fs::create_dir_all(base.join("kern/instances"));
+        assert!(matches!(super::holder_dirs_probe(&slot), Ok(true)));
+        let _ = std::fs::remove_dir_all(base.join("kern/instances"));
+        assert!(
+            matches!(super::holder_dirs_probe(&slot), Ok(false)),
+            "slot without registry"
+        );
+        assert!(
+            matches!(super::holder_dirs_probe(&pod), Ok(true)),
+            "a pod is not judged by the registry"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn a_pod_holder_releases_only_on_a_repeated_definite_absence() {
         let enoent = || Ok(false);

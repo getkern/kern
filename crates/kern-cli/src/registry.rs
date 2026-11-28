@@ -2037,7 +2037,7 @@ pub(crate) fn existing_logs_dir() -> Option<PathBuf> {
     existing_runtime_subdir("logs")
 }
 
-fn existing_runtime_subdir(leaf: &str) -> Option<PathBuf> {
+pub(crate) fn existing_runtime_subdir(leaf: &str) -> Option<PathBuf> {
     runtime_subdir_candidates(leaf)
         .into_iter()
         .find(|d| d.exists())

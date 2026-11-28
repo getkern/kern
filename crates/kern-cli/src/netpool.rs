@@ -412,9 +412,17 @@ pub(crate) fn fill_verb(kind: &str) -> i32 {
     let Some(kind) = Kind::parse(kind) else {
         return 2;
     };
-    let Some(root) = root() else {
-        return 1;
+    // NOT `root()`, WHICH MAKES EVERY MISSING PARENT. A filler starts after the box that asked for
+    // it; one that ran after its runtime directory was removed (a test's, a logged-out user's)
+    // built the tree again and put a slot in it, whose holder then saw its directory there and held
+    // its namespaces and its pasta (29 MB) for good. MEASURED: two slots of a removed test runtime
+    // alive minutes later, the tree recreated around them. Only an existing pool directory is filled.
+    let Some(root) = crate::registry::existing_runtime_subdir("netpool") else {
+        return 0;
     };
+    if !root.is_dir() {
+        return 0;
+    }
     let lock_path = root.join(format!(".fill-{}.lock", kind.as_str()));
     let Ok(lock) = std::fs::OpenOptions::new()
         .create(true)
@@ -429,7 +437,8 @@ pub(crate) fn fill_verb(kind: &str) -> i32 {
         return 0; // another filler of this kind is at work
     }
     sweep(&root);
-    while ready_count(&root, kind) < TARGET {
+    // Asked again before each slot: the runtime directory can go while this fills.
+    while root.is_dir() && ready_count(&root, kind) < TARGET {
         match build(&root, kind) {
             Ok(()) => {}
             Err(why) => {
