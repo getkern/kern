@@ -443,11 +443,13 @@ pub fn info() -> Result<(), Error> {
     // knows what they are and how to turn them off.
     if which("pasta") {
         let (single, range, used) = crate::netpool::counts();
+        let keep = crate::netpool::target_setting();
         row(
             "net pool",
             &format!(
-                "{} ready, {used} in use: a box's NAT made ahead of it, so it starts without waiting \
-                 for pasta (`KERN_NET_POOL=0` turns this off)",
+                "{} ready, {used} in use, {keep} kept ready: a box's NAT made ahead of it, so it \
+                 starts without waiting for pasta, about 29 MB each (`kern config set net_pool N`, \
+                 0 turns it off)",
                 single + range
             ),
         );

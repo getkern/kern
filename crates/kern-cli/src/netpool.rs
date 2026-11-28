@@ -51,9 +51,18 @@ const BUILDER: &str = "builder";
 const FAILED: &str = ".failed";
 /// How long a failure stops new attempts.
 const FAILED_BACKOFF: std::time::Duration = std::time::Duration::from_secs(300);
-/// Slots kept ready per kind. One serves a box started after the previous one's slot was refilled;
-/// a burst beyond it takes the in-place path, as before.
-const TARGET: usize = 1;
+/// Slots kept ready per kind when `[kern] net_pool` is not set. One serves a box started after the
+/// previous one's slot was refilled; a burst beyond it takes the in-place path, as before.
+pub(crate) const TARGET_DEFAULT: usize = 1;
+
+/// Slots kept ready per kind: `[kern] net_pool`, else [`TARGET_DEFAULT`]. Read from the config the
+/// starting box has already loaded (`load_cached`), so asking costs no second read of kern.toml.
+fn target() -> usize {
+    crate::config::load_cached(None)
+        .ok()
+        .and_then(|c| c.kern.net_pool)
+        .map_or(TARGET_DEFAULT, usize::from)
+}
 /// The longest a holder may take to report its namespaces, as `pod create` allows.
 const HOLDER_READY_MS: i32 = 10_000;
 
@@ -86,12 +95,26 @@ impl Kind {
 
 /// `KERN_NET_POOL=0` turns the pool off (every box takes the in-place path), for a measurement or a
 /// host where idle namespaces are not wanted.
+/// How many NATs this host keeps ready, for `kern info`: 0 when the pool is off.
+pub(crate) fn target_setting() -> usize {
+    if enabled() {
+        target()
+    } else {
+        0
+    }
+}
+
 fn enabled() -> bool {
-    crate::global_env("KERN_NET_POOL").is_none_or(|v| v != "0")
+    crate::global_env("KERN_NET_POOL").is_none_or(|v| v != "0") && target() > 0
 }
 
 fn root() -> Option<PathBuf> {
     crate::registry::runtime_subdir_public("netpool").ok()
+}
+
+/// The pool directory where it exists, never made: for a verb that only removes from it.
+fn existing_runtime_root() -> Option<PathBuf> {
+    crate::registry::existing_runtime_subdir("netpool")
 }
 
 /// `pid:starttime`, the identity the registry and the pods record.
@@ -268,7 +291,7 @@ fn refill_in_background(kind: Kind) {
     if recently_failed(&root, kind) {
         return;
     }
-    if ready_count(&root, kind) >= TARGET {
+    if ready_count(&root, kind) >= target() {
         return;
     }
     let Ok(exe) = std::env::current_exe() else {
@@ -406,7 +429,7 @@ pub(crate) fn counts() -> (usize, usize, usize) {
     )
 }
 
-/// `kern __netpool-fill <kind>` (hidden): make slots of `kind` until [`TARGET`] are ready. One filler
+/// `kern __netpool-fill <kind>` (hidden): make slots of `kind` until [`target`] are ready. One filler
 /// per kind at a time (a lock), so a burst of boxes asks for slots without making a slot each.
 pub(crate) fn fill_verb(kind: &str) -> i32 {
     let Some(kind) = Kind::parse(kind) else {
@@ -438,7 +461,7 @@ pub(crate) fn fill_verb(kind: &str) -> i32 {
     }
     sweep(&root);
     // Asked again before each slot: the runtime directory can go while this fills.
-    while root.is_dir() && ready_count(&root, kind) < TARGET {
+    while root.is_dir() && ready_count(&root, kind) < target() {
         match build(&root, kind) {
             Ok(()) => {}
             Err(why) => {
@@ -500,16 +523,37 @@ pub(crate) fn release_orphans() {
 /// than when their watchdog notices the directory is gone (up to a minute). A claimed slot is left
 /// to its box.
 pub(crate) fn discard_ready() {
-    let Some(root) = root() else {
+    discard_ready_beyond(0);
+}
+
+/// End the ready slots of each kind beyond the first `keep`, for `kern config set net_pool`: a pool
+/// made smaller, or turned off, no longer holds what it will never hand out (each slot about 29 MB).
+/// MEASURED before: after `net_pool 0` the three ready slots stayed, and nothing would claim them.
+pub(crate) fn discard_ready_beyond(keep: usize) {
+    let Some(root) = existing_runtime_root() else {
         return;
     };
     let Ok(rd) = std::fs::read_dir(&root) else {
         return;
     };
+    let mut kept: Vec<(Option<Kind>, usize)> = Vec::new();
     for e in rd.flatten() {
         let dir = e.path();
         if !dir.join(READY).exists() || dir.join(CLAIMED).exists() {
             continue;
+        }
+        let kind = read(&dir, KIND).and_then(|k| Kind::parse(&k));
+        match kept.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, n)) if *n < keep => {
+                *n += 1;
+                continue;
+            }
+            Some(_) => {}
+            None if keep > 0 => {
+                kept.push((kind, 1));
+                continue;
+            }
+            None => {}
         }
         let holder = read(&dir, HOLDER).and_then(|h| alive(&h));
         let netns: Option<u64> = read(&dir, NETNS).and_then(|n| n.trim().parse().ok());

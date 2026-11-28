@@ -71,6 +71,13 @@ narrow one: the GPU a stack asks for (`gpus:`, a `deploy` reservation, `runtime:
 They are read only from your own config, never from a file a stack names, so a downloaded stack
 cannot grant itself anything. The first two are ceilings: a stack cannot ask for more.
 
+`net_pool` is how many networks kern keeps ready for boxes on their own network (the default
+one), so a box starts without waiting for pasta: 1 by default, 0 turns it off, at most 8. Each
+ready one holds about 29 MB of memory. With 3, a burst of three boxes started in 7 ms instead of
+18 on the machine kern is built on; with 1, two boxes started back to back take 5 and 15 ms.
+`kern config set net_pool N` removes the ready ones past the new number at once, and `kern info`
+says how many are ready and kept.
+
 `sandbox_history` is where kern keeps one line per finished box (time, name, image, run time, exit
 code, outcome, GPU; never the output), which `kern sandbox history` and the Sandboxes tab of
 `kern top` read:

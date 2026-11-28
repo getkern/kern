@@ -54,6 +54,7 @@ fn applies_when(key: &str) -> &'static str {
         "log_max_size" | "log_max_file" => "applies to boxes started from now on",
         "log_keep_ended" => "applied each time a box starts with -d",
         "build_keep" => "applied each time a build ends",
+        "net_pool" => "ready NATs past it go now; the pool fills to it at the next box start",
         "sandbox_history_max_size" => "applied at the next finished sandbox",
         _ => "applies from the next command",
     }
@@ -104,6 +105,13 @@ pub fn config_set(args: &[String]) -> Result<(), Error> {
         crate::history::set_keep(keep).map_err(Error::Config)?;
     } else {
         crate::config::set_kern_key(key, Some(&toml)).map_err(Error::Config)?;
+    }
+    // A SMALLER POOL GIVES BACK WHAT IT NO LONGER KEEPS, now: a ready NAT past the new number is
+    // never handed out again (the pool fills to the number, it does not trim to it).
+    if key == "net_pool" {
+        if let Ok(n) = toml.parse::<usize>() {
+            crate::netpool::discard_ready_beyond(n);
+        }
     }
     let path = crate::config::active_path()
         .map(|p| p.display().to_string())
@@ -395,6 +403,9 @@ pub fn config_unset(args: &[String]) -> Result<(), Error> {
         crate::history::set_keep(crate::history::Keep::Memory).map_err(Error::Config)?;
     }
     crate::config::set_kern_key(key, None).map_err(Error::Config)?;
+    if key == "net_pool" {
+        crate::netpool::discard_ready_beyond(crate::netpool::TARGET_DEFAULT);
+    }
     println!(
         "{}unset{} {key}  {}(kern's default again){}",
         p.g, p.z, p.d, p.z

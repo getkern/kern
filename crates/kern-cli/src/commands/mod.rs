@@ -13081,6 +13081,9 @@ log_max_file = 2
 log_keep_ended = "7d"         # remove the log of a box that ended after this long
 log_driver = "json-file"      # or "journald" (also writes the journal), or "none"
 
+# Networks made ahead, so a box starts without waiting for pasta: about 29 MB each, 0 turns it off.
+net_pool = 1
+
 # Sandboxes (the SDKs and the MCP server): where finished ones are recorded.
 sandbox_history = "memory"    # "disk" keeps them across reboots
 sandbox_history_max_size = "1m"

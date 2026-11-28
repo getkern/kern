@@ -237,6 +237,11 @@ pub struct KernSettings {
     /// when a build ends, as `kern build prune --keep N` would. A build still running is never
     /// removed. Absent means every record is kept, which is what kern always did.
     pub build_keep: Option<u32>,
+    /// `net_pool` - how many NATs kern keeps ready, per kind of uid map, for boxes on their own
+    /// network: a box that finds one starts without waiting for pasta. MEASURED: each ready NAT holds
+    /// about 29 MB resident (its pasta's buffers), and with 3 ready a burst of 3 boxes started in
+    /// 7 ms instead of 18. Absent means 1; 0 turns the pool off, as `KERN_NET_POOL=0` does; at most 8.
+    pub net_pool: Option<u8>,
     /// `sandbox_history_max_size` - the size at which the finished-sandbox history rotates. The
     /// history holds this file and one rotated generation, so it is bounded at twice this. Absent
     /// means 1 MiB, about 18 000 lines.
@@ -317,6 +322,11 @@ pub(crate) const SETTABLE_KERN_KEYS: &[(&str, SettingKind, &str)] = &[
         "build_keep",
         SettingKind::Count,
         "build records to keep; older ones go when a build ends (default: all)",
+    ),
+    (
+        "net_pool",
+        SettingKind::CountOrZero,
+        "NATs kept ready so a box starts without waiting for pasta, about 29 MB each (default 1, 0 = off, at most 8)",
     ),
     (
         "sandbox_history_max_size",
@@ -422,6 +432,8 @@ pub(crate) enum SettingKind {
     Size,
     /// A positive integer, written bare.
     Count,
+    /// A whole number, 0 included, written bare.
+    CountOrZero,
     /// A duration (`30m`, `24h`, `7d`), written as a TOML string.
     Duration,
     /// `true` / `false`, written bare.
@@ -456,6 +468,10 @@ pub(crate) fn kern_value_toml(kind: SettingKind, value: &str) -> Result<String, 
         SettingKind::Count => match v.parse::<u32>() {
             Ok(n) if n > 0 => Ok(n.to_string()),
             _ => Err(format!("{v:?}: expected a whole number, 1 or more")),
+        },
+        SettingKind::CountOrZero => match v.parse::<u32>() {
+            Ok(n) => Ok(n.to_string()),
+            _ => Err(format!("{v:?}: expected a whole number, 0 or more")),
         },
         SettingKind::Duration => match parse_keep_secs(v) {
             Some(_) => Ok(format!("\"{v}\"")),
@@ -1294,6 +1310,12 @@ fn apply_kern(k: &mut KernSettings, key: &str, v: &str) -> Result<(), String> {
                     "[kern] log_keep_ended = '{raw}': expected a duration like \"30m\", \"24h\" or \
                      \"7d\", at least one second"
                 )
+            })?);
+        }
+        "net_pool" => {
+            let n = value_u32(v)?;
+            k.net_pool = Some(u8::try_from(n).ok().filter(|n| *n <= 8).ok_or_else(|| {
+                format!("[kern] net_pool = {n}: expected 0 to 8 (each ready NAT holds about 29 MB)")
             })?);
         }
         "build_keep" => {
@@ -4901,6 +4923,7 @@ mod retention_settings_tests {
             let sample = match kind {
                 SettingKind::Size => "10m",
                 SettingKind::Count => "5",
+                SettingKind::CountOrZero => "2",
                 SettingKind::Duration => "24h",
                 SettingKind::Bool => "true",
                 SettingKind::Word(w) => w[0],
@@ -4934,6 +4957,20 @@ mod retention_settings_tests {
         assert!(kern_value_toml(SettingKind::Word(&["memory", "disk"]), "tape").is_err());
     }
 
+    /// `net_pool` takes 0 (the pool off) to 8, and nothing past it: each ready NAT holds ~29 MB.
+    #[test]
+    fn net_pool_takes_zero_to_eight() {
+        for (v, want) in [("0", Some(0u8)), ("1", Some(1)), ("8", Some(8))] {
+            let mut k = KernSettings::default();
+            apply_kern(&mut k, "net_pool", v).expect("in range");
+            assert_eq!(k.net_pool, want, "{v}");
+        }
+        for v in ["9", "300", "\"2\"", "-1"] {
+            let mut k = KernSettings::default();
+            assert!(apply_kern(&mut k, "net_pool", v).is_err(), "{v} must be refused");
+        }
+    }
+
     /// Every settable key is one the loader knows: a key in the table that `apply_kern` ignored would
     /// be written by `config set` and then do nothing, with only a warning to say so.
     #[test]
@@ -4942,6 +4979,7 @@ mod retention_settings_tests {
             let sample = match kind {
                 SettingKind::Size => "\"10m\"".to_string(),
                 SettingKind::Count => "5".to_string(),
+                SettingKind::CountOrZero => "2".to_string(),
                 SettingKind::Duration => "\"24h\"".to_string(),
                 SettingKind::Bool => "true".to_string(),
                 SettingKind::Word(w) => format!("\"{}\"", w[0]),

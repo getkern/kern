@@ -298,6 +298,9 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   connection; each egress door serves at most 512 connections at once.
 - **`kern network connect --alias` takes a name**, and not the name another member answers to.
 - **`kern stop` of a box with `--user` leaves no NAT process behind.**
+- **`[kern] net_pool` sets how many networks are kept ready** (default 1, 0 turns the pool off, at
+  most 8, about 29 MB each): with 3, a burst of three boxes starts in 7 ms instead of 18. Lowering
+  it removes the ready ones past the new number at once; `kern info` shows ready and kept.
 - **`kern network connect` of a box started with `--network container:<box>` is refused**, naming the
   box to connect instead; the attach socket admits its own user only; kern's Docker API refuses a
   name or reference that begins with `-`; `kern top` reads at most 4 KiB of a command line.
