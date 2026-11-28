@@ -315,6 +315,10 @@ pub(crate) fn write_image_config(
     if let Some(a) = &c.architecture {
         line("arch", a);
     }
+    // ADDITIVE like `repodigest`: an older entry has none, and its inspect has no `RootFS`.
+    for d in &c.diff_ids {
+        line("diffid", d);
+    }
     // One `history` line per step, its five fields tab-separated and escaped (a `created_by` holds
     // tabs and newlines as a matter of course): created, made-a-layer, compressed size, created_by,
     // comment. ADDITIVE like `repodigest`: an older entry has none and lists no history.
@@ -428,6 +432,7 @@ pub(crate) fn read_image_config(path: &std::path::Path) -> kern_oci::ImageConfig
             "stopsignal" => c.stop_signal = Some(v.to_string()),
             "digest" => c.digest = Some(v.to_string()),
             "repodigest" => c.repo_digest = Some(v.to_string()),
+            "diffid" => c.diff_ids.push(v.to_string()),
             "history" => {
                 let f: Vec<&str> = v.split('\t').collect();
                 if let [created, layer, size, by, comment] = f.as_slice() {

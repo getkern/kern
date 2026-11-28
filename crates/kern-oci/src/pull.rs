@@ -132,6 +132,9 @@ pub struct ImageConfig {
     /// volume at each one no mount of its own covers, as a docker container does. Only paths
     /// [`volume_path_is_valid`] accepts, normalised, at most [`MAX_IMAGE_VOLUMES`].
     pub volumes: Vec<String>,
+    /// `rootfs.diff_ids`, oldest layer first: the digest of each layer UNCOMPRESSED, Docker's
+    /// `RootFS.Layers`. Empty for a build and for an entry cached before it was kept.
+    pub diff_ids: Vec<String>,
 }
 
 /// How many `VOLUME` paths an image may declare: each is a directory and a mount at every start, and
@@ -798,6 +801,9 @@ pub(crate) fn parse_image_config(blob: &str) -> ImageConfig {
         history: history_after(blob),
         architecture: first_str(blob, "architecture").and_then(nonempty),
         volumes: volumes_after(cfg),
+        diff_ids: object_after(blob, "rootfs")
+            .map(|r| str_array_after(r, "diff_ids"))
+            .unwrap_or_default(),
     }
 }
 

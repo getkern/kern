@@ -1654,7 +1654,7 @@ fn inspect_image(name: &str, json: bool) -> Result<(), Error> {
             // disagreed about what kern knows, and `Labels` appeared in neither. An image's labels
             // are where `org.opencontainers.image.*` lives - source commit, version, licence - so a
             // consumer asking kern for them was told the image has none.
-            "[{{\"RepoTags\":[{}],\"RepoDigests\":[{}],\"Os\":\"linux\",\"Architecture\":{},\"Size\":{},\"Config\":{{\"Entrypoint\":{},\"Cmd\":{},\"Env\":{},\"WorkingDir\":{},\"User\":{},\"ExposedPorts\":{{{}}},\"StopSignal\":{},\"Labels\":{},\"Healthcheck\":{}}}}}]",
+            "[{{\"RepoTags\":[{}],\"RepoDigests\":[{}],\"Os\":\"linux\",\"Architecture\":{},\"Size\":{},\"Config\":{{\"Entrypoint\":{},\"Cmd\":{},\"Env\":{},\"WorkingDir\":{},\"User\":{},\"ExposedPorts\":{{{}}},\"StopSignal\":{},\"Labels\":{},\"Healthcheck\":{}}}{}}}]",
             json_str(name),
             // The repository digest the pull recorded, as Docker lists it (`repo@sha256:...`);
             // empty for a build, a commit, a load, or an image pulled before it was recorded.
@@ -1683,6 +1683,14 @@ fn inspect_image(name: &str, json: bool) -> Result<(), Error> {
             opt(&cfg.stop_signal),
             labels_object(cfg.labels.iter().cloned()),
             healthcheck_json(cfg.healthcheck.as_ref()),
+            // Docker's `RootFS`: the layers' uncompressed digests the image's config lists, kept
+            // by the pull. None for a build, a commit, or an entry cached before they were kept,
+            // where kern has no digest to give.
+            if cfg.diff_ids.is_empty() {
+                String::new()
+            } else {
+                format!(",\"RootFS\":{{\"Type\":\"layers\",\"Layers\":{}}}", arr(&cfg.diff_ids))
+            },
         );
         return Ok(());
     }

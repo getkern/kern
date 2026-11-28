@@ -1483,8 +1483,18 @@ fn argv_inspect(name: &str, argv: &[String]) -> ArgvInspect {
             ))
         })
         .collect();
+    // The procfs paths kern makes read-only or hides, the lists the runtime applies; none for a
+    // `--privileged` box, which sees `/proc` whole as Docker's does.
+    let (masked, readonly) = if has("--privileged") {
+        ("[]".to_string(), "[]".to_string())
+    } else {
+        (
+            str_array(&kern_isolation::MASKED_PROC_PATHS.map(str::to_string)),
+            str_array(&kern_isolation::READONLY_PROC_PATHS.map(str::to_string)),
+        )
+    };
     let host = format!(
-        ",\"Binds\":{},\"ContainerIDFile\":\"\",\"LogConfig\":{{\"Type\":\"json-file\",\"Config\":{{}}}},\"PortBindings\":{},\"AutoRemove\":{},\"VolumeDriver\":\"\",\"VolumesFrom\":{},\"ConsoleSize\":[0,0],\"CapAdd\":{},\"CapDrop\":{},\"CgroupnsMode\":\"private\",\"Dns\":{},\"DnsOptions\":{},\"DnsSearch\":{},\"ExtraHosts\":{},\"GroupAdd\":{},\"IpcMode\":\"private\",\"Cgroup\":\"\",\"Links\":null,\"OomScoreAdj\":0,\"PidMode\":\"\",\"PublishAllPorts\":{},\"ReadonlyRootfs\":{},\"SecurityOpt\":{},\"UTSMode\":\"\",\"UsernsMode\":\"\",\"ShmSize\":{shm},\"Runtime\":\"kern\",\"Isolation\":\"\",\"CpuShares\":0,\"Memory\":{memory},\"NanoCpus\":{nano_cpus},\"CgroupParent\":\"\",\"BlkioWeight\":0,\"BlkioWeightDevice\":null,\"BlkioDeviceReadBps\":null,\"BlkioDeviceWriteBps\":null,\"BlkioDeviceReadIOps\":null,\"BlkioDeviceWriteIOps\":null,\"CpuPeriod\":0,\"CpuQuota\":0,\"CpuRealtimePeriod\":0,\"CpuRealtimeRuntime\":0,\"CpusetCpus\":{},\"CpusetMems\":\"\",\"Devices\":null,\"DeviceCgroupRules\":null,\"DeviceRequests\":null,\"MemoryReservation\":{},\"MemorySwap\":0,\"MemorySwappiness\":null,\"OomKillDisable\":null,\"PidsLimit\":{},\"Ulimits\":{},\"CpuCount\":0,\"CpuPercent\":0,\"IOMaximumIOps\":0,\"IOMaximumBandwidth\":0,\"MaskedPaths\":[],\"ReadonlyPaths\":[]",
+        ",\"Binds\":{},\"ContainerIDFile\":\"\",\"LogConfig\":{{\"Type\":\"json-file\",\"Config\":{{}}}},\"PortBindings\":{},\"AutoRemove\":{},\"VolumeDriver\":\"\",\"VolumesFrom\":{},\"ConsoleSize\":[0,0],\"CapAdd\":{},\"CapDrop\":{},\"CgroupnsMode\":\"private\",\"Dns\":{},\"DnsOptions\":{},\"DnsSearch\":{},\"ExtraHosts\":{},\"GroupAdd\":{},\"IpcMode\":\"private\",\"Cgroup\":\"\",\"Links\":null,\"OomScoreAdj\":0,\"PidMode\":\"\",\"PublishAllPorts\":{},\"ReadonlyRootfs\":{},\"SecurityOpt\":{},\"UTSMode\":\"\",\"UsernsMode\":\"\",\"ShmSize\":{shm},\"Runtime\":\"kern\",\"Isolation\":\"\",\"CpuShares\":0,\"Memory\":{memory},\"NanoCpus\":{nano_cpus},\"CgroupParent\":\"\",\"BlkioWeight\":0,\"BlkioWeightDevice\":null,\"BlkioDeviceReadBps\":null,\"BlkioDeviceWriteBps\":null,\"BlkioDeviceReadIOps\":null,\"BlkioDeviceWriteIOps\":null,\"CpuPeriod\":0,\"CpuQuota\":0,\"CpuRealtimePeriod\":0,\"CpuRealtimeRuntime\":0,\"CpusetCpus\":{},\"CpusetMems\":\"\",\"Devices\":null,\"DeviceCgroupRules\":null,\"DeviceRequests\":null,\"MemoryReservation\":{},\"MemorySwap\":0,\"MemorySwappiness\":null,\"OomKillDisable\":null,\"PidsLimit\":{},\"Ulimits\":{},\"CpuCount\":0,\"CpuPercent\":0,\"IOMaximumIOps\":0,\"IOMaximumBandwidth\":0,\"MaskedPaths\":{masked},\"ReadonlyPaths\":{readonly}",
         arr_or_null(all(&["-v", "--volume"])),
         ports_json(&bindings.join(","), &[]),
         has("--rm"),
@@ -1516,9 +1526,34 @@ fn argv_inspect(name: &str, argv: &[String]) -> ArgvInspect {
     }
 }
 
+/// Docker's `GraphDriver` of the box `name`: the overlay kern mounts its root with, the image's
+/// directory below (`rootfs`, as `kern inspect --json` reports it) and the box's own `upper` and
+/// `work` in its record directory once it has run. There is no `MergedDir`: the merged root exists
+/// only in the box's mount namespace, not on the host.
+fn graph_driver_json(name: &str, rootfs: &str) -> String {
+    let mut data: Vec<(String, String)> = Vec::new();
+    if !rootfs.is_empty() {
+        data.push(("LowerDir".to_string(), rootfs.to_string()));
+    }
+    if valid_name(name) {
+        if let Some(dir) = kern_common::xdg_data_dir().map(|d| d.join("kern/boxes").join(name)) {
+            for (k, sub) in [("UpperDir", "upper"), ("WorkDir", "work")] {
+                let p = dir.join(sub);
+                if p.is_dir() {
+                    data.push((k.to_string(), p.display().to_string()));
+                }
+            }
+        }
+    }
+    format!(
+        "\"GraphDriver\":{{\"Name\":\"overlay\",\"Data\":{}}}",
+        labels_json(&data)
+    )
+}
+
 /// The top-level fields of a `docker inspect` that name host paths and labels kern has no
 /// counterpart for: what Docker writes when there is none.
-const INSPECT_EMPTY_FIELDS: &str = "\"Platform\":\"linux\",\"Driver\":\"overlay\",\"GraphDriver\":{\"Name\":\"overlay\",\"Data\":{}},\"MountLabel\":\"\",\"ProcessLabel\":\"\",\"AppArmorProfile\":\"\",\"ExecIDs\":null,\"ResolvConfPath\":\"\",\"HostnamePath\":\"\",\"HostsPath\":\"\",\"LogPath\":\"\"";
+const INSPECT_EMPTY_FIELDS: &str = "\"Platform\":\"linux\",\"Driver\":\"overlay\",\"MountLabel\":\"\",\"ProcessLabel\":\"\",\"AppArmorProfile\":\"\",\"ExecIDs\":null,\"ResolvConfPath\":\"\",\"HostnamePath\":\"\",\"HostsPath\":\"\",\"LogPath\":\"\"";
 
 /// `NetworkSettings.Ports`: `{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"56679"}]}`.
 fn ports_json(ports: &str, exposed: &[String]) -> String {
@@ -1685,13 +1720,14 @@ fn inspect(bin: &Path, name: &str) -> Response {
         return json_response(
             200,
             format!(
-                "{{\"Id\":{},\"Created\":{},\"Name\":{},\"Path\":{},\"Args\":{},\"Image\":{},\"RestartCount\":0,{INSPECT_EMPTY_FIELDS},\"State\":{{\"Status\":\"created\",\"Running\":false,\"Paused\":false,\"Restarting\":false,\"OOMKilled\":false,\"Dead\":false,\"Pid\":0,\"ExitCode\":0,\"Error\":\"\",\"StartedAt\":\"{ZERO_TIME}\",\"FinishedAt\":\"{ZERO_TIME}\"}},\"Config\":{{\"Image\":{},\"Env\":{},\"Cmd\":{},\"Labels\":{},\"Tty\":{tty},\"OpenStdin\":{open_stdin}{}}},\"HostConfig\":{{\"NetworkMode\":\"default\",\"Privileged\":{privileged},\"RestartPolicy\":{policy}{}}},\"NetworkSettings\":{{\"SandboxID\":\"\",\"SandboxKey\":\"\",\"Ports\":{},\"IPAddress\":\"\",\"Networks\":{nets}}},\"Mounts\":{mounts}}}",
+                "{{\"Id\":{},\"Created\":{},\"Name\":{},\"Path\":{},\"Args\":{},\"Image\":{},\"RestartCount\":0,{INSPECT_EMPTY_FIELDS},{},\"State\":{{\"Status\":\"created\",\"Running\":false,\"Paused\":false,\"Restarting\":false,\"OOMKilled\":false,\"Dead\":false,\"Pid\":0,\"ExitCode\":0,\"Error\":\"\",\"StartedAt\":\"{ZERO_TIME}\",\"FinishedAt\":\"{ZERO_TIME}\"}},\"Config\":{{\"Image\":{},\"Env\":{},\"Cmd\":{},\"Labels\":{},\"Tty\":{tty},\"OpenStdin\":{open_stdin}{}}},\"HostConfig\":{{\"NetworkMode\":\"default\",\"Privileged\":{privileged},\"RestartPolicy\":{policy}{}}},\"NetworkSettings\":{{\"SandboxID\":\"\",\"SandboxKey\":\"\",\"Ports\":{},\"IPAddress\":\"\",\"Networks\":{nets}}},\"Mounts\":{mounts}}}",
                 json_str(&id),
                 json_str(&rfc3339(c.created)),
                 json_str(&format!("/{name}")),
                 json_str(&extra.path.unwrap_or_default()),
                 str_array(&extra.args),
                 json_str(&container_image_id(&images, &c.image)),
+                graph_driver_json(name, ""),
                 json_str(&c.image),
                 str_array(&merged_env(stem_of_name(&images, &c.image), &c.env)),
                 str_array(&c.cmd),
@@ -1818,6 +1854,10 @@ fn inspect(bin: &Path, name: &str) -> Response {
     };
     let (tty, open_stdin) = running_tty();
     let extra = argv_inspect(name, &kept);
+    let graph = graph_driver_json(
+        name,
+        v.get("rootfs").and_then(Value::as_str).unwrap_or_default(),
+    );
     let cut = kept.iter().position(|a| a == "--").unwrap_or(kept.len());
     let own: Vec<String> = kept[..cut]
         .windows(2)
@@ -1829,7 +1869,7 @@ fn inspect(bin: &Path, name: &str) -> Response {
     json_response(
         200,
         format!(
-            "{{\"Id\":{},\"Created\":{},\"Name\":{},\"Path\":{},\"Args\":{},\"Image\":{image_id},\"RestartCount\":{restart_count},{INSPECT_EMPTY_FIELDS},\"State\":{{\"Status\":{},\"Running\":{},\"Paused\":{paused},\"Restarting\":{restarting},\"OOMKilled\":{oom_killed},\"Dead\":false,\"Pid\":{pid},\"ExitCode\":{exit_code},\"Error\":\"\",\"StartedAt\":{},\"FinishedAt\":{}{health_json}}},\"Config\":{{\"Image\":{image},\"Labels\":{},\"Tty\":{tty},\"OpenStdin\":{open_stdin},\"Env\":{},\"Cmd\":{}{}}},\"HostConfig\":{{\"NetworkMode\":\"default\",\"Privileged\":{privileged},\"RestartPolicy\":{policy}{}}},\"NetworkSettings\":{{\"SandboxID\":\"\",\"SandboxKey\":\"\",\"Ports\":{},\"IPAddress\":\"\",\"Networks\":{nets}}},\"Mounts\":{mounts}}}",
+            "{{\"Id\":{},\"Created\":{},\"Name\":{},\"Path\":{},\"Args\":{},\"Image\":{image_id},\"RestartCount\":{restart_count},{INSPECT_EMPTY_FIELDS},{graph},\"State\":{{\"Status\":{},\"Running\":{},\"Paused\":{paused},\"Restarting\":{restarting},\"OOMKilled\":{oom_killed},\"Dead\":false,\"Pid\":{pid},\"ExitCode\":{exit_code},\"Error\":\"\",\"StartedAt\":{},\"FinishedAt\":{}{health_json}}},\"Config\":{{\"Image\":{image},\"Labels\":{},\"Tty\":{tty},\"OpenStdin\":{open_stdin},\"Env\":{},\"Cmd\":{}{}}},\"HostConfig\":{{\"NetworkMode\":\"default\",\"Privileged\":{privileged},\"RestartPolicy\":{policy}{}}},\"NetworkSettings\":{{\"SandboxID\":\"\",\"SandboxKey\":\"\",\"Ports\":{},\"IPAddress\":\"\",\"Networks\":{nets}}},\"Mounts\":{mounts}}}",
             json_str(&id),
             json_str(&created),
             json_str(&format!("/{name}")),
@@ -3854,7 +3894,7 @@ fn image_inspect(bin: &Path, name: &str) -> Response {
             format!(
                 // `RepoDigests` is in kern's own object, with the tags. `LastTagTime` is when the
                 // name was pulled or built into the cache, which is when kern last tagged it.
-                "{{\"Id\":{},\"Created\":{},\"Comment\":\"\",\"GraphDriver\":{{\"Name\":\"overlay\",\"Data\":{{}}}},\"Metadata\":{{\"LastTagTime\":{tagged}}},{members}}}",
+                "{{\"Id\":{},\"Created\":{},\"Comment\":\"\",\"GraphDriver\":{{\"Name\":\"overlay\",\"Data\":{image_dir}}},\"Metadata\":{{\"LastTagTime\":{tagged}}},{members}}}",
                 json_str(&format!(
                     "sha256:{}",
                     image_entry_id(&i).unwrap_or_else(|| id_of(n))
@@ -3862,6 +3902,21 @@ fn image_inspect(bin: &Path, name: &str) -> Response {
                 json_str(&rfc3339(
                     i.get("pulled").and_then(Value::as_i64).unwrap_or(0).max(0) as u64
                 )),
+                // The image's files, one directory in kern's cache, which every box of it mounts
+                // below its own: Docker's `MergedDir` of an image, the whole tree.
+                image_dir = labels_json(
+                    &i.get("cache")
+                        .and_then(Value::as_str)
+                        .filter(|c| !c.is_empty() && !c.contains('/') && !c.starts_with('.'))
+                        .zip(kern_common::xdg_cache_dir())
+                        .map(|(c, d)| {
+                            vec![(
+                                "MergedDir".to_string(),
+                                d.join("kern/images").join(c).display().to_string(),
+                            )]
+                        })
+                        .unwrap_or_default()
+                ),
                 tagged = json_str(&rfc3339(
                     i.get("pulled").and_then(Value::as_i64).unwrap_or(0).max(0) as u64
                 )),

@@ -151,6 +151,7 @@ pub use real::{abandon_id_mapped_userns_early, prepare_id_mapped_userns_early};
 pub use real::{exec_in_id_mapped_userns, MappedExit};
 pub use real::{hot_attach_bridge, hot_detach_bridge};
 pub use real::{CopyIn, Secret};
+pub use real::{MASKED_PROC_PATHS, READONLY_PROC_PATHS};
 
 pub use cgroup::env_flag;
 /// Fork the workload into a capped leaf, reporting whether it got there.

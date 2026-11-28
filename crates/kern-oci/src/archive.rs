@@ -409,6 +409,9 @@ fn parse_image_config(json: &str) -> ImageConfig {
         history: crate::pull::history_after(json),
         architecture: str_field(json, "architecture").filter(|s| !s.is_empty()),
         volumes: crate::pull::volumes_after(cfg),
+        diff_ids: crate::json::object_after(json, "rootfs")
+            .map(|r| crate::json::str_array_after(r, "diff_ids"))
+            .unwrap_or_default(),
     }
 }
 
@@ -440,6 +443,7 @@ mod tests {
         assert_eq!(c.cmd, vec!["-c", "echo hi"]);
         assert_eq!(c.workdir.as_deref(), Some("/app"));
         assert_eq!(c.user.as_deref(), Some("1000"));
+        assert_eq!(c.diff_ids, vec!["sha256:x"]);
         // an empty/garbled config → empty runtime config, not a panic.
         assert!(parse_image_config("{}").entrypoint.is_empty());
     }

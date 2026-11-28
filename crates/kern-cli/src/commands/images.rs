@@ -1466,6 +1466,8 @@ pub fn commit(box_ref: &str, image: &str) -> Result<(), Error> {
         architecture: Some(kern_oci::Platform::host().as_oci_arch().to_string()),
         // OCI metadata like the rest: a snapshot recovers no `VOLUME`.
         volumes: Vec::new(),
+        // A snapshot is one directory, not layers with digests: no `RootFS` is reported for it.
+        diff_ids: Vec::new(),
     };
     write_image_config(&cache.join(format!("{dst_safe}.image")), &cfg)
         .map_err(|e| Error::Oci(format!("commit image config: {e}")))?;

@@ -2627,6 +2627,7 @@ mod net_resource_tests {
                 },
             ],
             architecture: Some("arm64".into()),
+            diff_ids: vec!["sha256:aa11".into(), "sha256:bb22".into()],
         };
         let path =
             std::env::temp_dir().join(format!("kern-sidecar-rt-{}.image", std::process::id()));
@@ -3084,6 +3085,7 @@ mod net_resource_tests {
             ),
             history: Vec::new(),
             architecture: Some("arm64".into()),
+            diff_ids: Vec::new(),
         };
         let dir = std::env::temp_dir().join(format!("kern-imgcfg-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);

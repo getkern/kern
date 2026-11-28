@@ -110,7 +110,10 @@ def main():
     tmp = tempfile.mkdtemp(prefix="kern-apidiff-")
     rt = os.path.join(tmp, "rt")
     os.makedirs(rt, mode=0o700)
-    env = dict(os.environ, XDG_RUNTIME_DIR=rt, XDG_DATA_HOME=os.path.join(tmp, "data"))
+    # Its own image cache too, so what an image carries is what a pull of this kern writes, not what
+    # an older one wrote into the user's cache.
+    env = dict(os.environ, XDG_RUNTIME_DIR=rt, XDG_DATA_HOME=os.path.join(tmp, "data"),
+               XDG_CACHE_HOME=os.path.join(tmp, "cache"))
     srv = subprocess.Popen([kern, "compat", "docker", "serve"], env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     ksock = os.path.join(rt, "kern", "compat-docker.sock")

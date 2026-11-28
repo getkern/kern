@@ -1452,6 +1452,43 @@ fn seal_sys() {
     }
 }
 
+/// The procfs paths a box gets read-only (Docker's `ReadonlyPaths`), `/proc/sys` first and FATAL,
+/// the rest best-effort; skipped for a `--privileged` nesting box, as Docker's `--privileged` does.
+/// ONE LIST, applied here and reported by the Docker API's inspect.
+pub const READONLY_PROC_PATHS: [&str; 7] = [
+    "/proc/sys",
+    "/proc/sysrq-trigger",
+    "/proc/irq",
+    "/proc/bus",
+    "/proc/fs",
+    "/proc/asound",
+    // `/proc/driver` carries host-global knobs that runc's readonlyPaths does not list, and
+    // this host shows what that means: the NVIDIA driver publishes `suspend`, `suspend_depth`
+    // and `registry` there as `-rw-r--r-- root root`. They are NOT namespaced, so they are the
+    // same class as `core_pattern` (see `mask_proc_paths`), and a write to `suspend` acts on the HOST's card.
+    // Measured here: rootless the open is refused, as uid 1000 and as uid 0 inside the user
+    // namespace alike, because the files belong to a uid the namespace does not map. The case
+    // this closes is the one `mask_proc_paths` names, kern run as real root in CI, in WSL or
+    // under sudo, where the box's root IS the host's.
+    //
+    // READ-ONLY AND NOT MASKED, because `/proc/driver/nvidia/gpus/<addr>/information` has to
+    // stay readable for the card the box was granted.
+    "/proc/driver",
+];
+
+/// The procfs paths a box gets `/dev/null` over (Docker's `MaskedPaths`), best-effort, under the
+/// same rule as [`READONLY_PROC_PATHS`].
+pub const MASKED_PROC_PATHS: [&str; 8] = [
+    "/proc/kcore",
+    "/proc/kallsyms",
+    "/proc/kmsg",
+    "/proc/keys",
+    "/proc/latency_stats",
+    "/proc/timer_list",
+    "/proc/sched_debug",
+    "/proc/scsi",
+];
+
 /// Neutralize the host-global procfs surface - the runc "readonlyPaths" + "maskedPaths" set. These
 /// files/dirs are NOT namespaced, so on a kernel where the box's root maps to a privileged host uid
 /// (kern run as root, in WSL, under `sudo`, or in CI), an in-box write reaches the HOST. The escape
@@ -1459,38 +1496,11 @@ fn seal_sys() {
 /// program as ROOT on the host at the next core dump. `/proc/sys` read-only is therefore the HARD
 /// requirement (fail-closed); the rest are best-effort (present on all mainstream kernels).
 fn mask_proc_paths() -> Result<(), Error> {
-    ro_bind_ro("/proc/sys")?; // core_pattern, kernel.modprobe, … - every host-global sysctl. FATAL.
-    for p in [
-        "/proc/sysrq-trigger",
-        "/proc/irq",
-        "/proc/bus",
-        "/proc/fs",
-        "/proc/asound",
-        // `/proc/driver` carries host-global knobs that runc's readonlyPaths does not list, and
-        // this host shows what that means: the NVIDIA driver publishes `suspend`, `suspend_depth`
-        // and `registry` there as `-rw-r--r-- root root`. They are NOT namespaced, so they are the
-        // same class as `core_pattern` above, and a write to `suspend` acts on the HOST's card.
-        // Measured here: rootless the open is refused, as uid 1000 and as uid 0 inside the user
-        // namespace alike, because the files belong to a uid the namespace does not map. The case
-        // this closes is the one the paragraph above names, kern run as real root in CI, in WSL or
-        // under sudo, where the box's root IS the host's.
-        //
-        // READ-ONLY AND NOT MASKED, because `/proc/driver/nvidia/gpus/<addr>/information` has to
-        // stay readable for the card the box was granted.
-        "/proc/driver",
-    ] {
+    ro_bind_ro(READONLY_PROC_PATHS[0])?; // `/proc/sys`: core_pattern, kernel.modprobe, … - every host-global sysctl. FATAL.
+    for p in READONLY_PROC_PATHS.iter().skip(1) {
         let _ = ro_bind_ro(p);
     }
-    for p in [
-        "/proc/kcore",
-        "/proc/kallsyms",
-        "/proc/kmsg",
-        "/proc/keys",
-        "/proc/latency_stats",
-        "/proc/timer_list",
-        "/proc/sched_debug",
-        "/proc/scsi",
-    ] {
+    for p in MASKED_PROC_PATHS {
         let _ = null_over(p);
     }
     Ok(())
