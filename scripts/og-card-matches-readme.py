@@ -102,7 +102,7 @@ def main() -> int:
     # something can read it.
     pill = card_constant("PILL")
     said = re.search(r"([\d.]+)\s*ms", pill)
-    bench = (ROOT / "BENCHMARKS.md").read_text(encoding="utf-8")
+    bench = (ROOT / "docs" / "BENCHMARKS.md").read_text(encoding="utf-8")
     canonical = re.search(r"\|\s*\*\*kern\*\*\s*`box --image`\s*\|\s*\*\*~?([\d.]+)\s*ms\*\*", bench)
     # A pill with NO figure is fine (2026-11-17: the pill reads "rootless · daemonless · GPU");
     # a pill WITH one must still match BENCHMARKS.md, which is what this rule is for.

@@ -52,7 +52,7 @@ STALE: list[tuple[str, str, str, set[str]]] = [
         "154 to 160 MB",
         "Docker resident memory, re-measured 2026-08-01: 154 idle, 160 after a working afternoon. "
         "It moves with the Docker version and with what the daemon has done, so it is a range.",
-        {"BENCHMARKS.md"},  # explains the history of this very number
+        {"docs/BENCHMARKS.md"},  # explains the history of this very number
     ),
     # No STALE rule for the OCI-image cold start any more, and the reversal is the point. This file
     # used to pin it at 3.4 ms and flag 3.6 as the stale one. Re-measured 2026-08-22 on the same
@@ -105,7 +105,7 @@ STALE: list[tuple[str, str, str, set[str]]] = [
         "kern 2.2 ms against bubblewrap 3.0 on the x86 table, and ahead at the same level of work on "
         "every host where both are installed. bubblewrap leads only on the boards' default path, "
         "where kern enforces a cgroup cap and bubblewrap enforces none.",
-        {"BENCHMARKS.md"},
+        {"docs/BENCHMARKS.md"},
     ),
     (
         # One number, two homes: BENCHMARKS.md measured 1000 boxes in 0.61 s and stated 1640 box/s in
@@ -602,7 +602,7 @@ def latency_claims_agree() -> list[str]:
     # states the number again and is CHECKED against BENCHMARKS.md rather than trusted to hold it.
     # That is the whole difference from the arrangement this comment describes above, and it is the
     # one that survives: a front page may carry a figure, it may not be the place the figure lives.
-    source = "BENCHMARKS.md"
+    source = "docs/BENCHMARKS.md"
     anchor = re.search(
         r"\|\s*\*\*kern\*\*\s*`box --image`\s*\|\s*\*\*~?([\d.]+)\s*ms\*\*",
         open(source, encoding="utf-8").read(),

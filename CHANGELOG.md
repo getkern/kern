@@ -996,7 +996,7 @@ your own id only, and says so first. See [docs/RUNTIME-PARITY.md](docs/RUNTIME-P
 floor (what spawning `/bin/true` costs on that machine), an A/A interval (the same start in two
 interleaved series), the load average before and after, and saves each run as JSON;
 `--compare docker|podman` runs the same image there, paired run by run, reported as the median of the
-per-pair differences with a 95% interval. `--json` prints one object. See [BENCHMARKS.md](BENCHMARKS.md).
+per-pair differences with a 95% interval. `--json` prints one object. See [BENCHMARKS.md](docs/BENCHMARKS.md).
 
 **An image box starts about half a millisecond sooner.** The two setuid helpers that write its
 subordinate uid range (`newuidmap`, `newgidmap`) now run from the moment the command line is read,

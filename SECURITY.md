@@ -256,7 +256,7 @@ The same command from a box outside the pod reaches nothing.
 
 **So: put workloads in one pod when you would have put them in one trust boundary anyway**, which is
 what a compose stack is. Do not reach for a pod to make a box start faster, even though it does
-([BENCHMARKS.md](BENCHMARKS.md) measures 2.59 ms against 3.89): the millisecond is real and so is
+([BENCHMARKS.md](docs/BENCHMARKS.md) measures 2.59 ms against 3.89): the millisecond is real and so is
 the shared identity domain that buys it.
 
 A pod maps a sub-uid range into its shared user namespace by default, the same default a standalone

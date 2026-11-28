@@ -206,7 +206,7 @@ Each service gets its own network namespace and they reach each other by name.
 <sub>Same machine, same workload, same day, rounded down, with the image already local. A first run is
 a registry pull, and the pull dominates: fetching and unpacking `alpine:3.19` took about 11 s on this
 link against 3.6 ms to start the box, so cold against cold kern and `docker run` land inside each
-other's noise. The method and every runtime: [BENCHMARKS.md](BENCHMARKS.md); on your machine:
+other's noise. The method and every runtime: [BENCHMARKS.md](docs/BENCHMARKS.md); on your machine:
 `kern bench --image alpine:3.19`.</sub>
 
 ## Security
@@ -223,7 +223,7 @@ Report a vulnerability privately via GitHub Security Advisories or hello@getkern
 ## Roadmap
 
 In development: a VM tier and kern desktop, a desktop app for kern. Under consideration: a desktop
-for computer use, kern in a Kubernetes pod, snapshots. Details: [ROADMAP.md](ROADMAP.md).
+for computer use, kern in a Kubernetes pod, snapshots. Details: [ROADMAP.md](docs/ROADMAP.md).
 
 ## Documentation
 
@@ -236,7 +236,7 @@ for computer use, kern in a Kubernetes pod, snapshots. Details: [ROADMAP.md](ROA
 
 ## Contributing
 
-Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the workflow and the
+Issues and pull requests are welcome. [CONTRIBUTING.md](.github/CONTRIBUTING.md) has the workflow and the
 gates; contributions are covered by the [CLA](docs/CLA.md).
 
 ## Maintainer
