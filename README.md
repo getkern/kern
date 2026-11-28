@@ -93,6 +93,7 @@ agent's code runs in, called from Python, Node or any MCP client. kern calls a c
 - **A sandbox for code your AI agent or LLM wrote.** It runs where it can't reach your files unless
   you hand them over, with no network unless you ask.
 - **Your `docker-compose.yml`, unchanged**, or kern's own `stack.toml`.
+- **Every service by name**: `compose up` prints `http://<service>.<project>.localhost`.
 - **No daemon, and root is never required.** Six namespaces, a read-only or overlay root, a seccomp
   allowlist by default, cgroup v2 limits.
 - **Full NVIDIA GPU support**: `--gpus all`, `--gpus 2`, `--gpus device=0,1`,
