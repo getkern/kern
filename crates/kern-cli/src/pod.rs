@@ -2214,6 +2214,19 @@ pub fn release_own_outbound(dir: &std::path::Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// [`sweep_own_outbound`] on this runtime's own-NAT directory, for the verbs that end boxes.
+///
+/// A SUPERVISOR ENDED BY A SIGNAL runs no destructor, and the sweep ran only when a later box built
+/// its NAT in place, which the network pool makes rare. A pasta that could not watch the namespace
+/// (`--no-netns-quit`: a box with `--user`, on a host refusing that watch) does not quit on its own,
+/// so each `kern stop` of such a box left one running. MEASURED: one pasta per stop, alive after the
+/// box and its runtime directory were gone.
+pub fn sweep_own_outbound_now() {
+    if let Ok(d) = crate::registry::runtime_subdir_public("outbound") {
+        sweep_own_outbound(&d);
+    }
+}
+
 /// Remove the own-NAT directories (`box-<name>-<supervisor pid>`) whose supervisor is gone: one that
 /// was ended by a signal (`kern rm -f` of a detached box) runs no destructor to remove its own. Its
 /// pasta quit with the namespace; [`release_own_outbound`] stops one that did not.

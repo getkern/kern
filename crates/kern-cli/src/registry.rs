@@ -3657,6 +3657,7 @@ pub fn logs_store() -> (usize, u64, u64) {
 }
 
 pub fn prune() -> (usize, u64) {
+    crate::pod::sweep_own_outbound_now();
     // `list()` also prunes dead/unparseable instance files as a side effect.
     let live: std::collections::HashSet<String> = list()
         .iter()

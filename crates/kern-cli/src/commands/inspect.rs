@@ -3297,6 +3297,18 @@ pub fn stop_with_grace(
     grace: Option<u64>,
     deaf: crate::commands::DeafInit,
 ) -> Result<(), Error> {
+    let r = stop_boxes_with_grace(names, all, grace, deaf);
+    // What a stopped box's NAT left, if its supervisor ended by the signal (see the function).
+    crate::pod::sweep_own_outbound_now();
+    r
+}
+
+fn stop_boxes_with_grace(
+    names: &[String],
+    all: bool,
+    grace: Option<u64>,
+    deaf: crate::commands::DeafInit,
+) -> Result<(), Error> {
     let dir = registry::dir().map_err(|e| Error::Sandbox(format!("registry: {e}")))?;
     let running = registry::list();
     let mut targets: Vec<_> = if all {
@@ -4472,6 +4484,7 @@ pub fn remove_kept(names: &[String], force: bool) -> Result<(), Error> {
             Err(e) => failures.push(format!("'{name}': {e}")),
         }
     }
+    crate::pod::sweep_own_outbound_now();
     if failures.is_empty() {
         return Ok(());
     }
