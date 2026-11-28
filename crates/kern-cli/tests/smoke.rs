@@ -2926,6 +2926,21 @@ fn kern_docker_translates_and_refuses_by_name() {
 /// the folder that held the link is gone afterwards.
 #[test]
 fn compat_docker_answers_docker_for_one_command_and_cleans_up() {
+    // ITS OWN RUNTIME DIRECTORY: the wrapper connects to the Docker API socket to point the command
+    // at it, and the user's real socket (`/run/user/<uid>/kern/compat-docker.sock`) is socket-
+    // activated by their systemd unit. MEASURED: this test, run with the user's directory, started
+    // that unit, whose older kern could not serve, until systemd stopped the socket.
+    let rt = std::env::temp_dir().join(format!("kern-smoke-compat-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&rt);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&rt, std::fs::Permissions::from_mode(0o700));
+    }
+    let kern = || {
+        let mut c = kern();
+        c.env("XDG_RUNTIME_DIR", &rt);
+        c
+    };
     let o = kern()
         .args([
             "compat",
@@ -2958,6 +2973,7 @@ fn compat_docker_answers_docker_for_one_command_and_cleans_up() {
         .output()
         .expect("kern compat docker");
     assert_eq!(o.status.code(), Some(7));
+    let _ = std::fs::remove_dir_all(&rt);
 }
 
 /// The level-2 link: made in a folder the user names, recorded in kern's config dir (a temporary
