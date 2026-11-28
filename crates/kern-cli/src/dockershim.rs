@@ -2582,7 +2582,7 @@ mod tests {
                 panic!("refused: {p:?}");
             };
             assert_eq!(p.argv, s(&["box", "--rm", "--image", "img"]), "{net:?}");
-            // Nothing to say: kern's default network is docker's (a NAT), since 0.57.
+            // Nothing to say: kern's default network is docker's (a NAT), since 0.61.
             assert_eq!(p.note, None, "{net:?}");
         }
         let p = run_like("run", "box", RUN, &s(&["--network", "host", "img"]), || {

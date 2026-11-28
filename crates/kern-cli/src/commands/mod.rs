@@ -3774,7 +3774,7 @@ fn label_filter_matches(labels: &str, v: &str) -> bool {
 fn exited_matches(e: &registry::ExitedBox, filters: &[(String, String)]) -> bool {
     filters.iter().all(|(k, v)| match k.as_str() {
         "name" => e.name.contains(v.as_str()),
-        // Its labels are in its exit record since 0.57.0; a record from before has none.
+        // Its labels are in its exit record since 0.61.0; a record from before has none.
         "label" => label_filter_matches(&e.labels, v),
         "pod" => e.pod == *v,
         "id" => e.pid.to_string() == *v,

@@ -6376,7 +6376,7 @@ fn supervise_box(
     // hold the active file open until its pipe closes; the unlinked file's space is freed then.
     // NOT FOR A BOX THAT NEVER STARTED: its launcher quotes the log's tail as the reason, after
     // this supervisor has exited, and taking it would leave "box failed to start" with no why.
-    // Since 0.57.0 they go with the box's hidden record, after its follower's window (see
+    // Since 0.61.0 they go with the box's hidden record, after its follower's window (see
     // `registry::set_box_exit_removed`), and no reader but that follower sees them meanwhile.
     // A KEPT BOX REMEMBERS HOW ITS LAST RUN ENDED WHATEVER SHAPE THAT RUN HAD. The foreground arm
     // records it; this is the DETACHED one, and `-d` is the shape a kept box is most likely to have
@@ -8295,7 +8295,7 @@ mod twin_tests {
 /// A `kern run` (or `kern container run`) command line as the `kern box` one it is
 /// (`cli::run_to_box`, the parser's own translation), and any other as it was. A kept box records
 /// the `box` form: `kern start` replays only that, and the image a later `--keep` run is checked
-/// against is read from it. MEASURED before (0.57.0's `kern run`): `kern run --keep --name rk2
+/// against is read from it. MEASURED before (0.61.0's `kern run`): `kern run --keep --name rk2
 /// alpine:3.21 ...` could not be started again ("its record does not begin `box rk2`"), and `kern run
 /// --keep --name rk2 debian:12` ran on the alpine layer, the check seeing no image in the record.
 fn as_box_argv(argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {

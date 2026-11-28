@@ -468,7 +468,7 @@ pub fn ps(
     // status asked against, so this gate is only "should we even read the exited set at all". `dead`
     // is NOT here: kern has no dead state, so `status=dead` matches nothing (like `created`).
     let want_exited = all || filters.iter().any(|(k, v)| k == "status" && v == "exited");
-    // An exited box keeps its labels in its exit record (since 0.57.0), so `label=` selects among
+    // An exited box keeps its labels in its exit record (since 0.61.0), so `label=` selects among
     // exited boxes as among running ones.
     // KEPT BOXES, the ones `kern start` can run: `-a`, or an explicit `status=kept`, exactly as the
     // exited set above. NOT in a plain `kern ps`, whose contract is the boxes that are UP: a kept box

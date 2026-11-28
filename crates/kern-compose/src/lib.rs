@@ -4020,7 +4020,7 @@ mod dotenv_tests {
     #[test]
     fn push_box_flags_says_network_none_out_loud() {
         // `network_mode: none` must be SAID: a box that names no network gets a NAT of its own (Docker's
-        // default, since 0.57), so leaving the flag out would hand a `none` service the internet.
+        // default, since 0.61), so leaving the flag out would hand a `none` service the internet.
         let mut s = parse("[box.a]\nimage = \"alpine\"\n").expect("parses");
         s[0].net_none = true;
         let mut cmd = std::process::Command::new("kern");

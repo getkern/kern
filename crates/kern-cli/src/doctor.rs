@@ -427,7 +427,7 @@ pub fn info() -> Result<(), Error> {
     };
     row("userns", if userns { "enabled" } else { "DISABLED" });
     row("gpu", &gpu_inventory());
-    // THE DEFAULTS A BOX GETS, which 0.57 made Docker's: what a reader asks first when a box
+    // THE DEFAULTS A BOX GETS, which 0.61 made Docker's: what a reader asks first when a box
     // reaches (or cannot reach) the internet, or is killed at a memory figure. Facts of this host:
     // whether pasta is here decides the network, the RAM is the memory ceiling.
     row(

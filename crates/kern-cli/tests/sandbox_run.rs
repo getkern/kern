@@ -4790,7 +4790,7 @@ fn examples_output_validates_and_lists() {
 /// A resource-centric `[[vcpu]]` profile in `kern.toml`, referenced by `vcpu:<name>` on a box,
 /// applies its limits end-to-end: the whole chain (config discovery -> classify -> resolve -> pin).
 /// Pinning to CPU 0 is observable in `/proc/self/status` regardless of cgroup delegation. It ran on
-/// `kern limit` (a host command), which kern 0.57.0 removed; the profile is a box's now.
+/// `kern limit` (a host command), which kern 0.61.0 removed; the profile is a box's now.
 #[test]
 fn a_box_applies_a_vcpu_profile_from_kern_toml() {
     let Some(busybox) = static_busybox() else {
@@ -5111,7 +5111,7 @@ fn box_run_hardening_uts_net_seccomp() {
     );
 
     // NET: `--network none` exposes only loopback. (Without it a box gets Docker's default, a NAT of
-    // its own on `eth0`, since 0.57; see `a_plain_box_gets_dockers_default_network`.)
+    // its own on `eth0`, since 0.61; see `a_plain_box_gets_dockers_default_network`.)
     let net = kern_out(&[
         "box",
         "isobox",
@@ -8120,7 +8120,7 @@ fn rm_takes_a_detached_boxs_logs_but_not_the_reason_it_failed_to_start() {
     {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    // SINCE 0.57.0 the log goes with the box's hidden record, after the window in which kern's
+    // SINCE 0.61.0 the log goes with the box's hidden record, after the window in which kern's
     // Docker API follows it (`kern logs --frames`), and no other reader sees it meanwhile: `kern
     // logs` answers there is none, and `ps -a` has no line for the box.
     let public = run(&["logs", "rmgone"]);
@@ -17363,7 +17363,7 @@ fn a_gpu_box_is_capped_at_the_hosts_ram_and_others_keep_the_default() {
         eprintln!("skip: no memory cap can be set here ({plain:?})");
         return;
     }
-    // Since 0.57 a box that names no memory is bounded by the machine, as a Docker container is
+    // Since 0.61 a box that names no memory is bounded by the machine, as a Docker container is
     // (and a compose service was already), GPU or not; the SDK sandboxes pass their own 512 MiB.
     assert_eq!(
         plain, total,

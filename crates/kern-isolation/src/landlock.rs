@@ -229,7 +229,7 @@ pub fn apply_rw_allowlist(rw: &[String]) -> Result<bool, Error> {
 ///
 /// `auto` and `strict_user` are parameters because their correct values depend on whether the caller
 /// has a mount namespace (see [`AUTO_RW`]). A box always has one; the host-side entry point that had
-/// none went with `kern limit` in 0.57.0, and the parameters keep the rule stated where it applies.
+/// none went with `kern limit` in 0.61.0, and the parameters keep the rule stated where it applies.
 ///
 /// `strict_user` decides what a user path that could not be granted MEANS. With a namespace it is
 /// fail-safe silence (the allowlist narrows, everything else still confines); without one it is the

@@ -2400,7 +2400,7 @@ pub fn snapshot() -> Result<(), crate::error::Error> {
 // `VOLUME_SIZES_EVERY` while streaming.
 
 /// The shape `kern top --json` writes. `kern version --json` reports it.
-/// 2 since 0.57.0: the `runs` object (`kern limit` invocations) went with the verb.
+/// 2 since 0.61.0: the `runs` object (`kern limit` invocations) went with the verb.
 pub(crate) const JSON_SCHEMA: u32 = 2;
 
 /// The longest list a frame carries (builds, sandboxes): the newest, as the screen reads them at
@@ -3087,7 +3087,7 @@ fn box_isolation(pid: i32, pod: &str) -> String {
             flags.push("net:host");
         }
     }
-    // ITS OWN NAT, Docker's default since 0.57: the box reaches the internet, which is the one thing
+    // ITS OWN NAT, Docker's default since 0.61: the box reaches the internet, which is the one thing
     // a reader of this column most needs to tell apart from a `--network none` box (no flag, the
     // most isolated). Read off the box's own interfaces: anything but `lo` outside a pod (whose
     // network the POD column already names). One small `/proc` read.

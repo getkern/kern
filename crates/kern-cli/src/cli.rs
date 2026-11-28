@@ -3756,7 +3756,7 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
                 cmd
             };
             return Err(Error::Cli(format!(
-                "`kern limit` was removed in kern 0.57.0: kern runs containers, as Docker does, and \
+                "`kern limit` was removed in kern 0.61.0: kern runs containers, as Docker does, and \
                  a command of this host capped without one is not a container. systemd does it: {}",
                 systemd_cap_line(&cmd)
             )));
@@ -6215,7 +6215,7 @@ fn box_flag_takes(flag: &str, next: Option<&str>) -> bool {
 
 /// A `kern run <word> ...` whose image is a bare word (no registry, tag or digest): the word and
 /// the whole command line, for a failed run to ask whether the word is a program of this host
-/// (what `kern run` ran before 0.57.0, now [`systemd_cap_line`]). Only asked on a failure, so a
+/// (what `kern run` ran before 0.61.0, now [`systemd_cap_line`]). Only asked on a failure, so a
 /// run that works pays nothing for it.
 static RUN_BARE_IMAGE: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
 
@@ -6226,7 +6226,7 @@ pub(crate) fn run_bare_image() -> Option<(&'static str, &'static str)> {
 
 /// The command line that caps a program of this host WITHOUT a container: systemd's, not kern's.
 ///
-/// `kern limit` (before 0.57.0 `kern run [opts] -- CMD`) did this and was removed in 0.57.0: it is
+/// `kern limit` (before 0.61.0 `kern run [opts] -- CMD`) did this and was removed in 0.61.0: it is
 /// not a container, Docker and Podman have no such verb, and it confused what `kern run` is. Every
 /// answer to its old forms names this one line, from here, so they cannot drift apart. MEASURED on
 /// this desktop: `systemd-run --user --scope -q -p MemoryMax=64M -p CPUQuota=50% -- sh -c ...` read
@@ -6245,7 +6245,7 @@ pub(crate) fn systemd_cap_line(cmd: &str) -> String {
 /// rest to `box` as `--image IMAGE [-- COMMAND...]`; everything after the image is the command, as
 /// `docker run` reads it. The name is `--name`, or `box`'s own `box-<pid>`.
 ///
-/// `kern run` capped a HOST process before 0.57.0. That is not a container and kern no longer does
+/// `kern run` capped a HOST process before 0.61.0. That is not a container and kern no longer does
 /// it (see [`systemd_cap_line`]); its old forms are answered with the systemd line that does:
 /// `kern run [opts] -- CMD` (an option list then `--`, no image) and an image that is a path.
 pub(crate) fn run_to_box(rest: &[&str]) -> Result<Vec<String>, Error> {
@@ -6266,7 +6266,7 @@ pub(crate) fn run_to_box(rest: &[&str]) -> Result<Vec<String>, Error> {
             return Err(Error::Cli(format!(
                 "`kern run` runs an image, as `docker run` does: kern run [options] <image> \
                  [command...]. `kern run -- {cmd}` capped a command of this host before kern \
-                 0.57.0, which is not a container; systemd does it: {}",
+                 0.61.0, which is not a container; systemd does it: {}",
                 systemd_cap_line(&cmd)
             )));
         }
@@ -10302,14 +10302,14 @@ mod tests {
         assert!(parse(&["box".into(), "x".into(), "--privileged".into()]).is_ok());
     }
 
-    /// `kern limit` is gone (0.57.0): it answers with systemd's line for the command it was given,
+    /// `kern limit` is gone (0.61.0): it answers with systemd's line for the command it was given,
     /// and with a placeholder when none was.
     #[test]
     fn kern_limit_is_refused_with_the_systemd_line() {
         let p = |a: &[&str]| parse(&a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
         match p(&["limit", "--memory", "256m", "--", "echo", "hi"]) {
             Err(Error::Cli(m)) => {
-                assert!(m.contains("removed in kern 0.57.0"), "{m}");
+                assert!(m.contains("removed in kern 0.61.0"), "{m}");
                 assert!(
                     m.contains(
                         "systemd-run --user --scope -p MemoryMax=1G -p CPUQuota=200% -- echo hi"

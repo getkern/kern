@@ -312,7 +312,7 @@ pub fn image_history(name: &str, json: bool, no_trunc: bool, quiet: bool) -> Res
     }
     if steps.is_empty() {
         eprintln!(
-            "kern: image '{name}' declares no history (an image pulled before kern 0.57.0 has \
+            "kern: image '{name}' declares no history (an image pulled before kern 0.61.0 has \
              none recorded: `kern pull {name}` records it)"
         );
         return Ok(());
@@ -786,7 +786,7 @@ pub fn pull(
 /// transfers). Re-fetching bytes already on disk is the wrong default for a tool whose argument is
 /// that it does not waste anything, and "make sure it is cached" is what a pull is for. A deliberate
 /// refresh is `kern box --image <ref> --pull always`, which the message points at.
-/// An image cached before its repository digest and history were recorded (kern before 0.57.0)
+/// An image cached before its repository digest and history were recorded (kern before 0.61.0)
 /// gets both at an explicit `kern pull`: the manifest and the config blob are read (no layer), and
 /// when the config digest the manifest names is the one the cache holds, it is the same image and
 /// what was missing is written beside it. An image whose config declares no history at all is asked

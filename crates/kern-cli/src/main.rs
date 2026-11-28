@@ -592,7 +592,7 @@ fn main() -> ExitCode {
             if let Some(hint) = e.hint() {
                 eprintln!("hint: {}", ui::scrub_message(&hint));
             }
-            // `kern run <word>` where the word is a program here and no image: before 0.57.0 that
+            // `kern run <word>` where the word is a program here and no image: before 0.61.0 that
             // command line capped the program on this host, which is systemd's to do now.
             if let Some((word, cmd)) = cli::run_bare_image() {
                 let msg = e.to_string();
@@ -601,7 +601,7 @@ fn main() -> ExitCode {
                 {
                     eprintln!(
                         "hint: {} is also a program on this host; `kern run` ran it here, capped \
-                         and without a container, before kern 0.57.0. systemd does that: {}",
+                         and without a container, before kern 0.61.0. systemd does that: {}",
                         ui::scrub_message(word),
                         ui::scrub_message(&cli::systemd_cap_line(cmd))
                     );

@@ -6,7 +6,7 @@
 //! and derives starts/sec, a session peak and a sparkline entirely reader-side.
 //!
 //! The page also carried `kern limit`'s count (offset 0) and its summed setup latency (offset 8)
-//! until that verb was removed in 0.57.0. The box count stays at offset 16, so a `kern top` of
+//! until that verb was removed in 0.61.0. The box count stays at offset 16, so a `kern top` of
 //! either version reads the other's file correctly.
 //!
 //! What is NOT tracked: "active/peak CONCURRENT". A live count needs something that decrements when

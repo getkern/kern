@@ -104,14 +104,14 @@ fn help_lists_commands() {
     ] {
         assert!(s.contains(verb), "help missing {verb}");
     }
-    // `kern limit` was removed in 0.57.0: the reference must not offer it.
+    // `kern limit` was removed in 0.61.0: the reference must not offer it.
     assert!(
         !s.lines().any(|l| l.trim_start().starts_with("limit ")),
         "help still lists `limit`"
     );
 }
 
-/// `kern limit` was removed in 0.57.0 and answers with the systemd line that does what it did.
+/// `kern limit` was removed in 0.61.0 and answers with the systemd line that does what it did.
 #[test]
 fn kern_limit_is_refused_and_names_systemd() {
     let out = kern()
@@ -120,7 +120,7 @@ fn kern_limit_is_refused_and_names_systemd() {
         .expect("run kern");
     assert!(!out.status.success(), "kern limit must fail");
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("removed in kern 0.57.0"), "{err}");
+    assert!(err.contains("removed in kern 0.61.0"), "{err}");
     assert!(err.contains("systemd-run --user --scope"), "{err}");
     assert!(err.contains("-- true"), "{err}");
 }
@@ -203,7 +203,7 @@ fn bare_kern_shows_the_short_banner() {
     let out = kern().output().expect("run kern");
     assert!(out.status.success());
     let s = String::from_utf8_lossy(&out.stdout);
-    // `kern run` leads since 0.57.0 (`kern run` = `kern box`, Docker's semantics).
+    // `kern run` leads since 0.61.0 (`kern run` = `kern box`, Docker's semantics).
     assert!(s.contains("kern run"), "banner should mention `kern run`");
     assert!(s.contains("--help"), "banner should point to --help");
     // The long OPTIONS-for-box reference belongs to `--help`, not the bare banner.
@@ -2243,7 +2243,7 @@ fn an_image_volume_gets_an_anonymous_volume_that_goes_with_the_box() {
     // A box that leaves nothing (foreground, not kept, no --rm) takes its volume with it: the next
     // box of the name must start fresh, as a new docker container does (Grok's round 6, case 22).
     // `kern box`, which keeps nothing: `kern run` keeps its box as `docker run` keeps its container
-    // since 0.57.0, and with it the anonymous volume, until `rm -v`.
+    // since 0.61.0, and with it the anonymous volume, until `rm -v`.
     let fg_name = format!("kfg{}", std::process::id());
     let fg = k(&[
         "box",
@@ -2808,7 +2808,7 @@ fn kern_does_not_translate_a_docker_command_line() {
     // THE ASSERTION. `docker run --rm IMAGE cmd` is Docker's grammar, and the shim turned it into
     // `kern box NAME --image IMAGE -- cmd`. kern refuses the name `docker` before it parses any
     // argument, so a binary that still answered to it would succeed here (`kern run` takes this
-    // grammar since 0.57.0) and one that does not must refuse in kern's voice.
+    // grammar since 0.61.0) and one that does not must refuse in kern's voice.
     let out = std::process::Command::new(&link)
         .args(["run", "--rm", "alpine", "/bin/true"])
         .env_remove("KERN_DOCKER_SHIM")
@@ -3048,7 +3048,7 @@ fn kern_docker_runs_a_script_shaped_session_on_real_boxes() {
     let (out, err) = out_err(&o);
     assert!(o.status.success(), "{err}");
     assert_eq!(out, "hi");
-    // NOTHING ON STDERR, as `docker run`: it is `kern run` since 0.57.0, whose network is Docker's
+    // NOTHING ON STDERR, as `docker run`: it is `kern run` since 0.61.0, whose network is Docker's
     // default, so the note the translation to `kern box` printed has nothing left to say.
     assert!(err.is_empty(), "{err}");
     let o = run(&["run", "-d", "alpine:latest", "sleep", "60"]);
