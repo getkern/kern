@@ -150,7 +150,11 @@ kern_macos() {
     # shellcheck disable=SC2086
     if [ -n "$iset" ]; then
       # shellcheck disable=SC2086
-      limactl start --tty=false --name="$vm" --containerd=none --mount-writable --set "$iset" \
+      # THE DOCKER API ON THE MAC: kern's socket in the VM, forwarded by Lima to ~/.kern/docker.sock,
+      # where a Mac program (Testcontainers, the docker CLI) finds it once `kern compat docker
+      # enable` has turned the socket on. Nothing listens there until then.
+      pfset='.portForwards += [{"guestSocket": "/run/user/{{.UID}}/kern/compat-docker.sock", "hostSocket": "{{.Home}}/.kern/docker.sock"}]'
+      limactl start --tty=false --name="$vm" --containerd=none --mount-writable --set "$iset" --set "$pfset" \
         $vopts $tout ${KERN_LIMA_ARGS:-} "$ltpl" || err "could not create the Lima VM '${vm}'."
     else
       # shellcheck disable=SC2086
@@ -222,6 +226,12 @@ d="${LIMA_HOME:-$HOME/.lima}/$vm"
 # Running = Lima's host agent is alive. Reading its pid file costs nothing; `limactl list` cost 30 ms.
 p=$(cat "$d/ha.pid" 2>/dev/null)
 if [ -z "$p" ] || ! kill -0 "$p" 2>/dev/null; then
+  # A VM made before kern forwarded its Docker API socket gets the forward here, at a start: Lima
+  # edits only a stopped VM. Only once `kern compat docker enable` asked for it (`docker-api`).
+  if [ -e "$HOME/.kern/docker-api" ] && ! grep -q 'kern/compat-docker.sock' "$d/lima.yaml" 2>/dev/null; then
+    limactl edit "$vm" --tty=false --start=false \
+      --set '.portForwards += [{"guestSocket": "/run/user/{{.UID}}/kern/compat-docker.sock", "hostSocket": "{{.Home}}/.kern/docker.sock"}]' >/dev/null 2>&1
+  fi
   limactl start --tty=false "$vm" >/dev/null 2>&1 ||
     { echo "kern: could not start the Lima VM $vm (run: limactl start $vm)" >&2; exit 125; }
 fi
@@ -290,6 +300,53 @@ vm_run() {
 # HTTPS FOR THE .localhost NAMES: the VM makes the authority and serves the names, and the browsers
 # that must trust it are the Mac's, which read the login keychain. So `kern proxy trust` adds it there
 # after the VM has made it, and `untrust` takes it out; macOS asks for the password in a window.
+case "$1 $2 $3" in
+  "compat docker enable" | "compat docker disable")
+    vm_run "$c" || exit $?
+    ks="$HOME/.kern/docker.sock"
+    zp="$HOME/.zprofile"
+    if [ "$3" = disable ]; then
+      [ -n "$fast" ] && ssh -F "$d/ssh.config" -O cancel -L "$ks:/run/user/$(id -u)/kern/compat-docker.sock" "lima-$vm" >/dev/null 2>&1
+      rm -f "$ks" "$HOME/.kern/docker-api"
+      if [ -f "$zp" ] && grep -q '# kern compat$' "$zp"; then
+        sed -i '' '/# kern compat$/d' "$zp" && echo "  DOCKER_HOST is out of $zp (a shell that set it keeps it until it closes)"
+        [ -s "$zp" ] || rm -f "$zp"
+      fi
+      command -v docker >/dev/null 2>&1 && docker context inspect kern >/dev/null 2>&1 && {
+        [ "$(docker context show 2>/dev/null)" = kern ] && docker context use default >/dev/null 2>&1
+        docker context rm kern >/dev/null 2>&1 && echo "  the kern docker context on this Mac is removed"
+      }
+      exit 0
+    fi
+    mkdir -p "$HOME/.kern" && : > "$HOME/.kern/docker-api"
+    # At once, on the connection Lima keeps open: the VM's socket at ~/.kern/docker.sock. The VM's
+    # own forward (made at creation, or at its next start) keeps it there across restarts.
+    if [ -n "$fast" ] && ! grep -q 'kern/compat-docker.sock' "$d/lima.yaml" 2>/dev/null; then
+      # A forward of the same path from an earlier `enable` is cancelled first: ssh refuses one it
+      # already has, and the socket file it served may be gone.
+      ssh -F "$d/ssh.config" -O cancel -L "$ks:/run/user/$(id -u)/kern/compat-docker.sock" "lima-$vm" >/dev/null 2>&1
+      rm -f "$ks"
+      ssh -F "$d/ssh.config" -O forward -L "$ks:/run/user/$(id -u)/kern/compat-docker.sock" "lima-$vm" >/dev/null 2>&1
+    fi
+    echo "  on this Mac the Docker API is $ks"
+    if [ -S /var/run/docker.sock ] || [ -S "$HOME/.docker/run/docker.sock" ]; then
+      if command -v docker >/dev/null 2>&1; then
+        docker context inspect kern >/dev/null 2>&1 ||
+          docker context create kern --description "kern's Docker API" --docker "host=unix://$ks" >/dev/null 2>&1
+        echo "  Docker stays the default: \`docker context use kern\` points the docker CLI and VS Code at kern; docker-py and Testcontainers: DOCKER_HOST=unix://$ks"
+      else
+        echo "  Docker stays the default; programs reach kern with DOCKER_HOST=unix://$ks"
+      fi
+    else
+      grep -q '# kern compat$' "$zp" 2>/dev/null || {
+        printf '%s\n' "export DOCKER_HOST=unix://$ks  # kern compat" "export TESTCONTAINERS_RYUK_DISABLED=true  # kern compat" >> "$zp"
+      }
+      echo "  programs that read DOCKER_HOST reach kern from your next login ($zp has it); in this shell:"
+      echo "  export DOCKER_HOST=unix://$ks TESTCONTAINERS_RYUK_DISABLED=true"
+    fi
+    exit 0
+    ;;
+esac
 case "$1 $2" in
   "proxy trust" | "proxy untrust")
     kc="$HOME/Library/Keychains/login.keychain-db"

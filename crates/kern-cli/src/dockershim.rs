@@ -1568,8 +1568,12 @@ fn enable() -> Result<(), Error> {
         "the Docker API socket is on: {}, served by kern from the first connection",
         path.display()
     );
-    for line in coexist_on(&path) {
-        println!("  {line}");
+    // IN THE MAC'S VM the environment to set is the Mac's: the Mac's `kern` forwards the socket to
+    // ~/.kern/docker.sock there and writes its own lines, so the VM's profile is left alone.
+    if crate::global_env("KERN_HOST_SHARED").is_none() {
+        for line in coexist_on(&path) {
+            println!("  {line}");
+        }
     }
     Ok(())
 }
@@ -1777,8 +1781,13 @@ fn coexist_off() -> Vec<String> {
 fn disable() -> Result<(), Error> {
     let dir = unit_dir()?;
     let files = [dir.join(SOCKET_UNIT), dir.join(SERVICE_UNIT)];
-    // What `enable` added beside the units goes whatever state the units are in.
-    let undone = coexist_off();
+    // What `enable` added beside the units goes whatever state the units are in (on a Mac, the
+    // Mac's `kern` takes back what it added there).
+    let undone = if crate::global_env("KERN_HOST_SHARED").is_none() {
+        coexist_off()
+    } else {
+        Vec::new()
+    };
     if !files.iter().any(|f| is_ours(f)) {
         println!(
             "the Docker API socket is not enabled (no unit written by kern in {})",
