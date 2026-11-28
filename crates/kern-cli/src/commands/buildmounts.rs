@@ -54,6 +54,17 @@ pub(crate) enum NamedContext {
     Image(String),
 }
 
+/// The scheme of a `<scheme>://...` value (RFC 3986: a letter, then letters, digits, `+ - .`), or
+/// `None` for anything else, a path included.
+pub(crate) fn url_scheme(value: &str) -> Option<&str> {
+    let (scheme, _) = value.split_once("://")?;
+    let mut b = scheme.bytes();
+    let first = b.next()?;
+    (first.is_ascii_alphabetic()
+        && b.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.')))
+    .then_some(scheme)
+}
+
 /// Read one `--build-context` value: `name=<dir>` (relative to where kern was run, as buildx reads
 /// it) or `name=docker-image://<ref>`. The other schemes buildx has (`oci-layout://`, a git or
 /// HTTP URL) are refused by name rather than read as a directory of that spelling.
@@ -78,16 +89,29 @@ fn parse_context_spec(spec: &str) -> Result<(String, NamedContext), Error> {
         }
         return Ok((name.to_string(), NamedContext::Image(r.to_string())));
     }
-    for scheme in ["oci-layout://", "https://", "http://", "git@", "git://"] {
-        if value.starts_with(scheme) {
-            return Err(Error::Build(format!(
-                "--build-context {spec}: a `{scheme}` context is not read by kern; a directory \
-                 or docker-image://<ref> is"
-            )));
-        }
+    // AN ALLOW-LIST OF ONE SCHEME. Any other `<scheme>://` (oci-layout, http, git, or a spelling
+    // nobody listed) is refused rather than read as a directory of that name: read as a path, the
+    // `..` after `x://` walked out of the directory it was written in. MEASURED before: a compose
+    // file with `additional_contexts: {loot: "x://../../secret"}` and an empty `x:` beside it
+    // copied a directory from outside the project into the image.
+    if let Some(scheme) = url_scheme(value) {
+        return Err(Error::Build(format!(
+            "--build-context {spec}: a `{scheme}://` context is not read by kern; a directory \
+             or docker-image://<ref> is"
+        )));
     }
-    let dir = std::path::absolute(value)
-        .map_err(|e| Error::Build(format!("--build-context {spec}: {e}")))?;
+    if value.starts_with("git@") {
+        return Err(Error::Build(format!(
+            "--build-context {spec}: a git context is not read by kern; a directory or \
+             docker-image://<ref> is"
+        )));
+    }
+    // The directory itself, `..` and links resolved: what is copied is what this names now.
+    let dir = std::fs::canonicalize(value).map_err(|e| {
+        Error::Build(format!(
+            "--build-context {spec}: {value} is not a directory ({e})"
+        ))
+    })?;
     if !dir.is_dir() {
         return Err(Error::Build(format!(
             "--build-context {spec}: {} is not a directory",
@@ -831,7 +855,7 @@ fn bind_mount(
             !m.rw,
         ));
     }
-    let host = std::fs::canonicalize(ctx.join(&m.source))
+    let host = std::fs::canonicalize(super::rootfs::context_path(ctx, &m.source))
         .map_err(|e| Error::Build(format!("RUN --mount source={}: {e}", m.source)))?;
     if !host.starts_with(ctx_root) {
         return Err(Error::Build(format!(
@@ -926,6 +950,31 @@ pub(crate) fn ssh_agent_proxy(listen: &str, upstream: &str) -> Result<(), Error>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ONLY `docker-image://` passes as a scheme; any other `<scheme>://` is refused, and a
+    /// directory is resolved, so `x://../..` cannot walk out of where it was written.
+    #[test]
+    fn a_context_scheme_other_than_docker_image_is_refused() {
+        assert_eq!(url_scheme("x://../../secret"), Some("x"));
+        assert_eq!(url_scheme("oci-layout://p"), Some("oci-layout"));
+        assert_eq!(url_scheme("./dir"), None);
+        assert_eq!(url_scheme("/a://b"), None, "a path is not a scheme");
+        assert_eq!(url_scheme("1x://y"), None);
+        let d = std::env::temp_dir().join(format!("kern-ctx-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(d.join("x:"));
+        for v in ["x://../..", "Git+ssh://host/r", "http://h/r"] {
+            let spec = format!("loot={v}");
+            assert!(parse_context_spec(&spec).is_err(), "{spec} must be refused");
+        }
+        let spec = format!("ok={}/x:/..", d.display());
+        match parse_context_spec(&spec) {
+            Ok((_, NamedContext::Dir(p))) => {
+                assert_eq!(p, std::fs::canonicalize(&d).unwrap_or(d.clone()))
+            }
+            other => panic!("a directory is read, resolved: {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// docker's `--secret` grammar, including the measured rule for an id alone.
     #[test]

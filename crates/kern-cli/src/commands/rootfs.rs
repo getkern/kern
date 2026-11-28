@@ -1865,6 +1865,14 @@ fn materialize_dst_dirs(rootfs: &std::path::Path, chain: &[String], rel: &str) {
 ///
 /// Returns the reason as a sentence, or `None` when the source is fine. Callers word their own error
 /// around it: the copier says "COPY source", the check says which instruction and which line.
+/// Where a Dockerfile source names a path of the build CONTEXT. A leading `/` is the context's root,
+/// as Docker reads it (`COPY /app.py .` is the context's `app.py`), never the host's: joined as is,
+/// `Path::join` replaced the context with the host root, and `COPY /` hashed the host's whole
+/// filesystem for the cache key (MEASURED: the build opened every file under the user's home).
+pub(crate) fn context_path(ctx: &std::path::Path, src_rel: &str) -> std::path::PathBuf {
+    ctx.join(src_rel.trim_start_matches('/'))
+}
+
 pub(crate) fn context_escape_reason(ctx: &std::path::Path, src_rel: &str) -> Option<String> {
     // A glob is resolved by the copier against the context at build time and cannot be checked by
     // path alone: `*.json` names no file until the directory is read. Left to the build rather than
@@ -1872,7 +1880,7 @@ pub(crate) fn context_escape_reason(ctx: &std::path::Path, src_rel: &str) -> Opt
     if src_rel.contains(['*', '?', '[']) {
         return None;
     }
-    match std::fs::canonicalize(ctx.join(src_rel)) {
+    match std::fs::canonicalize(context_path(ctx, src_rel)) {
         Err(e) => Some(format!("{src_rel}: {e}")),
         Ok(src) if !src.starts_with(ctx) => Some(format!("{src_rel} escapes the build context")),
         Ok(_) => None,
@@ -1899,7 +1907,7 @@ pub(crate) fn copy_into_rootfs(
     // Source must resolve to a real path INSIDE the context (no `../`, no symlink pointing out).
     // The rule itself is [`context_escape_reason`], so `build --check` asks the same question
     // without performing the copy; this call site keeps its own wording.
-    let src = std::fs::canonicalize(ctx.join(src_rel))
+    let src = std::fs::canonicalize(context_path(ctx, src_rel))
         .map_err(|e| Error::Sandbox(format!("COPY source '{src_rel}': {e}")))?;
     if !src.starts_with(ctx) {
         return Err(Error::Sandbox(format!(

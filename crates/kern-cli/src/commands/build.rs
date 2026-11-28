@@ -2022,7 +2022,11 @@ fn build_layered_cached(
                                         .map(|(l, _)| l.join(","))
                                         .unwrap_or_default()
                                 ),
-                                None => content_hash(&ctx.join(&m.source), &ctx_root, ig.as_ref()),
+                                None => content_hash(
+                                    &rootfs::context_path(ctx, &m.source),
+                                    &ctx_root,
+                                    ig.as_ref(),
+                                ),
                             }
                         })
                     })
@@ -2095,7 +2099,7 @@ fn build_layered_cached(
                 // ignored `node_modules`/`.git`/secret neither busts the key nor gets hashed at all.
                 let content: Vec<String> = expanded
                     .iter()
-                    .map(|s| content_hash(&ctx.join(s), &ctx_root, ig.as_ref()))
+                    .map(|s| content_hash(&rootfs::context_path(ctx, s), &ctx_root, ig.as_ref()))
                     .collect();
                 // `chmod` is part of the cache key: two builds identical but for `--chmod` must NOT
                 // share a layer (else the second would inherit the first's mode).

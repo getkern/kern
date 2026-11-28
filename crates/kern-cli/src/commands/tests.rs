@@ -2666,6 +2666,41 @@ mod net_resource_tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A SOURCE OUTSIDE THE CONTEXT IS NOT READ, not even to be hashed, and a leading `/` is the
+    /// context's root: `COPY /` used to hash the host's whole filesystem (every file under the
+    /// user's home was opened) and `COPY /app.py` looked for the host's `/app.py`.
+    #[test]
+    fn a_source_outside_the_context_is_never_read() {
+        let base = std::env::temp_dir().join(format!("kern-ctxroot-{}", std::process::id()));
+        let ctx = base.join("ctx");
+        let _ = std::fs::create_dir_all(&ctx);
+        let _ = std::fs::write(base.join("outside"), b"secret");
+        let _ = std::fs::write(ctx.join("app.py"), b"x");
+        assert_eq!(rootfs::context_path(&ctx, "/"), ctx.join(""));
+        assert_eq!(rootfs::context_path(&ctx, "/app.py"), ctx.join("app.py"));
+        assert_eq!(rootfs::context_path(&ctx, "app.py"), ctx.join("app.py"));
+        assert_eq!(
+            content_hash(&rootfs::context_path(&ctx, "../outside"), &ctx, None),
+            "outside-the-context"
+        );
+        assert_ne!(
+            content_hash(&rootfs::context_path(&ctx, "/app.py"), &ctx, None),
+            "outside-the-context"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// `/`, `.` and their spellings name a `COPY --from` source's root; anything else does not.
+    #[test]
+    fn a_root_source_is_recognised_in_every_spelling() {
+        for s in ["/", ".", "./", "//.", "/./"] {
+            assert!(is_root_source(s), "{s}");
+        }
+        for s in ["/d", "./d", "..", "d"] {
+            assert!(!is_root_source(s), "{s}");
+        }
+    }
+
     #[test]
     fn content_hash_respects_dockerignore() {
         // An ignored file must NOT contribute to the key (mirrors what COPY actually keeps): editing

@@ -2435,6 +2435,14 @@ pub(crate) fn content_hash(
     ctx_root: &std::path::Path,
     ig: Option<&crate::dockerignore::DockerIgnore>,
 ) -> String {
+    // NOTHING OUTSIDE THE CONTEXT IS READ, not even to be hashed. A source that resolves out of it
+    // (`../..`, a link pointing out) is refused by the copy that follows; hashing it first read
+    // files the build is never allowed to use.
+    let inside = std::fs::canonicalize(path)
+        .map(|p| std::fs::canonicalize(ctx_root).is_ok_and(|root| p.starts_with(root)));
+    if let Ok(false) = inside {
+        return "outside-the-context".to_string();
+    }
     fn feed(h: &mut u64, bytes: &[u8]) {
         for &b in bytes {
             *h = (*h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
@@ -3180,7 +3188,11 @@ pub(crate) fn flat_image_key(
             if let Ok(expanded) = expand_copy_srcs(ctx, srcs) {
                 for s in &expanded {
                     acc.push('\0');
-                    acc.push_str(&content_hash(&ctx.join(s), ctx_root, ig));
+                    acc.push_str(&content_hash(
+                        &super::rootfs::context_path(ctx, s),
+                        ctx_root,
+                        ig,
+                    ));
                 }
             }
         }

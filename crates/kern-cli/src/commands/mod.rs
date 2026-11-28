@@ -5437,19 +5437,27 @@ fn prepare_stage(
                         let _ = std::fs::create_dir_all(subctx);
                         pulled_from_stage = true;
                     }
+                    // Rewrite to a plain COPY from the sub-context (same dst-side guards downstream),
+                    // each source under the NAME IT WAS COPIED AS. The source's own spelling was used
+                    // before, and for `/` or `.` that is the sub-context's root: `COPY --from=ctx . /k`
+                    // put the directory itself under /k, and `/` made the copy read `/` (see
+                    // `rootfs::context_path`). Docker copies a root's CONTENTS.
+                    let mut names: Vec<String> = Vec::with_capacity(srcs.len());
                     for s in srcs {
-                        copy_from_stage_chain(&chain, s, subctx, &label)?;
+                        if is_root_source(s) {
+                            let name = fresh_entry(subctx, "kern-from-root");
+                            copy_root_from_stage_chain(&chain, &subctx.join(&name))?;
+                            names.push(name);
+                        } else {
+                            copy_from_stage_chain(&chain, s, subctx, &label)?;
+                            names.push(
+                                std::path::Path::new(s.trim_end_matches('/'))
+                                    .file_name()
+                                    .map(|b| b.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| s.clone()),
+                            );
+                        }
                     }
-                    // Rewrite to a plain COPY from the sub-context (same dst-side guards downstream).
-                    let names: Vec<String> = srcs
-                        .iter()
-                        .map(|s| {
-                            std::path::Path::new(s.trim_end_matches('/'))
-                                .file_name()
-                                .map(|b| b.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| s.clone())
-                        })
-                        .collect();
                     stage_instrs.push(Instr::Copy {
                         srcs: names,
                         dst: dst.clone(),
@@ -5540,6 +5548,53 @@ fn prepare_stage(
 /// (`openat2(RESOLVE_IN_ROOT)`), so a `..`-escape and an in-image absolute-symlink-escape are both
 /// closed - see the primitive's doc. A single-layer chain has no cross-layer opaque possible, so it's
 /// copied directly (host-side canonicalize + `starts_with` confine).
+/// A `COPY --from` source that names the source's root: `/`, `.`, `./`, `//.`.
+fn is_root_source(s: &str) -> bool {
+    std::path::Path::new(s).components().all(|c| {
+        matches!(
+            c,
+            std::path::Component::RootDir | std::path::Component::CurDir
+        )
+    })
+}
+
+/// A name under `dir` that nothing is using yet: `<stem>-<n>`.
+fn fresh_entry(dir: &std::path::Path, stem: &str) -> String {
+    (0u32..)
+        .map(|n| format!("{stem}-{n}"))
+        .find(|n| std::fs::symlink_metadata(dir.join(n)).is_err())
+        .unwrap_or_else(|| stem.to_string())
+}
+
+/// The whole of a `COPY --from` source, its root's CONTENTS, into the new directory `target`. One
+/// layer is copied directly (`cp -a <root>/. <target>`, no-follow, the root canonicalized); two or
+/// more go through the kernel-merged view, which honours whiteouts across layers.
+fn copy_root_from_stage_chain(chain: &[String], target: &std::path::Path) -> Result<(), Error> {
+    std::fs::create_dir_all(target)
+        .map_err(|e| Error::Build(format!("COPY --from: {}: {e}", target.display())))?;
+    if chain.len() >= 2 {
+        return merged_view_extract(chain, Extract::Whole, target);
+    }
+    let first = chain
+        .first()
+        .ok_or_else(|| Error::Build("COPY --from: the source has no layer".into()))?;
+    let root = std::fs::canonicalize(first)
+        .map_err(|e| Error::Build(format!("COPY --from source rootfs '{first}': {e}")))?;
+    let ok = std::process::Command::new("cp")
+        .arg("-a")
+        .arg("--reflink=auto")
+        .arg("--")
+        .arg(root.join("."))
+        .arg(target)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        return Err(Error::Build("COPY --from could not copy '/'".into()));
+    }
+    Ok(())
+}
+
 fn copy_from_stage_chain(
     chain: &[String],
     src_rel: &str,
@@ -7103,9 +7158,19 @@ pub(crate) fn resolve_builds_for(
             let Some((name, value)) = ac.split_once('=') else {
                 continue;
             };
-            if value.contains("://") {
+            // ONLY AN IMAGE passes on as written; every other value is a directory and stays inside
+            // the project. `contains("://")` let `x://../../secret` skip this check (see
+            // `buildmounts::url_scheme`).
+            if value.starts_with("docker-image://") {
                 cmd.arg("--build-context").arg(ac);
                 continue;
+            }
+            if let Some(scheme) = buildmounts::url_scheme(value) {
+                return Err(Error::Compose(format!(
+                    "service '{}': build additional_contexts '{name}': a `{scheme}://` context is \
+                     not read by kern; a directory inside the project or docker-image://<ref> is",
+                    b.name
+                )));
             }
             let abs = std::fs::canonicalize(base.join(value)).map_err(|e| {
                 Error::Compose(format!(
