@@ -1,7 +1,7 @@
 //! Shared types and utilities for kern.
 //!
 //! Newtypes live here so units (bytes vs MiB, names vs paths) can't be mixed up by accident.
-//! This is a 0.1 scaffold - see the roadmap in README.md / ARCHITECTURE.md.
+//! This is a 0.1 scaffold - see the roadmap in README.md / docs/ARCHITECTURE.md.
 
 // NOT AUDITED for the process-global environment race that `clippy.toml` guards against, and
 // exempted EXPLICITLY rather than by the lint quietly not applying. The reasoning, and the list of

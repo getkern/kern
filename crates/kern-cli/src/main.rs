@@ -4,7 +4,7 @@
 //! Real subcommand logic lives in `commands/`, and the sandbox in `sandbox/`. There is NO
 //! `include!()` mega-module - every file is a real `mod` with `pub(crate)` boundaries.
 //!
-//! See README.md / ARCHITECTURE.md for the roadmap. Commands and flags may still change before 1.0.
+//! See README.md / docs/ARCHITECTURE.md for the roadmap. Commands and flags may still change before 1.0.
 
 /// One process-wide lock serializing every test that mutates a global env var (`XDG_DATA_HOME`,
 /// `HOME`, …). `std::env::set_var` is process-global, so tests in DIFFERENT modules (e.g. `volume` and

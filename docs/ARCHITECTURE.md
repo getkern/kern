@@ -42,7 +42,7 @@ A `kern box` is one short-lived process tree: no daemon, no shared state.
 
 `kern box <name> --plan` prints the exact sequence for your invocation, without running it: that
 output is generated from the code, so it cannot drift the way a description here would.
-See **[SECURITY.md](SECURITY.md)** for where each boundary is real, cooperative, or opt-in.
+See **[SECURITY.md](../SECURITY.md)** for where each boundary is real, cooperative, or opt-in.
 
 ## Peer relays, when a stack gives each service its own namespace
 

@@ -1,7 +1,7 @@
 //! Error type for the CLI.
 //!
 //! A hand-rolled enum keeps the binary dependency-free. The roadmap target is a
-//! `thiserror`-derived enum per crate (see ARCHITECTURE.md); the *shape* - a typed error with
+//! `thiserror`-derived enum per crate (see docs/ARCHITECTURE.md); the *shape* - a typed error with
 //! an optional actionable hint, mapped to an exit code in one place - is already here.
 
 #[derive(Debug)]
