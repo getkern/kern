@@ -1518,7 +1518,7 @@ fn argv_inspect(name: &str, argv: &[String]) -> ArgvInspect {
 
 /// The top-level fields of a `docker inspect` that name host paths and labels kern has no
 /// counterpart for: what Docker writes when there is none.
-const INSPECT_EMPTY_FIELDS: &str = "\"Platform\":\"linux\",\"Driver\":\"kern\",\"GraphDriver\":{\"Name\":\"kern\",\"Data\":{}},\"MountLabel\":\"\",\"ProcessLabel\":\"\",\"AppArmorProfile\":\"\",\"ExecIDs\":null,\"ResolvConfPath\":\"\",\"HostnamePath\":\"\",\"HostsPath\":\"\",\"LogPath\":\"\"";
+const INSPECT_EMPTY_FIELDS: &str = "\"Platform\":\"linux\",\"Driver\":\"overlay\",\"GraphDriver\":{\"Name\":\"overlay\",\"Data\":{}},\"MountLabel\":\"\",\"ProcessLabel\":\"\",\"AppArmorProfile\":\"\",\"ExecIDs\":null,\"ResolvConfPath\":\"\",\"HostnamePath\":\"\",\"HostsPath\":\"\",\"LogPath\":\"\"";
 
 /// `NetworkSettings.Ports`: `{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"56679"}]}`.
 fn ports_json(ports: &str, exposed: &[String]) -> String {
@@ -3852,13 +3852,17 @@ fn image_inspect(bin: &Path, name: &str) -> Response {
         Some(members) if code == 0 => json_response(
             200,
             format!(
-                // `RepoDigests` is in kern's own object, with the tags.
-                "{{\"Id\":{},\"Created\":{},{members}}}",
+                // `RepoDigests` is in kern's own object, with the tags. `LastTagTime` is when the
+                // name was pulled or built into the cache, which is when kern last tagged it.
+                "{{\"Id\":{},\"Created\":{},\"Comment\":\"\",\"GraphDriver\":{{\"Name\":\"overlay\",\"Data\":{{}}}},\"Metadata\":{{\"LastTagTime\":{tagged}}},{members}}}",
                 json_str(&format!(
                     "sha256:{}",
                     image_entry_id(&i).unwrap_or_else(|| id_of(n))
                 )),
                 json_str(&rfc3339(
+                    i.get("pulled").and_then(Value::as_i64).unwrap_or(0).max(0) as u64
+                )),
+                tagged = json_str(&rfc3339(
                     i.get("pulled").and_then(Value::as_i64).unwrap_or(0).max(0) as u64
                 )),
             ),
@@ -3897,12 +3901,29 @@ fn version() -> Response {
     json_response(
         200,
         format!(
-            "{{\"Platform\":{{\"Name\":\"kern\"}},\"Components\":[{{\"Name\":\"kern\",\"Version\":{v}}}],\"Version\":\"{ENGINE_VERSION}\",\"ApiVersion\":\"{API_VERSION}\",\"MinAPIVersion\":\"{MIN_API_VERSION}\",\"Os\":\"linux\",\"Arch\":{},\"KernelVersion\":{},\"GitCommit\":\"\",\"GoVersion\":\"\",\"BuildTime\":\"\"}}",
-            json_str(arch()),
-            json_str(&kernel_release()),
+            "{{\"Platform\":{{\"Name\":\"kern\"}},\"Components\":[{{\"Name\":\"kern\",\"Version\":{v},\"Details\":{{\"ApiVersion\":\"{API_VERSION}\",\"MinAPIVersion\":\"{MIN_API_VERSION}\",\"Os\":\"linux\",\"Arch\":{a},\"KernelVersion\":{k},\"Experimental\":\"false\",\"GitCommit\":\"\",\"GoVersion\":\"\",\"BuildTime\":\"\"}}}}],\"Version\":\"{ENGINE_VERSION}\",\"ApiVersion\":\"{API_VERSION}\",\"MinAPIVersion\":\"{MIN_API_VERSION}\",\"Os\":\"linux\",\"Arch\":{a},\"KernelVersion\":{k},\"GitCommit\":\"\",\"GoVersion\":\"\",\"BuildTime\":\"\"}}",
+            a = json_str(arch()),
+            k = json_str(&kernel_release()),
             v = json_str(kern_common::VERSION)
         ),
     )
+}
+
+/// The cgroup controllers this user can apply limits with: those of the cgroup this server's own
+/// cgroup sits in (the user's delegated subtree, where kern places its boxes).
+fn delegated_controllers() -> Vec<String> {
+    let path = std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("0::"))
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    let parent = path.rsplit_once('/').map_or("", |(p, _)| p);
+    std::fs::read_to_string(format!("/sys/fs/cgroup{parent}/cgroup.controllers"))
+        .map(|s| s.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 fn kernel_release() -> String {
@@ -3926,10 +3947,54 @@ fn info(bin: &Path) -> Response {
     let ncpu = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
+    let images = kern_common::xdg_cache_dir()
+        .and_then(|c| std::fs::read_dir(c.join("kern/images")).ok())
+        .map_or(0, |d| {
+            d.filter_map(Result::ok)
+                .filter(|e| {
+                    e.file_name()
+                        .to_str()
+                        .is_some_and(|n| n.ends_with(".image"))
+                })
+                .count()
+        });
+    let ctl = delegated_controllers();
+    let has = |c: &str| ctl.iter().any(|x| x == c);
+    let (memory, pids, cpu, cpuset) = (has("memory"), has("pids"), has("cpu"), has("cpuset"));
+    let fds = std::fs::read_dir("/proc/self/fd").map_or(0, Iterator::count);
+    let threads = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("Threads:"))
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        })
+        .unwrap_or(0);
+    let forwarding =
+        std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward").is_ok_and(|v| v.trim() == "1");
+    let root = kern_common::xdg_data_dir()
+        .map(|d| d.join("kern").display().to_string())
+        .unwrap_or_default();
+    let cgroup_driver = if std::path::Path::new("/run/systemd/system").exists() {
+        "systemd"
+    } else {
+        "cgroupfs"
+    };
+    // What Docker's `info` carries besides, in kern's terms: the limits kern can apply are the
+    // cgroup controllers delegated to this user (as `kern doctor` reads them), a box keeps running
+    // when this server stops (Docker's live restore), loopback registries are plain HTTP as
+    // Docker's default, and there is no swarm. MEASURED before (`scripts/docker-api-diff.py`): 90
+    // key paths Docker gives that kern did not, `Images` was 0 whatever the cache held.
+    let extra = format!(
+        ",\"MemoryLimit\":{memory},\"SwapLimit\":{memory},\"CpuCfsPeriod\":{cpu},\"CpuCfsQuota\":{cpu},\"CPUShares\":{cpu},\"CPUSet\":{cpuset},\"PidsLimit\":{pids},\"OomKillDisable\":false,\"IPv4Forwarding\":{forwarding},\"Debug\":false,\"NFd\":{fds},\"NGoroutines\":{threads},\"NEventsListener\":0,\"SystemTime\":{},\"LoggingDriver\":\"json-file\",\"CgroupDriver\":\"{cgroup_driver}\",\"CgroupVersion\":\"2\",\"DockerRootDir\":{},\"HttpProxy\":\"\",\"HttpsProxy\":\"\",\"NoProxy\":\"\",\"IndexServerAddress\":\"https://index.docker.io/v1/\",\"RegistryConfig\":{{\"IndexConfigs\":{{\"docker.io\":{{\"Name\":\"docker.io\",\"Mirrors\":[],\"Secure\":true,\"Official\":true}}}},\"InsecureRegistryCIDRs\":[\"::1/128\",\"127.0.0.0/8\"],\"Mirrors\":[]}},\"Runtimes\":{{\"kern\":{{\"path\":{}}}}},\"DefaultRuntime\":\"kern\",\"InitBinary\":\"\",\"InitCommit\":{{\"ID\":\"\"}},\"ContainerdCommit\":{{\"ID\":\"\"}},\"RuncCommit\":{{\"ID\":\"\"}},\"Swarm\":{{\"NodeID\":\"\",\"NodeAddr\":\"\",\"LocalNodeState\":\"inactive\",\"ControlAvailable\":false,\"Error\":\"\",\"RemoteManagers\":null}},\"Plugins\":{{\"Volume\":[\"local\"],\"Network\":[\"bridge\",\"null\"],\"Authorization\":null,\"Log\":[\"json-file\"]}},\"LiveRestoreEnabled\":true,\"Isolation\":\"\",\"ExperimentalBuild\":false,\"GenericResources\":null,\"DriverStatus\":[],\"CDISpecDirs\":[],\"DiscoveredDevices\":[],\"Warnings\":null",
+        json_str(&rfc3339(now())),
+        json_str(&root),
+        json_str(&bin.display().to_string()),
+    );
     json_response(
         200,
         format!(
-            "{{\"ID\":\"kern\",\"Containers\":{},\"ContainersRunning\":{running},\"ContainersPaused\":0,\"ContainersStopped\":{},\"Images\":0,\"Driver\":\"overlay\",\"OperatingSystem\":\"kern\",\"OSType\":\"linux\",\"Architecture\":{},\"NCPU\":{ncpu},\"MemTotal\":{mem_total},\"Name\":\"kern\",\"ServerVersion\":\"{ENGINE_VERSION}\",\"KernelVersion\":{},\"Labels\":[],\"SecurityOptions\":[\"name=seccomp\",\"name=rootless\"]}}",
+            "{{\"ID\":\"kern\",\"Containers\":{},\"ContainersRunning\":{running},\"ContainersPaused\":0,\"ContainersStopped\":{},\"Images\":{images},\"Driver\":\"overlay\",\"OperatingSystem\":\"kern\",\"OSType\":\"linux\",\"Architecture\":{},\"NCPU\":{ncpu},\"MemTotal\":{mem_total},\"Name\":\"kern\",\"ServerVersion\":\"{ENGINE_VERSION}\",\"KernelVersion\":{},\"Labels\":[],\"SecurityOptions\":[\"name=seccomp\",\"name=rootless\"]{extra}}}",
             boxes.len(),
             boxes.len() - running,
             json_str(std::env::consts::ARCH),
