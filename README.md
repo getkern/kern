@@ -31,6 +31,36 @@ curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh
 
 ---
 
+## Quickstart
+
+A shell in a real image:
+
+```sh
+kern box dev --image alpine -it -- sh
+```
+
+A web server, then open http://localhost:8088:
+
+```sh
+kern box hello --image nginx:alpine -d -p 8088:80
+```
+
+Code you don't trust, locked down:
+
+```sh
+kern box job --rm --image python:3.12-slim --security-profile untrusted -- python3 -c "print('hi')"
+```
+
+What is running:
+
+```sh
+kern ps
+```
+
+`--security-profile untrusted` is the seccomp allowlist, `--cap-drop ALL` and `--read-only` in one
+flag. Your compose file: [below](#run-a-whole-stack-your-docker-composeyml-unchanged).
+[examples/](examples/) holds 96 runnable scripts, one per thing kern does.
+
 ## What kern is
 
 A rootless container runtime in one static binary, with no daemon. The same binary is the sandbox an
@@ -72,18 +102,6 @@ it: `limactl shell kern`, then `pip install kern-sandbox` there.
 
 Then `kern doctor` checks the host and says what to fix. Ubuntu 23.10 and newer need one root step
 first: [docs/INSTALL.md](docs/INSTALL.md#linux).
-
-## Quickstart
-
-| What it does | Command |
-|---|---|
-| A shell in a real OCI image | `kern box dev --image alpine -it -- sh` |
-| A service, published on the host | `kern box svc --image nginx:alpine -d -p 8080:80` |
-| Untrusted code, with the strict profile | `kern box job --image python:3.12-slim --security-profile untrusted -- python3 -c "print('hi')"` |
-| What is running (`--json` too) | `kern ps` |
-
-`--security-profile untrusted` is the seccomp allowlist, `--cap-drop ALL` and `--read-only` in one
-flag. [examples/](examples/) holds 96 runnable scripts, one per thing kern does.
 
 ## Kern Sandbox: run an agent's code from Python or Node
 
