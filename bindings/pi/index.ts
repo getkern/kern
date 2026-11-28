@@ -5,11 +5,11 @@
  * through to the host and everything else the agent's commands touch is discarded with the box.
  *
  * Setup:
- *   cd integrations/pi && npm install
+ *   cd bindings/pi && npm install
  *
  * Usage:
  *   cd /path/to/project
- *   pi -e /path/to/kern/integrations/pi
+ *   pi -e /path/to/kern/bindings/pi
  *
  * Requirements:
  *   - Linux (kern is a cgroup + namespace sandbox; on macOS run it inside the Linux VM you already

@@ -83,7 +83,7 @@ examples/clip.mp4
 clip.mp4
 
 # The Node SDK has NO dependencies, which is why this line never existed: nothing in the tree
-# produced a node_modules until integrations/pi, which needs pi's own package to typecheck against.
+# produced a node_modules until bindings/pi, which needs pi's own package to typecheck against.
 # The lockfile IS tracked, so an installed tree is reproducible without committing 130 packages.
 node_modules/
 
@@ -91,10 +91,10 @@ __pycache__/
 *.pyc
 kern-sandbox-*.tgz
 
-# Review and break-test correspondence for integrations/pi: working documents, not product. Ten of
+# Review and break-test correspondence for bindings/pi: working documents, not product. Ten of
 # them reached the public repo through a `git add -A`, where they were noise to a reader and a record
 # of process rather than of the thing. They live outside the tree now.
-integrations/pi/REVIEW-*.md
-integrations/pi/BREAK-*.md
-integrations/pi/REPORT.md
-integrations/pi/dist/
+bindings/pi/REVIEW-*.md
+bindings/pi/BREAK-*.md
+bindings/pi/REPORT.md
+bindings/pi/dist/

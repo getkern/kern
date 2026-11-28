@@ -1,7 +1,7 @@
 //! The `kern compose` file parser - `docker-compose.yml` (YAML-lite, in the private `yaml` module) and the native
 //! kern TOML subset - both lowered to a `Vec<`[`ComposeBox`]`>`. This crate is **pure parsing**: it
 //! is CLI-free (no `std::process`, no filesystem) so it can be fuzzed in isolation
-//! (`fuzz/compose_yaml`) and reused by an SDK. The orchestration that shells out to `kern box`
+//! (`crates/fuzz/compose_yaml`) and reused by an SDK. The orchestration that shells out to `kern box`
 //! (build/up/down, dependency waits, GC) lives in the CLI's `commands/` module, not here.
 //!
 //! The TOML side parses a small subset (no external crate): `[box.NAME]` tables whose keys

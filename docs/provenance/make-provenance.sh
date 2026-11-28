@@ -5,7 +5,7 @@
 # provenance/<tag>.provenance.txt (naming the signed tag object hash + the release commit hash) and
 # stamps it with OpenTimestamps, producing the .ots anchor. Then commit both files.
 #
-#   sh provenance/make-provenance.sh v0.7.0
+#   sh docs/provenance/make-provenance.sh v0.7.0
 #
 # Requires: a GPG-verifiable signed tag, and `ots` (OpenTimestamps client). Defaults OTS to the venv at
 # ~/.venv-ots/bin/ots, override with $OTS.
@@ -42,8 +42,8 @@ fi
 "$OTS" stamp "$TXT"
 echo
 echo "done. Next:"
-echo "  git add provenance/$TAG.provenance.txt provenance/$TAG.provenance.txt.ots"
+echo "  git add docs/provenance/$TAG.provenance.txt docs/provenance/$TAG.provenance.txt.ots"
 echo "  git commit -m 'chore(provenance): anchor $TAG'"
 echo "  git push origin main"
-echo "Later, once the BTC block confirms (hours, not minutes): sh provenance/upgrade-when-ready.sh $TAG"
+echo "Later, once the BTC block confirms (hours, not minutes): sh docs/provenance/upgrade-when-ready.sh $TAG"
 echo "  It is safe to run repeatedly - it commits only if the anchor actually arrived."

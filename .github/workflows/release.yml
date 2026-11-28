@@ -205,8 +205,8 @@ jobs:
           sed -i "s/^version = \"0.0.0\"/version = \"${TAG#v}\"/" Cargo.toml
       - name: Build the kern.exe shim (mingw cross)
         # --target-dir target: the shim is its OWN (workspace-excluded) crate, so by default it would
-        # build into windows/kern-win/target; pin it to the repo-root target dir the Package step reads.
-        run: cargo build --release --target x86_64-pc-windows-gnu --manifest-path windows/kern-win/Cargo.toml --target-dir target
+        # build into crates/kern-win/target; pin it to the repo-root target dir the Package step reads.
+        run: cargo build --release --target x86_64-pc-windows-gnu --manifest-path crates/kern-win/Cargo.toml --target-dir target
       - name: The released x86_64 tarball (its kern goes into the WSL rootfs)
         uses: actions/download-artifact@v4
         with:
@@ -226,7 +226,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           KERN_BIN="$PWD/linux/kern" \
           OUT="$PWD/kern-wsl-rootfs.tar.gz" \
-          sh windows/kern-win/build-wsl-rootfs.sh
+          sh crates/kern-win/build-wsl-rootfs.sh
       - name: The rootfs carries the released kern, byte for byte
         run: |
           set -eu

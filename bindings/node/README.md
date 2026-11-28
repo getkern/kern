@@ -361,7 +361,7 @@ await kern.withSandbox({ image: "python:3.12-slim", prewarm: 4 }, async (sbx) =>
 
 ## Run pi's coding tools in a box
 
-[`integrations/pi`](https://github.com/getkern/kern/tree/main/integrations/pi) is an extension for
+[`bindings/pi`](https://github.com/getkern/kern/tree/main/bindings/pi) is an extension for
 [pi](https://github.com/earendil-works/pi) built on THIS binding: it routes pi's built-in `bash`,
 `read`, `write`, `edit`, `ls`, `grep` and `find` tools into a kern box. The working directory is
 mounted at `/workspace`, so edits write through to the host and everything else a command touches dies

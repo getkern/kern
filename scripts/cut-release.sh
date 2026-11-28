@@ -219,11 +219,11 @@ cat <<EOF
       deliver is the one launch failure no amount of testing prevents.
 
    5. Provenance, which is NOT automatic:
-        sh provenance/make-provenance.sh $VERSION
-        git add provenance/$VERSION.provenance.txt provenance/$VERSION.provenance.txt.ots
+        sh docs/provenance/make-provenance.sh $VERSION
+        git add docs/provenance/$VERSION.provenance.txt docs/provenance/$VERSION.provenance.txt.ots
         git commit -m 'chore(provenance): anchor $VERSION' && git push origin main
       It is born PENDING. Hours later, once a BTC block confirms:
-        sh provenance/upgrade-when-ready.sh $VERSION
+        sh docs/provenance/upgrade-when-ready.sh $VERSION
 
    6. THE PYTHON WHEELS CARRY THE BINARY, so until they are rebuilt \`pip install kern-sandbox\` keeps
       installing the PREVIOUS kern on Linux, and nothing about that looks wrong either. After step 4:
