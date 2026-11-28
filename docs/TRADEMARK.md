@@ -1,6 +1,6 @@
 # kern Name and Logo Policy
 
-The **kern** source code is free and open source under [Apache-2.0](LICENSE), you may use, modify,
+The **kern** source code is free and open source under [Apache-2.0](../LICENSE), you may use, modify,
 embed, and redistribute it, no permission needed. This document is only about the **name and the
 logo**, which are *not* covered by the code license.
 
@@ -43,7 +43,7 @@ owners. In particular, **Docker and Docker Compose are trademarks of Docker, Inc
 connected to this project in any way.
 
 The same restraint applies inward: kern describes what kern does. A comparison belongs here only
-when it comes with the measurement that supports it, in [BENCHMARKS.md](BENCHMARKS.md) or the README,
+when it comes with the measurement that supports it, in [BENCHMARKS.md](../BENCHMARKS.md) or the README,
 never as an unqualified claim about what another tool cannot do.
 
 ## Why this exists

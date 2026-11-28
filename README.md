@@ -237,7 +237,7 @@ for computer use, kern in a Kubernetes pod, snapshots. Details: [ROADMAP.md](ROA
 ## Contributing
 
 Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the workflow and the
-gates; contributions are covered by the [CLA](CLA.md).
+gates; contributions are covered by the [CLA](docs/CLA.md).
 
 ## Maintainer
 
@@ -245,4 +245,4 @@ Alessandro Polito, [@realexhub](https://github.com/realexhub).
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE) and [TRADEMARK.md](TRADEMARK.md).
+Apache-2.0. See [LICENSE](LICENSE) and [TRADEMARK.md](docs/TRADEMARK.md).
