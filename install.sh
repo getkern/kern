@@ -245,7 +245,12 @@ for n in $names; do
   printf 'export %s=%s\n' "$n" "$R" >> "$ef"
 done
 q "$ef"
-c="f=$R; . \"\$f\"; rm -f \"\$f\"; exec /usr/local/bin/kern"
+# THE VM MAY BE REFUSED THE FIRST READ: over Lima's virtiofs a file this Mac has just made answers
+# "Permission denied" now and then, and is readable 50 ms later (MEASURED: 15 reads in 600 needed one
+# retry, none a second). Read it again, ten times at most, and never start kern without it: a box
+# run without the Mac's environment is wrong silently. `command .` so a failed read does not end a
+# POSIX shell.
+c="f=$R; n=0; until command . \"\$f\" 2>/dev/null; do n=\$((n+1)); [ \$n -lt 10 ] || { rm -f \"\$f\"; echo \"kern: the VM could not read \$f\" >&2; exit 125; }; sleep 0.05; done; rm -f \"\$f\"; exec /usr/local/bin/kern"
 for a in "$@"; do q "$a"; c="$c $R"; done
 if [ -n "$w" ]; then q "$w"; c="cd $R || exit 125; $c"; fi
 # Fast path: ssh over the connection Lima keeps open (12 ms, against 40 ms for `limactl shell`).
