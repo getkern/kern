@@ -283,6 +283,21 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   carries it was refused now and then by the shared folder, and kern then started without it. The
   VM reads it again, and stops with exit 125 if it never can.
 - **`kern top` names the keys it has**: its help and footer listed 1-8 and 1-9 for seven tabs.
+- **A build reads nothing outside its context.** A leading `/` in a COPY or `RUN --mount` source is
+  the context's root (`COPY /app.py .` copies the context's `app.py`); joined as written it named
+  the host's root, and `COPY /` read every file under the user's home to hash it. A
+  `--build-context` or compose `additional_contexts` value is a directory or `docker-image://<ref>`:
+  any other `<scheme>://` is refused (`x://../..` copied a directory from outside the project).
+  `COPY --from=<stage or context> /` or `.` copies the root's contents.
+- **On a Mac, `-v ~`, `-v ~/.cache` and `-v ~/.cache/kern` are refused**, as on Linux: that
+  directory carries each command's environment to the VM.
+- **A registry's token is never on curl's command line**, where other users of the machine could
+  read it; it goes in a 0600 file.
+- **Port 80 for clients that ignore HTTP_PROXY takes the proxy's checks** (one host per request,
+  the allow-list, the key of `--egress-secret`), and a plain-HTTP upstream answers one request per
+  connection; each egress door serves at most 512 connections at once.
+- **`kern network connect --alias` takes a name**, and not the name another member answers to.
+- **`kern stop` of a box with `--user` leaves no NAT process behind.**
 - **On a Mac, commands are faster**: a launcher in the VM runs them inside the user's systemd tree,
   so `kern exec` no longer asks for a scope of its own first. Measured from the Mac mini: `exec`
   17 ms (was 32), a box 21 ms (was 30), `run -d nginx` to its first answer 37 ms (was 54). A command
