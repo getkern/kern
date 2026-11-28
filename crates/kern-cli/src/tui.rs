@@ -1,12 +1,10 @@
 //! `kern top` - a small, dependency-free task-manager TUI (alternate screen, tabs, live refresh,
-//! keyboard nav; each data tab shows a live item count, e.g. `Boxes (3)`). Eight tabs: **Overview** (host CPU / RAM / load + the box aggregate), **Boxes** (the
-//! per-box table - MEM/CPU/PIDS plus HEALTH and PORTS (parity with `kern ps`) - with lifecycle
-//! actions: stop/pause/unpause/logs), **Images**, **Builds** (`kern
-//! build` history), **Profiles** (the reusable
-//! specs you attach by prefix - vcpu/vgpio/vdisk; a vdisk *selects* one of the read-only physical
-//! disks, and its `[[disk]]` is materialised from that choice, never hand-created) and **Storage** (the
-//! concrete data layer - physical disks read-only + named volumes you create). Host stats come straight
-//! from `/proc`. Pure `libc` termios + ANSI, no curses/ratatui dependency.
+//! keyboard nav; each data tab shows a live item count, e.g. `Boxes (3)`). Seven tabs (`TABS`):
+//! **Overview** (host CPU / RAM / load + the box aggregate), **Boxes** (the per-box table - MEM/CPU/
+//! PIDS plus HEALTH and PORTS (parity with `kern ps`) - with lifecycle actions: stop/pause/unpause/
+//! logs), **Images**, **Builds** (`kern build` history), **Storage** (physical disks read-only +
+//! named volumes), **Sandboxes** and **Logs**. Host stats come straight from `/proc`. Pure `libc`
+//! termios + ANSI, no curses/ratatui dependency.
 //!
 //! A `?` from any tab opens a full-keymap help overlay (the footer always advertises it), so the whole
 //! interface is discoverable without docs.
