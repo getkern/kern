@@ -49,7 +49,6 @@ const VERBS: &[&str] = &[
     "validate",
     "examples",
     "doctor",
-    "probe",
     "info",
     "bench",
     "history",

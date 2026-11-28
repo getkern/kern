@@ -53,13 +53,14 @@ COMMANDS:
     wait <box>...                                                  Wait for box(es) to exit and print the code; one that already exited answers at once
     diff <box> [--json]                                            List filesystem changes vs the image (C/D); a kept box's too, running or not
     export <box> [-o file]                                         A running box's filesystem as a tar (stdout without -o)
-    container <verb> ...                                           The box verbs under one name (container ls = ps; not top/prune)
-    compat docker (-- CMD...|link <dir>|unlink <dir>|status)        Run CMD with `docker` answered by kern (kern-docker) and DOCKER_HOST on kern's API, or a recorded `docker` link
+    container <verb> ...                                           The box verbs under one name (container ls = ps, container top <name> = top <name>)
+    container prune [-f]                                           Remove every stopped kept box (asks first; -f does not), as docker container prune
     unshare [--] [CMD...]                                          Run CMD (default: your shell) with the ids a box's files carry on disk
+    compat docker (-- CMD...|link <dir>|unlink <dir>|status)        Run CMD with `docker` answered by kern (kern-docker) and DOCKER_HOST on kern's API, or a recorded `docker` link
     compat docker (enable|disable|serve)                           The Docker API on a socket of this user, answered by kern (Testcontainers)
     proxy (trust|untrust|status)                                   HTTPS for the .localhost names, with kern's own local CA
     events                                                         Stream box start/die/rename events (Ctrl-C; best-effort)
-    prune                                                          Remove a stopped box's leftovers: logs, health, environment, and the recorded exit code
+    prune                                                          Remove the leftovers of every ended box: logs, health, environment, recorded exit codes (one box: rm <name>)
     gc [--images]                                                  Cleanup: prune + scratch + build layers. --images DELETES every cached image
     recover                                                        Reclaim orphaned scratch of dead boxes (also done by gc)
     history [-n N]                                                 Recently-run boxes
@@ -69,6 +70,7 @@ COMMANDS:
     up [--no-pod|--pod|--bridge] [-d] / down                        Bring up / tear down the stack (--no-pod: a namespace per service, peers through relays; --pod: one shared)
     compose <file> watch [service...]                              Rebuild + restart ONE service when its `build:` context changes
     compose <file> port <service> <container-port>                 Print the host address serving that box port (non-zero if none)
+    compose <file> scale <service>=<n>...                           Set how many replicas each named service runs (up -d --no-recreate --scale)
     compose <file> run [--rm] [--no-deps] <service> [cmd...]       One-off box from a service definition, in the foreground; its exit code is kern's
     compose <file> cp <service>:<path> <dst> | <src> <service>:<path>  Copy a file in or out, naming the SERVICE rather than the box
     compose <file> exec [-T] <service> <cmd...>                     Run a command in a RUNNING service; its exit code is kern's
@@ -95,7 +97,6 @@ COMMANDS:
 
   Diagnostics
     doctor [--apparmor-profile]                                    Preflight: will boxes run here?
-    probe                                                          Host resources you can put in kern.toml
     info                                                           Runtime + host snapshot
     version [--json]                                               kern's version; --json adds the `kern top --json` schema
     bench (--image <ref>|--rootfs <dir>) [--bind-rootfs] [-n N] [--compare docker|podman] [--json]  Time box start→exit latency

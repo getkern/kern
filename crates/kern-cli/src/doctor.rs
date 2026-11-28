@@ -2547,12 +2547,6 @@ fn check_tools() -> Vec<R> {
         ),
         // Optional, per-feature.
         tool_opt(
-            "mkfs.ext4",
-            "vdisk: disk-backed quota (root)",
-            "",
-            "tmpfs fallback used without it",
-        ),
-        tool_opt(
             "sshd",
             "kern box --ssh",
             "",

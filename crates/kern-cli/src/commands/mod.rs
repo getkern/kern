@@ -1346,7 +1346,7 @@ fn prepare_vdisk(
              box's run); drop -d / -it to get the disk-backed quota"
         } else {
             "the ext4-loop backend needs privilege: root (or the `disk` group) for /dev/loop-control, \
-             plus mkfs.ext4 - see `kern doctor`"
+             plus mkfs.ext4 on the PATH"
         };
         eprintln!(
             "kern: vdisk:{} asked for a disk backend but is RAM-backed (tmpfs) here: {}. The size cap \

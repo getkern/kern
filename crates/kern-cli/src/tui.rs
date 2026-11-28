@@ -4136,7 +4136,7 @@ fn help_text() -> String {
      \n\
      MOVE\n\
        Tab / → / l      next tab            ← / h      previous tab\n\
-       1 2 3 4 5 6 7 8  jump to a tab      ↑ ↓ / j k  select a row\n\
+       1 2 3 4 5 6 7    jump to a tab      ↑ ↓ / j k  select a row\n\
        PgUp / PgDn      a page up / down    Home / End the first / last row\n\
        q  or  Ctrl-C    quit\n\
      \n\
@@ -4232,8 +4232,10 @@ fn nav_footer(
             "{d}[{z}↑↓ PgUp/PgDn{d}] select   [{z}⏎{d}]detail   [{z}m{d}] history: {z}{}{d}   [{z}Tab{d}] next   [{z}q{d}] quit{help}",
             crate::history::keep().word()
         ),
+        // The last digit is the number of tabs: a fixed `9` outlived the tabs it counted.
         _ => format!(
-            "{d}[{z}q{d}] quit   [{z}Tab{d}/{z}←→{d}] switch tab   [{z}1{d}-{z}9{d}] jump{help}"
+            "{d}[{z}q{d}] quit   [{z}Tab{d}/{z}←→{d}] switch tab   [{z}1{d}-{z}{}{d}] jump{help}",
+            TABS.len()
         ),
     }
 }
@@ -7647,6 +7649,50 @@ mod tests {
         let rows = [row("a", false), row("b", false)];
         assert_eq!(press(b"j", &rows, 0).1, 1);
         assert_eq!(press(b"k", &rows, 1).1, 0);
+    }
+
+    /// THE DIGITS THE HELP AND THE FOOTER NAME ARE THE TABS THAT EXIST, and each one opens the tab the
+    /// help puts beside it. Both said 1-8 / 1-9 after the Profiles tab left, naming keys that do
+    /// nothing.
+    #[test]
+    fn the_tab_digits_named_are_the_tabs_that_exist() {
+        let help = help_text();
+        let digits: Vec<String> = (1..=TABS.len()).map(|n| n.to_string()).collect();
+        assert!(
+            help.contains(&format!("{}    jump to a tab", digits.join(" "))),
+            "the help lists exactly 1..={}: {help}",
+            TABS.len()
+        );
+        for (i, name) in TABS.iter().enumerate() {
+            assert!(
+                help.contains(&format!("{} {name}", i + 1)),
+                "the help puts {name} on key {}",
+                i + 1
+            );
+            let mut tab = TAB_BOXES;
+            let mut sel = 0;
+            let mut mode = Mode::Nav;
+            let key = [b'1' + i as u8];
+            handle_nav(
+                &key,
+                &mut tab,
+                &mut sel,
+                0,
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                &crate::config::KernConfig::default(),
+                &mut mode,
+            );
+            assert_eq!(TABS[tab], *name, "key {} opens {name}", i + 1);
+        }
+        let footer = nav_footer(&plain(), TAB_OVERVIEW, &[], &[], &[], &[], &[]);
+        assert!(
+            footer.contains(&format!("[1-{}] jump", TABS.len())),
+            "the footer names the real range: {footer}"
+        );
     }
 
     /// THE SELECTION MARKER SITS ON THE SELECTED ROW, AND ON NO OTHER.

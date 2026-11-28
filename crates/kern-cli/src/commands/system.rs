@@ -206,17 +206,18 @@ fn help_text(p: &crate::ui::Palette) -> String {
     {c}wait{z} <box>...                                                  Wait for box(es) to exit and print the code; one that already exited answers at once
     {c}diff{z} <box> [--json]                                            List filesystem changes vs the image (C/D); a kept box's too, running or not
     {c}export{z} <box> [-o file]                                         A running box's filesystem as a tar (stdout without -o)
-    {c}container{z} <verb> ...                                           The box verbs under one name (container ls = ps; not top/prune)
-    {c}compat docker{z} (-- CMD...|link <dir>|unlink <dir>|status)        Run CMD with `docker` answered by kern (kern-docker) and DOCKER_HOST on kern's API, or a recorded `docker` link
+    {c}container{z} <verb> ...                                           The box verbs under one name (container ls = ps, container top <name> = top <name>)
+    {c}container prune{z} [-f]                                           Remove every stopped kept box (asks first; -f does not), as docker container prune
     {c}unshare{z} [--] [CMD...]                                          Run CMD (default: your shell) with the ids a box's files carry on disk
                                                                      (chown/rm what a box's non-root users wrote in a bind), as podman unshare
+    {c}compat docker{z} (-- CMD...|link <dir>|unlink <dir>|status)        Run CMD with `docker` answered by kern (kern-docker) and DOCKER_HOST on kern's API, or a recorded `docker` link
     {c}compat docker{z} (enable|disable|serve)                           The Docker API on a socket of this user, answered by kern (Testcontainers)
                                                                      Windows programs: `kern compat docker pipe` in Windows (\\\\.\\pipe\\kern-docker)
     {c}proxy{z} (trust|untrust|status)                                   HTTPS for the .localhost names, with kern's own local CA
                                                                      (localhost names only): trust adds it to your browsers' stores, untrust
                                                                      takes it out and deletes it
     {c}events{z}                                                         Stream box start/die/rename events (Ctrl-C; best-effort)
-    {c}prune{z}                                                          Remove a stopped box's leftovers: logs, health, environment, and the recorded exit code
+    {c}prune{z}                                                          Remove the leftovers of every ended box: logs, health, environment, recorded exit codes (one box: rm <name>)
     {c}gc{z} [--images]                                                  Cleanup: prune + scratch + build layers. --images DELETES every cached image
     {c}recover{z}                                                        Reclaim orphaned scratch of dead boxes (also done by gc)
     {c}history{z} [-n N]                                                 Recently-run boxes
@@ -244,6 +245,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
                                                                      Each service then has its own 127.0.0.1, so two may share a port
     {c}compose{z} <file> {c}watch{z} [service...]                              Rebuild + restart ONE service when its `build:` context changes
     {c}compose{z} <file> {c}port{z} <service> <container-port>                 Print the host address serving that box port (non-zero if none)
+    {c}compose{z} <file> {c}scale{z} <service>=<n>...                           Set how many replicas each named service runs (up -d --no-recreate --scale)
     {c}compose{z} <file> {c}run{z} [--rm] [--no-deps] <service> [cmd...]       One-off box from a service definition, in the foreground; its exit code is kern's
     {c}compose{z} <file> {c}cp{z} <service>:<path> <dst> | <src> <service>:<path>  Copy a file in or out, naming the SERVICE rather than the box
     {c}compose{z} <file> {c}exec{z} [-T] <service> <cmd...>                     Run a command in a RUNNING service; its exit code is kern's
@@ -280,7 +282,6 @@ fn help_text(p: &crate::ui::Palette) -> String {
 
   {d}Diagnostics{z}
     {c}doctor{z} [--apparmor-profile]                                    Preflight: will boxes run here?
-    {c}probe{z}                                                          Host resources you can put in kern.toml
     {c}info{z}                                                           Runtime + host snapshot
     {c}version{z} [--json]                                               kern's version; --json adds the `kern top --json` schema
     {c}bench{z} (--image <ref>|--rootfs <dir>) [--bind-rootfs] [-n N] [--compare docker|podman] [--json]  Time box start→exit latency
@@ -332,7 +333,8 @@ fn help_text(p: &crate::ui::Palette) -> String {
     --cpus <n>          CPU cap in cores (e.g. 1.5, 2; default uncapped)
     --cpuset-cpus <list>  Pin to specific CPUs (e.g. 0-3, 0,2,4; default no pinning)
     --memory-swap-max <size>  Swap allowance → cgroup-v2 memory.swap.max (default: = --memory, else the host's)
-    -it, -ti, -t        Allocate an interactive PTY (shells/REPLs); foreground only
+    -it, -ti, -t        Allocate an interactive PTY (shells/REPLs); with -d (`-dit`) the box keeps
+                        it for `kern attach` (Ctrl-P Ctrl-Q leaves it running)
     -i, --interactive   Keep stdin attached WITHOUT a PTY. stdin is
                         inherited either way, so this asks for what already happens: it is
                         accepted so `-i < file.sql` runs here unchanged. A PTY would echo

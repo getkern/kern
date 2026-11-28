@@ -271,6 +271,18 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   nothing on stderr.
 - **`kern run -it --egress-allow` has its proxy**: an interactive box got no filter at all, so npm and
   `wget` were refused by `127.0.0.1:3128`.
+- **`kern prune <name>` and `kern gc <name>` are refused** ("accepts no arguments", exit 1), as
+  `docker container prune` refuses a name: the name was ignored and every ended box's logs were
+  removed. One box's leftovers go with `kern rm <name>`.
+- **`kern container prune [-f]` removes every stopped box**, as `docker container prune`: the kept
+  boxes and the exited ones `kern ps -a` lists, never a running or restarting one, after a `[y/N]`
+  question that `-f` skips. `docker container prune` under `kern compat docker` and
+  `POST /containers/prune` on kern's Docker API do the same; a `--filter` is refused by name.
+  `kern container top <name>` is `kern top <name>`.
+- **On a Mac, a command always gets the Mac's environment**: the VM's first read of the file that
+  carries it was refused now and then by the shared folder, and kern then started without it. The
+  VM reads it again, and stops with exit 125 if it never can.
+- **`kern top` names the keys it has**: its help and footer listed 1-8 and 1-9 for seven tabs.
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where

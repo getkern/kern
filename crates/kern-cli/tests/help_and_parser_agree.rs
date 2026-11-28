@@ -39,8 +39,8 @@ fn kern() -> Command {
 /// The verbs whose flags are now checked at parse time. `top` is absent on purpose and not in silence:
 /// it opens an interactive TUI, so running it in a test suite would hang rather than assert.
 const HARDENED: &[&str] = &[
-    "ps", "images", "stats", "doctor", "examples", "gc", "history", "info", "probe", "prune",
-    "recover", "validate",
+    "ps", "images", "stats", "doctor", "examples", "gc", "history", "info", "prune", "recover",
+    "validate",
 ];
 
 /// Flags a help line advertises: `--json`, `-q`, `-n`. Stops at the description, which starts after the
