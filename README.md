@@ -36,11 +36,10 @@ curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh
 A rootless container runtime in one static binary, with no daemon. The same binary is the sandbox an
 agent's code runs in, called from Python, Node or any MCP client. kern calls a container a **box**.
 
-- **Containers**: real OCI images (`pull`, `build`, `commit`, `push`, `save`/`load`), and a box
-  starts in single-digit milliseconds.
-- **Your `docker-compose.yml`, unchanged**, or kern's own `stack.toml`.
+- **Containers**: real OCI images, started in milliseconds.
 - **A sandbox for code your AI agent or LLM wrote.** It runs where it can't reach your files unless
   you hand them over, with no network unless you ask.
+- **Your `docker-compose.yml`, unchanged**, or kern's own `stack.toml`.
 - **No daemon, and root is never required.** Six namespaces, a read-only or overlay root, a seccomp
   allowlist by default, cgroup v2 limits.
 - **Full NVIDIA GPU support**: `--gpus all`, `--gpus 2`, `--gpus device=0,1`,
