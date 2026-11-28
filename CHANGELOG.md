@@ -283,6 +283,10 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   carries it was refused now and then by the shared folder, and kern then started without it. The
   VM reads it again, and stops with exit 125 if it never can.
 - **`kern top` names the keys it has**: its help and footer listed 1-8 and 1-9 for seven tabs.
+- **On a Mac, commands are faster**: a launcher in the VM runs them inside the user's systemd tree,
+  so `kern exec` no longer asks for a scope of its own first. Measured from the Mac mini: `exec`
+  17 ms (was 32), a box 21 ms (was 30), `run -d nginx` to its first answer 37 ms (was 54). A command
+  with a terminal (`-it`) takes the path it always did.
 - **`kern compose scale SERVICE=N...`** sets the replicas of the services it names, as `up -d
   --scale` on them.
 - **Compose: a YAML value written as both a mapping and a list is refused** with its line, where

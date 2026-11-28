@@ -569,6 +569,8 @@ pub enum Command {
     },
     /// Hidden: the local CA's name and certificate, for `kern.exe` (`crate::localtls::print_authority`).
     LocalCa,
+    /// `__launcher`: run commands handed over from outside the user manager's tree (see `launch`).
+    Launcher,
     /// Hidden: `kern wait`, also for a box that has just gone with `--rm`, for kern's Docker API
     /// (`commands::wait_removed`).
     WaitRemoved {
@@ -1467,6 +1469,7 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
         Some("__local-router") => Command::LocalRouter,
         Some("__router-port") => Command::RouterPort,
         Some("__local-ca") => Command::LocalCa,
+        Some("__launcher") => Command::Launcher,
         Some("__wait-removed") => match rest.get(1) {
             Some(n) if rest.len() == 2 && !n.starts_with('-') => Command::WaitRemoved {
                 name: (*n).to_string(),
@@ -7849,6 +7852,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
         Command::LocalRouter => crate::localrouter::run(),
         Command::RouterPort => std::process::exit(crate::localrouter::port_verb()),
         Command::LocalCa => std::process::exit(crate::localtls::print_authority()),
+        Command::Launcher => crate::launch::serve(),
         Command::WaitRemoved { name } => commands::wait_removed(&name),
 
         Command::Proxy { action } => match action {

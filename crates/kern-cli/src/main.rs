@@ -351,6 +351,7 @@ mod gpu;
 mod gpu_grant;
 mod history;
 mod keepbox;
+mod launch;
 mod listing;
 mod localrouter;
 mod localtls;
@@ -438,6 +439,11 @@ fn main() -> ExitCode {
     // Cheap and harmless
     // on every other subcommand.
     runstats::mark_start();
+    // A COMMAND FROM OUTSIDE THE USER MANAGER'S TREE, handed to the launcher that runs inside it
+    // (the Mac's VM; see `launch`). Everywhere else: one environment read and one failed `stat`.
+    if let Some(code) = launch::handoff() {
+        return ExitCode::from(code);
+    }
     // Scope-readiness signal: if we are the kern re-exec'd INSIDE a transient systemd scope, reaching
     // `main` under `KERN_SCOPE_READY_FD` proves `systemd-run` reached the user manager and re-exec'd us,
     // so the box is NOT going to die on the exec cliff. Write one byte and close the pipe; the outer

@@ -186,6 +186,22 @@ kern_macos() {
       ! command -v apt-get >/dev/null 2>&1 ||
       sudo apt-get install -y -q uidmap passt zstd >/dev/null 2>&1' ||
     err "installing uidmap, passt and zstd inside the VM failed (kern still runs; \`kern doctor\` names what is missing)."
+  # THE LAUNCHER: a user service in the VM that runs the Mac's commands inside the user manager's
+  # tree. Over ssh a command lands in a login session's scope, outside it, and `kern exec` then asks
+  # the user manager for a scope of its own first. MEASURED on the Mac mini: `kern exec` from the
+  # Mac 61.5 ms without it, 46.0 with it (median of 20, 0.25 s apart). `linger` keeps the user
+  # manager, and so the launcher, alive between ssh sessions. Without it kern still runs, slower.
+  # shellcheck disable=SC2016
+  limactl shell "$vm" sh -c '
+    d="$HOME/.config/systemd/user" && mkdir -p "$d" &&
+      printf "%s\n" "[Unit]" "Description=kern: the commands from the Mac, run inside the user systemd tree" \
+        "" "[Service]" "ExecStart=/usr/local/bin/kern __launcher" "KillMode=process" "Restart=on-failure" \
+        "" "[Install]" "WantedBy=default.target" > "$d/kern-launcher.service" &&
+      sudo loginctl enable-linger "$(id -un)" &&
+      systemctl --user daemon-reload &&
+      systemctl --user enable kern-launcher.service >/dev/null 2>&1 &&
+      systemctl --user restart kern-launcher.service' ||
+    note "the launcher did not start inside the VM: kern runs, and \`kern exec\` from the Mac takes about 15 ms more"
 
   # The `kern` command on the Mac.
   shimdir="$HOME/.local/bin"
