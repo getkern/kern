@@ -2026,6 +2026,13 @@ fn buildx_refusal() -> Response {
 }
 
 fn pull(bin: &Path, req: &Request) -> Response {
+    if let Some(bad) = ["fromImage", "tag"]
+        .iter()
+        .filter_map(|k| req.param(k))
+        .find(|v| v.starts_with('-'))
+    {
+        return error(400, &format!("invalid reference: {bad}"));
+    }
     let Some(from) = req.param("fromImage").filter(|f| !f.is_empty()) else {
         return error(
             400,
@@ -2514,6 +2521,22 @@ pub fn box_processes(pid1: i32) -> Option<Vec<Vec<String>>> {
     Some(rows.into_iter().map(|(_, r)| r).collect())
 }
 
+/// The most of one process's command line `top` reads. A box chooses its processes' arguments,
+/// up to about 2 MiB each, and every one was read whole into the memory of the CLI and the API
+/// server; past this the line ends in `…`.
+const CMDLINE_MAX: u64 = 4096;
+
+/// `/proc/<pid>/cmdline`, at most [`CMDLINE_MAX`] bytes, and whether it went on past them.
+fn read_cmdline_capped(pid: i32) -> Option<(Vec<u8>, bool)> {
+    use std::io::Read;
+    let f = std::fs::File::open(format!("/proc/{pid}/cmdline")).ok()?;
+    let mut buf = Vec::with_capacity(256);
+    f.take(CMDLINE_MAX + 1).read_to_end(&mut buf).ok()?;
+    let cut = buf.len() as u64 > CMDLINE_MAX;
+    buf.truncate(usize::try_from(CMDLINE_MAX).unwrap_or(4096));
+    Some((buf, cut))
+}
+
 /// One process of a box, as `ps -ef` prints it: `UID PID PPID C STIME TTY TIME CMD`.
 fn ps_row(pid: i32, hz: u64, boot: u64) -> Option<Vec<String>> {
     use std::os::unix::fs::MetadataExt;
@@ -2533,14 +2556,18 @@ fn ps_row(pid: i32, hz: u64, boot: u64) -> Option<Vec<String>> {
         .and_then(|(a, b)| stat.get(a + 1..b))
         .map(|c| format!("[{c}]"))
         .unwrap_or_default();
-    let cmd = std::fs::read(format!("/proc/{pid}/cmdline"))
-        .ok()
-        .map(|b| {
-            b.split(|c| *c == 0)
+    let cmd = read_cmdline_capped(pid)
+        .map(|(b, cut)| {
+            let mut line = b
+                .split(|c| *c == 0)
                 .filter(|a| !a.is_empty())
                 .map(|a| String::from_utf8_lossy(a).into_owned())
                 .collect::<Vec<_>>()
-                .join(" ")
+                .join(" ");
+            if cut {
+                line.push('…');
+            }
+            line
         })
         .filter(|c| !c.is_empty())
         .unwrap_or(comm);
@@ -3502,6 +3529,13 @@ fn image_remove(bin: &Path, name: &str, req: &Request) -> Response {
 /// tag, and Docker's 201. MEASURED before: `docker tag` through kern's socket answered "not served
 /// by kern's Docker API", which a build-tag-push script meets at its second line.
 fn image_tag(bin: &Path, name: &str, req: &Request) -> Response {
+    if let Some(bad) = ["repo", "tag"]
+        .iter()
+        .filter_map(|k| req.param(k))
+        .find(|v| v.starts_with('-'))
+    {
+        return error(400, &format!("invalid reference: {bad}"));
+    }
     let Some(repo) = req.param("repo").filter(|r| !r.is_empty()) else {
         return error(400, "repo is required");
     };
@@ -5667,6 +5701,12 @@ pub(crate) fn handle(req: &Request, bin: &Path) -> Response {
         .map(|s| percent_decode(s, false))
         .collect();
     let seg: Vec<&str> = segs.iter().map(String::as_str).collect();
+    // A PATH SEGMENT IS NEVER AN OPTION. Every name, ID and reference here begins with a letter or a
+    // digit, as Docker's do; one that begins with `-` would reach kern's command line as a flag
+    // (`/containers/--all/stop`), so it is refused before any handler sees it.
+    if let Some(bad) = seg.iter().find(|s| s.starts_with('-')) {
+        return error(400, &format!("invalid name or reference: {bad}"));
+    }
     match (req.method.as_str(), seg.as_slice()) {
         ("GET" | "HEAD", ["_ping"]) => Response::Full {
             status: 200,
@@ -7060,6 +7100,37 @@ mod tests {
             "error: x",
         ] {
             assert!(image_object_members(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    /// A path segment or a reference that begins with `-` is refused before any handler, so it can
+    /// never reach kern's command line as an option.
+    #[test]
+    fn an_option_like_name_never_reaches_kern() {
+        let req = |method: &str, path: &str, query: Vec<(String, String)>| Request {
+            method: method.into(),
+            path: path.into(),
+            query,
+            body: Vec::new(),
+            upgrade: false,
+            peer: None,
+            close: false,
+        };
+        let bin = Path::new("/nonexistent/kern");
+        for (m, p, q) in [
+            ("POST", "/containers/--all/stop", vec![]),
+            ("GET", "/containers/-f/json", vec![]),
+            ("DELETE", "/v1.41/containers/--force", vec![]),
+            (
+                "POST",
+                "/images/create",
+                vec![("fromImage".to_string(), "--help".to_string())],
+            ),
+        ] {
+            let Response::Full { status, .. } = handle(&req(m, p, q), bin) else {
+                panic!("a whole body for {p}");
+            };
+            assert_eq!(status, 400, "{m} {p}");
         }
     }
 
