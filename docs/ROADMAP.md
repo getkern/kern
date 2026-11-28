@@ -24,8 +24,11 @@ the release notes will be in [CHANGELOG.md](../CHANGELOG.md).
 
 ## In development
 
-- **VM tier**: a microVM boundary for hostile, multi-tenant code, as its own command
-  ([SECURITY.md](../SECURITY.md)).
+- **VM tier, the release after v0.61.0**: a microVM with its own kernel for hostile and
+  multi-tenant code, where the machine has KVM: `--isolation vm` for a box or a sandbox, a whole
+  machine with `kern vm`, the same network policy applied from the host
+  ([SECURITY.md](../SECURITY.md)). Where there is no KVM, the container with
+  `--security-profile untrusted`.
 - **kern desktop**: a desktop app for kern. One-click install (on Windows it sets up the WSL
   distro), your boxes and stacks with their logs and ports, a tray icon, and `kern doctor`'s
   findings explained.
