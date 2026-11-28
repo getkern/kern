@@ -47,7 +47,7 @@ In this order:
 
 - **Native on macOS**: kern's own VM on Apple's Virtualization.framework, with kern's own kernel,
   init and vsock in place of today's Lima VM: started by the first command, the Mac's folders
-  shared, the Docker API and the sandboxes on the Mac. Developed alongside the list above.
+  shared, containers and sandboxes reached from the Mac. Developed alongside the list above.
 
 ## Under consideration
 
