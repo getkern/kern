@@ -38,12 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh
 irm https://raw.githubusercontent.com/getkern/kern/main/install.ps1 | iex
 ```
 
-On macOS kern runs in a small Lima VM the install makes (Ubuntu 24.04 minimal, about 200 MB,
-once); `kern` on the Mac runs it there, in the current directory, and Kern Sandbox works from the
-Mac too.
-
-`kern doctor` checks the host and says what to fix; Ubuntu 23.10 and newer need one root step first:
-[docs/INSTALL.md](docs/INSTALL.md#linux).
+Then `kern doctor`. Each system in detail: [docs/INSTALL.md](docs/INSTALL.md).
 
 ### A container
 
