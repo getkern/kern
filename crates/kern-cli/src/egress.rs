@@ -833,14 +833,52 @@ fn drop_signals() {
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
 }
 
+/// The most connections one door serves at once. Each is a process of the HOST user, outside the
+/// box's `pids.max`, so a box opening connections without end was a way to fill the host's process
+/// table; past this a new connection is closed. A real client (npm, pip, a browser engine) keeps a
+/// few dozen open.
+const MAX_CONNECTIONS: usize = 512;
+
+/// Fork for one connection unless `MAX_CONNECTIONS` are being served: `Some(0)` in the child,
+/// `Some(pid)` in the parent, `None` when refused or the fork failed. The finished ones are reaped
+/// first, so the count is of live connections; the caller's SIGCHLD must not be ignored.
+fn fork_capped(live: &mut usize) -> Option<libc::pid_t> {
+    loop {
+        // SAFETY: reaps any finished child of this process, without blocking.
+        let r = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+        if r <= 0 {
+            break;
+        }
+        *live = live.saturating_sub(1);
+    }
+    if *live >= MAX_CONNECTIONS {
+        return None;
+    }
+    // SAFETY: fork in a single-threaded accept loop; the child serves one connection and `_exit`s.
+    let c = unsafe { libc::fork() };
+    if c > 0 {
+        *live += 1;
+    }
+    (c >= 0).then_some(c)
+}
+
+/// The caller's own SIGCHLD back to the default, so [`fork_capped`] can count by reaping.
+fn count_children() {
+    // SAFETY: a disposition in a single-threaded process.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
+}
+
 /// The filtering proxy: accept a UNIX connection (relayed from the box by the pump), read the request
 /// head, decide via `host_allowed`, and either dial the target and pump bytes, or refuse.
 fn proxy_main(listener: UnixListener, policy: EgressPolicy, secrets: Vec<SecretRule>) -> ! {
+    count_children();
+    let mut live = 0usize;
     for conn in listener.incoming() {
         let Ok(stream) = conn else { continue };
-        // one child per connection (cheap; keeps a slow/hostile client from blocking others)
-        let c = unsafe { libc::fork() };
-        if c == 0 {
+        // one child per connection (cheap; keeps a slow/hostile client from blocking others), and
+        // at most `MAX_CONNECTIONS` of them
+        let c = fork_capped(&mut live);
+        if c == Some(0) {
             drop_signals();
             handle_client(stream, &policy, &secrets);
             unsafe { libc::_exit(0) };
@@ -983,11 +1021,55 @@ fn handle_client(mut client: UnixStream, policy: &EgressPolicy, secrets: &[Secre
                 return;
             }
         };
-        if upstream.write_all(&head).is_err() {
+        // ONE CHECKED REQUEST PER CONNECTION: the upstream is asked to close after its answer, so a
+        // second request pipelined behind this head (with a `Host:` the checks above never saw) is
+        // not served on it. Without this the proxy pumped whatever followed the first head.
+        if upstream.write_all(&with_connection_close(&head)).is_err() {
             return;
         }
         pump_streams(client, upstream);
     }
+}
+
+/// `head` (a request head, ending in its blank line) with its `Connection`, `Proxy-Connection` and
+/// `Keep-Alive` headers replaced by `Connection: close`. A WebSocket upgrade (`Upgrade:` with a
+/// `Connection` naming `upgrade`) is left as it is: after its 101 the stream is no longer HTTP. PURE.
+pub(crate) fn with_connection_close(head: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(head);
+    let body = text.trim_end_matches(['\r', '\n']);
+    let mut lines = body.split("\r\n");
+    let Some(first) = lines.next() else {
+        return head.to_vec();
+    };
+    let name = |l: &str| {
+        l.split_once(':')
+            .map(|(k, _)| k.trim().to_ascii_lowercase())
+    };
+    let rest: Vec<&str> = lines.collect();
+    let upgrade = rest.iter().any(|l| name(l).as_deref() == Some("upgrade"))
+        && rest.iter().any(|l| {
+            name(l).as_deref() == Some("connection")
+                && l.split_once(':')
+                    .is_some_and(|(_, v)| v.to_ascii_lowercase().contains("upgrade"))
+        });
+    if upgrade {
+        return head.to_vec();
+    }
+    let mut out = String::with_capacity(head.len() + 20);
+    out.push_str(first);
+    out.push_str("\r\n");
+    for l in rest {
+        if matches!(
+            name(l).as_deref(),
+            Some("connection" | "proxy-connection" | "keep-alive")
+        ) {
+            continue;
+        }
+        out.push_str(l);
+        out.push_str("\r\n");
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    out.into_bytes()
 }
 
 /// The port from a `CONNECT host:port` line (default 443 handled by the caller).
@@ -1194,11 +1276,13 @@ fn pump_main(box_pid1: i32, box_port: u16, sock_path: &std::path::Path, ready_fd
         }
         unsafe { libc::close(ready_fd) };
     }
+    count_children();
+    let mut live = 0usize;
     for conn in listener.incoming() {
         let Ok(client) = conn else { continue };
         let sp = sock_path.to_path_buf();
-        let c = unsafe { libc::fork() };
-        if c == 0 {
+        let c = fork_capped(&mut live);
+        if c == Some(0) {
             drop_signals();
             // The unix socket lives in the HOST filesystem, which this process still sees (we joined
             // only user+net, not the mount ns), so this connect bridges the box netns to the host proxy.
@@ -1375,9 +1459,35 @@ fn serve_child(serve: impl FnOnce()) {
     }
 }
 
+/// The request `buf` starts with, its request line in absolute form (`GET http://host/path`) for the
+/// proxy, the bytes after its head unchanged. `None` for a target that is neither origin-form (`/`)
+/// nor already absolute `http://`. PURE.
+pub(crate) fn absolute_form(buf: &[u8], host: &str) -> Option<Vec<u8>> {
+    let line_end = buf.windows(2).position(|w| w == b"\r\n")?;
+    let line = std::str::from_utf8(buf.get(..line_end)?).ok()?;
+    let mut parts = line.split(' ');
+    let (method, target, version) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || method.is_empty() || !version.starts_with("HTTP/") {
+        return None;
+    }
+    let target = if target.starts_with('/') {
+        format!("http://{host}{target}")
+    } else if target.len() > 7 && target[..7].eq_ignore_ascii_case("http://") {
+        target.to_string()
+    } else {
+        return None;
+    };
+    let mut out = format!("{method} {target} {version}").into_bytes();
+    out.extend_from_slice(buf.get(line_end..)?);
+    Some(out)
+}
+
 /// One redirected connection: the name from its first bytes, a `CONNECT` for it, then the relay.
 fn transparent_relay(mut client: std::net::TcpStream, sock_path: &std::path::Path, port: u16) {
     let _ = client.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+    // A WALL-CLOCK DEADLINE for the first bytes, as the proxy door has: the per-read timeout alone let
+    // a client send one byte every nine seconds and hold this process for hours.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     let host = loop {
@@ -1390,7 +1500,7 @@ fn transparent_relay(mut client: std::net::TcpStream, sock_path: &std::path::Pat
         if let Some(done) = got {
             break done;
         }
-        if buf.len() > 16 * 1024 {
+        if buf.len() > 16 * 1024 || std::time::Instant::now() >= deadline {
             break None;
         }
         match client.read(&mut chunk) {
@@ -1403,6 +1513,19 @@ fn transparent_relay(mut client: std::net::TcpStream, sock_path: &std::path::Pat
     let Ok(mut up) = UnixStream::connect(sock_path) else {
         return;
     };
+    // PORT 80 IS A PROXY REQUEST, NOT A TUNNEL: the head goes to the proxy in absolute form, so it
+    // takes the plain-HTTP path with every check that path makes (one framing, one host, the
+    // allow-list, a key added for a host with a secret). A `CONNECT host:80` tunnel skipped them all:
+    // `GET http://other/ HTTP/1.1` with `Host: allowed` reached a shared front as `other`.
+    if port == 80 {
+        let Some(request) = absolute_form(&buf, &host) else {
+            return;
+        };
+        if up.write_all(&request).is_ok() {
+            pump_streams(client, up);
+        }
+        return;
+    }
     if up
         .write_all(
             format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n").as_bytes(),
@@ -1476,11 +1599,13 @@ fn transparent_egress(sock_path: &std::path::Path) {
     for (listener, port) in [(l80, 80u16), (l443, 443u16)] {
         let sp = sock_path.to_path_buf();
         serve_child(move || {
+            count_children();
+            let mut live = 0usize;
             for conn in listener.incoming() {
                 let Ok(client) = conn else { continue };
-                // SAFETY: one fork per connection, as the proxy door's loop does.
-                let c = unsafe { libc::fork() };
-                if c == 0 {
+                // One process per connection, as the proxy door's loop has, and as capped.
+                if fork_capped(&mut live) == Some(0) {
+                    drop_signals();
                     transparent_relay(client, &sp, port);
                     unsafe { libc::_exit(0) };
                 }
@@ -2196,5 +2321,50 @@ mod transparent_tests {
         resp[2] |= 0x80;
         assert_eq!(dns_answer(&resp), None);
         assert_eq!(dns_answer(&q[..10]), None);
+    }
+}
+
+#[cfg(test)]
+mod transparent_relay_tests {
+    use super::*;
+
+    /// The upstream is told to close after one answer, whatever the client asked; a WebSocket
+    /// upgrade keeps its headers.
+    #[test]
+    fn a_forwarded_head_closes_after_one_answer() {
+        let h = b"GET http://a/ HTTP/1.1\r\nHost: a\r\nConnection: keep-alive\r\nKeep-Alive: 5\r\nX: y\r\n\r\n";
+        let out = String::from_utf8(with_connection_close(h)).unwrap_or_default();
+        assert_eq!(
+            out,
+            "GET http://a/ HTTP/1.1\r\nHost: a\r\nX: y\r\nConnection: close\r\n\r\n"
+        );
+        let ws = b"GET http://a/ws HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+        assert_eq!(with_connection_close(ws), ws.to_vec());
+    }
+
+    /// Port 80's request reaches the proxy in absolute form; an authority or asterisk target, or a
+    /// line with more than three parts, is no request.
+    #[test]
+    fn a_transparent_request_is_put_in_absolute_form() {
+        let got = absolute_form(b"GET /x?y HTTP/1.1\r\nHost: a.com\r\n\r\nBODY", "a.com");
+        assert_eq!(
+            got.as_deref(),
+            Some(&b"GET http://a.com/x?y HTTP/1.1\r\nHost: a.com\r\n\r\nBODY"[..])
+        );
+        let kept = absolute_form(
+            b"GET http://b.com/ HTTP/1.1\r\nHost: a.com\r\n\r\n",
+            "a.com",
+        );
+        assert!(
+            kept.is_some_and(|k| k.starts_with(b"GET http://b.com/ ")),
+            "left for the proxy's one-host check"
+        );
+        for bad in [
+            &b"CONNECT a.com:80 HTTP/1.1\r\n\r\n"[..],
+            b"OPTIONS * HTTP/1.1\r\n\r\n",
+            b"GET / HTTP/1.1 x\r\n\r\n",
+        ] {
+            assert!(absolute_form(bad, "a.com").is_none());
+        }
     }
 }
