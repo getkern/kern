@@ -298,6 +298,9 @@ prints one JSON line per box (it printed the word `json`), and `--format` says `
   connection; each egress door serves at most 512 connections at once.
 - **`kern network connect --alias` takes a name**, and not the name another member answers to.
 - **`kern stop` of a box with `--user` leaves no NAT process behind.**
+- **`kern network connect` of a box started with `--network container:<box>` is refused**, naming the
+  box to connect instead; the attach socket admits its own user only; kern's Docker API refuses a
+  name or reference that begins with `-`; `kern top` reads at most 4 KiB of a command line.
 - **On a Mac, commands are faster**: a launcher in the VM runs them inside the user's systemd tree,
   so `kern exec` no longer asks for a scope of its own first. Measured from the Mac mini: `exec`
   17 ms (was 32), a box 21 ms (was 30), `run -d nginx` to its first answer 37 ms (was 54). A command
