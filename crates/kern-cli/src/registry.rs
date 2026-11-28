@@ -1013,6 +1013,21 @@ pub(crate) fn config_root() -> Option<PathBuf> {
     Some(fs::canonicalize(&dir).unwrap_or(dir))
 }
 
+/// The Mac shim's directory (`<shared home>/.cache/kern`) for each home the Mac shares with this VM
+/// (`KERN_HOST_SHARED`); empty off a Mac. See [`trusted_state_overlap`].
+pub(crate) fn mac_shim_dirs() -> Vec<PathBuf> {
+    crate::global_env("KERN_HOST_SHARED")
+        .map(|shared| {
+            shared
+                .to_string_lossy()
+                .split(':')
+                .filter(|r| r.starts_with('/'))
+                .map(|r| Path::new(r).join(".cache/kern"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn trusted_state_overlap(src: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     // THE CONFIGURATION IS THE THIRD ROOT, refused whole and with its ancestors: it holds the
@@ -1024,6 +1039,18 @@ pub fn trusted_state_overlap(src: &Path) -> Option<PathBuf> {
         if src.starts_with(&cfg) || cfg.starts_with(src) {
             return Some(cfg);
         }
+    }
+    // THE MAC SHIM'S DIRECTORY IS KERN'S STATE TOO, on the Mac: `~/.cache/kern` there holds the
+    // file that carries the Mac's environment to the VM, which the VM reads as shell code before it
+    // starts kern. The VM sees the Mac's home at the same path (`KERN_HOST_SHARED`), so a box given
+    // `-v ~:/h` or `-v ~/.cache:/c` could read every command's environment while it waits there, or
+    // add a line the VM runs outside every box. Refused with its ancestors, as the Linux
+    // `~/.cache/kern` is.
+    if let Some(dir) = mac_shim_dirs()
+        .into_iter()
+        .find(|d| src.starts_with(d) || d.starts_with(src))
+    {
+        return Some(dir);
     }
     // THE KEPT-BOX STORE IS THE SECOND ROOT, and it is refused by the same three shapes. It holds
     // the `kern box` command line `kern start` replays, which makes it the one piece of state under
@@ -4382,6 +4409,37 @@ mod deadline_tests {
 
 #[cfg(test)]
 mod tests {
+
+    /// ON A MAC, THE SHIM'S DIRECTORY IS KERN'S STATE: `~/.cache/kern` of the shared home and every
+    /// ancestor of it are refused, a project folder beside it is not. MEASURED before: in the VM,
+    /// `-v ~:/h`, `-v ~/.cache:/c` and `-v ~/.cache/kern:/k` all mounted.
+    #[test]
+    fn the_mac_shim_directory_is_not_mountable() {
+        let _g = crate::env_guard();
+        let before = crate::global_env("KERN_HOST_SHARED");
+        crate::set_global_env("KERN_HOST_SHARED", "/Users/u");
+        let shim = PathBuf::from("/Users/u/.cache/kern");
+        for p in [
+            "/Users/u",
+            "/Users/u/.cache",
+            "/Users/u/.cache/kern",
+            "/Users/u/.cache/kern/x",
+        ] {
+            assert_eq!(
+                trusted_state_overlap(Path::new(p)),
+                Some(shim.clone()),
+                "{p}"
+            );
+        }
+        assert_ne!(
+            trusted_state_overlap(Path::new("/Users/u/dev/proj")),
+            Some(shim.clone())
+        );
+        match before {
+            Some(v) => crate::set_global_env("KERN_HOST_SHARED", v),
+            None => crate::unset_global_env("KERN_HOST_SHARED"),
+        }
+    }
 
     /// A PLACE UNDER A DIRECTORY ANY USER MAY WRITE, WITHOUT THE STICKY BIT, IS NOT THE USER'S: anyone
     /// can rename or replace it there. With the sticky bit (as `/tmp`) it is.

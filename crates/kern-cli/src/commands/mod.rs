@@ -2244,6 +2244,8 @@ pub(crate) fn resolve_volume(
                         StateRoot::Data
                     } else if crate::registry::config_root().as_deref() == Some(state.as_path()) {
                         StateRoot::Config
+                    } else if crate::registry::mac_shim_dirs().contains(&state) {
+                        StateRoot::MacShim
                     } else {
                         StateRoot::Registry
                     };
@@ -2811,6 +2813,8 @@ enum StateRoot {
     Config,
     /// The image cache: the layers every later box of an image runs.
     Images,
+    /// On a Mac, `~/.cache/kern` there: the file that carries each command's environment to the VM.
+    MacShim,
 }
 
 /// THE WORDS THE SDKs READ. Python and Node turn kern's refusal of a mount into their `MountRefused`
@@ -2826,6 +2830,7 @@ fn the_state_refusal_carries_the_phrase_the_sdks_read() {
         StateRoot::Config,
         StateRoot::Registry,
         StateRoot::Images,
+        StateRoot::MacShim,
     ] {
         assert!(kern_state_refusal("-v x", p("/a/b"), p("/a"), root).contains(PHRASE));
     }
@@ -2869,6 +2874,10 @@ fn kern_state_refusal(
         StateRoot::Registry => {
             "a box able to write that could forge another box's recorded capability/seccomp posture \
              and elevate its own `kern exec`"
+        }
+        StateRoot::MacShim => {
+            "a box able to read that would see the Mac's environment of every kern command, and one \
+             able to write it could run code in the VM outside every box"
         }
     };
     format!(

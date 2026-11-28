@@ -251,6 +251,14 @@ for n in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
 done
 ed="$HOME/.cache/kern"
 [ -d "$ed" ] || mkdir -p "$ed"
+# A FILE WHOSE COMMAND NEVER RAN goes at the next call: the VM deletes each one as it reads it, and
+# one is left only when ssh failed before the command started. Its name carries the pid of the shim
+# that wrote it; one whose process is gone is stale. Builtins only, so a call with nothing stale
+# starts no process for this.
+for sf in "$ed"/shim-env.*; do
+  [ -e "$sf" ] || continue
+  kill -0 "${sf##*.}" 2>/dev/null || rm -f "$sf"
+done
 ef="$ed/shim-env.$$"
 umask 077
 : > "$ef" || { echo "kern: cannot write $ef" >&2; exit 125; }
@@ -266,9 +274,12 @@ q "$ef"
 # retry, none a second). Read it again, ten times at most, and never start kern without it: a box
 # run without the Mac's environment is wrong silently. `command .` so a failed read does not end a
 # POSIX shell.
-c="f=$R; n=0; until command . \"\$f\" 2>/dev/null; do n=\$((n+1)); [ \$n -lt 10 ] || { rm -f \"\$f\"; echo \"kern: the VM could not read \$f\" >&2; exit 125; }; sleep 0.05; done; rm -f \"\$f\"; exec /usr/local/bin/kern"
+# THE FILE IS READ AND DELETED FIRST, before the `cd`: a directory the VM cannot enter used to end
+# the command there and leave the Mac's environment on disk.
+c="f=$R; n=0; until command . \"\$f\" 2>/dev/null; do n=\$((n+1)); [ \$n -lt 10 ] || { rm -f \"\$f\"; echo \"kern: the VM could not read \$f\" >&2; exit 125; }; sleep 0.05; done; rm -f \"\$f\";"
+if [ -n "$w" ]; then q "$w"; c="$c cd $R || exit 125;"; fi
+c="$c exec /usr/local/bin/kern"
 for a in "$@"; do q "$a"; c="$c $R"; done
-if [ -n "$w" ]; then q "$w"; c="cd $R || exit 125; $c"; fi
 # Fast path: ssh over the connection Lima keeps open (12 ms, against 40 ms for `limactl shell`).
 # ssh joins its arguments into one line for the remote shell, so each one is single-quoted above.
 if [ -r "$d/ssh.config" ] && grep -qx "Host lima-$vm" "$d/ssh.config" 2>/dev/null; then
