@@ -1745,6 +1745,15 @@ pub(crate) fn compat(args: &[String]) -> Result<(), Error> {
             Some((w, tail)) if w == "__stdio" => stdio_bridge(tail),
             Some((w, tail)) if w == "__session-ended" => session_ended(tail),
             Some((w, tail)) if w == "disable" && tail.is_empty() => disable(),
+            // A SUBCOMMAND WITH ARGUMENTS IS NOT A PROGRAM TO RUN: `compat docker status --json`
+            // tried to start a program named `status` ("No such file or directory"). A program of
+            // that name still runs after `--`.
+            Some((w, _)) if matches!(w.as_str(), "status" | "enable" | "disable") => {
+                Err(Error::Cli(format!(
+                    "compat docker {w} takes no arguments (a program named `{w}` runs with \
+                     `kern compat docker -- {w} ...`)"
+                )))
+            }
             Some(_) => run_wrapped(rest),
             None => Err(Error::Usage(USAGE)),
         },
@@ -1757,6 +1766,21 @@ pub(crate) fn compat(args: &[String]) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
+    /// `status`, `enable` and `disable` with arguments are refused, not started as a program.
+    #[test]
+    fn a_subcommand_with_arguments_is_refused_not_run() {
+        for w in ["status", "enable", "disable"] {
+            let args: Vec<String> = ["docker", w, "--json"]
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+            match compat(&args) {
+                Err(Error::Cli(m)) => assert!(m.contains("takes no arguments"), "{m}"),
+                other => panic!("{w} --json: {other:?}"),
+            }
+        }
+    }
+
     /// A wrapped command gets kern's API socket and no other daemon's context, the classic builder
     /// and Ryuk off unless the caller chose otherwise, and nothing at all when no API answers.
     #[test]
