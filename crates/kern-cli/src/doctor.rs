@@ -2752,7 +2752,7 @@ fn check_storage() -> Vec<R> {
     // The filesystem the disk row above measured, to say a log store on the same one ONCE.
     let disk_dev = root
         .as_deref()
-        .and_then(|r| near(r))
+        .and_then(near)
         .and_then(|d| std::fs::metadata(d).ok())
         .map(|m| std::os::unix::fs::MetadataExt::dev(&m));
     if let Some(dir) = crate::registry::existing_logs_dir() {
@@ -2796,8 +2796,7 @@ fn check_storage() -> Vec<R> {
                 R::ok_note(
                     &what,
                     &format!(
-                        "{}{}: a detached box's output, at most 32 MiB a box by default; \
-                         `kern logs --all` reads it all, `kern top`'s Logs tab live",
+                        "{}{}: detached boxes' output, 32 MiB each by default (`kern logs --all`)",
                         dir.display(),
                         if same_disk { ", on the disk above" } else { "" }
                     ),
