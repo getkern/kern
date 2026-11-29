@@ -156,9 +156,10 @@ slow legitimate work, but on a default `/tmp` inside the root filesystem it is t
 ## Which client ran it
 
 Every box `kern-mcp` starts carries the label `mcp.client`, the name the client sent in `initialize`
-(`clientInfo.name`: `claude-code`, `cursor`, `visual-studio-code`, `kiro`...), cut to letters, digits
-and `._-`. `kern top` and `kern sandbox history` show it as `MCP · cursor`; `kern sandbox history
---json` has it as `mcp_client`.
+(`clientInfo.name`), lowercased, with anything but letters, digits and `._-` turned into `-`: a client that
+sends `My Agent` is `my-agent`. `kern top` and `kern sandbox history` show the common
+editors by their short name (`MCP · VS Code`, `MCP · Cursor`, `MCP · Kiro`) and any other client by
+its word; `kern sandbox history --json` has the word as `mcp_client`.
 
 ## Calls run one at a time, and a cancelled one does not run
 

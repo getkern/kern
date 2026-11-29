@@ -473,13 +473,34 @@ pub fn via_of_labels(labels: &str) -> String {
         .map_or_else(|| "-".to_string(), str::to_string)
 }
 
-/// Who started a box, for a person, with the MCP client when there is one: `MCP · cursor`.
+/// Who started a box, for a person, with the MCP client when there is one: `MCP · Cursor`.
 pub fn origin_with(name: &str, via: &str) -> String {
     if via.is_empty() || via == "-" {
         origin(name).to_string()
     } else {
-        format!("MCP · {via}")
+        format!("MCP · {}", client_display(via))
     }
+}
+
+/// A client's label word (the SDK lowercases `clientInfo.name` and turns spaces into `-`) as the FROM
+/// column shows it: the editors' own short names by PREFIX, so "visual-studio-code" is "VS Code"
+/// and not "visual-stu…" in a 17-wide column. Anything else is shown as the word it sent; the JSON
+/// (`mcp_client`) keeps the word in every case.
+fn client_display(via: &str) -> &str {
+    const KNOWN: &[(&str, &str)] = &[
+        ("visual-studio-code", "VS Code"),
+        ("vscode", "VS Code"),
+        ("cursor", "Cursor"),
+        ("kiro", "Kiro"),
+        ("claude-code", "Claude Code"),
+        ("claude-ai", "Claude"),
+        ("windsurf", "Windsurf"),
+        ("zed", "Zed"),
+    ];
+    KNOWN
+        .iter()
+        .find(|(p, _)| via.starts_with(p))
+        .map_or(via, |(_, d)| d)
 }
 
 /// The owner's line for the box `name` it owned as `owner_pid`. THE ONE PLACE an owner writes one,
@@ -1184,7 +1205,15 @@ mod tests {
         );
         assert_eq!(via_of_labels("team=a"), "-");
         assert_eq!(via_of_labels(""), "-");
-        assert_eq!(origin_with("pysbx-000000000001", "cursor"), "MCP · cursor");
+        assert_eq!(origin_with("pysbx-000000000001", "cursor"), "MCP · Cursor");
+        assert_eq!(
+            origin_with("pysbx-000000000001", "visual-studio-code"),
+            "MCP · VS Code"
+        );
+        assert_eq!(
+            origin_with("pysbx-000000000001", "my-agent"),
+            "MCP · my-agent"
+        );
         assert_eq!(origin_with("pysbx-000000000001", "-"), "Python SDK/MCP");
         assert_eq!(origin_with("clisbx-dev", "-"), "kern sandbox");
         // A line of neither shape is not a row.
