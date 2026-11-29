@@ -433,27 +433,43 @@ pub fn show(box_name: Option<&str>, n: usize, json: bool) -> Result<(), crate::e
         }
         return Ok(());
     }
+    print!("{}", human(&rows));
+    Ok(())
+}
+
+/// The human form of `rows` (oldest first on screen), as `kern sandbox show` prints it.
+fn human(rows: &[Transcript]) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
     for t in rows.iter().rev() {
         let cut = |i: usize| if t.truncated[i] { " (cut)" } else { "" };
-        println!(
+        let _ = writeln!(
+            s,
             "== {} {} {} exit {}",
             crate::history::local_datetime_pub(t.ended_ms),
             t.box_name,
             t.language,
             t.exit
         );
-        println!("  code{}:", cut(0));
-        print!("{}", for_terminal(&t.code));
+        let _ = writeln!(s, "  code{}:", cut(0));
+        s.push_str(&for_terminal(&t.code));
         if !t.stdout.is_empty() {
-            println!("  stdout{}:", cut(1));
-            print!("{}", for_terminal(&t.stdout));
+            let _ = writeln!(s, "  stdout{}:", cut(1));
+            s.push_str(&for_terminal(&t.stdout));
         }
         if !t.stderr.is_empty() {
-            println!("  stderr{}:", cut(2));
-            print!("{}", for_terminal(&t.stderr));
+            let _ = writeln!(s, "  stderr{}:", cut(2));
+            s.push_str(&for_terminal(&t.stderr));
         }
     }
-    Ok(())
+    s
+}
+
+/// The newest `n` recorded calls of `box_name`, as `kern sandbox show <box>` prints them; `None`
+/// when none was recorded. For `kern top`, which shows the same text in its pane.
+pub fn text_for(box_name: &str, n: usize) -> Option<String> {
+    let rows = read(Some(box_name), n);
+    (!rows.is_empty()).then(|| human(&rows))
 }
 
 #[cfg(test)]

@@ -1011,7 +1011,7 @@ fn tab_list_len(
     sbx: &[crate::history::Entry],
 ) -> usize {
     match tab {
-        TAB_SANDBOXES => sbx.len(),
+        TAB_SANDBOXES => sbx_live_selectable(live_sandboxes(rows).len()) + sbx.len(),
         TAB_BOXES => rows.len(),
         TAB_IMAGES => images.len(),
         TAB_BUILDS => builds_total.max(builds.len()),
@@ -1094,7 +1094,7 @@ fn handle_nav(
         _ if *tab == TAB_BUILDS => nav_builds(key[0], *sel, builds, mode),
         _ if *tab == TAB_PROFILES => nav_profiles(key[0], *sel, profs, cfg, mode),
         _ if *tab == TAB_STORAGE => nav_storage(key[0], *sel, vols, mode),
-        _ if *tab == TAB_SANDBOXES => nav_sandboxes(key[0], *sel, mode),
+        _ if *tab == TAB_SANDBOXES => return nav_sandboxes(key[0], *sel, rows, mode),
         _ => {}
     }
     false
@@ -1127,8 +1127,13 @@ fn nav_boxes(k: u8, sel: usize, rows: &[Row], mode: &mut Mode) -> bool {
         // `k` is gone from this arm: it is navigation now (see `handle_nav`). `s` is the stop key,
         // it is a mnemonic, and it is what the help has always listed first.
         b's' => {
+            let what = if crate::history::kind_of(&name) == "box" {
+                "box"
+            } else {
+                "sandbox"
+            };
             *mode = Mode::Confirm {
-                prompt: format!("stop box {name}?  (y/n)"),
+                prompt: format!("stop {what} {name}?  (y/n)"),
                 action: Pending::StopBox(name.clone()),
             };
             return false;
@@ -4147,8 +4152,8 @@ fn help_text() -> String {
        3 Images     cached OCI images: repository:tag, size, pulled age (like kern images)\n\
        4 Builds     build history: status, duration, size, age (like kern builds)\n\
        5 Storage    physical disks (read-only) and your named volumes\n\
-       6 Sandboxes  SDK and MCP sandboxes: running now, and the ones that finished with how\n\
-     \x20                they ended; Enter shows one (its code and output: kern sandbox show)\n\
+       6 Sandboxes  SDK, MCP and `kern sandbox run` sandboxes: running now, and the ones that\n\
+     \x20                finished with how they ended; act on a live one as on a box\n\
        7 Logs       every box's output in one stream, newest on top, live; ↓ goes back in time\n\
      \n\
      LOGS tab\n\
@@ -4158,7 +4163,9 @@ fn help_text() -> String {
      \x20  a line's level is read from its text; a stack trace's lines take the level of the\n\
      \x20  line they continue. Read only while the tab is shown, and only what was appended.\n\
      \n\
-     SANDBOXES tab\n\
+     SANDBOXES tab - one selection over the live sandboxes, then the finished ones\n\
+       on a live one: Enter its log, live; s stop (asks first); p pause; u unpause\n\
+       S  stop ALL live sandboxes (asks first)   on a finished one: Enter its code and output\n\
        m  where the history is kept: memory (the default, cleared at reboot), disk (kept\n\
      \x20   across reboots) or off; c in the same menu clears it (asks first)\n\
      \n\
@@ -4227,7 +4234,7 @@ fn nav_footer(
             )
         }
         TAB_SANDBOXES => format!(
-            "{d}[{z}↑↓ PgUp/PgDn{d}] select   [{z}⏎{d}]detail   [{z}m{d}] history: {z}{}{d}   [{z}Tab{d}] next   [{z}q{d}] quit{help}",
+            "{d}[{z}↑↓{d}] select   [{z}⏎{d}] log / detail   [{z}s{d}]top [{z}p{d}]ause [{z}u{d}]npause [{z}S{d}]top all   [{z}m{d}] history: {z}{}{d}   [{z}q{d}] quit{help}",
             crate::history::keep().word()
         ),
         // The last digit is the number of tabs: a fixed `9` outlived the tabs it counted.
@@ -5081,9 +5088,29 @@ fn profiles_table(p: &Palette, profs: &[ProfRow], max_rows: usize, sel: usize) -
 
 /// The running boxes an SDK or the MCP server started, by the names they give them.
 fn live_sandboxes(rows: &[Row]) -> Vec<&Row> {
-    rows.iter()
+    let mut live: Vec<&Row> = rows
+        .iter()
         .filter(|r| crate::history::kind_of(&r.name) != "box")
-        .collect()
+        .collect();
+    // THE LONGEST-LIVED FIRST, so the selection holds still. One-off calls come and go in
+    // milliseconds; in the boxes' order (by name) one could land above a kept sandbox between two
+    // keys and move the selection off it. MEASURED in a pty with a loop of `sandbox run`: a call
+    // showed up as the third live row while `clisbx-dev` and `clisbx-web` were selected.
+    live.sort_by(|a, b| b.uptime.cmp(&a.uptime).then_with(|| a.name.cmp(&b.name)));
+    live
+}
+
+/// Rows the LIVE part of the Sandboxes tab shows.
+const SBX_LIVE_ROWS: usize = 3;
+
+/// How many live sandboxes the selection can land on: the rows shown, less the last one when it
+/// says how many more there are.
+fn sbx_live_selectable(live: usize) -> usize {
+    if live > SBX_LIVE_ROWS {
+        SBX_LIVE_ROWS - 1
+    } else {
+        live
+    }
 }
 
 /// Sandboxes finished in each of `buckets` equal slices of the last `window_s` seconds, oldest
@@ -5144,7 +5171,7 @@ fn sandboxes_table_at(
     sel: usize,
     now: u64,
 ) -> String {
-    const LIVE_ROWS: usize = 3;
+    const LIVE_ROWS: usize = SBX_LIVE_ROWS;
     let (b, c, d, g, r, y, z) = (p.b, p.c, p.d, p.g, p.r, p.y, p.z);
     let mut s = format!(
         "\n  {d}code an SDK or the MCP server ran, live and finished · {z}{c}kern sandbox history{z}{d} on the CLI{z}\n"
@@ -5176,7 +5203,9 @@ fn sandboxes_table_at(
                 live.len() - slot
             )),
             Some(row) => s.push_str(&format!(
-                "    {g}●{z} {:<26} {d}{:<17}{z} {:>8} {:>8}  {:>5.1}%\n",
+                "  {}{g}●{z} {}{:<26}{z} {d}{:<17}{z} {:>8} {:>8}  {:>5.1}%\n",
+                sel_marker(p, sel == slot).0,
+                sel_marker(p, sel == slot).1,
                 trunc(&row.name, 26),
                 crate::history::kind_of(&row.name),
                 fmt_uptime(row.uptime),
@@ -5207,13 +5236,16 @@ fn sandboxes_table_at(
         return s;
     }
     let max_rows = max_rows.saturating_sub(LIVE_ROWS + 3).max(1);
-    let (wstart, wend) = list_window(done.len(), max_rows, sel);
+    // ONE SELECTION OVER BOTH LISTS: the live rows first, then the finished ones.
+    let first_done = sbx_live_selectable(live.len());
+    let sel_done = sel.checked_sub(first_done);
+    let (wstart, wend) = list_window(done.len(), max_rows, sel_done.unwrap_or(0));
     for (i, e) in done[wstart..wend]
         .iter()
         .enumerate()
         .map(|(k, e)| (k + wstart, e))
     {
-        let (lead, col) = sel_marker(p, i == sel);
+        let (lead, col) = sel_marker(p, sel_done == Some(i));
         let (ended, ran) = crate::history::ended_and_ran(e);
         let word = e.outcome.word();
         let oc = match e.outcome {
@@ -5239,33 +5271,63 @@ fn sandboxes_table_at(
     s
 }
 
-/// Sandboxes-tab keys: Enter shows the selected finished sandbox in full, `m` where the history
-/// is kept.
-fn nav_sandboxes(k: u8, sel: usize, mode: &mut Mode) {
+/// Sandboxes-tab keys. On a LIVE sandbox, the Boxes tab's own: Enter its live log, `s` stop (asks
+/// first), `p`/`u` pause and unpause. `S` stops every live sandbox (asks first). On a FINISHED one,
+/// Enter shows it in full with the code and output recorded for it. `m` is where the history is
+/// kept. Returns `true` when a key changed box state.
+///
+/// A LIVE ROW CAN BE GONE BY THE TIME A KEY ARRIVES: an SDK call lives milliseconds. The keys act on
+/// the NAME the screen showed, through the Boxes tab's code: the stop prompt names it, and a sandbox
+/// that already ended is said to be gone rather than acted on.
+fn nav_sandboxes(k: u8, sel: usize, rows: &[Row], mode: &mut Mode) -> bool {
     if k == b'm' {
         *mode = Mode::PickHistory;
-        return;
+        return false;
+    }
+    let live = live_sandboxes(rows);
+    if k == b'S' {
+        let names: Vec<String> = live.iter().map(|r| r.name.clone()).collect();
+        if !names.is_empty() {
+            *mode = Mode::Confirm {
+                prompt: format!("stop ALL {} running sandbox(es)?  (y/n)", names.len()),
+                action: Pending::StopAllBoxes(names),
+            };
+        }
+        return false;
+    }
+    let first_done = sbx_live_selectable(live.len());
+    if let Some(row) = live.get(sel).filter(|_| sel < first_done) {
+        let Some(i) = rows.iter().position(|r| r.name == row.name) else {
+            return false;
+        };
+        return match k {
+            b's' | b'p' | b'u' | b'\r' | b'\n' => nav_boxes(k, i, rows, mode),
+            _ => false,
+        };
     }
     if !matches!(k, b'\r' | b'\n') {
-        return;
+        return false;
     }
     let done = crate::history::sandboxes_newest_first();
-    let Some(e) = done.get(sel) else {
-        return;
+    let Some(e) = done.get(sel - first_done.min(sel)) else {
+        return false;
     };
     let (ended, ran) = crate::history::ended_and_ran(e);
+    let recorded = crate::transcript::text_for(&e.name, 3).unwrap_or_else(|| {
+        "no code or output recorded for it (`sandbox_transcripts` off, or it is older than the \
+         transcripts kept)\n"
+            .to_string()
+    });
     *mode = Mode::Overlay(format!(
-        "sandbox {}\nkind     {}\nimage    {}\nended    {ended}\nran      {ran}\nexit     {}\noutcome  {}\ngpu      {}\n\n\
-         Its code and output, when the SDK recorded them (`sandbox_transcripts`, on by default): \
-         `kern sandbox show {}`. `kern sandbox history --json` has the same line for a script.",
+        "sandbox {}\nkind     {}\nimage    {}\nended    {ended}\nran      {ran}\nexit     {}\noutcome  {}\ngpu      {}\n\n{recorded}",
         e.name,
         e.kind(),
         e.image,
         e.code,
         e.outcome.word(),
         e.gpu,
-        e.name
     ));
+    false
 }
 
 /// The Storage tab - the concrete data layer: the read-only physical disks, then the named volumes
@@ -6604,6 +6666,34 @@ mod tests {
         }
     }
 
+    /// A LIVE SANDBOX IS ACTED ON AS A BOX IS: `s` asks to stop it by name, `S` asks to stop every
+    /// live sandbox (and no plain box), and a key past the live rows is not a live action.
+    #[test]
+    fn a_live_sandbox_takes_the_boxes_keys() {
+        let rows = vec![
+            row("web", false),
+            row("clisbx-dev", false),
+            row("pysbx-000000000001", false),
+        ];
+        let mut mode = Mode::Nav;
+        assert!(!nav_sandboxes(b's', 0, &rows, &mut mode));
+        assert!(
+            matches!(&mode, Mode::Confirm { action: Pending::StopBox(n), .. } if n == "clisbx-dev"),
+            "s on the first live sandbox asks to stop it"
+        );
+        let mut mode = Mode::Nav;
+        nav_sandboxes(b'S', 0, &rows, &mut mode);
+        assert!(
+            matches!(&mode, Mode::Confirm { action: Pending::StopAllBoxes(v), .. }
+                if v.len() == 2 && !v.iter().any(|n| n == "web")),
+            "S stops the sandboxes and never a plain box"
+        );
+        // Selection 2 is past the two live rows: `s` there is not a live action.
+        let mut mode = Mode::Nav;
+        assert!(!nav_sandboxes(b's', 2, &rows, &mut mode));
+        assert!(matches!(mode, Mode::Nav));
+    }
+
     /// THE SANDBOXES TAB STAYS IN ITS BUDGET WITH A LONG HISTORY AND MANY RUNNING: the five lines
     /// every pane has, the rows it was given, and nothing more (a pane that overflows pushes the
     /// footer off the screen, as Storage and Profiles did). The selected row is on screen at the end
@@ -6629,13 +6719,18 @@ mod tests {
         let live: Vec<Row> = (0..5)
             .map(|i| row(&format!("kern-sbx-k{i}"), false))
             .collect();
-        for (max_rows, sel) in [(20usize, 0usize), (20, 299), (8, 150)] {
-            let out = sandboxes_table(&plain(), &live, &done, max_rows, sel);
+        // ONE SELECTION OVER BOTH LISTS: five live show two selectable rows (the third says how
+        // many more), so finished row `d` is selection `d + 2`.
+        let first_done = sbx_live_selectable(live.len());
+        assert_eq!(first_done, 2);
+        for (max_rows, d) in [(20usize, 0usize), (20, 299), (8, 150)] {
+            let out = sandboxes_table(&plain(), &live, &done, max_rows, d + first_done);
             let n = out.lines().count();
             assert!(n <= max_rows + 5, "{n} lines for {max_rows} rows:\n{out}");
             assert!(
-                out.contains(&format!("pysbx-{sel:012}")),
-                "the selected row is shown:\n{out}"
+                out.lines()
+                    .any(|l| l.contains(&format!("pysbx-{d:012}")) && l.contains('›')),
+                "the selected row is shown, marked:\n{out}"
             );
             assert!(
                 out.contains("3 more running, all of them in the Boxes tab"),
@@ -6643,7 +6738,18 @@ mod tests {
             );
             assert!(out.contains("5 running"), "{out}");
         }
-        let out = sandboxes_table(&plain(), &live, &done, 20, 299);
+        // A live row takes the selection, and then no finished row is marked.
+        let out = sandboxes_table(&plain(), &live, &done, 20, 1);
+        assert!(
+            out.lines()
+                .any(|l| l.contains("kern-sbx-k1") && l.contains('›')),
+            "{out}"
+        );
+        assert!(
+            !out.lines().any(|l| l.contains("pysbx-") && l.contains('›')),
+            "{out}"
+        );
+        let out = sandboxes_table(&plain(), &live, &done, 20, 299 + first_done);
         assert!(
             out.lines()
                 .any(|l| l.contains("pysbx-000000000299") && l.contains("oom")),
