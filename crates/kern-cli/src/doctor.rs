@@ -2189,6 +2189,28 @@ fn has_subid_allocation(subuid: &str, ids: &[String]) -> bool {
         .any(|owner| ids.iter().any(|id| owner.trim() == id))
 }
 
+/// The first start at or above 100000 that no line of `/etc/subuid` or `/etc/subgid`
+/// reaches, so the line `doctor` prints never hands out a range a peer already owns.
+///
+/// A fixed `100000` was the classic default and the WRONG one on any host where a user already has
+/// it (the usual first allocation): `root:100000:65536` next to `alex:100000:65536` maps uid 101 of
+/// a root box and uid 101 of alex's rootless box to the same host uid, so the two users' boxes are
+/// no longer separated. The start is where the highest range ends, which is where `useradd` puts
+/// the next one. Unparsable lines are skipped, never guessed at.
+fn free_subid_start(files: &[&str]) -> u64 {
+    files
+        .iter()
+        .flat_map(|f| f.lines())
+        .filter_map(|l| {
+            let mut it = l.trim().split(':');
+            let _owner = it.next()?;
+            let start: u64 = it.next()?.trim().parse().ok()?;
+            let count: u64 = it.next()?.trim().parse().ok()?;
+            start.checked_add(count)
+        })
+        .fold(100_000, u64::max)
+}
+
 /// The half of the missing-helpers warning that is not about convenience, as a function of the
 /// caller's inherited groups so both of its branches have a test.
 ///
@@ -2246,8 +2268,11 @@ fn check_uid_range() -> R {
         );
     }
     if !has_subid {
+        let subgid = std::fs::read_to_string("/etc/subgid").unwrap_or_default();
+        let subuid = std::fs::read_to_string("/etc/subuid").unwrap_or_default();
+        let start = free_subid_start(&[&subuid, &subgid]);
         steps.push(format!(
-            "`echo {who}:100000:65536 | sudo tee -a /etc/subuid /etc/subgid`"
+            "`echo {who}:{start}:65536 | sudo tee -a /etc/subuid /etc/subgid`"
         ));
     }
     // AND THE PART THAT IS NOT ABOUT CONVENIENCE. Without the helpers EVERY box on this host takes
@@ -4733,6 +4758,25 @@ mod nvmap_pool_row_tests {
         assert!(super::nvmap_pool_row(true, Some("N\n")).is_none());
         assert!(super::nvmap_pool_row(true, None).is_none());
         assert!(super::nvmap_pool_row(false, Some("Y\n")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod subid_range_tests {
+    #[test]
+    fn the_suggested_subid_range_never_overlaps_a_peer() {
+        // Empty files: the classic default.
+        assert_eq!(super::free_subid_start(&["", ""]), 100_000);
+        // The usual first user: the next block, not the same one.
+        let one = "alex:100000:65536\n";
+        assert_eq!(super::free_subid_start(&[one, one]), 165_536);
+        // The highest end across BOTH files wins.
+        assert_eq!(
+            super::free_subid_start(&["a:100000:65536\n", "b:200000:1000\n"]),
+            201_000
+        );
+        // A garbage line is skipped, not read as a range.
+        assert_eq!(super::free_subid_start(&["nonsense\nx:y:z\n", ""]), 100_000);
     }
 }
 
