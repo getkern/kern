@@ -200,6 +200,10 @@ pub(crate) struct LogView {
     editing: bool,
     /// Index into `view`; meaningful when not following.
     sel: usize,
+    /// The first line on screen, kept between paints so the cursor moves WITHIN the page and the page
+    /// scrolls only when the cursor reaches its edge, as the other tabs' lists do. Set while painting
+    /// (the page height is known only there), hence the `Cell`.
+    top: std::cell::Cell<usize>,
     follow: bool,
     pending: bool,
     /// The last refresh found a file further behind than it reads in one: pace at
@@ -213,6 +217,23 @@ pub(crate) struct LogView {
     /// Lines held per source, kept with the ring: the header counts the boxes that SAID something,
     /// not every log file found (a desktop held 40, most of them empty, of boxes long gone).
     held: Vec<u32>,
+}
+
+/// The first line of the page that shows `cur`: unchanged while the cursor is on it, moved just
+/// enough when the cursor left it, and the last page while following.
+fn page_top(top: usize, cur: usize, rows: usize, len: usize, follow: bool) -> usize {
+    let last_top = len.saturating_sub(rows);
+    if follow {
+        return last_top;
+    }
+    let top = if cur < top {
+        cur
+    } else if cur >= top.saturating_add(rows) {
+        cur.saturating_add(1).saturating_sub(rows)
+    } else {
+        top
+    };
+    top.min(last_top)
 }
 
 impl Default for LogView {
@@ -235,6 +256,7 @@ impl Default for LogView {
             only_src: None,
             editing: false,
             sel: 0,
+            top: std::cell::Cell::new(0),
             follow: true,
             pending: false,
             flooded: false,
@@ -888,10 +910,8 @@ impl LogView {
             return s;
         }
         let cur = self.cursor();
-        let start = cur
-            .saturating_add(1)
-            .saturating_sub(rows)
-            .min(self.view.len().saturating_sub(rows));
+        let start = page_top(self.top.get(), cur, rows, self.view.len(), self.follow);
+        self.top.set(start);
         let end = start.saturating_add(rows).min(self.view.len());
         let msg_w = width.saturating_sub(2 + 2 + 21 + 1 + src_w + 1).max(10);
         let colors: [&str; 5] = if c.is_empty() {
@@ -903,7 +923,10 @@ impl LogView {
             let Some(l) = self.view.get(i).and_then(|seq| self.line_by_seq(*seq)) else {
                 continue;
             };
-            let mark = if i == cur && !self.follow {
+            // THE CURSOR IS SHOWN WHILE LIVE TOO, on the last line, as every other tab shows its
+            // selection. It was hidden then, so ↓ on a live view (already at the end) changed
+            // nothing on screen and read as a key that does not work: reported from the field.
+            let mark = if i == cur {
                 format!("{b}›{z} ")
             } else {
                 "  ".to_string()
@@ -1710,6 +1733,24 @@ fn wrap(text: &str, w: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// ↑ from a live view moves the cursor up the page; the page moves only at its top edge, and
+    /// ↓ back to the end returns to the last page.
+    #[test]
+    fn the_cursor_moves_within_the_page_before_the_page_scrolls() {
+        // 36 lines, 14 on screen: live shows 22..36 with the cursor on 35.
+        assert_eq!(super::page_top(0, 35, 14, 36, true), 22);
+        // Paused two lines up: same page, cursor on 33.
+        assert_eq!(super::page_top(22, 33, 14, 36, false), 22);
+        // At the page's first line: still the same page.
+        assert_eq!(super::page_top(22, 22, 14, 36, false), 22);
+        // One above it: the page follows by one.
+        assert_eq!(super::page_top(22, 21, 14, 36, false), 21);
+        // Back down past the bottom edge: the page follows by one at a time.
+        assert_eq!(super::page_top(0, 14, 14, 36, false), 1);
+        // A stale top beyond the end (lines filtered away) is pulled back.
+        assert_eq!(super::page_top(30, 5, 14, 10, false), 0);
+    }
+
     use super::*;
     use std::path::Path;
 
