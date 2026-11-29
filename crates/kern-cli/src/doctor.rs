@@ -346,13 +346,13 @@ pub fn doctor() -> Result<(), Error> {
     println!();
     if fail == 0 {
         println!(
-            "{g}ready{z} - {tally}. `kern box` will run here.",
+            "{g}ready{z} - {tally}. `kern run` will run here.",
             g = p.g,
             z = p.z,
             tally = tally(ok, warn, fail)
         );
         println!(
-            "  {d}try it:{z} {b}kern box hello --image alpine -- echo 'hello from a box'{z}",
+            "  {d}try it:{z} {b}kern run --rm alpine echo 'hello from a box'{z}",
             d = p.d,
             b = p.b,
             z = p.z
@@ -2749,7 +2749,18 @@ fn check_storage() -> Vec<R> {
             });
         }
     }
+    // The filesystem the disk row above measured, to say a log store on the same one ONCE.
+    let disk_dev = root
+        .as_deref()
+        .and_then(|r| near(r))
+        .and_then(|d| std::fs::metadata(d).ok())
+        .map(|m| std::os::unix::fs::MetadataExt::dev(&m));
     if let Some(dir) = crate::registry::existing_logs_dir() {
+        let same_disk = disk_dev.is_some()
+            && std::fs::metadata(&dir)
+                .ok()
+                .map(|m| std::os::unix::fs::MetadataExt::dev(&m))
+                == disk_dev;
         if let Some((pct, _)) = crate::commands::fs_fill(&dir.to_string_lossy()) {
             let (files, bytes) = std::fs::read_dir(&dir)
                 .map(|rd| {
@@ -2765,7 +2776,9 @@ fn check_storage() -> Vec<R> {
                 "log store: {pct} % full, {} in {files} file(s)",
                 crate::commands::human_bytes(bytes),
             );
-            out.push(if pct >= FILL_WARN_PCT {
+            // ON THE DISK ABOVE, SAID ONCE: the logs are in the data root by default, so their fill
+            // IS the disk row's, and warning twice made one full disk read as two problems.
+            out.push(if pct >= FILL_WARN_PCT && !same_disk {
                 R::Warn(
                     what,
                     format!(
@@ -2783,9 +2796,10 @@ fn check_storage() -> Vec<R> {
                 R::ok_note(
                     &what,
                     &format!(
-                        "{}: a detached box's output, at most 32 MiB a box by default; \
-                         `kern logs --all` reads it all, `kern top` (tab 9) live",
-                        dir.display()
+                        "{}{}: a detached box's output, at most 32 MiB a box by default; \
+                         `kern logs --all` reads it all, `kern top`'s Logs tab live",
+                        dir.display(),
+                        if same_disk { ", on the disk above" } else { "" }
                     ),
                 )
             });

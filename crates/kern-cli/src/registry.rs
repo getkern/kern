@@ -2033,8 +2033,16 @@ pub(crate) fn state_dir_is_private() -> Result<(), String> {
 /// them; it must not mkdir a dir that never existed (e.g. `ssh/` when no box used `--ssh`) merely to read
 /// its dev/ino. A dir that does not exist cannot be a `mount --bind` alias source, so skipping it is safe.
 /// The logs directory if it exists, WITHOUT creating it: for a read-only reporter (`kern doctor`).
+/// Where the logs ARE, without making the directory: the one [`logs_dir`] writes to (`[kern]
+/// logs_dir`, else `<data dir>/logs`), and the runtime directory earlier versions wrote to only when
+/// that one does not exist yet. This read the runtime directory alone, so `kern doctor` reported
+/// `/run/user/1000/kern/logs` as the log store, `12 % full, 0 B in 0 file(s)`, while every log was
+/// on disk where `kern top` and `kern logs` read them (measured).
 pub(crate) fn existing_logs_dir() -> Option<PathBuf> {
-    existing_runtime_subdir("logs")
+    crate::config::dir_setting("logs_dir")
+        .or_else(|| crate::keepbox::data_root().map(|r| r.join("logs")))
+        .filter(|d| d.is_dir())
+        .or_else(|| existing_runtime_subdir("logs"))
 }
 
 pub(crate) fn existing_runtime_subdir(leaf: &str) -> Option<PathBuf> {
