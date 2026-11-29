@@ -135,6 +135,7 @@ pub use real::is_driver_tool;
 /// Real root (uid 0 of the initial user namespace), as opposed to uid 0 of a mapped one.
 pub use real::is_initial_root;
 pub use real::is_root_of_ranged_userns;
+pub use real::pid_maps_current_range;
 pub use real::single_threaded;
 pub use real::want_exec_witness;
 pub use real::with_id_mapped_userns;

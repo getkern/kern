@@ -6262,6 +6262,9 @@ fn set_hostname(name: &str) {
 struct IdRange {
     newuidmap: std::path::PathBuf,
     newgidmap: std::path::PathBuf,
+    /// Real root in the initial user namespace writes both maps itself (`/proc/<pid>/uid_map`), so
+    /// it needs neither helper and the two paths above are empty. See [`root_id_range`].
+    direct: bool,
     sub_uid: u32,
     uid_count: u32,
     sub_gid: u32,
@@ -6323,6 +6326,12 @@ pub fn sub_range(file: &str, name: Option<&str>, id: u32) -> Option<(u32, u32)> 
 /// Decide whether a ranged uid/gid map is possible: needs both `newuidmap`/`newgidmap` and a
 /// subordinate-id allocation for the caller. `None` → use the single-uid fallback.
 fn detect_id_range(euid: u32, egid: u32) -> Option<IdRange> {
+    if euid == 0 && is_initial_root() {
+        return Some(root_id_range(
+            sub_range("/etc/subuid", Some("root"), 0),
+            sub_range("/etc/subgid", Some("root"), 0),
+        ));
+    }
     let newuidmap = trusted_helper("newuidmap")?;
     let newgidmap = trusted_helper("newgidmap")?;
     let name = username(euid);
@@ -6331,11 +6340,60 @@ fn detect_id_range(euid: u32, egid: u32) -> Option<IdRange> {
     Some(IdRange {
         newuidmap,
         newgidmap,
+        direct: false,
         sub_uid,
         uid_count,
         sub_gid,
         gid_count,
     })
+}
+
+/// The id map of a box started by REAL ROOT, from root's `/etc/subuid` and `/etc/subgid` rows.
+///
+/// WITHOUT A ROW, THE IDENTITY, which is what rootful Docker gives: box uid 101 is host uid 101. It
+/// used to be the single-uid map instead, and every official image that `chown`s to a service user
+/// in its entrypoint died at start: MEASURED 2026-11-29 as root on Ubuntu with Docker running,
+/// `nginx: [emerg] chown("/var/cache/nginx/client_temp", 101) failed (22: Invalid argument)`. The
+/// identity opens nothing new on the host's root: box root was host root under the single-uid map
+/// too (`kern doctor` says so). What it adds is the other host ids, exactly as rootful Docker has
+/// them. A row of root's own keeps the stronger arrangement, a range no host user owns, and
+/// `kern doctor` prints the row that gives it.
+///
+/// Ids 1..=65535 and not all 2^32: the same size as a default allocation, which covers every id an
+/// image names (`nobody` is 65534) and keeps the map the shape the rest of the crate already reads.
+///
+/// Root writes the maps itself: it holds `CAP_SETUID`/`CAP_SETGID` over the new namespace, so the
+/// kernel accepts any map, without `setgroups` being denied and without the two setuid helpers,
+/// which are the most expensive step of a ranged box start.
+fn root_id_range(uid_row: Option<(u32, u32)>, gid_row: Option<(u32, u32)>) -> IdRange {
+    const IDENTITY: (u32, u32) = (1, 65_535);
+    let (sub_uid, uid_count) = uid_row.unwrap_or(IDENTITY);
+    let (sub_gid, gid_count) = gid_row.unwrap_or(IDENTITY);
+    IdRange {
+        newuidmap: std::path::PathBuf::new(),
+        newgidmap: std::path::PathBuf::new(),
+        direct: true,
+        sub_uid,
+        uid_count,
+        sub_gid,
+        gid_count,
+    }
+}
+
+/// The two-line map `0 own 1` + `1 sub count`, the same rows `newuidmap PID 0 own 1 1 sub count`
+/// writes. One `write(2)`: the kernel takes a map file in a single write or not at all.
+fn idmap_text(own: u32, sub: u32, count: u32) -> String {
+    format!("0 {own} 1\n1 {sub} {count}\n")
+}
+
+/// Write one map of `pid` directly, as real root. `file` is `uid_map` or `gid_map`.
+fn write_idmap_direct(pid: i32, file: &str, own: u32, sub: u32, count: u32) -> bool {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(format!("/proc/{pid}/{file}"))
+        .and_then(|mut f| f.write_all(idmap_text(own, sub, count).as_bytes()))
+        .is_ok()
 }
 
 /// `newuidmap`/`newgidmap PID 0 own 1 1 sub count` - map box id 0 → caller, box ids 1.. → the
@@ -6438,6 +6496,10 @@ fn spawn_idmap(
 /// BOTH are waited even when the first fails: a spawned child that is never reaped becomes a zombie
 /// held by the supervisor for as long as the box lives.
 fn run_both_idmaps(r: &IdRange, pid: i32, euid: u32, egid: u32, quiet: bool) -> bool {
+    if r.direct {
+        return write_idmap_direct(pid, "uid_map", euid, r.sub_uid, r.uid_count)
+            && write_idmap_direct(pid, "gid_map", egid, r.sub_gid, r.gid_count);
+    }
     let a = spawn_idmap(&r.newuidmap, pid, euid, r.sub_uid, r.uid_count, quiet);
     let b = spawn_idmap(&r.newgidmap, pid, egid, r.sub_gid, r.gid_count, quiet);
     let wait = |c: Option<std::process::Child>| {
@@ -7062,6 +7124,23 @@ fn join_early_userns(
 /// FORK-SAFETY: refused in a multi-threaded process, for [`crate::single_threaded`]'s reason - the
 /// child runs Rust code between the fork and its `_exit`, and a lock held by another thread at fork
 /// time is held forever in the child.
+/// Is `pid`'s user namespace mapped exactly as `/etc/subuid` and `/etc/subgid` describe the caller's
+/// range NOW? For a namespace prepared EARLIER and kept for later (a pooled network slot), whose
+/// map was right when it was built and may not be any more.
+///
+/// MEASURED 2026-11-29 as root: a slot prepared while root had `root:165536:65536`, claimed after
+/// the row was removed, started a box on `uid_map 1 165536 65536`, the range the host no longer
+/// gave it. The same holds for any user whose allocation an administrator changes.
+pub fn pid_maps_current_range(pid: i32) -> bool {
+    let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    detect_id_range(euid, egid).is_some_and(|r| {
+        read_id_map(&format!("/proc/{pid}/uid_map"))
+            == Some(expected_id_map(euid, r.sub_uid, r.uid_count))
+            && read_id_map(&format!("/proc/{pid}/gid_map"))
+                == Some(expected_id_map(egid, r.sub_gid, r.gid_count))
+    })
+}
+
 pub fn id_range_available() -> bool {
     let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
     detect_id_range(euid, egid).is_some()
@@ -14503,11 +14582,37 @@ mod early_userns_tests {
         IdRange {
             newuidmap: std::path::PathBuf::new(),
             newgidmap: std::path::PathBuf::new(),
+            direct: false,
             sub_uid: 100_000,
             uid_count: 65_536,
             sub_gid: 100_000,
             gid_count: 65_536,
         }
+    }
+
+    /// Root without a row of its own gets the identity (rootful Docker's ids); with one, that row.
+    /// Either way the maps are written by kern itself, so no helper path is needed.
+    #[test]
+    fn real_root_maps_the_identity_without_a_row_and_its_own_range_with_one() {
+        let none = root_id_range(None, None);
+        assert!(none.direct);
+        assert_eq!(
+            (none.sub_uid, none.uid_count, none.sub_gid, none.gid_count),
+            (1, 65_535, 1, 65_535)
+        );
+        assert_eq!(
+            idmap_text(0, none.sub_uid, none.uid_count),
+            "0 0 1\n1 1 65535\n"
+        );
+        let own = root_id_range(Some((165_536, 65_536)), Some((165_536, 65_536)));
+        assert!(own.direct);
+        assert_eq!(
+            idmap_text(0, own.sub_uid, own.uid_count),
+            "0 0 1\n1 165536 65536\n"
+        );
+        // The rows are independent: a uid row without a gid row keeps the identity for gids.
+        let half = root_id_range(Some((165_536, 65_536)), None);
+        assert_eq!((half.sub_uid, half.sub_gid), (165_536, 1));
     }
 
     #[test]
@@ -14744,5 +14849,24 @@ mod early_userns_tests {
         }
         assert_eq!(abandoned, 0, "abandon failed at step {abandoned}");
         assert_eq!(discarded, 0, "discard failed at step {discarded}");
+    }
+}
+
+#[cfg(test)]
+mod pooled_range_check_cost {
+    /// The claim-time check, timed alone: `cargo test --release -p kern-isolation -- --ignored
+    /// pooled_range_check_cost --nocapture`. Printed, not asserted: a number for the record.
+    #[test]
+    #[ignore]
+    fn print_the_cost_of_one_check() {
+        let pid = std::process::id() as i32;
+        let n = 2000u32;
+        let t = std::time::Instant::now();
+        let mut yes = 0u32;
+        for _ in 0..n {
+            yes += u32::from(super::pid_maps_current_range(pid));
+        }
+        let per = t.elapsed() / n;
+        println!("pid_maps_current_range: {per:?} per call ({yes} of {n} matched)");
     }
 }

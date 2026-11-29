@@ -2231,6 +2231,22 @@ fn inherited_groups_note(inherited: &[u32]) -> String {
     )
 }
 
+/// The uid-range row for real root, as a function of whether root has its own `/etc/subuid` row.
+fn root_uid_range_row(has_row: bool, free_start: u64) -> R {
+    if has_row {
+        return R::ok(
+            "uid range: as root, a box's ids map onto root's own /etc/subuid range".into(),
+        );
+    }
+    R::ok_note(
+        "uid range: as root, a box's ids are the host's own, as under rootful Docker",
+        &format!(
+            "an image that chowns to uid 101 writes host uid 101; for ids no host user owns: \
+             `echo root:{free_start}:65536 | sudo tee -a /etc/subuid /etc/subgid`"
+        ),
+    )
+}
+
 fn check_uid_range() -> R {
     // SAFETY: `getuid` is infallible and takes no arguments.
     let uid = unsafe { libc::getuid() };
@@ -2240,6 +2256,18 @@ fn check_uid_range() -> R {
     let has_subid = std::fs::read_to_string("/etc/subuid")
         .map(|s| has_subid_allocation(&s, &ids))
         .unwrap_or(false);
+    // REAL ROOT WRITES ITS OWN MAPS (`kern_isolation`'s `root_id_range`): it needs no helper and no
+    // row, so neither is a missing step here. What the row changes is WHICH host ids a box gets.
+    if kern_isolation::is_initial_root() {
+        let start = if has_subid {
+            0
+        } else {
+            let subuid = std::fs::read_to_string("/etc/subuid").unwrap_or_default();
+            let subgid = std::fs::read_to_string("/etc/subgid").unwrap_or_default();
+            free_subid_start(&[&subuid, &subgid])
+        };
+        return root_uid_range_row(has_subid, start);
+    }
     if has_helper && has_subid {
         return R::ok("--uid-range / --user / --ssh: newuidmap + /etc/subuid present".into());
     }
@@ -4763,6 +4791,20 @@ mod nvmap_pool_row_tests {
 
 #[cfg(test)]
 mod subid_range_tests {
+    #[test]
+    fn the_root_row_says_which_host_ids_a_box_gets() {
+        let text = |r: super::R| match r {
+            super::R::Ok(m, n) => format!("{m} | {n}"),
+            _ => String::from("not ok"),
+        };
+        let without = text(super::root_uid_range_row(false, 165_536));
+        assert!(without.contains("the host's own"), "{without}");
+        assert!(without.contains("echo root:165536:65536"), "{without}");
+        let with = text(super::root_uid_range_row(true, 0));
+        assert!(with.contains("root's own /etc/subuid range"), "{with}");
+        assert!(!with.contains("sudo tee"), "{with}");
+    }
+
     #[test]
     fn the_suggested_subid_range_never_overlaps_a_peer() {
         // Empty files: the classic default.

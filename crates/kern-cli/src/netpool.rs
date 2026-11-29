@@ -272,6 +272,16 @@ fn claim_one(kind: Kind) -> Option<NetSlot> {
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         }
+        // THE RANGE IT WAS BUILT WITH MUST STILL BE THE RANGE: the kind says "a range", not which
+        // one, and `/etc/subuid` can change between the fill and the claim. A stale slot is ended
+        // (it is ours since the claim, so nothing else is in it) and the next one is tried.
+        if kind == Kind::Range && !kern_isolation::pid_maps_current_range(holder) {
+            let _ = std::fs::remove_dir_all(&dir);
+            if let Some(p) = &pin {
+                p.send_signal(libc::SIGKILL);
+            }
+            continue;
+        }
         return Some(NetSlot {
             dir,
             holder,
