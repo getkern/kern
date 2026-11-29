@@ -519,7 +519,12 @@ pub fn run() -> Result<(), crate::error::Error> {
     let _guard = TermGuard { orig, fd };
 
     let mut out = std::io::stdout();
-    let _ = out.write_all(b"\x1b[?1049h\x1b[?25l\x1b[2J"); // alt screen, hide cursor, clear
+    // Alt screen, hide cursor, clear, AND NO AUTOWRAP: a line wider than the terminal is cut at the
+    // edge instead of wrapping. It wrapped, and every wrapped line pushed the frame down one row, so
+    // the tab bar left the top of the screen. MEASURED in a 100x30 pty on the Sandboxes tab, whose
+    // rows are wider than 100 columns. The guard turns wrap back on (`?7h`) on the way out; it did
+    // so already, for a `?7l` nothing had sent.
+    let _ = out.write_all(b"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J");
     let _ = out.flush();
     // Set AFTER the guard exists, so every path out of here clears it again.
     ALT_SCREEN_TID.store(this_tid(), std::sync::atomic::Ordering::SeqCst);
@@ -3991,16 +3996,25 @@ fn render(
             TAB_BUILDS => format!("{} ({})", TABS[i], n(builds_total)),
             TAB_PROFILES => format!("{} ({})", TABS[i], n(profs.len())),
             TAB_STORAGE => format!("{} ({})", TABS[i], n(vols.len())),
-            // THE LIST'S LENGTH, the rule every other tab follows (Boxes its boxes, Storage its
-            // volumes, Builds its records): here the finished sandboxes held, which is what the tab
-            // scrolls. Always shown, `(0)` included, as the others are.
-            // The live ones count too since they are rows of it (`sbx_live_selectable`).
-            TAB_SANDBOXES => format!(
-                "{} ({})",
-                TABS[i],
-                n(sbx_live_selectable(live_sandboxes(rows).len())
-                    + crate::history::sandboxes_newest_first().len())
-            ),
+            // TWO NUMBERS, NAMED (owner 29/11): one count of live and finished together read as
+            // neither, and it only grew. Live first, as Boxes counts its running boxes.
+            // Written short with the other counts (`(1 | 6.6k)`), so the words are the first thing
+            // a narrow bar gives up and the numbers the last.
+            TAB_SANDBOXES => {
+                let (live, done) = (
+                    n(live_sandboxes(rows).len()),
+                    n(crate::history::sandboxes_newest_first().len()),
+                );
+                // Nothing either side is `(0)`, as every other empty tab, so the step that drops
+                // the zeros drops it too.
+                if live == "0" && done == "0" {
+                    format!("{} (0)", TABS[i])
+                } else if short {
+                    format!("{} ({live} | {done})", TABS[i])
+                } else {
+                    format!("{} ({live} live | {done} done)", TABS[i])
+                }
+            }
             _ => TABS[i].to_string(),
         }
     };
