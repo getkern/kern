@@ -236,6 +236,17 @@ fn random_hex() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// Whether the sandbox box `full` has stopped and is still listed: its exited row in `kern ps -a`
+/// (a detached box leaves one, as a container without `--rm` does), or a kept record.
+fn stopped(full: &str) -> bool {
+    crate::registry::list_exited()
+        .iter()
+        .any(|e| e.name == full)
+        || crate::keepbox::dir_of(full)
+            .and_then(|d| crate::keepbox::read(&d))
+            .is_some()
+}
+
 /// The `kern box` argv of a sandbox, before `--` and the command.
 fn box_argv(name: &str, image: &str, net: bool, memory: Option<&str>) -> Vec<String> {
     let mut argv = vec![
@@ -344,6 +355,16 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
             memory,
         } => {
             let full = format!("{PREFIX}{name}");
+            // IN THIS VERB'S WORDS, because the refusal `kern box` gives names the box
+            // (`clisbx-<name>`) and points at `kern stop`, neither of which is how a sandbox is
+            // spoken to.
+            if crate::registry::find(&full).is_some() {
+                eprintln!(
+                    "kern: sandbox '{name}' is already running: `kern sandbox exec {name} <code>` \
+                     runs code in it, `kern sandbox rm {name}` removes it"
+                );
+                return Ok(1);
+            }
             let image = image.as_deref().unwrap_or(Lang::Python.image());
             let mut argv = box_argv(&full, image, *net, memory.as_deref());
             argv.extend(
@@ -365,6 +386,17 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
         Verb::Exec { name, lang, code } => {
             let code = &code_of(code)?;
             let full = format!("{PREFIX}{name}");
+            // In this verb's words: `kern exec`'s own refusal names `clisbx-<name>`.
+            if crate::registry::find(&full).is_none() {
+                return Err(Error::NotRunning(if stopped(&full) {
+                    format!(
+                        "sandbox '{name}' is stopped: `kern sandbox create {name}` makes a fresh one, \
+                         `kern sandbox rm {name}` removes it"
+                    )
+                } else {
+                    format!("no sandbox named '{name}' (`kern sandbox ls` lists the running ones)")
+                }));
+            }
             let mut argv = vec!["exec".to_string(), full.clone()];
             argv.extend(lang.argv(code));
             let out = kern_captured(&argv)?;
@@ -373,7 +405,10 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
         Verb::Rm { name } => {
             let full = format!("{PREFIX}{name}");
             // `kern rm -f` succeeds on a name that is not there, so "removed" was said of nothing.
-            if crate::registry::find_ref(&full).is_none() {
+            // A STOPPED ONE IS STILL THERE: its exited row waits in `kern ps -a` until it is
+            // removed. MEASURED: the check read only the running boxes, and `rm` of a stopped
+            // sandbox said "no sandbox named" and left it behind.
+            if crate::registry::find_ref(&full).is_none() && !stopped(&full) {
                 return Err(Error::NotRunning(format!(
                     "no sandbox named '{name}' (`kern sandbox ls` lists them)"
                 )));
