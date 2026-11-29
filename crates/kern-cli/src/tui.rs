@@ -4149,7 +4149,7 @@ fn help_text() -> String {
        5 Storage    physical disks (read-only) and your named volumes\n\
        6 Sandboxes  SDK and MCP sandboxes: running now, and the ones that finished with how\n\
      \x20                they ended; Enter shows one (its code and output: kern sandbox show)\n\
-       7 Logs       every box's output in one stream, newest at the bottom, live\n\
+       7 Logs       every box's output in one stream, newest on top, live; ↓ goes back in time\n\
      \n\
      LOGS tab\n\
        /  search (a|b matches either, case ignored; Esc clears)   e  level: all, warn+, error\n\

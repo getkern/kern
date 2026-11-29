@@ -219,12 +219,12 @@ pub(crate) struct LogView {
     held: Vec<u32>,
 }
 
-/// The first line of the page that shows `cur`: unchanged while the cursor is on it, moved just
-/// enough when the cursor left it, and the last page while following.
+/// The first display row of the page that shows display row `cur`: unchanged while the cursor is on
+/// it, moved just enough when the cursor left it, and the first page while following (newest on top).
 fn page_top(top: usize, cur: usize, rows: usize, len: usize, follow: bool) -> usize {
     let last_top = len.saturating_sub(rows);
     if follow {
-        return last_top;
+        return 0;
     }
     let top = if cur < top {
         cur
@@ -696,29 +696,31 @@ impl LogView {
         if key.len() >= 3 && key.first() == Some(&0x1b) && matches!(key.get(1), Some(b'[' | b'O')) {
             let cur = self.cursor();
             match key.get(2..).unwrap_or(&[]) {
+                // NEWEST ON TOP, as the Sandboxes and Builds tabs: ↑ goes to newer lines and,
+                // at the top, back to live; ↓ goes to older ones.
                 b"A" => {
-                    self.follow = false;
-                    self.sel = cur.saturating_sub(1);
-                }
-                b"B" => {
                     self.sel = cur.saturating_add(1).min(last);
                     self.follow = self.sel >= last;
                 }
-                b"5~" => {
+                b"B" => {
                     self.follow = false;
-                    self.sel = cur.saturating_sub(page);
+                    self.sel = cur.saturating_sub(1);
                 }
-                b"6~" => {
+                b"5~" => {
                     self.sel = cur.saturating_add(page).min(last);
                     self.follow = self.sel >= last;
                 }
-                b"H" | b"1~" | b"7~" => {
+                b"6~" => {
                     self.follow = false;
-                    self.sel = 0;
+                    self.sel = cur.saturating_sub(page);
                 }
-                b"F" | b"4~" | b"8~" => {
+                b"H" | b"1~" | b"7~" => {
                     self.follow = true;
                     self.sel = last;
+                }
+                b"F" | b"4~" | b"8~" => {
+                    self.follow = false;
+                    self.sel = 0;
                 }
                 // ← → switch tabs, as everywhere.
                 _ => return KeyOutcome::Ignored,
@@ -909,10 +911,13 @@ impl LogView {
             s.push_str(&format!("  {d}{why}{z}\n"));
             return s;
         }
-        let cur = self.cursor();
-        let start = page_top(self.top.get(), cur, rows, self.view.len(), self.follow);
+        // NEWEST ON TOP: display row `d` is view index `len - 1 - d`, so the page arithmetic runs on
+        // display rows and the cursor of a live view is row 0.
+        let len = self.view.len();
+        let cur = len.saturating_sub(1).saturating_sub(self.cursor());
+        let start = page_top(self.top.get(), cur, rows, len, self.follow);
         self.top.set(start);
-        let end = start.saturating_add(rows).min(self.view.len());
+        let end = start.saturating_add(rows).min(len);
         let msg_w = width.saturating_sub(2 + 2 + 21 + 1 + src_w + 1).max(10);
         let colors: [&str; 5] = if c.is_empty() {
             ["", "", "", "", ""]
@@ -920,12 +925,16 @@ impl LogView {
             ["\x1b[36m", "\x1b[35m", "\x1b[34m", "\x1b[32m", "\x1b[33m"]
         };
         for i in start..end {
-            let Some(l) = self.view.get(i).and_then(|seq| self.line_by_seq(*seq)) else {
+            let Some(l) = self
+                .view
+                .get(len.saturating_sub(1).saturating_sub(i))
+                .and_then(|seq| self.line_by_seq(*seq))
+            else {
                 continue;
             };
-            // THE CURSOR IS SHOWN WHILE LIVE TOO, on the last line, as every other tab shows its
-            // selection. It was hidden then, so ↓ on a live view (already at the end) changed
-            // nothing on screen and read as a key that does not work: reported from the field.
+            // THE CURSOR IS SHOWN WHILE LIVE TOO, on the top line, as every other tab shows its
+            // selection. It was hidden, on the bottom line, so ↓ on a live view changed nothing on
+            // screen and read as a key that does not work: reported from the field.
             let mark = if i == cur {
                 format!("{b}›{z} ")
             } else {
@@ -948,7 +957,7 @@ impl LogView {
                 trunc_chars(src, src_w),
             ));
         }
-        let (above, below) = (start, self.view.len().saturating_sub(end));
+        let (above, below) = (start, len.saturating_sub(end));
         if above > 0 || below > 0 {
             s.push_str(&format!("  {d}… {above} above · {below} below{z}\n"));
         }
@@ -1737,16 +1746,16 @@ mod tests {
     /// ↓ back to the end returns to the last page.
     #[test]
     fn the_cursor_moves_within_the_page_before_the_page_scrolls() {
-        // 36 lines, 14 on screen: live shows 22..36 with the cursor on 35.
-        assert_eq!(super::page_top(0, 35, 14, 36, true), 22);
-        // Paused two lines up: same page, cursor on 33.
-        assert_eq!(super::page_top(22, 33, 14, 36, false), 22);
-        // At the page's first line: still the same page.
-        assert_eq!(super::page_top(22, 22, 14, 36, false), 22);
-        // One above it: the page follows by one.
-        assert_eq!(super::page_top(22, 21, 14, 36, false), 21);
-        // Back down past the bottom edge: the page follows by one at a time.
+        // 36 lines, 14 on screen, newest on top: live shows display rows 0..14, cursor on 0.
+        assert_eq!(super::page_top(9, 0, 14, 36, true), 0);
+        // Two lines down (older): same page.
+        assert_eq!(super::page_top(0, 2, 14, 36, false), 0);
+        // On the page's last row: still the same page.
+        assert_eq!(super::page_top(0, 13, 14, 36, false), 0);
+        // One below it: the page follows by one.
         assert_eq!(super::page_top(0, 14, 14, 36, false), 1);
+        // Back up above the top edge: the page follows.
+        assert_eq!(super::page_top(5, 3, 14, 36, false), 3);
         // A stale top beyond the end (lines filtered away) is pulled back.
         assert_eq!(super::page_top(30, 5, 14, 10, false), 0);
     }
