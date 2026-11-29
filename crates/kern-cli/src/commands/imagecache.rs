@@ -1778,20 +1778,30 @@ pub(crate) const CACHE_SIDECARS: [&str; 11] = [
 pub(crate) fn owner_map_signature() -> &'static str {
     // ONCE PER PROCESS: the answer cannot change while kern runs, and as root it asks the id-map
     // helpers and reads `/etc/passwd`, `/etc/subuid` and `/etc/subgid`, two to four times per pull.
-    static SIGNATURE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    SIGNATURE.get_or_init(|| {
-        // REAL ROOT ONLY: uid 0 of a mapped namespace (how `kern save` re-runs itself) extracts and
-        // reads through that map and was always consistent. MEASURED by the suite: treating it as
-        // root asked for a re-fetch of a locally built image, which no registry has.
-        if !kern_isolation::is_initial_root() {
-            "caller"
-        } else if kern_isolation::id_range_available() {
-            "root-range"
-        } else {
-            "root-single"
-        }
-    })
+    static SIGNATURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SIGNATURE
+        .get_or_init(|| {
+            // REAL ROOT ONLY: uid 0 of a mapped namespace (how `kern save` re-runs itself) extracts and
+            // reads through that map and was always consistent. MEASURED by the suite: treating it as
+            // root asked for a re-fetch of a locally built image, which no registry has.
+            //
+            // WHICH RANGE, not only "a range": root's files are written shifted into it, and root's
+            // range is root's `/etc/subuid` row or, without one, the identity. An entry unpacked under
+            // one and read under the other gave every non-root file to an id the box does not map.
+            if !kern_isolation::is_initial_root() {
+                "caller".to_string()
+            } else if let Some(range) = kern_isolation::id_range_signature() {
+                format!("root-range:{range}")
+            } else {
+                "root-single".to_string()
+            }
+        })
+        .as_str()
 }
+
+/// The identity range real root takes without a row of its own (`kern_isolation`'s
+/// `root_id_range`), as [`owner_map_signature`] spells it.
+const ROOT_IDENTITY_SIGNATURE: &str = "root-range:1:65535:1:65535";
 
 /// Whose uid map a cache entry's files were written under, for [`seal_entry`].
 pub(crate) enum Owners<'a> {
@@ -1992,10 +2002,19 @@ pub(crate) fn owners_match(cache: &std::path::Path, safe: &str) -> bool {
 }
 
 /// [`owners_match`] with the caller's signature as a parameter, so root's answer is testable.
+///
+/// A mark written before the range was recorded says only `root-range`, and then root's range could
+/// only be its own `/etc/subuid` row: it is taken as that row today, and never as the identity. Not
+/// asking for a re-fetch matters because a locally built image has no registry to come back from.
 fn owners_match_for(want: &str, cache: &std::path::Path, safe: &str) -> bool {
     want == "caller"
-        || std::fs::read_to_string(cache.join(format!("{safe}.owners")))
-            .is_ok_and(|got| got.trim() == want)
+        || std::fs::read_to_string(cache.join(format!("{safe}.owners"))).is_ok_and(|got| {
+            let got = got.trim();
+            got == want
+                || (got == "root-range"
+                    && want.starts_with("root-range:")
+                    && want != ROOT_IDENTITY_SIGNATURE)
+        })
 }
 /// Image `safe` (a [`sanitize_ref`] stem) is in the cache whole, pulled or built.
 ///
@@ -2270,8 +2289,9 @@ pub(crate) fn pull_to_cache(
             kern_common::progress!("→ image '{image}' not cached - pulling once (reused after)");
         } else if !owners_match(&cache, &safe) {
             eprintln!(
-                "kern: note: image '{image}' was unpacked by an older kern whose file owners do not \
-                 match the uid map a box gets when kern runs as root - re-fetching it once"
+                "kern: note: image '{image}' was unpacked under another uid map than the one a box \
+                 gets as root now (an older kern, or root's /etc/subuid row changed) - re-fetching \
+                 it once"
             );
         } else if !rootfs_usable {
             eprintln!(
@@ -3231,10 +3251,30 @@ mod owner_map_tests {
             !owners_match_for("root-range", &dir, "img"),
             "no record: unpacked before the fix"
         );
+        let row = "root-range:165536:65536:165536:65536";
         std::fs::write(dir.join("img.owners"), b"root-single").expect("w");
-        assert!(!owners_match_for("root-range", &dir, "img"), "another map");
+        assert!(!owners_match_for(row, &dir, "img"), "another map");
+        std::fs::write(dir.join("img.owners"), row).expect("w");
+        assert!(owners_match_for(row, &dir, "img"), "the same range");
+        assert!(
+            !owners_match_for(super::ROOT_IDENTITY_SIGNATURE, &dir, "img"),
+            "unpacked under root's row, read under the identity"
+        );
+        std::fs::write(dir.join("img.owners"), super::ROOT_IDENTITY_SIGNATURE).expect("w");
+        assert!(
+            !owners_match_for(row, &dir, "img"),
+            "identity, read under a row"
+        );
+        // The mark from before the range was recorded: root's row, never the identity.
         std::fs::write(dir.join("img.owners"), b"root-range").expect("w");
-        assert!(owners_match_for("root-range", &dir, "img"));
+        assert!(
+            owners_match_for(row, &dir, "img"),
+            "legacy mark, root's row"
+        );
+        assert!(
+            !owners_match_for(super::ROOT_IDENTITY_SIGNATURE, &dir, "img"),
+            "legacy mark, identity"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

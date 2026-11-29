@@ -7141,6 +7141,20 @@ pub fn pid_maps_current_range(pid: i32) -> bool {
     })
 }
 
+/// The caller's id range as `sub_uid:uid_count:sub_gid:gid_count`, or `None` without one. Recorded
+/// beside an image root extracted, so an entry is reused only under the SAME range: as root the
+/// image's files are written already shifted into it, and a different range reads them as other
+/// users' files.
+pub fn id_range_signature() -> Option<String> {
+    let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    detect_id_range(euid, egid).map(|r| {
+        format!(
+            "{}:{}:{}:{}",
+            r.sub_uid, r.uid_count, r.sub_gid, r.gid_count
+        )
+    })
+}
+
 pub fn id_range_available() -> bool {
     let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
     detect_id_range(euid, egid).is_some()

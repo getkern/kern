@@ -21,6 +21,16 @@ both halves of that rule, so removing one from the parser fails the build by nam
 
 ## Unreleased
 
+**kern as root runs images that change owners, with no setup.** As root with no row of its own in
+`/etc/subuid`, a box got a one-id map, so an image whose entrypoint `chown`s to a service user (nginx,
+postgres, redis) failed at start with `Invalid argument`. Root now maps a box's ids onto the host's own
+ids 1-65535 (box uid 101 is host uid 101), and writes the map itself, without `newuidmap`. A `root:` row
+in `/etc/subuid` still gives root's boxes ids no host user owns; `kern doctor` says which of the two a
+host gives, and the row it prints now starts after every range already allocated, where it used to
+suggest `100000` even when a user had it. A network slot kern prepared ahead of a box, and an image root
+extracted, are reused only under the id range `/etc/subuid` gives at that moment: both used to keep the
+range they were made with. An image root extracted before this release is re-extracted once.
+
 **Kern Sandbox, `kern-mcp` and the shell environment work on a Mac.** The Python and Node packages made
 their workspace in the system temp directory, outside what kern's VM shares, so every call failed; they
 use `~/.cache/kern-sandbox` now, and find the `kern` the installer put in `~/.local/bin` from an app with

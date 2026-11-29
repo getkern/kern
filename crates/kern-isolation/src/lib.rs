@@ -127,6 +127,7 @@ pub use real::bring_loopback_up;
 /// The driver's tools by name, the one list both the grant and the hints read.
 pub use real::driver_tools;
 pub use real::id_range_available;
+pub use real::id_range_signature;
 /// Is this command one of the NVIDIA driver's own tools (`nvidia-smi` and the four others
 /// `libnvidia-container` injects)? A grant binds the ones the host has at `/usr/bin`, as docker
 /// does, so the surfaces ask this to say why one is missing where a grant did not put it.
