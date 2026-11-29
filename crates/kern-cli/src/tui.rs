@@ -5189,7 +5189,7 @@ fn sandboxes_table_at(
     const LIVE_ROWS: usize = SBX_LIVE_ROWS;
     let (b, c, d, g, r, y, z) = (p.b, p.c, p.d, p.g, p.r, p.y, p.z);
     let mut s = format!(
-        "\n  {d}code an SDK or the MCP server ran, live and finished · {z}{c}kern sandbox history{z}{d} on the CLI{z}\n"
+        "\n  {d}code the SDKs, the MCP server or {z}{c}kern sandbox run{z}{d} ran, live and finished · {z}{c}kern sandbox history{z}{d} on the CLI{z}\n"
     );
     // HISTORY, A LINE OF ITS OWN: where the finished ones are kept is a choice, and the default
     // clears them at reboot. A reader learns that here, with the other two choices beside it, rather
@@ -5210,6 +5210,13 @@ fn sandboxes_table_at(
         spark(&per_s),
         last_min as u64
     ));
+    if !live.is_empty() {
+        // The same columns as the rows below, so "who started it" is a header, not a guess.
+        s.push_str(&format!(
+            "  {b}    {:<26} {:<17} {:>8} {:>8}  {:>6}{z}\n",
+            "NAME", "FROM", "UP", "MEM", "CPU"
+        ));
+    }
     for slot in 0..LIVE_ROWS {
         let last = slot + 1 == LIVE_ROWS;
         match live.get(slot) {
@@ -5222,7 +5229,7 @@ fn sandboxes_table_at(
                 sel_marker(p, sel == slot).0,
                 sel_marker(p, sel == slot).1,
                 trunc(&row.name, 26),
-                crate::history::kind_of(&row.name),
+                crate::history::origin(&row.name),
                 fmt_uptime(row.uptime),
                 row.mem.map_or_else(|| "-".to_string(), human_bytes),
                 row.cpu_pct
@@ -5242,7 +5249,7 @@ fn sandboxes_table_at(
     s.push_str(&format!(
         // Four columns in, where a row's time starts: the selection marker and the fresh dot.
         "  {b}    {:<19} {:<26} {:<17} {:>8}  {:<12} {:<5}{z}\n",
-        "ENDED", "NAME", "KIND", "RAN", "OUTCOME", "GPU"
+        "ENDED", "NAME", "FROM", "RAN", "OUTCOME", "GPU"
     ));
     if done.is_empty() {
         s.push_str(&format!(
@@ -5250,7 +5257,9 @@ fn sandboxes_table_at(
         ));
         return s;
     }
-    let max_rows = max_rows.saturating_sub(LIVE_ROWS + 3).max(1);
+    // The LIVE header is a row too, when there are live rows to head.
+    let live_header = usize::from(!live.is_empty());
+    let max_rows = max_rows.saturating_sub(LIVE_ROWS + 3 + live_header).max(1);
     // ONE SELECTION OVER BOTH LISTS: the live rows first, then the finished ones.
     let first_done = sbx_live_selectable(live.len());
     let sel_done = sel.checked_sub(first_done);
@@ -5278,7 +5287,7 @@ fn sandboxes_table_at(
         s.push_str(&format!(
             "  {lead}{fresh} {col}{ended:<19}{z} {col}{:<26}{z} {d}{:<17}{z} {ran:>8}  {oc}{word:<12}{z} {d}{}{z}\n",
             trunc(&e.name, 26),
-            e.kind(),
+            crate::history::origin(&e.name),
             e.gpu
         ));
     }
@@ -5334,9 +5343,9 @@ fn nav_sandboxes(k: u8, sel: usize, rows: &[Row], mode: &mut Mode) -> bool {
             .to_string()
     });
     *mode = Mode::Overlay(format!(
-        "sandbox {}\nkind     {}\nimage    {}\nended    {ended}\nran      {ran}\nexit     {}\noutcome  {}\ngpu      {}\n\n{recorded}",
+        "sandbox {}\nfrom     {}\nimage    {}\nended    {ended}\nran      {ran}\nexit     {}\noutcome  {}\ngpu      {}\n\n{recorded}",
         e.name,
-        e.kind(),
+        crate::history::origin(&e.name),
         e.image,
         e.code,
         e.outcome.word(),

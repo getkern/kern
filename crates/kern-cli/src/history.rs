@@ -132,6 +132,19 @@ pub fn kind_of(name: &str) -> &'static str {
     }
 }
 
+/// Who started a box, for a person: `kind_of`'s word written as the surface it names. The `kind`
+/// field of every `--json` keeps `kind_of`'s word; this is only for tables and `kern top`. The
+/// Python SDK and `kern-mcp` name their boxes alike, so one word covers both.
+pub fn origin(name: &str) -> &'static str {
+    match kind_of(name) {
+        "sandbox-cli" => "kern sandbox",
+        "sandbox-py" => "Python SDK/MCP",
+        "sandbox-js" => "Node SDK",
+        "sandbox-resident" => "SDK, kept",
+        _ => "box",
+    }
+}
+
 /// One finished box.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -906,14 +919,14 @@ pub fn sandbox_cmd(cmd: &SandboxCmd) -> Result<(), crate::error::Error> {
             }
             println!(
                 "{:<19} {:<24} {:<17} {:<26} {:>8}  {:<12} GPU",
-                "ENDED", "NAME", "KIND", "IMAGE", "RAN", "OUTCOME"
+                "ENDED", "NAME", "FROM", "IMAGE", "RAN", "OUTCOME"
             );
             for e in rows {
                 println!(
                     "{:<19} {:<24} {:<17} {:<26} {:>8}  {:<12} {}",
                     local_datetime(e.ended_ms),
                     cut(&e.name, 24),
-                    e.kind(),
+                    origin(&e.name),
                     cut(&e.image, 26),
                     dur(e.ran_ms),
                     e.outcome.word(),
@@ -1025,12 +1038,12 @@ fn sandbox_ls(json: bool) -> Result<(), crate::error::Error> {
         println!("no sandbox running");
         return Ok(());
     }
-    println!("{:<32} {:<17} {:>8} {:>8}", "NAME", "KIND", "PID", "UP");
+    println!("{:<32} {:<17} {:>8} {:>8}", "NAME", "FROM", "PID", "UP");
     for b in &live {
         println!(
             "{:<32} {:<17} {:>8} {:>8}",
             cut(&b.name, 32),
-            kind(&b.name),
+            origin(&b.name),
             b.pid,
             match now.saturating_sub(b.started) {
                 0 => "<1s".to_string(),
@@ -1191,6 +1204,7 @@ mod tests {
         assert_eq!(got[0].name, "evil name v1 9 x");
         assert_eq!(got[1].outcome, Outcome::Oom);
         assert_eq!(got[1].kind(), "sandbox-py");
+        assert_eq!(origin(&got[1].name), "Python SDK/MCP");
         // Rotation: a full current file moves aside and both halves are read, oldest first.
         let pad = "x".repeat(MAX_BYTES as usize);
         std::fs::write(
