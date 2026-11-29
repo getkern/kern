@@ -83,7 +83,7 @@ pub fn banner() -> Result<(), Error> {
   {c}Sandboxes for AI agents{z}
     {b}pip install kern-sandbox{z}                  {d}the Python SDK (npm install kern-sandbox: Node){z}
     {b}python3 -c 'import kern_sandbox as kern; print(kern.run_code(\"print(6 * 7)\").stdout)'{z}
-    {b}claude mcp add kern -- kern-mcp{z}           {d}the MCP server, in Claude Code (any client: kern-mcp){z}
+    {b}kern-mcp{z}                                  {d}the MCP server: the command any MCP client starts{z}
     {b}kern sandbox ls{z}                           {d}sandboxes running now; history for the finished{z}
   {c}This host{z}
     {b}kern top{z}                                  {d}live: host, GPUs, boxes, sandboxes, logs{z}
