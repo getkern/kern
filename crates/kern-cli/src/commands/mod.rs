@@ -75,19 +75,21 @@ pub fn banner() -> Result<(), Error> {
         "\
   {b}kern {ver}{z}{d}: {tag}{z}
 
-    {b}kern run{z} -it alpine sh                  {d}run a container, as docker run does{z}
-    {b}kern run{z} -d -p 8080:80 nginx            {d}one in the background, with a port published{z}
-    {b}kern ps{z} {d}·{z} {b}logs{z} {d}·{z} {b}exec{z} {d}·{z} {b}stop{z}            {d}manage running boxes{z}
-    {b}kern pull{z} {d}·{z} {b}build{z} {d}·{z} {b}push{z} {d}·{z} {b}images{z}       {d}work with OCI images{z}
-    {b}kern compose{z} up                         {d}bring up compose.yaml (docker-compose.yml too){z}
-    {b}kern run{z} --gpus all <image>             {d}a container with the host's GPUs{z}
-    {b}kern sandbox{z} ls {d}·{z} {b}history{z} {d}·{z} {b}stats{z}       {d}SDK and MCP sandboxes: running, finished, outcomes{z}
-    {b}kern sandbox keep{z} disk                  {d}keep their history across reboots (default: until reboot){z}
-    {b}kern top{z}                                {d}live: host, GPUs, boxes, sandboxes{z}
-    {b}kern self-update{z}                        {d}update kern to the newest signed release{z}
+  {c}Containers{z}
+    {b}kern run{z} -it alpine sh                  {d}run a container; -d -p 8080:80 nginx for a service{z}
+    {b}kern ps{z} {d}·{z} {b}logs{z} {d}·{z} {b}exec{z} {d}·{z} {b}stop{z} {d}·{z} {b}rm{z}       {d}manage boxes{z}
+    {b}kern pull{z} {d}·{z} {b}build{z} {d}·{z} {b}push{z} {d}·{z} {b}images{z}       {d}OCI images{z}
+    {b}kern compose{z} up                         {d}compose.yaml (docker-compose.yml too){z}
+    {b}kern run{z} --gpus all <image>             {d}with the host's NVIDIA GPUs{z}
+  {c}Sandboxes for AI agents{z}
+    {b}pip install{z} kern-sandbox                {d}Python SDK; npm install kern-sandbox for Node{z}
+    {b}kern-mcp{z}                                {d}MCP server for any client, from the Python package{z}
+    {b}kern sandbox{z} ls {d}·{z} {b}history{z} {d}·{z} {b}stats{z}       {d}running, finished, outcomes{z}
+  {c}This host{z}
+    {b}kern top{z}                                {d}live: host, GPUs, boxes, sandboxes, logs{z}
+    {b}kern doctor{z} {d}·{z} {b}self-update{z}               {d}check this host · update to the newest signed release{z}
 
-  {b}kern --help{z} {d}all commands{z} {d}·{z} {b}kern doctor{z} {d}check this host{z}
-  {d}{z}{c}https://github.com/getkern/kern{z}",
+  {b}kern --help{z} {d}all commands ·{z} {c}https://github.com/getkern/kern{z}",
         ver = kern_common::VERSION,
         tag = kern_common::TAGLINE
     );
