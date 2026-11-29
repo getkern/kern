@@ -335,6 +335,7 @@ struct ProfRow {
 }
 
 /// A box row with its frame-to-frame CPU%.
+#[derive(Clone)]
 struct Row {
     name: String,
     /// The MCP client that started it (`mcp.client` label), or `-`: `history::via_of_labels`.
@@ -1020,7 +1021,10 @@ fn tab_list_len(
 ) -> usize {
     match tab {
         TAB_SANDBOXES => sbx_live_selectable(live_sandboxes(rows).len()) + sbx.len(),
-        TAB_BOXES => rows.len(),
+        TAB_BOXES => rows
+            .iter()
+            .filter(|r| crate::history::kind_of(&r.name) == "box")
+            .count(),
         TAB_IMAGES => images.len(),
         TAB_BUILDS => builds_total.max(builds.len()),
         TAB_PROFILES => profs.len(),
@@ -1097,7 +1101,7 @@ fn handle_nav(
         b'k' => up(sel),
         // Only the Boxes tab acts immediately (stop/pause/kill). Profiles/Storage keys just open a
         // modal, so the mutation (if any) happens later via Confirm/Form - nothing to refresh yet.
-        _ if *tab == TAB_BOXES => return nav_boxes(key[0], *sel, rows, mode),
+        _ if *tab == TAB_BOXES => return nav_boxes(key[0], *sel, &containers(rows), mode),
         _ if *tab == TAB_IMAGES => nav_images(key[0], *sel, images, mode),
         _ if *tab == TAB_BUILDS => nav_builds(key[0], *sel, builds, mode),
         _ if *tab == TAB_PROFILES => nav_profiles(key[0], *sel, profs, cfg, mode),
@@ -4039,7 +4043,15 @@ fn render(
         } else {
             String::new()
         },
-        rows.len(),
+        {
+            let live = live_sandboxes(rows).len();
+            let boxes = rows.len().saturating_sub(live);
+            if live == 0 {
+                boxes.to_string()
+            } else {
+                format!("{boxes}{z} {d}· Sandboxes{z} {g}{live}")
+            }
+        },
         gpu_header(p, &host.gpus),
     ));
 
@@ -4063,7 +4075,11 @@ fn render(
             }
         };
         match i {
-            TAB_BOXES => format!("{} ({})", TABS[i], n(rows.len())),
+            TAB_BOXES => format!(
+                "{} ({})",
+                TABS[i],
+                n(rows.len().saturating_sub(live_sandboxes(rows).len()))
+            ),
             // The `_total`s, NOT `.len()`: these records are only read on their own tab, so the
             // vec is empty everywhere else while the store is not. The count is a property of the
             // store and must not change when the reader looks somewhere else.
@@ -4187,7 +4203,21 @@ fn render(
         }
         Mode::Nav => {
             match tab {
-                TAB_BOXES => s.push_str(&boxes_table(p, rows, body_rows, sel, host)),
+                TAB_BOXES => {
+                    let boxes = containers(rows);
+                    let live = live_sandboxes(rows).len();
+                    // The pointer to the other tab takes a row of the list's budget, so the pane
+                    // stays within its rows.
+                    let budget = body_rows.saturating_sub(usize::from(live > 0));
+                    s.push_str(&boxes_table(p, &boxes, budget, sel, host));
+                    if live > 0 {
+                        s.push_str(&format!(
+                            "  {d}{live} sandbox(es) running: the Sandboxes tab (3){z}\n",
+                            d = p.d,
+                            z = p.z
+                        ));
+                    }
+                }
                 TAB_IMAGES => s.push_str(&images_table(p, images, body_rows, sel)),
                 TAB_BUILDS => s.push_str(&builds_table(p, builds, builds_total, body_rows, sel)),
                 TAB_PROFILES => s.push_str(&profiles_table(p, profs, body_rows, sel)),
@@ -4205,7 +4235,17 @@ fn render(
             if tab == TAB_LOGS {
                 logs.footer(p)
             } else {
-                nav_footer(p, tab, rows, profs, vols, builds, images)
+                {
+                    // The Boxes footer is about the containers only; no copy for any other tab.
+                    let boxes_only;
+                    let footer_rows: &[Row] = if tab == TAB_BOXES {
+                        boxes_only = containers(rows);
+                        &boxes_only
+                    } else {
+                        rows
+                    };
+                    nav_footer(p, tab, footer_rows, profs, vols, builds, images)
+                }
             }
         }
     };
@@ -5201,6 +5241,17 @@ fn live_sandboxes(rows: &[Row]) -> Vec<&Row> {
     live
 }
 
+/// The Boxes tab's rows: the containers, without the sandboxes. A sandbox is listed once, in the
+/// Sandboxes tab, where its kind, history and calls are (owner 29/11: the same `clisbx-dev` in two
+/// tabs with the same keys was the same thing said twice, and an SDK's one-off calls, dozens a
+/// minute, would make the container list unreadable). Told apart by name, as the history does.
+fn containers(rows: &[Row]) -> Vec<Row> {
+    rows.iter()
+        .filter(|r| crate::history::kind_of(&r.name) == "box")
+        .cloned()
+        .collect()
+}
+
 /// Rows the LIVE part of the Sandboxes tab shows.
 const SBX_LIVE_ROWS: usize = 3;
 
@@ -6056,7 +6107,7 @@ fn boxes_table(p: &Palette, rows: &[Row], max_rows: usize, sel: usize, host: &Ho
         let rate = host.box_starts_per_sec.round().max(0.0) as u64;
         let col = if host.box_starts_per_sec > 0.5 { g } else { d };
         s.push_str(&format!(
-            "  {d}box starts {z}{col}{rate}{d}/sec{z}  {d}peak {z}{}{d}/s  total {z}{}{d}   recent {}{z}\n",
+            "  {d}starts, boxes and sandboxes {z}{col}{rate}{d}/sec{z}  {d}peak {z}{}{d}/s  total {z}{}{d}   recent {}{z}\n",
             host.box_starts_peak.round() as u64,
             host.box_starts_total,
             spark(&host.box_starts_spark)
@@ -6777,6 +6828,45 @@ mod tests {
         }
     }
 
+    /// THE BOXES TAB IS THE CONTAINERS: a sandbox is listed once, in the Sandboxes tab. The list,
+    /// its length and its keys agree, so `s` on the first row stops the container, never the
+    /// sandbox that sorted before it by name.
+    #[test]
+    fn the_boxes_tab_lists_the_containers_only() {
+        let rows = vec![row("clisbx-dev", false), row("web", false)];
+        assert_eq!(
+            containers(&rows)
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            ["web"]
+        );
+        assert_eq!(
+            tab_list_len(TAB_BOXES, &rows, &[], &[], &[], 0, &[], &[]),
+            1
+        );
+        let mut tab = TAB_BOXES;
+        let mut sel = 0;
+        let mut mode = Mode::Nav;
+        handle_nav(
+            b"s",
+            &mut tab,
+            &mut sel,
+            1,
+            &rows,
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::config::KernConfig::default(),
+            &mut mode,
+        );
+        assert!(
+            matches!(&mode, Mode::Confirm { action: Pending::StopBox(n), .. } if n == "web"),
+            "s on Boxes row 0 is the container"
+        );
+    }
+
     /// A LIVE SANDBOX IS ACTED ON AS A BOX IS: `s` asks to stop it by name, `S` asks to stop every
     /// live sandbox (and no plain box), and a key past the live rows is not a live action.
     #[test]
@@ -6996,7 +7086,10 @@ mod tests {
             ..HostStats::default()
         };
         let out = boxes_table(&plain(), &[], 10, usize::MAX, &host); // empty list, but starts happened
-        assert!(out.contains("box starts"), "shows the start-rate header");
+        assert!(
+            out.contains("starts, boxes and sandboxes"),
+            "shows the start-rate header"
+        );
         assert!(
             out.contains("87") && out.contains("1234"),
             "shows rate/sec and cumulative total"
@@ -7004,7 +7097,7 @@ mod tests {
         // absent when nothing has started
         let none = boxes_table(&plain(), &[], 10, usize::MAX, &HostStats::default());
         assert!(
-            !none.contains("box starts"),
+            !none.contains("starts, boxes and sandboxes"),
             "no rate header before any box has started"
         );
     }
