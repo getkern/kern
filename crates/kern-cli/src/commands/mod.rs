@@ -76,20 +76,20 @@ pub fn banner() -> Result<(), Error> {
   {b}kern {ver}{z}{d}: {tag}{z}
 
   {c}Containers{z}
-    {b}kern run{z} -it alpine sh                  {d}run a container; -d -p 8080:80 nginx for a service{z}
-    {b}kern ps{z} {d}·{z} {b}logs{z} {d}·{z} {b}exec{z} {d}·{z} {b}stop{z} {d}·{z} {b}rm{z}       {d}manage boxes{z}
-    {b}kern pull{z} {d}·{z} {b}build{z} {d}·{z} {b}push{z} {d}·{z} {b}images{z}       {d}OCI images{z}
-    {b}kern compose{z} up                         {d}compose.yaml (docker-compose.yml too){z}
-    {b}kern run{z} --gpus all <image>             {d}with the host's NVIDIA GPUs{z}
+    {b}kern run -it alpine sh{z}                    {d}a shell in a container{z}
+    {b}kern run -d -p 8080:80 nginx{z}              {d}a service, on http://localhost:8080{z}
+    {b}kern compose up -d{z}                        {d}the compose.yaml in this directory{z}
+    {b}kern ps{z}                                   {d}what is running{z}
   {c}Sandboxes for AI agents{z}
-    {b}pip install{z} kern-sandbox                {d}Python SDK; npm install kern-sandbox for Node{z}
-    {b}kern-mcp{z}                                {d}MCP server for any client, from the Python package{z}
-    {b}kern sandbox{z} ls {d}·{z} {b}history{z} {d}·{z} {b}stats{z}       {d}running, finished, outcomes{z}
+    {b}pip install kern-sandbox{z}                  {d}the Python SDK (npm install kern-sandbox: Node){z}
+    {b}python3 -c 'import kern_sandbox as kern; print(kern.run_code(\"print(6 * 7)\").stdout)'{z}
+    {b}claude mcp add kern -- kern-mcp{z}           {d}the MCP server, in Claude Code (any client: kern-mcp){z}
+    {b}kern sandbox ls{z}                           {d}sandboxes running now; history for the finished{z}
   {c}This host{z}
-    {b}kern top{z}                                {d}live: host, GPUs, boxes, sandboxes, logs{z}
-    {b}kern doctor{z} {d}·{z} {b}self-update{z}               {d}check this host · update to the newest signed release{z}
+    {b}kern top{z}                                  {d}live: host, GPUs, boxes, sandboxes, logs{z}
+    {b}kern doctor{z}                               {d}what works here, and the fix for what does not{z}
 
-  {b}kern --help{z} {d}all commands ·{z} {c}https://github.com/getkern/kern{z}",
+  {b}kern --help{z} {d}all commands ·{z} {c}https://getkern.dev{z} {d}·{z} {c}https://github.com/getkern/kern{z}",
         ver = kern_common::VERSION,
         tag = kern_common::TAGLINE
     );
