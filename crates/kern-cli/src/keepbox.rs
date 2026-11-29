@@ -295,6 +295,19 @@ fn one_line(s: &str) -> String {
 /// lock itself is the `flock`, which the kernel releases however the holder dies.
 const LOCK: &str = "box.lock";
 
+/// Undo a [`hold_layer`] whose box never got a record: the lock file, then the directory if that
+/// left it empty. MEASURED: `kern run --name x alpine:<no such tag>` failed on the pull and left
+/// `boxes/x/box.lock`, a directory no `kern ps -a` row shows and no verb removes, one per failed
+/// first run (`docker run` of a missing image leaves no container). `remove_dir` and not a
+/// recursive removal: a directory with anything else in it is not one this run made.
+pub fn drop_unrecorded(dir: &Path) {
+    if std::fs::symlink_metadata(dir.join(REC)).is_ok() {
+        return;
+    }
+    let _ = std::fs::remove_file(dir.join(LOCK));
+    let _ = std::fs::remove_dir(dir);
+}
+
 /// Take the kept layer at `dir` for this box, for as long as this process tree lives, or say who
 /// has it.
 ///
@@ -666,6 +679,29 @@ pub fn remove(name: &str) -> Result<(), crate::error::Error> {
 mod tests {
     use super::*;
     use std::ffi::OsString;
+
+    /// A layer whose box never got a record goes; one with a record, or with anything beside the
+    /// lock, stays.
+    #[test]
+    fn drop_unrecorded_removes_only_a_bare_lock() {
+        let root = std::env::temp_dir().join(format!("kern-unrec-{}", std::process::id()));
+        let bare = root.join("bare");
+        let kept = root.join("kept");
+        let other = root.join("other");
+        for d in [&bare, &kept, &other] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join(LOCK), "1").unwrap();
+        }
+        std::fs::write(kept.join(REC), "x").unwrap();
+        std::fs::write(other.join("upper"), "x").unwrap();
+        drop_unrecorded(&bare);
+        drop_unrecorded(&kept);
+        drop_unrecorded(&other);
+        assert!(!bare.exists());
+        assert!(kept.join(REC).exists() && kept.join(LOCK).exists());
+        assert!(other.join("upper").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// The labels the next `kern start` will give the box, in both spellings of the flag, and
     /// none from the workload's own arguments.

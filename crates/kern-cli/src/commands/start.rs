@@ -2383,6 +2383,9 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
     // `--keep`: the layer is TAKEN here and the record is WRITTEN further down, just before the box
     // is launched. See the note at the write for why the two are at different points.
     let mut keep_record: Option<(std::path::PathBuf, Vec<std::ffi::OsString>, u64)> = None;
+    // A FIRST `--keep` run that fails before its record is written leaves nothing behind (see
+    // `UnrecordedLayer`).
+    let mut unrecorded = UnrecordedLayer(None);
     // The image a kept box was CREATED from, from its record: what its runs mount (see `Meta`).
     let mut recorded_image_id: Option<String> = None;
     // `--layer-of <owner>` is a box on ANOTHER box's kept layer (`kern cp` of a kept box that is
@@ -2420,6 +2423,9 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
                 }
             }
             let previous = crate::keepbox::read(&dir);
+            if args.keep && previous.is_none() {
+                unrecorded.0 = Some(dir.clone());
+            }
             // `kern run` AND A NAME ALREADY TAKEN: refused, as `docker run --name` is ("The container
             // name is already in use"). `kern box --keep` reusing its own layer is that verb's
             // contract; `run` keeps its boxes only because Docker does, so it must not also adopt a
@@ -8373,6 +8379,19 @@ fn recorded_restart(argv: &[std::ffi::OsString]) -> bool {
     argv.iter()
         .take_while(|a| a.as_os_str() != "--")
         .any(|a| a == "--restart" || a.to_str().is_some_and(|t| t.starts_with("--restart=")))
+}
+
+/// The kept layer a FIRST `--keep` run took, until its record is written: dropped on any return
+/// before that, so a run refused on the way (a pull that fails, a bad flag) leaves no directory.
+/// Once the record exists it is a box `kern ps -a` lists and this does nothing.
+struct UnrecordedLayer(Option<std::path::PathBuf>);
+
+impl Drop for UnrecordedLayer {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            crate::keepbox::drop_unrecorded(&dir);
+        }
+    }
 }
 
 fn kept_argv(argv: Vec<std::ffi::OsString>, name: &str) -> Vec<std::ffi::OsString> {
