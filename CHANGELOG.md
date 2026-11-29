@@ -32,7 +32,8 @@ containers and five for sandboxes, and a build's hint is `kern run <tag>`. In `k
 Sandboxes tab acts on a live sandbox as the Boxes tab does on a box (Enter its live log, `s` stop, `p`/`u`,
 `S` stop them all, each stop asked first), and Enter on a finished one shows its recorded code and output. A FROM column says who started each
 sandbox in words (`kern sandbox`, `Python SDK/MCP`, `Node SDK`, `SDK, kept`), and `kern-mcp` labels its
-boxes with the client's name, so it reads `MCP · cursor` (`mcp_client` in `sandbox history --json`).
+boxes with the client's name, so it reads `MCP · cursor` (`mcp_client` in `sandbox history --json`). Enter on a live sandbox shows who started it and when, its
+limits, what is running in it now and its last calls with their code and output, refreshed live.
 
 **kern as root runs images that change owners, with no setup.** As root with no row of its own in
 `/etc/subuid`, a box got a one-id map, so an image whose entrypoint `chown`s to a service user (nginx,

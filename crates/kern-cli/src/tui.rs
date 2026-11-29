@@ -1229,9 +1229,80 @@ fn input_pending(fd: i32) -> bool {
 /// Only the last `LOG_PANE_BYTES` are read, because this runs on every refresh and a long-lived
 /// box's log grows without bound; the first, partial line of that window is dropped.
 fn box_log_text(name: &str) -> String {
+    if crate::history::kind_of(name) != "box" {
+        return sandbox_live_text(name);
+    }
     let title = format!("logs: {name}");
     let body = crate::commands::box_log_tail(name, LOG_PANE_BYTES).unwrap_or_default();
     format!("{title}\n{body}")
+}
+
+/// What a LIVE sandbox's pane shows, refreshed with the frame: who started it and when, what it may
+/// use, what is running in it now, the calls it served (code and output, as `kern sandbox show`), and
+/// its log last. A sandbox made by `kern sandbox create` runs `sleep infinity`, and its calls'
+/// output goes to whoever called, not to its log: the log alone said "(no output yet)" about a
+/// sandbox that had run code (reported from the field), so the log is the last thing here, not
+/// the only one.
+fn sandbox_live_text(name: &str) -> String {
+    use std::fmt::Write as _;
+    let mut s = format!("sandbox {name}\n");
+    let Some(inst) = crate::registry::find_ref(name) else {
+        let _ = writeln!(
+            s,
+            "\nnot running any more: Esc, then its line under FINISHED"
+        );
+        return s;
+    };
+    let via = crate::history::via_of_labels(&inst.labels);
+    let up = crate::registry::now_unix().saturating_sub(inst.started);
+    let _ = writeln!(
+        s,
+        "from     {}\nstarted  {} ({} ago)\nimage    {}\nlimits   memory {} · processes {} · timeout {}",
+        crate::history::origin_with(name, &via),
+        crate::history::local_datetime_pub(inst.started.saturating_mul(1000)),
+        fmt_uptime(up),
+        if inst.image.is_empty() { "-" } else { &inst.image },
+        inst.memory_max.map_or_else(|| "-".to_string(), human_bytes),
+        inst.pids_max.map_or_else(|| "-".to_string(), |n| n.to_string()),
+        if inst.timeout_s == 0 {
+            "-".to_string()
+        } else {
+            format!("{} s", inst.timeout_s)
+        },
+    );
+    let _ = writeln!(s, "\nrunning now");
+    match inst.live_pid1().and_then(kern_compat::box_processes) {
+        Some(procs) => {
+            for p in procs {
+                // PID and CMD of `ps -ef`'s columns, the two a reader asks "what is it doing" with.
+                let pid = p.get(1).map_or("", String::as_str);
+                let cmd = p.get(7).map_or("", String::as_str);
+                // kern's own process in the box (its launcher, `kern box <name> ...`) is not the
+                // sandbox doing anything, and its whole command line filled the row.
+                let mut words = cmd.split_whitespace();
+                let argv0 = words.next().unwrap_or("");
+                if argv0.rsplit('/').next() == Some("kern") && words.next() == Some("box") {
+                    continue;
+                }
+                let _ = writeln!(s, "  {pid:>8}  {}", crate::ui::scrub(cmd));
+            }
+        }
+        None => {
+            let _ = writeln!(s, "  (its processes could not be read)");
+        }
+    }
+    let _ = writeln!(s, "\nlast calls (kern sandbox show {name})");
+    match crate::transcript::text_for(name, 2) {
+        Some(t) => s.push_str(&t),
+        None => {
+            let _ = writeln!(s, "  none recorded yet");
+        }
+    }
+    let log = crate::commands::box_log_tail(name, LOG_PANE_BYTES).unwrap_or_default();
+    if !log.trim().is_empty() && !log.trim().starts_with("(no output") {
+        let _ = writeln!(s, "\nits log\n{log}");
+    }
+    s
 }
 
 /// How much of a box's log the live pane reads per refresh: far more than a screen holds.
@@ -4072,8 +4143,9 @@ fn render(
             s.push_str(&text_pane(p, text, body_rows, width));
             format!("{d}[{z}any key{d}] back{z}")
         }
-        Mode::BoxLog { text, .. } => {
-            s.push_str(&text_pane(p, text, body_rows, width));
+        Mode::BoxLog { text, name } => {
+            let head = crate::history::kind_of(name) != "box";
+            s.push_str(&text_pane_from(p, text, body_rows, width, head));
             format!(
                 "{d}[{z}s{d}]top  [{z}p{d}]ause  [{z}u{d}]npause   [{z}Esc{d}/{z}⏎{d}] back   [{z}q{d}] quit   (live){z}"
             )
@@ -4268,17 +4340,27 @@ fn nav_footer(
 /// the pane. Terminal escapes in untrusted content (box logs) are stripped so they can't inject SGR /
 /// move the cursor.
 fn text_pane(p: &Palette, text: &str, body_rows: usize, width: usize) -> String {
+    text_pane_from(p, text, body_rows, width, false)
+}
+
+/// [`text_pane`], from the top when `head`: a sandbox's pane leads with who, when and what, and a
+/// log's tail clip cut exactly that (measured: the `from`/`started`/`limits` lines were gone).
+fn text_pane_from(p: &Palette, text: &str, body_rows: usize, width: usize, head: bool) -> String {
     let (b, d, z) = (p.b, p.d, p.z);
     let mut lines = text.lines();
     let title = crate::ui::scrub(lines.next().unwrap_or("detail"));
     let body: Vec<&str> = lines.collect();
     let mut s = format!("\n  {b}{title}{z}\n");
     let take = body_rows.saturating_sub(2).max(1);
-    let start = body.len().saturating_sub(take);
+    let (start, end) = if head {
+        (0, body.len().min(take))
+    } else {
+        (body.len().saturating_sub(take), body.len())
+    };
     if body.iter().all(|l| l.trim().is_empty()) && body.len() <= 1 {
         s.push_str(&format!("  {d}(no output yet){z}\n"));
     }
-    for l in &body[start..] {
+    for l in &body[start..end] {
         let clean: String = crate::ui::scrub(l)
             .chars()
             .take(width.saturating_sub(2))
