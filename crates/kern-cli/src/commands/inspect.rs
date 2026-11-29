@@ -1195,8 +1195,21 @@ pub fn ps(
                 };
                 let hc = if last_exit == Some(0) { p.g } else { p.d };
                 let status_cell = format!("{hc}{:<hw$}{}", status, p.z);
-                let age = now.saturating_sub(k.meta.created);
-                emit_row(&name, None, &fmt_uptime(age), &status_cell, "-", &k.command);
+                // SINCE IT LAST EXITED, as the exited rows above and Docker's `Exited (3) 5 seconds
+                // ago` read; its age only while it has never finished a run. This cell said the
+                // age, so `ps -a` and `kern top` gave one stopped box two numbers (measured: `11s`
+                // here three seconds after a restarted run ended, `3s ago` there).
+                let shown = k
+                    .exited_ago
+                    .unwrap_or_else(|| now.saturating_sub(k.meta.created));
+                emit_row(
+                    &name,
+                    None,
+                    &fmt_uptime(shown),
+                    &status_cell,
+                    "-",
+                    &k.command,
+                );
             }
         }
     }
