@@ -337,6 +337,8 @@ struct ProfRow {
 /// A box row with its frame-to-frame CPU%.
 struct Row {
     name: String,
+    /// The MCP client that started it (`mcp.client` label), or `-`: `history::via_of_labels`.
+    via: String,
     pid: i32,
     uptime: u64,
     mem: Option<u64>,
@@ -3282,6 +3284,7 @@ fn collect_rows(prev: &HashMap<i32, (u64, Instant)>) -> (Vec<Row>, HashMap<i32, 
             cpu_pct,
             health,
             ports: b.ports,
+            via: crate::history::via_of_labels(&b.labels),
             name: b.name,
             pid: b.pid,
             pod: b.pod,
@@ -3309,6 +3312,7 @@ fn collect_rows(prev: &HashMap<i32, (u64, Instant)>) -> (Vec<Row>, HashMap<i32, 
         }
         rows.push(Row {
             name,
+            via: "-".into(),
             pid: 0,
             uptime: 0,
             mem: None,
@@ -5229,7 +5233,7 @@ fn sandboxes_table_at(
                 sel_marker(p, sel == slot).0,
                 sel_marker(p, sel == slot).1,
                 trunc(&row.name, 26),
-                crate::history::origin(&row.name),
+                trunc(&crate::history::origin_with(&row.name, &row.via), 17),
                 fmt_uptime(row.uptime),
                 row.mem.map_or_else(|| "-".to_string(), human_bytes),
                 row.cpu_pct
@@ -5287,7 +5291,7 @@ fn sandboxes_table_at(
         s.push_str(&format!(
             "  {lead}{fresh} {col}{ended:<19}{z} {col}{:<26}{z} {d}{:<17}{z} {ran:>8}  {oc}{word:<12}{z} {d}{}{z}\n",
             trunc(&e.name, 26),
-            crate::history::origin(&e.name),
+            trunc(&crate::history::origin_with(&e.name, &e.via), 17),
             e.gpu
         ));
     }
@@ -5345,7 +5349,7 @@ fn nav_sandboxes(k: u8, sel: usize, rows: &[Row], mode: &mut Mode) -> bool {
     *mode = Mode::Overlay(format!(
         "sandbox {}\nfrom     {}\nimage    {}\nended    {ended}\nran      {ran}\nexit     {}\noutcome  {}\ngpu      {}\n\n{recorded}",
         e.name,
-        crate::history::origin(&e.name),
+        crate::history::origin_with(&e.name, &e.via),
         e.image,
         e.code,
         e.outcome.word(),
@@ -6496,6 +6500,7 @@ mod tests {
     fn row(name: &str, paused: bool) -> Row {
         Row {
             name: name.into(),
+            via: "-".into(),
             pid: 100,
             uptime: 5,
             mem: Some(1024 * 1024),
@@ -6738,6 +6743,7 @@ mod tests {
                     crate::history::Outcome::Ok
                 },
                 gpu: "-".into(),
+                via: "-".into(),
             })
             .collect();
         let live: Vec<Row> = (0..5)
@@ -7346,6 +7352,7 @@ mod tests {
     fn the_boxes_table_never_truncates_a_name_into_a_shared_prefix() {
         let _g = crate::env_guard();
         let row = |name: &str, pod: &str, pid: i32| Row {
+            via: "-".into(),
             name: name.to_string(),
             pid,
             uptime: 3,
@@ -8778,6 +8785,7 @@ mod gpu_overview_tests {
         assert_eq!((g[1].util_pct, g[1].power_w), (Some(93), None));
         let p = Palette::plain();
         let row = |pid: i32, iso: &str| Row {
+            via: "-".into(),
             name: format!("b{pid}"),
             pid,
             uptime: 1,

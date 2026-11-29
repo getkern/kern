@@ -36,7 +36,8 @@ const MAX_BYTES: u64 = 1 << 20;
 const CURRENT: &str = "boxes.tsv";
 const PREVIOUS: &str = "boxes.1.tsv";
 /// The line format's version, first field of every line, so a later kern can read an older file.
-const FORMAT: &str = "v1";
+/// The line format written. `v2` added the MCP client (`via`); `v1` lines are still read, as `-`.
+const FORMAT: &str = "v2";
 
 /// How a box ended, as kern observed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,6 +159,9 @@ pub struct Entry {
     pub outcome: Outcome,
     /// The `--gpus` selection, or `-`.
     pub gpu: String,
+    /// The MCP client that started it (`kern-mcp`'s `mcp.client` label: `cursor`, `claude-code`,
+    /// ...), or `-`. Format `v2`; a `v1` line reads as `-`.
+    pub via: String,
 }
 
 impl Entry {
@@ -195,22 +199,25 @@ impl Entry {
             }
         };
         format!(
-            "{FORMAT}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{FORMAT}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             self.ended_ms,
             clean(&self.name),
             clean(&self.image),
             self.ran_ms,
             self.code,
             self.outcome.word(),
-            clean(&self.gpu)
+            clean(&self.gpu),
+            clean(&self.via)
         )
     }
 
     fn parse(line: &str) -> Option<Entry> {
         let f: Vec<&str> = line.trim_end_matches('\n').split('\t').collect();
-        if f.len() != 8 || f[0] != FORMAT {
-            return None;
-        }
+        let via = match (f.first().copied(), f.len()) {
+            (Some("v1"), 8) => "-".to_string(),
+            (Some("v2"), 9) => f[8].to_string(),
+            _ => return None,
+        };
         Some(Entry {
             ended_ms: f[1].parse().ok()?,
             name: f[2].to_string(),
@@ -219,6 +226,7 @@ impl Entry {
             code: f[5].parse().ok()?,
             outcome: Outcome::parse(f[6])?,
             gpu: f[7].to_string(),
+            via,
         })
     }
 }
@@ -452,6 +460,26 @@ pub struct Observed<'a> {
     pub image: &'a str,
     /// The `--gpus` selection, empty for none (written `-`).
     pub gpu: &'a str,
+    /// The box's labels, comma-joined `k=v` (the registry's form), for [`via_of_labels`].
+    pub labels: &'a str,
+}
+
+/// The MCP client a box's labels name (`mcp.client=<word>`, set by `kern-mcp`), or `-`.
+pub fn via_of_labels(labels: &str) -> String {
+    labels
+        .split(',')
+        .find_map(|kv| kv.strip_prefix("mcp.client="))
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| "-".to_string(), str::to_string)
+}
+
+/// Who started a box, for a person, with the MCP client when there is one: `MCP · cursor`.
+pub fn origin_with(name: &str, via: &str) -> String {
+    if via.is_empty() || via == "-" {
+        origin(name).to_string()
+    } else {
+        format!("MCP · {via}")
+    }
 }
 
 /// The owner's line for the box `name` it owned as `owner_pid`. THE ONE PLACE an owner writes one,
@@ -474,6 +502,7 @@ pub fn record_owner_end(name: &str, owner_pid: i32, o: &Observed) {
         code: o.code,
         outcome,
         gpu: o.gpu.to_string(),
+        via: via_of_labels(o.labels),
     });
 }
 
@@ -501,6 +530,7 @@ pub fn record_stopped(b: &crate::registry::Instance, code: i32) {
         code,
         outcome: Outcome::Stopped,
         gpu: b.gpus.clone(),
+        via: via_of_labels(&b.labels),
     });
 }
 
@@ -926,7 +956,7 @@ pub fn sandbox_cmd(cmd: &SandboxCmd) -> Result<(), crate::error::Error> {
                     "{:<19} {:<24} {:<17} {:<26} {:>8}  {:<12} {}",
                     local_datetime(e.ended_ms),
                     cut(&e.name, 24),
-                    origin(&e.name),
+                    cut(&origin_with(&e.name, &e.via), 17),
                     cut(&e.image, 26),
                     dur(e.ran_ms),
                     e.outcome.word(),
@@ -1003,7 +1033,7 @@ fn cut(s: &str, n: usize) -> String {
 pub(crate) fn entry_json(e: &Entry) -> String {
     use kern_common::json_str;
     format!(
-        "{{\"ended_ms\":{},\"name\":{},\"kind\":{},\"image\":{},\"ran_ms\":{},\"exit_code\":{},\"outcome\":{},\"gpu\":{}}}",
+        "{{\"ended_ms\":{},\"name\":{},\"kind\":{},\"image\":{},\"ran_ms\":{},\"exit_code\":{},\"outcome\":{},\"gpu\":{},\"mcp_client\":{}}}",
         e.ended_ms,
         json_str(&e.name),
         json_str(e.kind()),
@@ -1011,7 +1041,12 @@ pub(crate) fn entry_json(e: &Entry) -> String {
         e.ran_ms,
         e.code,
         json_str(&e.outcome.word()),
-        json_str(&e.gpu)
+        json_str(&e.gpu),
+        if e.via == "-" {
+            "null".to_string()
+        } else {
+            json_str(&e.via)
+        }
     )
 }
 
@@ -1043,7 +1078,7 @@ fn sandbox_ls(json: bool) -> Result<(), crate::error::Error> {
         println!(
             "{:<32} {:<17} {:>8} {:>8}",
             cut(&b.name, 32),
-            origin(&b.name),
+            cut(&origin_with(&b.name, &via_of_labels(&b.labels)), 17),
             b.pid,
             match now.saturating_sub(b.started) {
                 0 => "<1s".to_string(),
@@ -1128,6 +1163,32 @@ fn sandbox_stats(json: bool, all: bool) -> Result<(), crate::error::Error> {
 mod tests {
     use super::*;
 
+    /// `v2` carries the MCP client; a `v1` line (every history written before it) still reads, as
+    /// no client; the label `kern-mcp` sets is where the client comes from; and it is said in words.
+    #[test]
+    fn the_mcp_client_is_kept_and_a_v1_line_still_reads() {
+        let v1 = "v1\t1000\tpysbx-000000000001\tpython:3.12-slim\t40\t0\tok\t-\n";
+        let old = Entry::parse(v1).expect("a v1 line reads");
+        assert_eq!(old.via, "-");
+        let mut e = old.clone();
+        e.via = "cursor".into();
+        let line = e.line();
+        assert!(line.starts_with("v2\t"), "{line}");
+        assert_eq!(Entry::parse(&line), Some(e));
+        assert_eq!(
+            via_of_labels("team=a,mcp.client=claude-code,x=y"),
+            "claude-code"
+        );
+        assert_eq!(via_of_labels("team=a"), "-");
+        assert_eq!(via_of_labels(""), "-");
+        assert_eq!(origin_with("pysbx-000000000001", "cursor"), "MCP · cursor");
+        assert_eq!(origin_with("pysbx-000000000001", "-"), "Python SDK/MCP");
+        assert_eq!(origin_with("clisbx-dev", "-"), "kern sandbox");
+        // A line of neither shape is not a row.
+        assert!(Entry::parse("v2\t1\tx\n").is_none());
+        assert!(Entry::parse("v3\t1000\tn\ti\t1\t0\tok\t-\t-\n").is_none());
+    }
+
     fn entry(name: &str, outcome: Outcome) -> Entry {
         Entry {
             ended_ms: 1,
@@ -1137,6 +1198,7 @@ mod tests {
             code: 0,
             outcome,
             gpu: "-".into(),
+            via: "-".into(),
         }
     }
 

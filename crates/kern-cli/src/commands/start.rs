@@ -4019,6 +4019,7 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
             ran_ms,
             image: args.image.unwrap_or(""),
             gpu: args.gpus.unwrap_or(""),
+            labels: &crate::registry::encode_labels(args.labels),
         },
     );
     match result {
@@ -6365,6 +6366,7 @@ fn supervise_box(
             ran_ms: last_ran_ms,
             image: &inst.image,
             gpu: &inst.gpus,
+            labels: &inst.labels,
         },
     );
     if let Some(key) = &exit_key {

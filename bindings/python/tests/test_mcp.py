@@ -2145,3 +2145,18 @@ def test_bidi_controls_in_box_output_are_shown_by_name():
     is touched. MEASURED before: U+202E left in the MCP reply 3 of 3."""
     out = M._neutralise_terminal("ok \u202egnp.exe\u2066x\u2069 \u05e9\u05dc\u05d5\u05dd\u200f")
     assert out == "ok <U+202E>gnp.exe<U+2066>x<U+2069> \u05e9\u05dc\u05d5\u05dd\u200f"
+
+
+def test_the_client_name_becomes_a_safe_label_word():
+    """`clientInfo.name` is the client's to choose and lands in a comma-joined label list, so only
+    letters, digits and `._-` pass, lowercase, at most 40; nothing usable is `unknown`."""
+    from kern_sandbox.mcp import _client_word
+
+    assert _client_word("Visual Studio Code") == "visual-studio-code"
+    assert _client_word("claude-code") == "claude-code"
+    assert _client_word("Kiro") == "kiro"
+    assert _client_word("a,b=c\n") == "a-b-c"
+    assert _client_word("x" * 80) == "x" * 40
+    assert _client_word(None) == "unknown"
+    assert _client_word(42) == "unknown"
+    assert _client_word("éé") == "unknown"

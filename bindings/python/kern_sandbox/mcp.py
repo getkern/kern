@@ -391,6 +391,17 @@ def _reset_note_for(fault_type: str) -> str:
     )
 
 
+
+def _client_word(name: object) -> str:
+    """An MCP client's `clientInfo.name` as a label value: letters, digits and `._-` (anything else
+    becomes `-`), lowercase, at most 40 characters, `unknown` when there is none. The name is the
+    client's to choose, and kern keeps a box's labels comma-joined, so nothing else may pass."""
+    if not isinstance(name, str):
+        return "unknown"
+    word = "".join(c if (c.isascii() and (c.isalnum() or c in "._-")) else "-" for c in name.strip())
+    word = word.strip("-").lower()[:40]
+    return word or "unknown"
+
 class _Server:
     """One MCP connection: lazily opens a single Sandbox session that backs every tool call."""
 
@@ -415,6 +426,11 @@ class _Server:
         # answered. Written by the stdin reader thread and read by the request loop, so a lock.
         self._cancelled: set = set()
         self._cancel_lock = threading.Lock()
+        # WHICH CLIENT started this server, from `initialize`'s `clientInfo.name` (Claude Code, VS
+        # Code, Cursor, Kiro... each sends one). Put on every box as the label `mcp.client`, so
+        # `kern top` and `kern sandbox history` can say "MCP · cursor" instead of a prefix the Python
+        # SDK shares with this server. Client-controlled, so cut to a safe word (see `_client_word`).
+        self._client: str = "unknown"
 
     # -- lifecycle ---------------------------------------------------------------------------------
     def _session(self) -> Sandbox:
@@ -522,6 +538,7 @@ class _Server:
                 # claims. The kernel wins when it is asked for, because it is the stronger promise (state
                 # persists); prewarming serves the default, where state must NOT persist.
                 prewarm=0 if self._use_kernel else max(0, prewarm),
+                labels={"mcp.client": self._client},
             )
             try:
                 sbx.__enter__()
@@ -654,6 +671,9 @@ class _Server:
             # valid request id either, so it takes the same path.
             return
         if method == "initialize":
+            params = msg.get("params")
+            info = params.get("clientInfo") if isinstance(params, dict) else None
+            self._client = _client_word(info.get("name") if isinstance(info, dict) else None)
             # Negotiate, don't echo: always answer with the version WE implement, never a client-chosen
             # string (echoing an arbitrary version back can make a client assume features we lack).
             self._result(mid, {
