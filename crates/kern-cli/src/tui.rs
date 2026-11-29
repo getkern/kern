@@ -25,13 +25,14 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::time::Instant;
 
+// SANDBOXES BESIDE BOXES (owner 29/11): the two things that run, side by side; the stores after.
 const TABS: [&str; 7] = [
     "Overview",
     "Boxes",
+    "Sandboxes",
     "Images",
     "Builds",
     "Storage",
-    "Sandboxes",
     "Logs",
 ];
 /// How long the FIRST poll waits before the first periodic refresh, in milliseconds.
@@ -46,15 +47,15 @@ const STEADY_WAIT_MS: i32 = 1000;
 
 const TAB_OVERVIEW: usize = 0;
 const TAB_BOXES: usize = 1;
-const TAB_IMAGES: usize = 2;
-const TAB_BUILDS: usize = 3;
+const TAB_IMAGES: usize = 3;
+const TAB_BUILDS: usize = 4;
 // PROFILES ARE HIDDEN, NOT REMOVED (owner 25/11): no tab, no key, no `--tab profiles`, and the code
 // behind them stays, unreachable from the screen. The tabs after it are renumbered, so the keys run
 // 1-7 with no gap; `top --json` keeps `counts.profiles`, which a program may read.
 const TAB_PROFILES: usize = usize::MAX;
-const TAB_STORAGE: usize = 4;
+const TAB_STORAGE: usize = 5;
 /// The SDK and MCP sandboxes: the ones running and the ones that finished (see `history.rs`).
-const TAB_SANDBOXES: usize = 5;
+const TAB_SANDBOXES: usize = 2;
 /// Every box's output in one stream: see [`crate::logview`].
 const TAB_LOGS: usize = 6;
 
@@ -1071,10 +1072,10 @@ fn handle_nav(
         b'h' => switch(tab, sel, (*tab + TABS.len() - 1) % TABS.len()),
         b'1' => switch(tab, sel, TAB_OVERVIEW),
         b'2' => switch(tab, sel, TAB_BOXES),
-        b'3' => switch(tab, sel, TAB_IMAGES),
-        b'4' => switch(tab, sel, TAB_BUILDS),
-        b'5' => switch(tab, sel, TAB_STORAGE),
-        b'6' => switch(tab, sel, TAB_SANDBOXES),
+        b'3' => switch(tab, sel, TAB_SANDBOXES),
+        b'4' => switch(tab, sel, TAB_IMAGES),
+        b'5' => switch(tab, sel, TAB_BUILDS),
+        b'6' => switch(tab, sel, TAB_STORAGE),
         b'7' => switch(tab, sel, TAB_LOGS),
         b'j' => down(sel),
         // `k` IS UP. It was not bound here at all, so it fell through to the per-tab arms below,
@@ -3990,15 +3991,15 @@ fn render(
             TAB_BUILDS => format!("{} ({})", TABS[i], n(builds_total)),
             TAB_PROFILES => format!("{} ({})", TABS[i], n(profs.len())),
             TAB_STORAGE => format!("{} ({})", TABS[i], n(vols.len())),
-            // RUNNING sandboxes, as Boxes counts running boxes: the finished ones are a history,
-            // and a count that only grows says nothing at a glance.
             // THE LIST'S LENGTH, the rule every other tab follows (Boxes its boxes, Storage its
             // volumes, Builds its records): here the finished sandboxes held, which is what the tab
             // scrolls. Always shown, `(0)` included, as the others are.
+            // The live ones count too since they are rows of it (`sbx_live_selectable`).
             TAB_SANDBOXES => format!(
                 "{} ({})",
                 TABS[i],
-                n(crate::history::sandboxes_newest_first().len())
+                n(sbx_live_selectable(live_sandboxes(rows).len())
+                    + crate::history::sandboxes_newest_first().len())
             ),
             _ => TABS[i].to_string(),
         }
@@ -4149,11 +4150,11 @@ fn help_text() -> String {
      \x20                PORTS; a --restart box between two runs is listed as restarting\n\
      \x20                (yellow net:host / root-mapped / caps:+ / gpu:N flags a box LESS\n\
      \x20                 isolated than default; gpu:N says WHICH cards, never how busy)\n\
-       3 Images     cached OCI images: repository:tag, size, pulled age (like kern images)\n\
-       4 Builds     build history: status, duration, size, age (like kern builds)\n\
-       5 Storage    physical disks (read-only) and your named volumes\n\
-       6 Sandboxes  SDK, MCP and `kern sandbox run` sandboxes: running now, and the ones that\n\
+       3 Sandboxes  SDK, MCP and `kern sandbox run` sandboxes: running now, and the ones that\n\
      \x20                finished with how they ended; act on a live one as on a box\n\
+       4 Images     cached OCI images: repository:tag, size, pulled age (like kern images)\n\
+       5 Builds     build history: status, duration, size, age (like kern builds)\n\
+       6 Storage    physical disks (read-only) and your named volumes\n\
        7 Logs       every box's output in one stream, newest on top, live; ↓ goes back in time\n\
      \n\
      LOGS tab\n\
