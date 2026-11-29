@@ -713,6 +713,8 @@ pub enum Command {
     },
     /// `kern sandbox ls|history|stats`: the SDK and MCP sandboxes, live and finished.
     Sandbox(crate::history::SandboxCmd),
+    /// `kern sandbox run|create|exec|rm`: a sandbox from the shell.
+    SandboxCli(crate::sandboxcli::Verb),
     /// `kern stats [--json] [name...]`: per-box memory + CPU (all boxes, or just the named ones).
     Stats {
         json: bool,
@@ -2019,6 +2021,14 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
             }
         }
         // `sandbox ls|history|stats`: the SDK and MCP sandboxes, live and finished (see `history.rs`).
+        Some("sandbox")
+            if matches!(rest.get(1).copied(), Some("run" | "create" | "exec" | "rm")) =>
+        {
+            match crate::sandboxcli::parse(rest.get(1..).unwrap_or_default()) {
+                Some(verb) => Command::SandboxCli(verb?),
+                None => return Err(Error::Usage("sandbox run | create | exec | rm")),
+            }
+        }
         Some("sandbox") => {
             use crate::history::SandboxCmd;
             let json = rest.contains(&"--json");
@@ -8025,6 +8035,13 @@ pub fn run(args: &[String]) -> Result<(), Error> {
         ),
         Command::Stats { json, names } => commands::stats(json, &names),
         Command::Sandbox(cmd) => crate::history::sandbox_cmd(&cmd),
+        Command::SandboxCli(verb) => {
+            let code = crate::sandboxcli::run(&verb)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Command::Logs {
             name,
             tail,

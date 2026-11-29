@@ -78,13 +78,15 @@ pub fn banner() -> Result<(), Error> {
   {c}Containers{z}
     {b}kern run -it alpine sh{z}                    {d}a shell in a container{z}
     {b}kern run -d -p 8080:80 nginx{z}              {d}a service, on http://localhost:8080{z}
-    {b}kern compose up -d{z}                        {d}the compose.yaml in this directory{z}
-    {b}kern ps{z}                                   {d}what is running{z}
+    {b}kern build -t app .{z}                       {d}an image from the Dockerfile here{z}
+    {b}kern compose up -d{z}                        {d}the compose.yaml here{z}
+    {b}kern ps{z}                                   {d}the containers running{z}
   {c}Sandboxes for AI agents{z}
+    {b}kern sandbox run 'print(6 * 7)'{z}           {d}code in a one-off sandbox: no network, read-only{z}
+    {b}kern sandbox create dev{z}                   {d}one that stays up: kern sandbox exec dev '...'{z}
+    {b}kern sandbox ls{z}                           {d}the sandboxes running; history for the finished{z}
     {b}pip install kern-sandbox{z}                  {d}the Python SDK (npm install kern-sandbox: Node){z}
-    {b}python3 -c 'import kern_sandbox as kern; print(kern.run_code(\"print(6 * 7)\").stdout)'{z}
     {b}kern-mcp{z}                                  {d}the MCP server: the command any MCP client starts{z}
-    {b}kern sandbox ls{z}                           {d}sandboxes running now; history for the finished{z}
   {c}This host{z}
     {b}kern top{z}                                  {d}live: host, GPUs, boxes, sandboxes, logs{z}
     {b}kern doctor{z}                               {d}what works here, and the fix for what does not{z}
@@ -5342,7 +5344,7 @@ fn announce_built(tag: &str) {
         if crate::global_env("KERN_BUILD_FOR_COMPOSE").is_none()
             && kern_common::progress_mode() != kern_common::ProgressMode::Quiet
         {
-            let _ = writeln!(out, "  run: kern box myapp --image {tag}");
+            let _ = writeln!(out, "  run: kern run {tag}");
         }
         let _ = out.flush();
     }

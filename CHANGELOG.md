@@ -21,6 +21,15 @@ both halves of that rule, so removing one from the parser fails the build by nam
 
 ## Unreleased
 
+**A sandbox from the shell: `kern sandbox run`, `create`, `exec`, `rm`.** `kern sandbox run 'print(6 *
+7)'` runs code in a one-off box with the SDKs' default posture (no network unless `--net`, a read-only
+root, every capability dropped, no new privileges, a denied syscall kills, 512 MiB, 256 processes, a
+64 MiB `/tmp`, 30 s), prints what it printed and exits with its code; `-l node|sh`, `--image`,
+`--memory`, `--timeout`, and `-` reads the code from stdin. `kern sandbox create dev` keeps one up for
+`kern sandbox exec dev '...'` until `kern sandbox rm dev`. They are listed by `kern sandbox ls`,
+`history`, `stats` and `show` as kind `sandbox-cli`. Bare `kern` lists five runnable commands for
+containers and five for sandboxes, and a build's hint is `kern run <tag>`.
+
 **kern as root runs images that change owners, with no setup.** As root with no row of its own in
 `/etc/subuid`, a box got a one-id map, so an image whose entrypoint `chown`s to a service user (nginx,
 postgres, redis) failed at start with `Invalid argument`. Root now maps a box's ids onto the host's own

@@ -34,7 +34,9 @@ COMMANDS:
     top --json [--tab T,..] [--stream [--interval S]]               The same frames as JSON for a program: one, or one a line every S s (NDJSON)
     top <name>                                                     The processes of one box, `ps -ef`'s columns (as `docker top`)
     stats [--json] [--no-stream] [name...]                         Per-box memory + CPU (always a snapshot; --no-stream names that, `kern top` is the live view)
-    sandbox ls [--json] | history [-n N] [--failed] [--all] [--json] | stats [--all] [--json]  The SDK and MCP sandboxes: running now, finished, outcomes
+    sandbox run [-l python|node|sh] [--image I] [--net] [--memory M] [--timeout S] <code|->  Run code in a one-off sandbox: no network, read-only, the SDKs' caps
+    sandbox create <name> [--image I] [--net] [--memory M] | exec <name> [-l L] <code|-> | rm <name>  A sandbox that stays up between calls
+    sandbox ls [--json] | history [-n N] [--failed] [--all] [--json] | stats [--all] [--json]  Sandboxes (SDK, MCP, `sandbox run`): running now, finished, outcomes
     sandbox show [<box>] [-n N] [--json]                         The code SDK sandboxes ran and their output (kept with the history)
     sandbox keep|clear [memory|disk|off]                             Where the finished ones are kept (default memory: until reboot), or remove them
     inspect <name> [--json] [-f|--format T] [--platform P]         Full detail for one box, running or kept (stopped, or between two runs); -f renders a Go-style template

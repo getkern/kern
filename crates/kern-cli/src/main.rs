@@ -372,6 +372,7 @@ mod registry;
 mod relayhold;
 mod runstats;
 mod sandbox;
+mod sandboxcli;
 mod secret;
 mod selfupdate;
 mod systemd;

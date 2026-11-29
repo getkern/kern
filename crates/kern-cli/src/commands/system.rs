@@ -184,7 +184,9 @@ fn help_text(p: &crate::ui::Palette) -> String {
     {c}top{z} --json [--tab T,..] [--stream [--interval S]]               The same frames as JSON for a program: one, or one a line every S s (NDJSON)
     {c}top{z} <name>                                                     The processes of one box, `ps -ef`'s columns (as `docker top`)
     {c}stats{z} [--json] [--no-stream] [name...]                         Per-box memory + CPU (always a snapshot; --no-stream names that, `kern top` is the live view)
-    {c}sandbox{z} ls [--json] | history [-n N] [--failed] [--all] [--json] | stats [--all] [--json]  The SDK and MCP sandboxes: running now, finished, outcomes
+    {c}sandbox run{z} [-l python|node|sh] [--image I] [--net] [--memory M] [--timeout S] <code|->  Run code in a one-off sandbox: no network, read-only, the SDKs' caps
+    {c}sandbox create{z} <name> [--image I] [--net] [--memory M] | {c}exec{z} <name> [-l L] <code|-> | {c}rm{z} <name>  A sandbox that stays up between calls
+    {c}sandbox{z} ls [--json] | history [-n N] [--failed] [--all] [--json] | stats [--all] [--json]  Sandboxes (SDK, MCP, `sandbox run`): running now, finished, outcomes
     {c}sandbox show{z} [<box>] [-n N] [--json]                         The code SDK sandboxes ran and their output (kept with the history)
     {c}sandbox{z} keep|clear [memory|disk|off]                             Where the finished ones are kept (default memory: until reboot), or remove them
     {c}inspect{z} <name> [--json] [-f|--format T] [--platform P]         Full detail for one box, running or kept (stopped, or between two runs); -f renders a Go-style template

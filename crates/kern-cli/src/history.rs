@@ -125,6 +125,8 @@ pub fn kind_of(name: &str) -> &'static str {
         "sandbox-js"
     } else if name.starts_with("kern-sbx-") {
         "sandbox-resident"
+    } else if name.starts_with(crate::sandboxcli::PREFIX) {
+        "sandbox-cli"
     } else {
         "box"
     }

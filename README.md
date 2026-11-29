@@ -70,7 +70,14 @@ kern ps
 flag. Your compose file: [below](#run-a-whole-stack-your-docker-composeyml-unchanged).
 [examples/](examples/) holds 93 runnable scripts, one per thing kern does.
 
-### A sandbox, from Python
+### A sandbox
+
+```sh
+kern sandbox run 'print(6 * 7)'
+```
+
+No network, a read-only root, every capability dropped: the posture the SDKs give an agent's code.
+From Python:
 
 ```sh
 pip install -U kern-sandbox

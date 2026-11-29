@@ -7947,7 +7947,7 @@ fn compose_up_leaves_a_built_service_running_until_its_image_changes() {
     );
     // And the narration a stack has no use for: the hint for running a hand-built image, the one for
     // adding boxes to a hand-made pod, a box's own `next:` line (all reported as noise).
-    for noise in ["run: kern box myapp", "add boxes:", "next: kern ps"] {
+    for noise in ["run: kern run ", "add boxes:", "next: kern ps"] {
         assert!(
             !first.contains(noise),
             "{noise:?} in a compose `up`: {first}"
