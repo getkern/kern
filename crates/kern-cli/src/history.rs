@@ -1109,7 +1109,10 @@ fn summary(rows: &[Entry], since_ms: u64) -> (usize, Vec<(String, usize)>, u64, 
             None => by.push((w, 1)),
         }
     }
-    by.sort_by_key(|x| std::cmp::Reverse(x.1));
+    // TIES BY NAME, so the order is the rows' and not the order they were handed in: `kern top`
+    // passes them newest first and `kern sandbox stats` oldest first, and one count of 1 each read
+    // `exit-3 · timeout · oom` on one and `oom · timeout · exit-3` on the other (measured).
+    by.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let mut ran: Vec<u64> = rows.iter().map(|e| e.ran_ms).collect();
     ran.sort_unstable();
     (rows.len(), by, quantile(&ran, 0.5), quantile(&ran, 0.99))

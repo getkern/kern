@@ -35,7 +35,13 @@ sandbox in words (`kern sandbox`, `Python SDK/MCP`, `Node SDK`, `SDK, kept`), an
 boxes with the client's name, so it reads `MCP · cursor` (`mcp_client` in `sandbox history --json`). Enter on a live sandbox shows who started it and when, its
 limits, what is running in it now and its last calls with their code and output, refreshed live. The
 Boxes tab lists the containers only; a sandbox is listed once, in the Sandboxes tab, and the header
-counts the two apart (`Boxes 1 · Sandboxes 1`).
+counts the two apart (`Boxes 1 · Sandboxes 1`). Under the running boxes it lists the stopped ones kern
+keeps (as `kern ps -a` does), with Enter for the log, `r` to start one and `d` to remove it. A box that
+restarts reads as `kern ps` reads it (up since the current run, `restarting (N)` between runs), and
+`kern ps` writes UPTIME as `kern top` does (`34m 28s`). A kept `kern run -it` box records its exit
+(`exit 5`, where `kern ps -a` said `never ran`). `top --json` adds `counts.containers` and
+`counts.sandboxes_live`. `kern top` says when the terminal is shorter than 10 rows instead of
+scrolling its title away.
 
 **kern as root runs images that change owners, with no setup.** As root with no row of its own in
 `/etc/subuid`, a box got a one-id map, so an image whose entrypoint `chown`s to a service user (nginx,

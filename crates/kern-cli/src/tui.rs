@@ -35,6 +35,8 @@ const TABS: [&str; 7] = [
     "Storage",
     "Logs",
 ];
+/// The fewest rows `kern top` draws its frame in (see `render`).
+const MIN_ROWS: usize = 10;
 /// How long the FIRST poll waits before the first periodic refresh, in milliseconds.
 ///
 /// The opening frame cannot show a host CPU% because that figure is a delta and there is no
@@ -104,6 +106,7 @@ enum Pending {
     PruneImages,                         // reclaim orphaned build layers
     DeleteBuild(String),                 // build id
     StopBox(String),                     // box name, from the Boxes tab
+    RemoveKept(String),                  // a stopped, kept box, from the Boxes tab
     MoveData(&'static str, Option<String>), // a DIR_KEYS key and its new place (None = default)
     // THE BULK ACTIONS CARRY THEIR TARGETS, not just a count, and that is deliberate: the list is
     // re-read every tick, so an action that re-derived "everything" at confirm time could act on a
@@ -441,7 +444,9 @@ fn install_restore_handlers() {
 fn term_size() -> (usize, usize) {
     let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
     if unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0 {
-        (ws.ws_col as usize, ws.ws_row.max(10) as usize)
+        // The REAL height: `.max(10)` told a shorter terminal it had 10 rows, so the frame drawn
+        // for 10 scrolled its title off. `render` says when it is too short (`MIN_ROWS`).
+        (ws.ws_col as usize, ws.ws_row as usize)
     } else {
         (80, 24)
     }
@@ -1021,10 +1026,12 @@ fn tab_list_len(
 ) -> usize {
     match tab {
         TAB_SANDBOXES => sbx_live_selectable(live_sandboxes(rows).len()) + sbx.len(),
-        TAB_BOXES => rows
-            .iter()
-            .filter(|r| crate::history::kind_of(&r.name) == "box")
-            .count(),
+        TAB_BOXES => {
+            rows.iter()
+                .filter(|r| crate::history::kind_of(&r.name) == "box")
+                .count()
+                + kept_rows().len().min(KEPT_ROWS)
+        }
         TAB_IMAGES => images.len(),
         TAB_BUILDS => builds_total.max(builds.len()),
         TAB_PROFILES => profs.len(),
@@ -1101,7 +1108,20 @@ fn handle_nav(
         b'k' => up(sel),
         // Only the Boxes tab acts immediately (stop/pause/kill). Profiles/Storage keys just open a
         // modal, so the mutation (if any) happens later via Confirm/Form - nothing to refresh yet.
-        _ if *tab == TAB_BOXES => return nav_boxes(key[0], *sel, &containers(rows), mode),
+        _ if *tab == TAB_BOXES => {
+            let boxes = containers(rows);
+            if *sel < boxes.len() {
+                return nav_boxes(key[0], *sel, &boxes, mode);
+            }
+            let kept = kept_rows();
+            return match kept
+                .get(*sel - boxes.len())
+                .filter(|_| *sel - boxes.len() < KEPT_ROWS)
+            {
+                Some(k) => nav_kept(key[0], &k.name, mode),
+                None => false,
+            };
+        }
         _ if *tab == TAB_IMAGES => nav_images(key[0], *sel, images, mode),
         _ if *tab == TAB_BUILDS => nav_builds(key[0], *sel, builds, mode),
         _ if *tab == TAB_PROFILES => nav_profiles(key[0], *sel, profs, cfg, mode),
@@ -1534,6 +1554,11 @@ fn perform_pending(action: Pending) -> Option<String> {
         }),
         Pending::StopBox(name) => {
             quiet_io(|| crate::commands::stop(std::slice::from_ref(&name), false))
+                .err()
+                .map(|e| e.to_string())
+        }
+        Pending::RemoveKept(name) => {
+            quiet_io(|| crate::commands::remove_kept(std::slice::from_ref(&name), false))
                 .err()
                 .map(|e| e.to_string())
         }
@@ -2710,8 +2735,14 @@ fn frame_json(s: &Snapshot, tabs: &[usize], ts_ms: u64) -> String {
     });
     let _ = write!(
         o,
-        ",\"counts\":{{\"boxes\":{},\"images\":{},\"builds\":{},\"profiles\":{},\"volumes\":{},\"sandboxes\":{}}}",
+        // `boxes` is every running box (`kern ps`'s rows) and `sandboxes` the finished ones held, as
+        // they always were. The screen splits the live ones since the Boxes tab lists containers
+        // only, so the two numbers it shows are added (additive, as `--json` promises):
+        // `containers` (the Boxes tab) and `sandboxes_live` (the Sandboxes tab's live count).
+        ",\"counts\":{{\"boxes\":{},\"containers\":{},\"sandboxes_live\":{},\"images\":{},\"builds\":{},\"profiles\":{},\"volumes\":{},\"sandboxes\":{}}}",
         s.rows.len(),
+        s.rows.len().saturating_sub(live_sandboxes(&s.rows).len()),
+        live_sandboxes(&s.rows).len(),
         s.images_total,
         s.builds_total,
         s.profs.len(),
@@ -3122,6 +3153,10 @@ fn refresh_full(
 ) -> Snapshot {
     let (rows, seen) = collect_rows(prev);
     *prev = seen;
+    let kept = collect_kept(&rows);
+    if let Ok(mut k) = KEPT.lock() {
+        *k = kept;
+    }
     let (mut host, cpu_now) = read_host(*prev_cpu);
     *prev_cpu = cpu_now;
     // A daemonless throughput lens from the mmap counter, with a reader-side rate+sparkline (see
@@ -3348,11 +3383,17 @@ fn collect_rows(prev: &HashMap<i32, (u64, Instant)>) -> (Vec<Row>, HashMap<i32, 
         }
         let oom_kills = crate::commands::inspect::box_oom_kills(&b);
         let restarts = crate::commands::inspect::box_restarts(&b, Some(unit_restarts(&b.name)));
+        // THE CURRENT RUN, from the one function `kern ps` reads: up since this run, and the code
+        // of the last one while the box is between two runs of its `--restart` policy. This counted
+        // from the box's first start and knew "restarting" only for systemd's boxes, so beside
+        // `kern ps` saying `1s  restarting (3)` the same box read `15s running restarts:4`
+        // (measured with `--restart on-failure` and `exit 3`).
+        let (since, between) = crate::commands::current_run(&b);
         rows.push(Row {
             net,
             oom_kills,
             restarts,
-            uptime: now_u.saturating_sub(b.started),
+            uptime: now_u.saturating_sub(since),
             mem: st.mem,
             tasks: st.tasks,
             paused: st.paused,
@@ -3366,8 +3407,8 @@ fn collect_rows(prev: &HashMap<i32, (u64, Instant)>) -> (Vec<Row>, HashMap<i32, 
             iso,
             sec,
             orphaned: b.orphaned,
-            restarting: false,
-            last_code: None,
+            restarting: between.is_some(),
+            last_code: between,
         });
     }
     // A BOX BETWEEN TWO RUNS OF ITS `--restart` POLICY stays in the list, as `kern ps` and `docker
@@ -4018,6 +4059,14 @@ fn render(
     // into a 30-row terminal. Those 3 extra lines scroll the alternate screen, which carries the tab
     // bar off the top and makes every repaint start from a shifted origin. That is the flicker.
     let body_rows = term_rows.saturating_sub(12).max(1);
+    // TOO SHORT TO DRAW: say so rather than scroll. MEASURED in a pty at 100 columns: from 10 rows
+    // the title stays on row 0 on every tab; at 9 and 8 the frame scrolled it off and row 0 was the
+    // tab bar or nothing. One line, no chrome, and it redraws itself when the window grows.
+    if term_rows < MIN_ROWS {
+        return format!(
+            "{b}kern top{z} {d}needs {MIN_ROWS} rows; this terminal has {term_rows}. Make it taller, or q to quit.{z}"
+        );
+    }
     let mut s = String::new();
 
     // Title bar - a live host header, always visible on every tab (CPU · RAM · Disk · Boxes),
@@ -4208,8 +4257,27 @@ fn render(
                     let live = live_sandboxes(rows).len();
                     // The pointer to the other tab takes a row of the list's budget, so the pane
                     // stays within its rows.
-                    let budget = body_rows.saturating_sub(usize::from(live > 0));
+                    let kept = kept_rows();
+                    let shown = kept.len().min(KEPT_ROWS);
+                    // The stopped ones take their rows (a header, the rows, a "more" line) out of
+                    // the list's budget, so the pane stays within its rows.
+                    let kept_lines = if shown == 0 {
+                        0
+                    } else {
+                        2 + shown + usize::from(kept.len() > shown)
+                    };
+                    let budget = body_rows
+                        .saturating_sub(usize::from(live > 0))
+                        .saturating_sub(kept_lines);
                     s.push_str(&boxes_table(p, &boxes, budget, sel, host));
+                    if shown > 0 {
+                        s.push_str(&kept_section(
+                            p,
+                            &kept[..shown],
+                            kept.len(),
+                            sel.checked_sub(boxes.len()),
+                        ));
+                    }
                     if live > 0 {
                         s.push_str(&format!(
                             "  {d}{live} sandbox(es) running: the Sandboxes tab (3){z}\n",
@@ -4304,6 +4372,7 @@ fn help_text() -> String {
        s  stop (asks first)   S  stop ALL (asks first)\n\
        p  pause               u  unpause\n\
        Enter          its logs, live; s p u still act on the box there, Esc back\n\
+       on a STOPPED one (kept, as kern ps -a): Enter its log, r start it, d remove it (asks)\n\
      \n\
      IMAGES tab\n\
        d  delete      D  delete ALL cached images       p  prune orphaned layers\n\
@@ -5250,6 +5319,109 @@ fn containers(rows: &[Row]) -> Vec<Row> {
         .filter(|r| crate::history::kind_of(&r.name) == "box")
         .cloned()
         .collect()
+}
+
+/// A stopped box kern keeps (`kern ps -a`'s kept rows): `kern start` runs it again, `kern rm` removes
+/// it. The Boxes tab lists them under the running ones, as `docker ps -a` and Docker Desktop do:
+/// MEASURED before, a box stopped from this tab vanished from it while `kern ps -a` still listed it,
+/// so it could be neither started again nor removed from here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct KeptRow {
+    name: String,
+    /// The last run's exit code, `None` while it has never finished one.
+    code: Option<i32>,
+    /// Seconds since that run ended.
+    ago: Option<u64>,
+    command: String,
+}
+
+/// How many kept boxes the tab shows (the newest stopped first); the rest are `kern ps -a`'s.
+const KEPT_ROWS: usize = 5;
+
+/// The kept boxes the last refresh read, for the Boxes tab. Read once a refresh, as every list here
+/// is; empty until the first one, and in the unit tests, which build their frames by hand.
+static KEPT: std::sync::Mutex<Vec<KeptRow>> = std::sync::Mutex::new(Vec::new());
+
+fn kept_rows() -> Vec<KeptRow> {
+    KEPT.lock().map(|v| v.clone()).unwrap_or_default()
+}
+
+/// Read the kept boxes (containers only, none that is running), newest stopped first.
+fn collect_kept(running: &[Row]) -> Vec<KeptRow> {
+    let live: std::collections::HashSet<&str> = running.iter().map(|r| r.name.as_str()).collect();
+    let mut v: Vec<KeptRow> =
+        crate::keepbox::list_matching(|n| !live.contains(n) && crate::history::kind_of(n) == "box")
+            .into_iter()
+            .map(|k| KeptRow {
+                code: crate::commands::kept_last_exit(&k, None),
+                ago: k.exited_ago,
+                command: k.command,
+                name: k.name,
+            })
+            .collect();
+    v.sort_by_key(|k| (k.ago.unwrap_or(u64::MAX), k.name.clone()));
+    v
+}
+
+/// Kept-row keys on the Boxes tab: Enter its log, `r` run it again (`kern start`), `d` remove it
+/// (`kern rm`, asked first). Returns `true` when box state changed.
+fn nav_kept(k: u8, name: &str, mode: &mut Mode) -> bool {
+    match k {
+        b'\r' | b'\n' => {
+            *mode = Mode::BoxLog {
+                text: box_log_text(name),
+                name: name.to_string(),
+            };
+            false
+        }
+        b'r' => {
+            let n = name.to_string();
+            if let Err(e) =
+                quiet_io(|| crate::commands::start_kept(std::slice::from_ref(&n), false))
+            {
+                *mode = Mode::Overlay(format!("{name}: {e}"));
+            }
+            true
+        }
+        b'd' => {
+            *mode = Mode::Confirm {
+                prompt: format!("remove stopped box {name}?  (y/n)"),
+                action: Pending::RemoveKept(name.to_string()),
+            };
+            false
+        }
+        _ => false,
+    }
+}
+
+/// The stopped, kept boxes under the running ones: a header naming the keys, one row each, and how
+/// many more `kern ps -a` has. `sel` is the selection within these rows, if it is on one.
+fn kept_section(p: &Palette, kept: &[KeptRow], total: usize, sel: Option<usize>) -> String {
+    let (b, d, y, z) = (p.b, p.d, p.y, p.z);
+    let mut s = format!(
+        "\n  {b}STOPPED{z}  {d}kept, as kern ps -a lists them · ⏎ its log · r start it · d remove it{z}\n"
+    );
+    for (i, k) in kept.iter().enumerate() {
+        let (lead, col) = sel_marker(p, sel == Some(i));
+        let status = k
+            .code
+            .map_or_else(|| "never ran".to_string(), |c| format!("exited ({c})"));
+        let ago = k
+            .ago
+            .map_or_else(|| "-".to_string(), |a| format!("{} ago", fmt_uptime(a)));
+        s.push_str(&format!(
+            "  {lead}{col}{:<24}{z} {y}{status:<13}{z} {d}{ago:>12}   {}{z}\n",
+            trunc(&k.name, 24),
+            trunc(&crate::ui::scrub(&k.command), 60),
+        ));
+    }
+    if total > kept.len() {
+        s.push_str(&format!(
+            "  {d}… {} more stopped: kern ps -a{z}\n",
+            total - kept.len()
+        ));
+    }
+    s
 }
 
 /// Rows the LIVE part of the Sandboxes tab shows.
@@ -6826,6 +6998,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A STOPPED, KEPT BOX IS LISTED AS `kern ps -a` LISTS IT, and its keys are `kern start`'s and
+    /// `kern rm`'s: `d` asks first and names the box, `r` and Enter need no prompt.
+    #[test]
+    fn a_kept_box_is_listed_with_its_exit_and_takes_start_and_remove() {
+        // Enter reads the box's log, which reads the configuration.
+        let _g = crate::env_guard();
+        let kept = vec![
+            KeptRow {
+                name: "web".into(),
+                code: Some(137),
+                ago: Some(3),
+                command: "nginx".into(),
+            },
+            KeptRow {
+                name: "job".into(),
+                code: None,
+                ago: None,
+                command: "sh".into(),
+            },
+        ];
+        let out = kept_section(&plain(), &kept, 9, Some(1));
+        assert!(out.contains("STOPPED"), "{out}");
+        assert!(
+            out.contains("exited (137)") && out.contains("never ran"),
+            "{out}"
+        );
+        assert!(
+            out.lines().any(|l| l.contains("job") && l.contains('›')),
+            "{out}"
+        );
+        assert!(out.contains("7 more stopped: kern ps -a"), "{out}");
+        let mut mode = Mode::Nav;
+        assert!(!nav_kept(b'd', "web", &mut mode));
+        assert!(
+            matches!(&mode, Mode::Confirm { action: Pending::RemoveKept(n), prompt } if n == "web" && prompt.contains("web")),
+            "d asks to remove it, by name"
+        );
+        let mut mode = Mode::Nav;
+        nav_kept(b'\r', "web", &mut mode);
+        assert!(matches!(&mode, Mode::BoxLog { name, .. } if name == "web"));
+        let mut mode = Mode::Nav;
+        assert!(
+            !nav_kept(b's', "web", &mut mode),
+            "s does nothing on a stopped box"
+        );
+        assert!(matches!(mode, Mode::Nav));
     }
 
     /// THE BOXES TAB IS THE CONTAINERS: a sandbox is listed once, in the Sandboxes tab. The list,

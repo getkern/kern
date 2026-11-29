@@ -3717,7 +3717,14 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         // `-it --egress-allow`: the same filter, gate and pump as the foreground box. MEASURED before:
         // npm and `wget` in an `-it` box got "connection refused" from 127.0.0.1:3128, no proxy.
         let egress = EgressPlan::from_args(&args)?;
-        return run_box_interactive(spec, scratch, ports, args.timeout, egress.as_ref());
+        return run_box_interactive(
+            spec,
+            scratch,
+            ports,
+            args.timeout,
+            egress.as_ref(),
+            args.keep.then_some(name.as_str()),
+        );
     }
     // A persistent box (`--restart always`) is started by systemd in the foreground - systemd is the
     // supervisor. Send its output to the per-box log and register it so `kern ps`/`logs`/`stop` still

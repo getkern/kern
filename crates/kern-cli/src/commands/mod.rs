@@ -1121,6 +1121,9 @@ fn run_box_interactive(
     ports: &[kern_isolation::PortMap],
     timeout: u64,
     egress: Option<&EgressPlan>,
+    // The kept box's name, when `kern run` keeps it: its last exit is recorded as the other paths
+    // record it, so `kern ps -a` and `kern top` show `exited (N)`.
+    keep: Option<&str>,
 ) -> Result<(), Error> {
     let pty = crate::pty::open().map_err(|e| Error::Sandbox(format!("openpty: {e}")))?;
     spec.tty_slave = Some(pty.slave);
@@ -1201,7 +1204,15 @@ fn run_box_interactive(
     }
     cleanup_scratch(scratch.as_deref());
     match result {
-        Ok(code) => std::process::exit(code),
+        Ok(code) => {
+            // THE INTERACTIVE PATH RECORDED NO EXIT, so a kept `-it` box that ran and left with 5
+            // read `never ran` in `kern ps -a` (measured): the foreground path writes this line and
+            // this one leaves through `process::exit` before reaching it.
+            if let Some(dir) = keep.and_then(crate::keepbox::dir_of) {
+                crate::keepbox::set_exit(&dir, code);
+            }
+            std::process::exit(code)
+        }
         Err(e) => Err(Error::Setup(e.to_string())), // genuine sandbox-start failure → userns hint
     }
 }

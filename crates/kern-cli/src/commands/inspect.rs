@@ -1089,7 +1089,9 @@ pub fn ps(
                 emit_row(
                     &name,
                     Some(b.pid),
-                    &format!("{up}s"),
+                    // `kern top`'s form (`34m 28s`), so the two readers of one box agree; the raw
+                    // seconds read `2068s` beside a top that said `34m 28s`.
+                    &crate::commands::fmt_uptime(up),
                     &status_cell,
                     ports,
                     &b.command,
