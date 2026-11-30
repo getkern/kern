@@ -13,7 +13,7 @@ over.**
 [![PyPI](https://img.shields.io/pypi/v/kern-sandbox?label=PyPI&color=0b7285)](https://pypi.org/project/kern-sandbox/)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/getkern/kern/blob/main/LICENSE)
 
-<sub>rootless · no daemon · no socket · no VM · no cloud · no account</sub>
+<sub>rootless · no daemon · no socket · no cloud · no account</sub>
 
 **[The runtime](https://github.com/getkern/kern)** ·
 **[MCP server](https://github.com/getkern/kern/blob/main/docs/MCP.md)** ·
@@ -317,6 +317,10 @@ list is refused by the tunnel with `403`, while the same socket under `network: 
 edge of that: a client which does not speak to an HTTP proxy has no path out at all, so a Postgres, MySQL
 or Redis connection under `egressAllow` cannot resolve its host. For a database, the setting today is
 `network: true`.
+
+A key the code needs and must not hold goes in `egressSecrets`: kern adds it to the requests on the
+way out, and it is never in the box
+([EGRESS.md](https://github.com/getkern/kern/blob/main/docs/EGRESS.md)).
 
 
 `kernel()` returns a `Kernel`, and a refused mount throws `MountRefused` rather than the generic

@@ -14,7 +14,7 @@ over.**
 [![PyPI](https://img.shields.io/pypi/v/kern-sandbox?label=pypi%20kern-sandbox&color=blue)](https://pypi.org/project/kern-sandbox/)
 [![npm](https://img.shields.io/npm/v/kern-sandbox?label=npm%20kern-sandbox&color=blue)](https://www.npmjs.com/package/kern-sandbox)
 
-<sub>rootless · no daemon · no socket · no VM · no cloud · no account</sub>
+<sub>rootless · no daemon · no socket · no cloud · no account</sub>
 
 **[The runtime](https://github.com/getkern/kern)** ·
 **[MCP server](https://github.com/getkern/kern/blob/main/docs/MCP.md)** ·
@@ -106,7 +106,9 @@ with kern.Sandbox(setup="pip install numpy") as sb:
 <!-- tab: network.py -->
 
 **Let it reach one host.** No network by default. `egress_allow` opens the hosts you name and
-nothing else; `network=True` opens everything, your own loopback included.
+nothing else; `network=True` opens everything, your own loopback included. A key the code needs and
+must not hold goes in `Sandbox(egress_secrets=[...])`: kern adds it to the requests on the way out,
+and it is never in the box ([EGRESS.md](https://github.com/getkern/kern/blob/main/docs/EGRESS.md)).
 
 ```python
 code = ("import urllib.request as u; "
