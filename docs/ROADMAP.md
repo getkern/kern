@@ -2,11 +2,9 @@
 
 Nothing here is a commitment or a date. Shipped work is in [CHANGELOG.md](../CHANGELOG.md).
 
-## Next release: v0.61.0
+## Shipped in v0.61.0
 
-Done and tested on Linux and on a Mac, in the branch
-[`docker-shim_2026-11-20_1405`](https://github.com/getkern/kern/tree/docker-shim_2026-11-20_1405);
-the release notes will be in [CHANGELOG.md](../CHANGELOG.md).
+The release notes are in [CHANGELOG.md](../CHANGELOG.md).
 
 - **`kern run` runs an image**, as `docker run` does, and keeps its box until `kern rm` unless
   `--rm`; a box's default network is a NAT of its own.

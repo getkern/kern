@@ -26,7 +26,7 @@ kern doctor --apparmor-profile | sudo tee /etc/apparmor.d/kern >/dev/null
 sudo apparmor_parser -r /etc/apparmor.d/kern
 ```
 
-**SELinux hosts whose policy refuses pasta (openSUSE Leap 16):** stacks and one-off boxes get no
+**SELinux hosts whose policy refuses pasta (openSUSE Leap 16):** boxes and stacks get no
 internet until kern is labelled as a container runtime, the type rootless podman runs as. The script
 does it where a probe shows it is needed. Installed any other way (pip, npm, by hand), `kern doctor`
 says whether this host needs it, and the command is:
@@ -179,7 +179,7 @@ against its SHA256SUMS, in `~/.kern/lima`), creates a VM named `kern` from Ubunt
 (about 200 MB to download, once, checked against Ubuntu's SHA256SUMS) with no Docker and no containerd
 in it and your home mounted writable, installs kern inside it with this same script, kern's AppArmor
 profile, `uidmap` (so images that switch to a service user, such as nginx and redis, start), `passt`
-(outbound network for compose services) and `zstd` (zstd-compressed image layers), and
+(a box's default outbound network) and `zstd` (zstd-compressed image layers), and
 puts `kern` in `~/.local/bin` on the Mac. Measured on an Apple Silicon Mac: about two and a half
 minutes from nothing to a box running.
 That `kern` starts the VM when it is stopped and runs kern in it; under your home the current

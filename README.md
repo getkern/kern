@@ -20,7 +20,7 @@
 
 <img src="assets/kern-top.gif" width="880" alt="kern top, recorded live on one machine: the Boxes tab with a GPU box, a dev box, a worker and a compose stack (app and postgres, healthy); the Sandboxes tab with SDK calls running and finishing, ok, exit codes and runs on the GPU; the Logs tab with every box's output in one stream.">
 
-<sub>**0 RAM at rest** · no daemon, no socket, nothing to start · one static binary, `libc` its only Rust dependency</sub>
+<sub>**0 RAM at rest** · no daemon, no socket, nothing to start · one static binary</sub>
 
 </div>
 
@@ -57,7 +57,7 @@ kern run -d --name hello -p 8088:80 nginx:alpine
 Code you don't trust, locked down:
 
 ```sh
-kern run --rm --security-profile untrusted alpine echo hi
+kern run --rm --security-profile untrusted --network none alpine echo hi
 ```
 
 What is running:
@@ -67,7 +67,7 @@ kern ps
 ```
 
 `--security-profile untrusted` is the seccomp allowlist, `--cap-drop ALL` and `--read-only` in one
-flag. Your compose file: [below](#run-a-whole-stack-your-docker-composeyml-unchanged).
+flag; `--network none` leaves the box loopback only. Your compose file: [below](#run-a-whole-stack-your-docker-composeyml-unchanged).
 [examples/](examples/) holds 93 runnable scripts, one per thing kern does.
 
 ### A sandbox
@@ -106,6 +106,9 @@ agent's code runs in, called from Python, Node or any MCP client. kern calls a c
   allowlist by default, cgroup v2 limits.
 - **Full NVIDIA GPU support**: `--gpus all`, `--gpus 2`, `--gpus device=0,1`,
   and compose's `deploy.resources.reservations.devices`, on Linux and WSL2.
+- **Full macOS support**: containers, compose, sandboxes, the Python and Node SDKs and `kern-mcp` run
+  on a Mac, in a small Linux VM the installer sets up. A box reaches the Mac at `host.kern.internal`,
+  and through it the Mac's own GPU: a model server on macOS (MLX, Ollama) that a sandbox calls.
 - **The tools you expect**: `ps`, `logs`, `exec`, `stats`, `inspect`, `top`, `doctor`.
 
 ## Kern Sandbox: run an agent's code from Python or Node

@@ -1,7 +1,7 @@
 # Introducing kern: a container runtime that does less, on purpose
 
-> Updated for v0.61.0: `kern run` now runs an image, as `docker run` does, and a governed host
-> command is `kern limit`; the commands below are written that way. kern's Rust dependencies have
+> Updated for v0.61.0: `kern run` now runs an image, as `docker run` does; capping a host command
+> with no container is no longer kern's (`systemd-run` does it, and kern prints the line). kern's Rust dependencies have
 > grown past `libc` since this post (local HTTPS, signed updates): each release's `kern.spdx.json`
 > lists them with their licenses.
 
@@ -28,18 +28,13 @@ That's a real OCI image, pulled from any registry, running in its own namespaces
 seccomp filter and a writable overlay that's discarded on exit. No Docker, no container runtime, no
 root.
 
-## Two verbs
+## One verb
 
-kern is built around one idea, *virtual resources*. A container is just the first resource it
-manages (isolation); the same model extends to CPU, memory, disk and GPIO slices. That collapses to
-two verbs:
+kern is built around one idea, *virtual resources*. A container is the resource it manages
+(isolation), with CPU, memory and I/O caps on it:
 
 - **`kern box`**: *isolate this workload.* Its own namespaces, an overlay or read-only root, a
   private process tree, seccomp. The container.
-- **`kern limit`**: *give this workload a governed slice of resources.* A CPU / memory / I/O quota on
-  a host command, no sandbox, just the governor.
-
-They compose: `run` inside `box`. Both ship today.
 
 ## Embed it
 
@@ -119,7 +114,7 @@ release's SBOM; the image path shells out to the system `curl`/`tar`), no Docker
 
 ```sh
 kern box dev --image alpine -it -- sh            # a throwaway shell in a real image
-kern limit --memory 256M --cpus 0.5 -- ./crunch  # govern a host command, no sandbox
+kern run --rm --memory 256M --cpus 0.5 alpine echo hi   # caps on a box
 kern doctor                                      # will boxes even run on this host? preflight it
 ```
 

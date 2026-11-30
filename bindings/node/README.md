@@ -417,7 +417,7 @@ on no layer.
 
 kern is a **kernel-boundary** sandbox for **your own or semi-trusted** code (CI, dev, edge, your
 agents' code). Its default seccomp filter is a **deny-by-default allowlist** (moby's own default
-filter minus kern's 35 escape syscalls): right for semi-trusted agent code, **not** a hard boundary
+filter minus kern's 37 escape syscalls): right for semi-trusted agent code, **not** a hard boundary
 against deliberately hostile multi-tenant code. For that, reach for a microVM (Firecracker / Kata) or
 gVisor. The wider denylist is the opt-out (`KERN_SECCOMP=denylist`), and `securityProfile: "untrusted"`
 bundles the allowlist with `--cap-drop ALL` + `--read-only`. See the project's

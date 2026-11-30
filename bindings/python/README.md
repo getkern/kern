@@ -278,5 +278,5 @@ The full API, mime-typed results, snapshots and the measured sharp edges:
 [SANDBOX-NOTES.md](https://github.com/getkern/kern/blob/main/bindings/python/SANDBOX-NOTES.md).
 
 Linux with unprivileged user namespaces and cgroup v2, Python 3.9+. Windows through WSL2; on a Mac,
-inside a Linux VM, where the same `pip install` is the whole install:
+after installing kern, the package runs on the Mac itself:
 [install notes](https://github.com/getkern/kern/blob/main/docs/INSTALL.md). Apache-2.0.

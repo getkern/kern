@@ -18,7 +18,7 @@ python3 -m venv .venv && . .venv/bin/activate
 pip install -U kern-sandbox
 ```
 
-On a Mac, all of it goes inside a Linux VM: [macOS](INSTALL.md#macos).
+On a Mac, install kern first ([macOS](INSTALL.md#macos)); the package then runs on the Mac itself.
 
 ```python
 import kern_sandbox as kern

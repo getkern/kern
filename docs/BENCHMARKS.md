@@ -12,6 +12,9 @@ musl), measured on 2026-09-20: Intel i7-14700KF, Linux 7.0.0, `powersave` govern
 | podman `run --rm` | 288 ms | 43.6 s | forks `conmon` and the full OCI stack every run |
 | docker `run --rm` | 294 ms | 16.6 s | client, daemon round trip, containerd, runc |
 
+The kern rows are a box with no network, which is `--network none` since v0.61.0: a box now gets a
+NAT of its own by default, and that adds about 11 ms to a start (14.7 ms against 4.0 ms).
+
 ## On your machine: `kern bench`
 
 The numbers here are one machine's. `kern bench` measures the same start on yours, with the

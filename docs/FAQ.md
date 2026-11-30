@@ -5,8 +5,10 @@ Short answers to the questions that come up first. The threat model in full is
 
 ## Is kern a Docker replacement?
 
-Partly. kern speaks Docker's **formats** (OCI images, `docker-compose.yml`, Dockerfiles), not its API.
-It starts a real, kernel-enforced container from an OCI image in ~3.6 ms against `docker run`'s ~294 ms,
+Partly. kern speaks Docker's **formats** (OCI images, `docker-compose.yml`, Dockerfiles) and, through
+`kern compat docker`, the `docker` CLI and the part of the Engine API that test tools use.
+It starts a real, kernel-enforced container from an OCI image in ~3.6 ms with `--network none` (about
+11 ms more with the default NAT) against `docker run`'s ~294 ms,
 with no daemon, rootless by default, and 0 RAM at rest. It has no overlay networks, no plugin
 ecosystem and no Swarm; it does not implement CRI (for Kubernetes, use containerd or CRI-O). Reach for
 kern where the daemon, the root, and the hundreds of milliseconds hurt: agent tool-calls, CI jobs,
@@ -59,9 +61,11 @@ options below have been observed rather than assumed, and they are not equivalen
 **The VM the installer creates runs the whole runtime.** Measured on an Apple Silicon Mac (macOS 27,
 Lima 2.3.0) from nothing: the install line downloads Ubuntu 24.04 LTS minimal (200 MiB) and has kern
 ready in about two and a half minutes. A box starts, nginx and redis (images that switch to a service
-user) start, a box given `--memory 64m` is OOM-killed when it reaches 100 MB, and `--net` reaches the
+user) start, a box given `--memory 64m` is OOM-killed when it reaches 100 MB, and a box reaches the
 internet. The installer puts kern's AppArmor profile and `uidmap` in that VM, which are the two
-things a stock Ubuntu guest lacks.
+things a stock Ubuntu guest lacks. Kern Sandbox (pip, npm) and `kern-mcp` run on the Mac itself and
+drive kern in that VM, and a box reaches the Mac at `host.kern.internal`, a model server on macOS
+included, which is how a box uses the Mac's GPU.
 
 **A Fedora guest gives the whole runtime.** A user on Apple Silicon running Lima with Fedora 43
 (`6.17.1-300.fc43.aarch64`) posted their `kern doctor` in

@@ -98,7 +98,7 @@ shared hardware, see [kern or a microVM](#kern-or-a-microvm).
   and `SYS_ADMIN`, the same default set Docker and Podman drop) are dropped from the effective,
   permitted, inheritable, **ambient and bounding** sets just before exec, so no setuid or file-
   capability binary in the image can wield them. Dropping `SYS_PTRACE` closes the **cross-UID**
-  `/proc/<pid>/mem` read in a multi-uid box (its syscall is seccomp-killed anyway); a **same-uid**
+  `/proc/<pid>/mem` read in a multi-uid box (its syscall is refused by seccomp anyway); a **same-uid**
   sibling read inside one box stays possible and is not a boundary, a box being one trust domain,
   and host or peer-box memory is unreachable regardless because those pids are not in the box's pid
   namespace.

@@ -41,7 +41,7 @@ A `kern box` is one short-lived process tree: no daemon, no shared state.
    on a RAM `/run/secrets` (`0400`); `--device` binding exactly the host nodes it names.
 4. **Lockdown.** A clean env (no host secrets leak in), capabilities stripped to least-privilege, an
    optional `--user` drop, an always-on deny-by-default **seccomp allowlist** (moby's own default
-   filter minus kern's 35 escape syscalls; incl. wrong-arch + x32 kills; the wider **denylist** is the
+   filter minus kern's 37 escape syscalls; incl. wrong-arch + x32 kills; the wider **denylist** is the
    opt-out via `KERN_SECCOMP=denylist`), and cgroup caps:
 
 `kern box <name> --plan` prints the exact sequence for your invocation, without running it: that
