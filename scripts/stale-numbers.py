@@ -361,36 +361,27 @@ def no_binary_size_claim() -> list[str]:
 
 
 def example_count_agrees() -> list[str]:
-    """The README's count of runnable examples must be the number of files in `examples/`.
+    """The README's count of examples must be the number of examples in `examples/`.
 
-    It said "ninety" while there were 88, and this gate did not see it for two reasons worth writing
-    down. The first is that the number was spelled in WORDS, and every rule here reads digits: a
-    figure a gate cannot parse is a figure with no gate. The second is that nothing counted the
-    directory at all, so the sentence was only ever as true as the last person to edit it.
-
-    The definition is the one the sentence makes: a runnable script is a `.sh` or a `.py` directly
-    in `examples/`. Subdirectories hold whole stacks rather than scripts, and `.md`/`.toml`/`.yml`
-    are documentation and fixtures.
+    It said "ninety" while there were 88, and this gate did not see it: the number was spelled in
+    words, and nothing counted the directory. Since v0.61.0 `examples/` holds ten numbered examples,
+    each a file or a folder named `NN-...`, so that is what is counted; `benchmark.py` and the README
+    are not examples.
     """
     ex = pathlib.Path("examples")
     if not ex.is_dir():
         return []
-    # RECURSIVE, because the examples moved into folders on 2026-09-12 and the count did not change:
-    # 103 flat files made `examples/` on GitHub a wall a reader scrolls past, so they are grouped
-    # (agents, basics, build, ci, compose, edge, resources, security) with the entry points left on
-    # top. This gate read the top level only and reported "README says 92, examples/ holds 7", which
-    # is the gate measuring the layout instead of the claim. `rglob` counts what the sentence counts.
-    n = len([f for f in ex.rglob("*") if f.is_file() and f.suffix in (".sh", ".py")])
+    n = len([f for f in ex.iterdir() if re.match(r"\d\d-", f.name)])
     out = []
     readme = pathlib.Path("README.md")
     if readme.exists():
         text = readme.read_text(encoding="utf-8", errors="replace")
-        m = re.search(r"(\d+) runnable scripts", text)
+        m = re.search(r"(\d+) examples, one per thing kern does", text)
         if not m:
-            out.append("README.md: the 'N runnable scripts' sentence is gone or no longer uses a "
-                       "digit, so this gate reads nothing")
+            out.append("README.md: the 'N examples, one per thing kern does' sentence is gone or no "
+                       "longer uses a digit, so this gate reads nothing")
         elif int(m.group(1)) != n:
-            out.append(f"README.md says {m.group(1)} runnable scripts, examples/ holds {n}")
+            out.append(f"README.md says {m.group(1)} examples, examples/ holds {n}")
     return out
 
 

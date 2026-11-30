@@ -432,7 +432,7 @@ jobs:
           # Docker's does, and this stack is a server and a cache that never end. Without `-d` this step
           # waited out GitHub's six-hour limit on every run from 4ca386e on. `-d` still holds the web
           # service for the cache's health probe and says so, which is the line asserted below.
-          ./target/debug/kern compose examples/compose/compose-webstack.toml up -d > /tmp/up.log 2>&1 || {
+          ./target/debug/kern compose tests/stacks/compose-webstack.toml up -d > /tmp/up.log 2>&1 || {
             cat /tmp/up.log >&2; exit 1
           }
           cat /tmp/up.log
@@ -491,7 +491,7 @@ jobs:
       - name: tear it down, and prove nothing is left
         if: always()
         run: |
-          ./target/debug/kern compose examples/compose/compose-webstack.toml down
+          ./target/debug/kern compose tests/stacks/compose-webstack.toml down
           left=$(./target/debug/kern ps -q | wc -l)
           test "$left" -eq 0 || { ./target/debug/kern ps; echo "$left box(es) survived down" >&2; exit 1; }
 

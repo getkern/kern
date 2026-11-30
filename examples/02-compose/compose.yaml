@@ -1,0 +1,25 @@
+# A web app and its database. The app starts once postgres is healthy, and reaches it by name.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: example
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      retries: 30
+  web:
+    image: python:3.12-alpine
+    depends_on:
+      db: {condition: service_healthy}
+    ports: ["127.0.0.1:18082:8000"]
+    command:
+      - python3
+      - -c
+      - |
+        import http.server, socket
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                socket.create_connection(("db", 5432), timeout=2).close()
+                self.send_response(200); self.end_headers(); self.wfile.write(b"web is up, db reachable\n")
+        http.server.ThreadingHTTPServer(("0.0.0.0", 8000), H).serve_forever()
