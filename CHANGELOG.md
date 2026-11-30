@@ -43,6 +43,33 @@ restarts reads as `kern ps` reads it (up since the current run, `restarting (N)`
 `counts.sandboxes_live`. `kern top` says when the terminal is shorter than 10 rows instead of
 scrolling its title away.
 
+**Compose: a long one-shot is waited for, and two files in one directory are one project.** A
+`depends_on: {condition: service_completed_successfully}` is waited for as long as the dependency runs,
+where `up` gave up at 120 s (a service pulling a 1 GB model failed at 92%); one that exits non-zero still
+fails `up` at once, and `--wait-timeout N` returns after N seconds (it took 2N). `compose -f b.yaml down`
+beside a running `a.yaml` of the same project keeps the pod the other file's services use, and says so;
+`down --remove-orphans` stops them and removes the orphans that had already exited. `compose ps` lists
+the services outside the pod (`network_mode: host` / `none`) and only this stack's boxes (a project `dn`
+listed a box `rdn-1`), and its "exited: ... ps -a" hint appears only when `ps -a` has one. `down` no
+longer prints the bare names of services that had already exited, and leaves no `Exited` row in
+`ps -a` for a `--no-pod` stack or a service outside the pod. Replicas without published ports start
+together; with a port range they still start in turn. A service released after a dependency reads
+`Up` from its release, not from the wait. `--no-pod` starts a stack with a `network_mode: host` or
+`none` service beside services that publish ports (it failed with `peer relay: ... errno 1`).
+
+**`kern history` lists every recent box,** including those run with `--rm` and the services of a stack
+taken down, which it used to miss because it read only their logs. In `kern sandbox ls --json` and
+`sandbox history --json`, `name` is the name the sandbox verbs take (`dev`) and the new `box` field is
+the box's own (`clisbx-dev`).
+
+**A Jetson's GPU box gets `/etc/nv_tegra_release`,** which the NVIDIA runtime binds and ollama reads to
+pick its JetPack libraries: ollama ran on the CPU (45 tokens/s) and runs on the Orin's GPU (about 100).
+
+**On a Mac, a published port another program already holds is said.** `localhost:8080` reached an MLX
+server on 8080 instead of the box, silently; `kern run -p` and `compose up` now warn, naming the program
+(about 1 ms on `run -p`, nothing on a `run` without ports). A compose file that asks for a GPU on a Mac is
+refused once, before anything starts, with the reason, also under `--allow-device-grants`.
+
 **kern as root runs images that change owners, with no setup.** As root with no row of its own in
 `/etc/subuid`, a box got a one-id map, so an image whose entrypoint `chown`s to a service user (nginx,
 postgres, redis) failed at start with `Invalid argument`. Root now maps a box's ids onto the host's own
