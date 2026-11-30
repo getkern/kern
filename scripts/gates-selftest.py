@@ -232,8 +232,11 @@ CASES: list[Case] = [
     # gate passed, correctly, while the branch that mattered stayed unexercised. `VOLUME` is the
     # instruction kern really drops, and `ONBUILD` is one it refuses outright - one case per exit
     # path, so neither can go quiet again.
-    ("dockerfiles", "an instruction kern parses and drops", "images/sandbox/Dockerfile",
-     append("VOLUME /data\n")),
+    # THE "DROPS" CASE IS GONE WITH THE LAST DROPPED INSTRUCTION: since 23/11 `VOLUME` is declared in
+    # the image (an anonymous volume per box), and `dockerfile.rs` says no instruction is dropped
+    # today, so `VOLUME /data` stayed green here for the right reason. The refusal below still makes
+    # the gate fail on a line kern will not build; a dropped case returns with the next instruction
+    # kern parses and does not act on.
     ("dockerfiles", "an instruction kern refuses", "images/sandbox/Dockerfile",
      append("ONBUILD RUN true\n")),
 

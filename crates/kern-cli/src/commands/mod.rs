@@ -1622,21 +1622,6 @@ fn mount_order(mut volumes: Vec<Volume>) -> Vec<Volume> {
     volumes
 }
 
-#[cfg(test)]
-#[test]
-fn mounts_go_parent_first_and_keep_their_order_at_one_depth() {
-    let v = |t: &str| Volume {
-        source: format!("/s{t}"),
-        target: t.to_string(),
-        read_only: false,
-    };
-    let got: Vec<String> = mount_order(vec![v("/data/sub"), v("/x"), v("/data"), v("/y")])
-        .into_iter()
-        .map(|m| m.target)
-        .collect();
-    assert_eq!(got, ["/x", "/data", "/y", "/data/sub"]);
-}
-
 fn build_spec(b: BuildSpec) -> Result<(SandboxSpec, Option<PathBuf>), Error> {
     // A `--net` box with its own `/etc` directory, in an overlay, and no resolver of its own asked
     // for: it gets the host's, BOUND from that directory (`setup_resolv_conf`) rather than copied into
@@ -2879,35 +2864,6 @@ enum StateRoot {
     Images,
     /// On a Mac, `~/.cache/kern` there: the file that carries each command's environment to the VM.
     MacShim,
-}
-
-/// THE WORDS THE SDKs READ. Python and Node turn kern's refusal of a mount into their `MountRefused`
-/// by finding this phrase on the stderr of a box that never started; changed here and not there,
-/// they would quietly go back to a `startup_failed` result. Pinned on both sides of that contract.
-#[cfg(test)]
-#[test]
-fn the_state_refusal_carries_the_phrase_the_sdks_read() {
-    const PHRASE: &str = "kern's own state (";
-    let p = std::path::Path::new;
-    for root in [
-        StateRoot::Data,
-        StateRoot::Config,
-        StateRoot::Registry,
-        StateRoot::Images,
-        StateRoot::MacShim,
-    ] {
-        assert!(kern_state_refusal("-v x", p("/a/b"), p("/a"), root).contains(PHRASE));
-    }
-    let py = include_str!("../../../../bindings/python/kern_sandbox/__init__.py");
-    let js = include_str!("../../../../bindings/node/index.js");
-    assert!(
-        py.contains(&format!("_KERN_STATE_REFUSAL = {PHRASE:?}")),
-        "python"
-    );
-    assert!(
-        js.contains(&format!("const KERN_STATE_REFUSAL = {PHRASE:?};")),
-        "node"
-    );
 }
 
 fn kern_state_refusal(
@@ -4342,26 +4298,6 @@ fn tabwrite(lines: &[String]) -> String {
         out.push('\n');
     }
     out
-}
-
-/// Render one box through a `ps --format` template: the `{{.Field}}` placeholders below, plus `\t`/`\n`
-/// in literal text. A Go-template with logic (ranges/conditionals/functions) is NOT supported: an
-/// unterminated `{{` or an unknown token is a hard error (use `--json` for arbitrary shaping). Validated
-/// fields (name/pod/ports/status) are borrowed straight in; the UNTRUSTED command/rootfs are
-/// control-scrubbed first so a crafted box argv or `--rootfs` can't inject ANSI escapes into the
-/// terminal (the same guard the `ps` table, `images`, and `--json` already apply).
-#[cfg(test)]
-fn render_ps_format<R: PsRow>(tmpl: &str, b: &R, now: u64) -> Result<String, Error> {
-    render_ps_format_ctx(
-        tmpl,
-        b,
-        &PsCtx {
-            now,
-            service: None,
-            image: None,
-            docker_command: None,
-        },
-    )
 }
 
 /// A lookup by box name, given by the listing that knows the answer.
@@ -13211,63 +13147,6 @@ pub(crate) fn tailored_kern_toml(h: &HostInv) -> String {
     s
 }
 
-#[cfg(test)]
-pub(crate) use crate::config::brackets_outside_quotes;
-
-/// A ready-to-use example config covering the resource families kern-public supports (CPU/GPIO/disk).
-const EXAMPLE_KERN_TOML: &str = r#"# ~/.config/kern/kern.toml - kern's own settings. Every key is optional; what is
-# shown is the default. `kern config set <key> <value>` writes one, `kern config get` lists them.
-
-[kern]
-log_level = "info"            # kern's own messages: error, warn, info, debug
-
-# Box logs: each box keeps `log_max_file` files of `log_max_size`, the active one included.
-log_max_size = "16m"
-log_max_file = 2
-log_keep_ended = "7d"         # remove the log of a box that ended after this long
-log_driver = "json-file"      # or "journald" (also writes the journal), or "none"
-
-# Networks made ahead, so a box starts without waiting for pasta: about 29 MB each, 0 turns it off.
-net_pool = 1
-
-# Sandboxes (the SDKs and the MCP server): where finished ones are recorded.
-sandbox_history = "memory"    # "disk" keeps them across reboots
-sandbox_history_max_size = "1m"
-
-# Where kern keeps its data, for a disk of its own (volumes, kept boxes, builds, images):
-# data_dir = "/mnt/big/kern"
-"#;
-
-mod lifecycle;
-pub(crate) use lifecycle::*;
-
-pub(crate) mod boxlog;
-pub(crate) use boxlog::*;
-
-mod rootfs;
-pub(crate) use rootfs::*;
-
-mod imagecache;
-pub(crate) use imagecache::*;
-
-mod start;
-pub use start::*;
-
-pub(crate) mod inspect;
-pub use inspect::*;
-
-mod compose;
-pub use compose::*;
-
-mod system;
-pub use system::*;
-
-pub(crate) mod build;
-
-/// `RUN --mount=type=secret|ssh|cache|tmpfs|bind`: the build's inputs and each step's mounts.
-mod buildmounts;
-pub(crate) use buildmounts::{build_cache_root, ssh_agent_proxy};
-
 /// `compose watch`: rebuild and restart one service when its build context changes.
 mod watch;
 pub use build::*;
@@ -13531,3 +13410,124 @@ mod resolv_tests {
         assert_eq!(super::parse_resolv(""), (vec![], vec![], vec![]));
     }
 }
+
+#[cfg(test)]
+#[test]
+fn mounts_go_parent_first_and_keep_their_order_at_one_depth() {
+    let v = |t: &str| Volume {
+        source: format!("/s{t}"),
+        target: t.to_string(),
+        read_only: false,
+    };
+    let got: Vec<String> = mount_order(vec![v("/data/sub"), v("/x"), v("/data"), v("/y")])
+        .into_iter()
+        .map(|m| m.target)
+        .collect();
+    assert_eq!(got, ["/x", "/data", "/y", "/data/sub"]);
+}
+
+/// THE WORDS THE SDKs READ. Python and Node turn kern's refusal of a mount into their `MountRefused`
+/// by finding this phrase on the stderr of a box that never started; changed here and not there,
+/// they would quietly go back to a `startup_failed` result. Pinned on both sides of that contract.
+#[cfg(test)]
+#[test]
+fn the_state_refusal_carries_the_phrase_the_sdks_read() {
+    const PHRASE: &str = "kern's own state (";
+    let p = std::path::Path::new;
+    for root in [
+        StateRoot::Data,
+        StateRoot::Config,
+        StateRoot::Registry,
+        StateRoot::Images,
+        StateRoot::MacShim,
+    ] {
+        assert!(kern_state_refusal("-v x", p("/a/b"), p("/a"), root).contains(PHRASE));
+    }
+    let py = include_str!("../../../../bindings/python/kern_sandbox/__init__.py");
+    let js = include_str!("../../../../bindings/node/index.js");
+    assert!(
+        py.contains(&format!("_KERN_STATE_REFUSAL = {PHRASE:?}")),
+        "python"
+    );
+    assert!(
+        js.contains(&format!("const KERN_STATE_REFUSAL = {PHRASE:?};")),
+        "node"
+    );
+}
+
+/// Render one box through a `ps --format` template: the `{{.Field}}` placeholders below, plus `\t`/`\n`
+/// in literal text. A Go-template with logic (ranges/conditionals/functions) is NOT supported: an
+/// unterminated `{{` or an unknown token is a hard error (use `--json` for arbitrary shaping). Validated
+/// fields (name/pod/ports/status) are borrowed straight in; the UNTRUSTED command/rootfs are
+/// control-scrubbed first so a crafted box argv or `--rootfs` can't inject ANSI escapes into the
+/// terminal (the same guard the `ps` table, `images`, and `--json` already apply).
+#[cfg(test)]
+fn render_ps_format<R: PsRow>(tmpl: &str, b: &R, now: u64) -> Result<String, Error> {
+    render_ps_format_ctx(
+        tmpl,
+        b,
+        &PsCtx {
+            now,
+            service: None,
+            image: None,
+            docker_command: None,
+        },
+    )
+}
+
+#[cfg(test)]
+pub(crate) use crate::config::brackets_outside_quotes;
+
+/// A ready-to-use example config covering the resource families kern-public supports (CPU/GPIO/disk).
+const EXAMPLE_KERN_TOML: &str = r#"# ~/.config/kern/kern.toml - kern's own settings. Every key is optional; what is
+# shown is the default. `kern config set <key> <value>` writes one, `kern config get` lists them.
+
+[kern]
+log_level = "info"            # kern's own messages: error, warn, info, debug
+
+# Box logs: each box keeps `log_max_file` files of `log_max_size`, the active one included.
+log_max_size = "16m"
+log_max_file = 2
+log_keep_ended = "7d"         # remove the log of a box that ended after this long
+log_driver = "json-file"      # or "journald" (also writes the journal), or "none"
+
+# Networks made ahead, so a box starts without waiting for pasta: about 29 MB each, 0 turns it off.
+net_pool = 1
+
+# Sandboxes (the SDKs and the MCP server): where finished ones are recorded.
+sandbox_history = "memory"    # "disk" keeps them across reboots
+sandbox_history_max_size = "1m"
+
+# Where kern keeps its data, for a disk of its own (volumes, kept boxes, builds, images):
+# data_dir = "/mnt/big/kern"
+"#;
+
+mod lifecycle;
+pub(crate) use lifecycle::*;
+
+pub(crate) mod boxlog;
+pub(crate) use boxlog::*;
+
+mod rootfs;
+pub(crate) use rootfs::*;
+
+mod imagecache;
+pub(crate) use imagecache::*;
+
+mod start;
+pub use start::*;
+
+pub(crate) mod inspect;
+pub use inspect::*;
+
+mod compose;
+pub use compose::*;
+
+mod system;
+pub use system::*;
+
+pub(crate) mod build;
+
+/// `RUN --mount=type=secret|ssh|cache|tmpfs|bind`: the build's inputs and each step's mounts.
+mod buildmounts;
+pub(crate) use buildmounts::{build_cache_root, ssh_agent_proxy};
