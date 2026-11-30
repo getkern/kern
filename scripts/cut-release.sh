@@ -134,7 +134,8 @@ ok "8 doc/consistency gates + gates-selftest anchors"
 # suites' last run still stands for this release, and running them again cost every release about
 # ten minutes for no new information (owner, 2026-11-17). When it is red they run here, stamp the
 # tree and push the stamp, as before.
-if python3 scripts/check-pentest-freshness.py >/dev/null 2>&1; then
+# `--about-to-tag`: asked as the Release workflow will ask once the tag exists (see the script).
+if python3 scripts/check-pentest-freshness.py --about-to-tag >/dev/null 2>&1; then
     ok "pentest evidence is fresh: suites not run again"
 else
     step "pentest suites (the evidence behind SECURITY.md)"
