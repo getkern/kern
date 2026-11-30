@@ -471,7 +471,9 @@ function isBindingScratch(name: string): boolean {
 	// only the dotted prefix and had already diverged: `.kern-env` with no suffix is the SDK's and
 	// this would have shown it to the agent. And the trailing dot is not decoration, it is the SDK's
 	// own note: a user file called `.kern-environment` is theirs, so a bare startsWith would steal it.
-	return name === ".kern-env" || name.startsWith(".kern-env.");
+	// Since kern-sandbox 0.4 the SDK hides EXACTLY the env-file names a binding writes, no wider: a
+	// reserved prefix would let a box hide any file by naming it to match.
+	return /^\.kern-env(?:\.(?:(?:py|js)sbx-[0-9a-f]{12}|kern-sbx-[A-Za-z0-9_.-]{1,191}))?$/.test(name);
 }
 
 async function boxReaddir(box: Sandbox, guest: string): Promise<string[]> {
