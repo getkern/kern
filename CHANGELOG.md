@@ -623,7 +623,7 @@ directory ran in the root, and is now refused; a hard `ulimit` above what a root
 applied at that ceiling with a warning the client prints, where it was lowered without a word to the
 client.
 
-**`kern info` and `kern top` say what 0.57 changed.** `kern info` names a box's network (its own NAT
+**`kern info` and `kern top` say what 0.61 changed.** `kern info` names a box's network (its own NAT
 when pasta is here, loopback only when it is not), its memory default, whether the Docker API socket
 is enabled and whether HTTPS for `.localhost` is on. `kern top` flags a box with its own NAT as
 `net:nat`, as it flags `net:host`, so the boxes that reach the internet are told from a `--network
