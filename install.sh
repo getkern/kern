@@ -22,6 +22,17 @@ RED='\033[0;31m'; GRN='\033[0;32m'; DIM='\033[2m'; ZZ='\033[0m'
 err() { printf "${RED}error${ZZ}: %s\n" "$1" >&2; exit 1; }
 info() { printf "${GRN}==>${ZZ} %s\n" "$1"; }
 note() { printf "${DIM}    %s${ZZ}\n" "$1"; }
+# LIMA'S OWN LOG GOES TO A FILE, shown only when the start fails. On a terminal it printed every
+# `INFO` line of the boot (gvproxy, forwards, ssh) and, on an update, yellow `WARN` lines: dozens of
+# lines that read like errors on an install that worked (measured on the Mac mini, 30/11).
+lima_run() {
+  llog="$HOME/.kern/lima-start.log"
+  mkdir -p "$HOME/.kern"
+  "$@" >"$llog" 2>&1 && return 0
+  tail -n 20 "$llog" >&2
+  note "Lima's full log: $llog"
+  return 1
+}
 
 # --- macOS: kern in a small Lima VM ---
 # macOS has no namespaces and no cgroups, so there is nothing there for kern to build a box out of;
@@ -119,7 +130,7 @@ kern_macos() {
     if [ "$(limactl list --format '{{.Status}}' "$vm" 2>/dev/null)" != "Running" ]; then
       info "starting the Lima VM '${vm}'"
       # shellcheck disable=SC2086
-      limactl start --tty=false $tout "$vm" || err "could not start the Lima VM '${vm}'."
+      lima_run limactl start --tty=false $tout "$vm" || err "could not start the Lima VM '${vm}'."
     fi
   else
     # THE IMAGE IS UBUNTU 24.04 LTS MINIMAL, not Lima's default. The default is the latest Ubuntu
@@ -155,11 +166,11 @@ kern_macos() {
       # where a Mac program (Testcontainers, the docker CLI) finds it once `kern compat docker
       # enable` has turned the socket on. Nothing listens there until then.
       pfset='.portForwards += [{"guestSocket": "/run/user/{{.UID}}/kern/compat-docker.sock", "hostSocket": "{{.Home}}/.kern/docker.sock"}]'
-      limactl start --tty=false --name="$vm" --containerd=none --mount-writable --set "$iset" --set "$pfset" \
+      lima_run limactl start --tty=false --name="$vm" --containerd=none --mount-writable --set "$iset" --set "$pfset" \
         $vopts $tout ${KERN_LIMA_ARGS:-} "$ltpl" || err "could not create the Lima VM '${vm}'."
     else
       # shellcheck disable=SC2086
-      limactl start --tty=false --name="$vm" --containerd=none --mount-writable \
+      lima_run limactl start --tty=false --name="$vm" --containerd=none --mount-writable \
         $vopts $tout ${KERN_LIMA_ARGS:-} "$ltpl" || err "could not create the Lima VM '${vm}'."
     fi
   fi
@@ -203,6 +214,9 @@ kern_macos() {
   # the user manager for a scope of its own first. MEASURED on the Mac mini: `kern exec` from the
   # Mac 61.5 ms without it, 46.0 with it (median of 20, 0.25 s apart). `linger` keeps the user
   # manager, and so the launcher, alive between ssh sessions. Without it kern still runs, slower.
+  # `reset-failed` FIRST: a unit that failed a few starts in a row (a kern without `__launcher`, from
+  # an older release) is held by systemd's start limit, and a plain `restart` is refused even once the
+  # right binary is there. MEASURED in the VM: `failed` after the restart, `active` with the reset.
   # shellcheck disable=SC2016
   limactl shell "$vm" sh -c '
     d="$HOME/.config/systemd/user" && mkdir -p "$d" &&
@@ -212,6 +226,7 @@ kern_macos() {
       sudo loginctl enable-linger "$(id -un)" &&
       systemctl --user daemon-reload &&
       systemctl --user enable kern-launcher.service >/dev/null 2>&1 &&
+      { systemctl --user reset-failed kern-launcher.service 2>/dev/null; true; } &&
       systemctl --user restart kern-launcher.service' ||
     note "the launcher did not start inside the VM: kern runs, and \`kern exec\` from the Mac takes about 15 ms more"
 
@@ -274,7 +289,7 @@ ed="$HOME/.cache/kern"
 # one is left only when ssh failed before the command started. Its name carries the pid of the shim
 # that wrote it; one whose process is gone is stale. Builtins only, so a call with nothing stale
 # starts no process for this.
-for sf in "$ed"/shim-env.*; do
+for sf in "$ed"/shim-env.* "$ed"/ports.*; do
   [ -e "$sf" ] || continue
   kill -0 "${sf##*.}" 2>/dev/null || rm -f "$sf"
 done
@@ -293,9 +308,12 @@ q "$ef"
 # retry, none a second). Read it again, ten times at most, and never start kern without it: a box
 # run without the Mac's environment is wrong silently. `command .` so a failed read does not end a
 # POSIX shell.
+# THE DELETE IS QUIET for the same reason: refused now and then like the read, it printed `rm: cannot
+# remove ...: Permission denied` into the user's command (measured, 1 in 20 parallel calls), and the
+# file it left is removed by the sweep at the top of the next call, whose writer is gone by then.
 # THE FILE IS READ AND DELETED FIRST, before the `cd`: a directory the VM cannot enter used to end
 # the command there and leave the Mac's environment on disk.
-c="f=$R; n=0; until command . \"\$f\" 2>/dev/null; do n=\$((n+1)); [ \$n -lt 10 ] || { rm -f \"\$f\"; echo \"kern: the VM could not read \$f\" >&2; exit 125; }; sleep 0.05; done; rm -f \"\$f\";"
+c="f=$R; n=0; until command . \"\$f\" 2>/dev/null; do n=\$((n+1)); [ \$n -lt 10 ] || { rm -f \"\$f\"; echo \"kern: the VM could not read \$f\" >&2; exit 125; }; sleep 0.05; done; rm -f \"\$f\" 2>/dev/null;"
 if [ -n "$w" ]; then q "$w"; c="$c cd $R || exit 125;"; fi
 c="$c exec /usr/local/bin/kern"
 # `--with-cli` on a Mac is the Mac's docker CLI, installed here; the VM is asked only to enable.
@@ -420,11 +438,177 @@ case "$1 $2" in
     exit 1
     ;;
 esac
-if [ -n "$fast" ]; then
-  t=-T; [ -t 0 ] && [ -t 1 ] && t=-t
-  exec ssh -F "$d/ssh.config" -q "$t" "lima-$vm" "$c"
+# NO STDIN FOR A COMMAND THAT DOES NOT READ IT. ssh forwards whatever is on stdin to the VM, so a
+# command that never reads it still took it: lines pasted after `kern sandbox run ...` vanished into
+# it, and `printf x | (kern run --rm alpine true; cat)` left nothing for `cat` (measured on the Mac
+# mini; on Linux, and under Docker, the line stays for the next command). For the verbs below, unless
+# something asks for input (`-i` alone or in a cluster such as `-it`/`-dit`, `--interactive`,
+# `-a`/`--attach`, `--password-stdin`, a lone `-` for code or a file on stdin), stdin is /dev/null.
+# Every other verb (`top`, `attach`, `compose`, `load`, `login`, `build`...) keeps it as before.
+no_in=
+case "$1" in
+  run | create | exec | box | start | restart | stop | kill | rm | ps | logs | inspect | pull | images | \
+    image | volume | network | stats | port | rename | wait | doctor | version | --version | sandbox | gc) no_in=1 ;;
+esac
+# COMPOSE BY ITS SUBCOMMAND, past its own options: `up`, `down`, `ps`, `logs`... read nothing (Docker's
+# do not either), `exec` and `run` take the terminal's input and keep it.
+if [ "$1" = compose ]; then
+  skip= sub=
+  for a in "$@"; do
+    [ "$a" = compose ] && [ -z "$sub" ] && [ -z "$skip" ] && continue
+    if [ -n "$skip" ]; then skip=; continue; fi
+    case $a in
+      -f | --file | -p | --project-name | --project-directory | --env-file | --profile) skip=1 ;;
+      -*) ;;
+      *) sub=$a; break ;;
+    esac
+  done
+  case $sub in
+    up | down | ps | logs | config | pull | build | stop | start | restart | rm | kill | top | images | \
+      port | version | ls | wait | events | create | pause | unpause) no_in=1 ;;
+  esac
 fi
-exec limactl shell "$vm" sh -c "$c"
+if [ -n "$no_in" ]; then
+  for a in "$@"; do
+    case $a in
+      - | --interactive | --interactive=* | --attach | --attach=* | -a | --password-stdin) no_in= ;;
+      --*) ;;
+      -*i*) no_in= ;;
+    esac
+  done
+fi
+run_c() {
+  if [ -n "$fast" ]; then
+    if [ -n "$no_in" ]; then
+      # Still a terminal for the output when there is one (colors, tables), with nothing typed into it.
+      if [ -t 1 ]; then ssh -F "$d/ssh.config" -q -tt "lima-$vm" "$c" </dev/null; return; fi
+      ssh -F "$d/ssh.config" -q -T -n "lima-$vm" "$c"; return
+    fi
+    t=-T; [ -t 0 ] && [ -t 1 ] && t=-t
+    ssh -F "$d/ssh.config" -q "$t" "lima-$vm" "$c"; return
+  fi
+  if [ -n "$no_in" ]; then limactl shell "$vm" sh -c "$c" </dev/null; return; fi
+  limactl shell "$vm" sh -c "$c"
+}
+# A PUBLISHED PORT THIS MAC ALREADY USES IS SAID. Lima carries a box's port to the Mac's localhost,
+# and when another program there holds it, Lima only writes "address already in use" in its own log:
+# localhost answered with that other program (MEASURED: an MLX server on 127.0.0.1:8080, a kern stack
+# publishing 8080, `curl localhost:8080` gave the MLX server's "Not Found"). Docker refuses the port.
+# Checked for the verbs that start boxes: two seconds in while the command still runs (an attached
+# `run` or `up`), or when it returns sooner. A listener that is not Lima's own host agent is the clash.
+# `run` and `create` only when they publish: the check is two calls to the VM and an `lsof`, and
+# MEASURED on the Mac mini it added 30 ms (23-38) to every `kern run`, ports or not.
+pchk=
+case "$1" in start | restart) pchk=1 ;; esac
+case "$1" in
+  run | create)
+    for a in "$@"; do
+      case $a in -p | -p?* | --publish | --publish=* | -P | --publish-all) pchk=1; break ;; esac
+    done
+    ;;
+esac
+if [ "$1" = compose ]; then case $sub in up | start | restart | create) pchk=1 ;; esac; fi
+ports_now() {
+  vm_run "/usr/local/bin/kern ps --format '{{.Ports}}'" 2>/dev/null </dev/null |
+    tr ',' '\n' | sed -n 's/.*:\([0-9][0-9]*\)->.*/\1/p' | sort -u
+}
+# WHICH PORTS. For `run`/`create`, the host ports the command line names (`-p 8080:80`,
+# `-p 127.0.0.1:8080:80`, `--publish=8080:80/udp`): no call to the VM at all. For the others, the ports
+# the VM shows after the command that it did not show before it, so a clash already said for an
+# earlier command is not said again. MEASURED on the Mac mini: asking the VM before and after added
+# 22 ms to `run -p`, and 30 ms to every `run` when it was asked for all of them.
+arg_ports() {
+  want=
+  for a in "$@"; do
+    if [ -n "$want" ]; then v=$a; want=; else
+      case $a in
+        -p | --publish) want=1; continue ;;
+        -p?*) v=${a#-p} ;;
+        --publish=*) v=${a#--publish=} ;;
+        *) continue ;;
+      esac
+    fi
+    v=${v%%/*}
+    case $v in
+      *:*:*) h=${v#*:}; h=${h%%:*} ;;
+      *:*) h=${v%%:*} ;;
+      *) continue ;;
+    esac
+    case $h in '' | *[!0-9]*) ;; *) echo "$h" ;; esac
+  done
+}
+wait_before() { before=$(cat "$bf" 2>/dev/null); }
+ports_new() {
+  for pt in $(ports_now); do
+    case " $before " in *" $pt "*) ;; *) echo "$pt" ;; esac
+  done
+}
+said=
+port_check() {
+  for pt in $("$@"); do
+    case " $said " in *" $pt "*) continue ;; esac
+    who=$(lsof -nP -iTCP:"$pt" -sTCP:LISTEN -Fc 2>/dev/null | sed -n 's/^c//p' | grep -vx limactl | head -1)
+    [ -n "$who" ] || continue
+    said="$said $pt"
+    warn_port "$pt" "$who"
+  done
+}
+if [ -z "$pchk" ]; then
+  if [ -n "$fast" ]; then
+    if [ -n "$no_in" ]; then
+      if [ -t 1 ]; then exec ssh -F "$d/ssh.config" -q -tt "lima-$vm" "$c" </dev/null; fi
+      exec ssh -F "$d/ssh.config" -q -T -n "lima-$vm" "$c"
+    fi
+    t=-T; [ -t 0 ] && [ -t 1 ] && t=-t
+    exec ssh -F "$d/ssh.config" -q "$t" "lima-$vm" "$c"
+  fi
+  if [ -n "$no_in" ]; then exec limactl shell "$vm" sh -c "$c" </dev/null; fi
+  exec limactl shell "$vm" sh -c "$c"
+fi
+warn_port() {
+  echo "kern: warning: port $1 on this Mac is held by $2, so localhost:$1 reaches $2 and not the box; stop it or publish another port" >&2
+}
+if [ "$1" = run ] || [ "$1" = create ]; then
+  # ASKED BEFORE THE BOX EXISTS, IN PARALLEL WITH ITS START: a program that holds the port on this Mac
+  # (an MLX server, a dev server) held it before the command began, so a connection to it answers
+  # now. `nc -z` costs one short process when the port is free, which is nearly always; `lsof` runs
+  # only on a port that answered, to name what holds it, and Lima's own forward (an earlier box) is
+  # not a clash. MEASURED on the Mac mini, against `run -p` without any check: an `lsof` after the
+  # command added 9.6 ms, two calls to the VM 22 ms.
+  check_args() {
+    for pt in $(arg_ports "$@"); do
+      nc -z -G 1 127.0.0.1 "$pt" >/dev/null 2>&1 || continue
+      who=
+      for l in $(lsof -nP -iTCP:"$pt" -sTCP:LISTEN -Fc 2>/dev/null); do
+        case $l in climactl) ;; c?*) who=${l#c}; break ;; esac
+      done
+      [ -n "$who" ] && warn_port "$pt" "$who"
+    done
+  }
+  check_args "$@" &
+  bg=$!
+  run_c
+  rc=$?
+  wait "$bg" 2>/dev/null
+  exit $rc
+fi
+# WHAT WAS THERE BEFORE, asked in parallel with the command: a service takes far longer to publish
+# its ports than the VM takes to answer, and asked first it added its round trip to every `compose up`.
+bf="$ed/ports.$$"
+( ports_now | tr '\n' ' ' > "$bf" ) &
+pb=$!
+( sleep 2 </dev/null >/dev/null 2>&1 && wait_before && port_check ports_new ) &
+bg=$!
+run_c
+rc=$?
+wait "$pb" 2>/dev/null
+before=$(cat "$bf" 2>/dev/null)
+if kill "$bg" 2>/dev/null; then
+  wait "$bg" 2>/dev/null
+  [ "$rc" -eq 0 ] && port_check ports_new
+fi
+rm -f "$bf"
+exit $rc
 SHIM
   } > "${shimdir}/kern"
   chmod 755 "${shimdir}/kern"

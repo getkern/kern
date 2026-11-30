@@ -67,4 +67,4 @@ jobs:
           test "$(cat out.txt)" = from-vm
       - name: Lima logs
         if: failure()
-        run: cat "$HOME"/.lima/kern/*.log || true
+        run: cat "$HOME"/.kern/lima-start.log "$HOME"/.lima/kern/*.log || true
