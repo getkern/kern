@@ -86,7 +86,7 @@ pub fn banner() -> Result<(), Error> {
     {b}kern sandbox create dev{z}                   {d}one that stays up: kern sandbox exec dev '...'{z}
     {b}kern sandbox ls{z}                           {d}the sandboxes running; history for the finished{z}
     {b}pip install kern-sandbox{z}                  {d}the Python SDK (npm install kern-sandbox: Node){z}
-    {b}kern-mcp{z}                                  {d}the MCP server: the command any MCP client starts{z}
+    {b}kern-mcp --help{z}                           {d}kern MCP: how to add it to your MCP client{z}
   {c}This host{z}
     {b}kern top{z}                                  {d}live: host, GPUs, boxes, sandboxes, logs{z}
     {b}kern doctor{z}                               {d}what works here, and the fix for what does not{z}

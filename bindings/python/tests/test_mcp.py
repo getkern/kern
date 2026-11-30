@@ -2170,4 +2170,4 @@ def test_a_person_at_a_terminal_gets_what_it_is_not_a_silent_wait():
                        capture_output=True, text=True, timeout=30, env=env)
     assert r.returncode == 0
     assert r.stdout == ""
-    assert "MCP server" in r.stderr and "kern-mcp" in r.stderr and "mcpServers" in r.stderr
+    assert "kern MCP" in r.stderr and "kern-mcp" in r.stderr and "mcpServers" in r.stderr

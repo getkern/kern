@@ -1001,7 +1001,7 @@ class _Server:
         return content, (not r.success)
 
 
-_TERMINAL_HELP = """kern-mcp {v}: a kern sandbox as an MCP server (run_code, write_file, read_file, list_files).
+_TERMINAL_HELP = """kern MCP {v}: a kern sandbox for any MCP client (run_code, write_file, read_file, list_files).
 
 It is not run by hand: your MCP client starts it and talks to it over stdin/stdout, so typed at a
 prompt it would only wait. Register it once in the client, then ask the model to run code:
