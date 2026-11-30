@@ -92,8 +92,8 @@ strangers on shared hardware, see [kern or a microVM](#kern-or-a-microvm).
   Host and peer-box memory is unreachable, because those pids are not in the box's pid namespace.
 - **Always-on seccomp, allowlist by default**: moby's default filter minus kern's 37 (deny-by-default,
   the long tail returning `ENOSYS`); `KERN_SECCOMP=denylist` opts out to the wider denylist. Either
-  posture always refuses the **37 escape syscalls**: 25 that answer `EPERM` (or kill, see below) and 12
-  that never kill. A rootless `--privileged` box denies 5 fewer. Ask the binary rather than this file:
+  posture always refuses the **37 escape syscalls**: 25 that answer `EPERM` (or kill, see below) plus
+  the 12 that return `ENOSYS`. A rootless `--privileged` box denies 5 fewer. Ask the binary rather than this file:
   `kern box <name> --image <ref> --show-config` prints `seccomp_denied_syscalls` from the live lists.
 - **`clone(2)` is filtered on its ARGUMENTS**, the only rule of that shape.
 - **`socket(AF_VSOCK, …)` is refused** with `EAFNOSUPPORT`, in BOTH the denylist and the allowlist.
@@ -135,7 +135,7 @@ the box cannot read its descriptors or attach to it while it is still kern (runc
 class, attacked in `pentest/pentest-ptrace.sh`). `CAP_SYS_PTRACE` stays dropped. Under the kill
 verdict, `ptrace` is denied again.
 
-Twelve are denied and never kill, under any verdict, because software probes them and falls back
+Twelve, in eight families, are denied and never kill, under any verdict, because software probes them and falls back
 (Redis or Node take their epoll path): ten (io_uring's three,
 `userfaultfd`, `perf_event_open`, the keyring's three, `syslog`, `open_by_handle_at`) return
 **`EPERM`**, as Docker's default profile does, and `clone3` and `listns` return **`ENOSYS`**, the one
