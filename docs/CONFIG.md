@@ -41,8 +41,8 @@ Every key is its flag's long name, with `_` for `-`. Where the flag differs, it 
 | images and logs | `pull` or `pull_policy`, `log_max_size`, `log_max_file`, `log_driver` (`none` keeps no log, as `--log-driver none`) |
 
 `port` and `expose` have no flag: they say what a service listens on inside the shared pod, so a port
-collision is refused before anything starts. `kern compose stack.toml config` says what each service
-will get, without starting it, in the summary it prints on stderr.
+collision is refused before anything starts. `kern compose stack.toml config` prints on stderr what
+each service will get, without starting it.
 
 ## `[kern]` settings
 
@@ -55,7 +55,7 @@ allow_gpu_grants    = true         # compose stacks may take GPUs, and no other 
 sandbox_history     = "disk"       # keep the finished-sandbox lines across reboots
 ```
 
-Every one can be set from the command line, which writes the same line and checks the value first:
+Every key can also be set from the command line, which checks the value before it writes the line:
 
 ```sh
 kern config set log_max_size 10m    # write one key; a bad value is refused, nothing written
@@ -64,23 +64,27 @@ kern config get log_max_size        # one value; exit 1 if it is not set, 3 if k
 kern config unset log_max_size      # remove it: kern's default again
 ```
 
-Without them, a port binds every interface, a compose service with no `mem_limit` gets the host's
-RAM, and a stack that names a host device or asks for a GPU is refused. `allow_gpu_grants` is the
-narrow one: the GPU a stack asks for (`gpus:`, a `deploy` reservation, `runtime: nvidia`, an
-`nvidia.com/gpu` CDI name) and no other device, where `allow_device_grants` opens every device.
-They are read only from your own config, never from a file a stack names, so a downloaded stack
-cannot grant itself anything. The first two are ceilings: a stack cannot ask for more.
+| Key | Default | What it does |
+|---|---|---|
+| `publish_bind` | every interface | address a port with no address binds: `"0.0.0.0"` or `"127.0.0.1"` |
+| `privileged_port` | `"shift"` | a host port below 1024 that kern cannot bind: `"shift"` moves it (80 to 8080, 443 to 8443) and says so, `"refuse"` fails the box |
+| `compose_memory_max` | the host's RAM | memory ceiling of a compose service; also caps a `mem_limit` that asks for more |
+| `allow_device_grants` | `false` | compose stacks may use host devices |
+| `allow_gpu_grants` | `false` | compose stacks may take the GPUs they ask for (`gpus:`, a `deploy` reservation, `runtime: nvidia`, an `nvidia.com/gpu` CDI name), and no other device |
+| `compose_privileged` | `false` | compose `privileged: true`, and a Docker client's `Privileged`, are honoured |
+| `net_pool` | `1` | NATs kept ready so a box starts without waiting for pasta; 0 to 8, about 29 MB each |
+| `log_level` | | kern's own log level: `trace`, `debug`, `info`, `warn`, `error` |
 
-`net_pool` is how many networks kern keeps ready for boxes on their own network (the default
-one), so a box starts without waiting for pasta: 1 by default, 0 turns it off, at most 8. Each
-ready one holds about 29 MB of memory. With 3, a burst of three boxes started in 7 ms instead of
-18 on the machine kern is built on; with 1, two boxes started back to back take 5 and 15 ms.
-`kern config set net_pool N` removes the ready ones past the new number at once, and `kern info`
-says how many are ready and kept.
+The grant and privilege keys are read only from your own config, never from a file a stack names, so
+a downloaded stack cannot grant itself anything. `publish_bind` and `compose_memory_max` are
+ceilings: a stack cannot ask for more. `kern config set net_pool N` removes the ready NATs past the
+new number at once, and `kern info` says how many are ready.
+
+### Sandbox history
 
 `sandbox_history` is where kern keeps one line per finished box (time, name, image, run time, exit
-code, outcome, GPU; never the output), which `kern sandbox history` and the Sandboxes tab of
-`kern top` read:
+code, outcome, GPU; never the output). `kern sandbox history` and the Sandboxes tab of `kern top`
+read it.
 
 | value | where | kept |
 |---|---|---|
@@ -89,8 +93,7 @@ code, outcome, GPU; never the output), which `kern sandbox history` and the Sand
 | `"off"` | nothing new is written | |
 
 `kern sandbox keep disk` (or `m` in the Sandboxes tab) writes this key and moves the lines already
-kept to the new place; `kern sandbox keep` and `kern info` say where they are and how many there are,
-and `kern sandbox clear` removes them. Each place holds about 33,000 lines, after which the oldest go.
+kept. `kern sandbox keep` and `kern info` say where they are, and `kern sandbox clear` removes them.
 Neither directory can be mounted into a box.
 
 ### Where kern keeps its data, and each part
@@ -100,10 +103,8 @@ kern config set data_dir /media/sd/kern
 ```
 
 Volumes, kept boxes, builds, the sandbox history kept on disk, the local CA and bench results go in
-that directory, and the images in its `cache/`, instead of `~/.local/share/kern` and `~/.cache/kern`.
-For a second disk, an SD card, a larger partition. `kern config unset data_dir` puts them back.
-
-A part can have a disk of its own, ahead of `data_dir`:
+`data_dir`, and the images in its `cache/`, instead of `~/.local/share/kern` and `~/.cache/kern`.
+`kern config unset data_dir` puts them back. A part can have a disk of its own, ahead of `data_dir`:
 
 | Key | What | Default |
 |---|---|---|
@@ -115,25 +116,16 @@ A part can have a disk of its own, ahead of `data_dir`:
 ```sh
 kern config set images_dir  /mnt/nvme2/kern-images
 kern config set volumes_dir /mnt/ssd3/kern-volumes
-kern config set logs_dir    /mnt/hdd/kern-logs
 ```
 
-`kern info` says where each part is and why (`data dir`, `images`, `volumes`, `box logs`, `sandbox
-history`). In `kern top`, the Storage tab shows the same, and `m` moves a part: choose which, then the
-disk (the mounted disks are listed with their free space and what a disk would need, a FAT or exFAT
-card to be formatted, a mount you cannot write to its `sudo mkdir`), or type a path. One volume can
-also be put anywhere with `kern volume create <name> --path <dir>` ([RESOURCES.md](RESOURCES.md)).
+`kern info` says where each part is. In `kern top`, the Storage tab shows the same, and `m` moves a
+part to another disk or path. One volume can also be put anywhere with
+`kern volume create <name> --path <dir>` ([RESOURCES.md](RESOURCES.md)).
 
-`set` makes the directory private (0700) and checks it before it writes the key: it must be yours and
-writable by nobody else, and it must keep file modes and symlinks, which image layers and kept boxes
-need. It tries both on the directory itself, so a card formatted FAT or exFAT, as most arrive, is
-refused with what failed; format it ext4. A place inside kern's runtime directory or its config is
-refused before anything is made. A change is refused while a box runs, because that box keeps writing
-to the old place.
-
-What is at the old place stays there: `set` (and `kern top`) says what it holds and prints the `mv`
-that moves it, with no box running. kern does not move it on its own, as Docker does not move its
-`data-root`. The volumes and the history, wherever they are, cannot be mounted into a box.
+`set` makes the directory private (0700) and checks it first: it must be yours, writable by nobody
+else, and keep file modes and symlinks, so a FAT or exFAT card is refused (format it ext4). A change
+is refused while a box runs. What is at the old place stays there: `set` prints the `mv` that moves
+it. kern does not move it on its own.
 
 ### Local names for compose services
 
@@ -144,30 +136,26 @@ local_domains_port = 8780  # the port of those names (default 80 where allowed, 
 ```
 
 When a compose service publishes a TCP port, `compose up` prints a name for it, e.g.
-`web: http://web.shop.localhost:8780/`, and a router of your user answers it on the loopback
-addresses, forwarding by the request's `Host` to the port the service published. `.localhost`
-resolves to this machine with nothing to install (curl, browsers, systemd-resolved).
+`web: http://web.shop.localhost:8780/`. A router of your user answers it on loopback and forwards by
+the request's `Host` to the port the service published. `.localhost` resolves to this machine with
+nothing to install.
 
 | name | goes to |
 |---|---|
 | `<service>.<project>.localhost` | the service's published port: container port 80, else 8080, 3000, 8000, 5000, else the first |
 | `<port>.<service>.<project>.localhost` | the published port of that container port |
 | `<service>-2.<project>.localhost` | replica 2 |
-| `<box>.kern.localhost` | a box by its own name, with a published port: `kern box web -d -p ...`, or a service with `container_name` |
+| `<box>.kern.localhost` | a box by its own name, with a published port: `kern run -d -p ... --name web <image>`, or a service with `container_name` |
 | `<service>.kern.localhost` | otherwise, the one running project that has that service; several are refused by name |
 
-The router listens on port 80 where the system lets an ordinary user bind it
+The router listens on port 80 where an ordinary user may bind it
 (`net.ipv4.ip_unprivileged_port_start` at 80 or below), otherwise on the first free port from 8780 to
-8789, away from 8080, which many apps publish; `local_domains_port` fixes it. It reaches only ports your boxes already published, and leaves by
-itself within a few seconds of the last box with a published port. `local_domains = false` starts no router.
+8789. It reaches only ports your boxes published, and exits a few seconds after the last box with a
+published port. `local_domains = false` starts no router.
 
-On Windows, with kern in its WSL distro, the router is reached from Windows too, through WSL's
-`localhost` forwarding: `curl.exe http://web.shop.localhost:8780/` answers. Windows' own name
-resolver does not resolve `<name>.localhost` (`ping`, PowerShell's `Invoke-WebRequest`); there,
-`http://localhost:8780/` with a `Host: web.shop.localhost` header reaches the same service.
-`kern doctor` typed in Windows adds a row checked from the Windows side: a Windows program on the
-same port takes the names from Windows while the distro sees nothing wrong, and the row says so,
-as it says when Windows refuses to open that port, with the fix.
+On Windows, the names answer from Windows through WSL's `localhost` forwarding for `curl.exe`;
+Windows' own resolver does not resolve `<name>.localhost`, so send `Host: web.shop.localhost` to
+`http://localhost:8780/` instead.
 
 #### HTTPS for the local names: `kern proxy trust`
 
@@ -177,42 +165,15 @@ kern proxy status
 kern proxy untrust   # takes it out of every store it was put in, and deletes it
 ```
 
-Without `kern proxy trust` nothing changes and nothing is made: the names answer `http://` as above.
-`http://<name>.localhost` is already a secure context in Chrome and Firefox (service workers and the
-APIs reserved to secure pages work over it; measured with Chrome 157 and Firefox 157), so HTTPS is
-for what asks for it by name: an app configured with an `https://` URL, an OAuth provider that
-requires one.
+Without it the names answer `http://` only. `trust` makes a certificate authority of your own in
+`~/.local/share/kern/local-ca/` that can sign names under `localhost` only, and adds it to your
+user's Chrome and Firefox stores (not the system store; this needs NSS's `certutil`, and `trust` says
+what to install). The router then also answers HTTPS on 443 where an ordinary user may bind it,
+otherwise on the first free port from 8443 to 8452. Without the browser stores, use
+`curl --cacert <ca.pem>`, `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE`.
 
-`trust` makes a certificate authority of your own, in `~/.local/share/kern/local-ca/` (the directory
-0700, its key 0600), that can sign names under `localhost` only, and adds it to the certificate stores
-of your user that Chrome (`~/.pki/nssdb`) and Firefox (each profile, the snap's and Flatpak's
-included) read. The system's store is not touched. Then the router also answers HTTPS: on 443 where
-an ordinary user may bind it, otherwise on the first free port from 8443 to 8452, and `kern box -d -p`,
-`compose up` and `kern ps` print the `https://` URL. Each name gets its certificate when a browser
-first asks for it, valid 30 days and replaced after 20; a name that is not a local name gets none.
-
-Measured (2026-11-21) with an authority made the same way and a control authority without the
-`localhost` limit: a certificate signed for another name is refused by OpenSSL 3.0.13, curl, Chrome
-157 and Firefox 157 on Linux and by Windows' verifier, while the control's is accepted by each. On
-Ubuntu 24.04 and in both WSL distros measured, an ordinary user cannot bind 443, so the port is 8443.
-
-Writing those stores needs NSS's `certutil`, which a stock Ubuntu desktop does not have: without it
-the names still answer HTTPS for `curl --cacert <ca.pem>`, Node (`NODE_EXTRA_CA_CERTS`) and Python
-(`REQUESTS_CA_BUNDLE`), and `kern proxy trust` says what to install (`libnss3-tools`, `nss-tools`,
-`nss`) for the browsers; run it again once it is there.
-
-On a Mac, `kern proxy trust` makes the authority in kern's VM and adds it to your login keychain,
-which Safari and Chrome read, and Firefox too with its default of reading the system's roots; macOS
-asks for your password in a window, so it is run in Terminal (over ssh macOS refuses, and kern takes
-the certificate out again and says so). The VM may bind 443, so the URL has no port:
-`https://web.shop.localhost/`, measured to answer from the Mac with the authority given to curl.
-`kern proxy untrust` takes it out of the keychain too.
-
-On Windows, `kern proxy trust` in PowerShell also adds the authority to the certificate store of your
-Windows user, which Windows asks you to confirm; in a session with no desktop (over ssh) Windows
-refuses the add, and kern prints the `certutil -user -addstore Root` line to run on the desktop.
-`curl.exe -k https://web.shop.localhost:8443/` and a .NET client trusting that authority were
-measured to reach a box in the distro over HTTPS.
+On a Mac, `trust` adds the authority to your login keychain (run it in Terminal) and the URL has no
+port. On Windows, run in PowerShell it also adds it to your Windows user's store.
 
 ### Logs and retention
 
@@ -220,55 +181,37 @@ measured to reach a box in the distro over HTTPS.
 [kern]
 log_max_size             = "10m"  # every box's log rotates at this size (default 16m)
 log_max_file             = 2      # files each box keeps, the active one included (default 2)
-log_keep_ended           = "24h"  # the log of a box that ended goes after this long
-log_driver               = "journald"  # also send every box's output to the systemd journal (default json-file)
-build_keep               = 200    # build records kept; older ones go when a build ends
+log_keep_ended           = "24h"  # the log of a box that ended goes after this long (default 7d)
+log_driver               = "journald"  # json-file (default), local, journald, none
+build_keep               = 200    # build records kept; older ones go when a build ends (default: all)
 sandbox_history_max_size = "1m"   # the history rotates at this size, two files kept (default 1m)
 sandbox_transcripts      = true   # keep the code SDK sandboxes ran and its output (default true)
 sandbox_transcripts_max_size = "16m"  # the most they occupy; the oldest go past it (default 16m)
 ```
 
-A box's log holds at most `log_max_size` times `log_max_file`. A box's own `--log-max-size` and
-`--log-max-file`, compose `logging: options: max-size` and `max-file`, and a stack's `log_max_size`
-win over these two, as `--log-opt` wins over Docker's `daemon.json`; they apply to boxes started
-after the change.
+A box's own `--log-max-size` and `--log-max-file`, compose `logging: options`, and a stack's
+`log_max_size` win over these, for boxes started after the change. Logs are on disk in `logs_dir`, so
+a reboot keeps them. `log_driver = "journald"` also sends each line to the journal
+(`journalctl -t <box>`) and keeps the file; where there is no journal such a box is refused. The log
+of an ended box is removed after `log_keep_ended` when a box starts with `-d`; a kept box's log stays
+until the box is removed. `kern prune` and `kern gc` remove ended logs at once. `30m`, `24h` and `7d`
+are periods.
 
-The logs are on disk, in the data dir's `logs/` (or `logs_dir`), so a reboot keeps them, as Docker
-keeps a container's. `log_driver = "journald"`, as `daemon.json`'s `log-driver`, also sends every line
-to the systemd journal (`journalctl -t <box>`, stdout at priority info and stderr at err) for a box that
-names no `--log-driver`; the file stays, so `kern logs` reads the box as before. Where there is no
-journal (WSL without systemd, a container) such a box is refused with the reason, not started without
-it. The log of a box that ended is removed after 7 days, or after `log_keep_ended`
-when it is set, each time a box starts with `-d`, the only moment a new log is made; a running box's
-log is never touched, and a kept box's (`--keep`) stays until the box is removed. `kern prune` and
-`kern gc` remove the ended ones at once. `30m`, `24h` and `7d` are periods.
+Sandbox calls through the SDKs and MCP write no log file. They leave the one-line history and a
+transcript per call (`kern sandbox show`): up to 64 KiB of code and 256 KiB of each stream, kept where
+the history is, mode 0600. Code and output can hold a secret: `sandbox_transcripts = false` keeps
+none, and `kern sandbox clear` removes them.
 
-Without `build_keep`, every build record and its log is kept (`kern build prune --keep N` removes
-them by hand). With it, the records that ended longest ago go each time a build ends; a build still
-running is never removed and does not count among the N.
-
-Sandbox calls through the SDKs and MCP write no log file: their output goes back to the caller. What
-they leave is the one-line history above, bounded at twice `sandbox_history_max_size`, and a
-transcript per call: the code it ran and its output (`kern sandbox show`), up to 64 KiB of code and
-256 KiB of each stream, in all at most `sandbox_transcripts_max_size`. Transcripts are kept where the
-history is (`sandbox_history`: in memory by default, cleared at reboot; on disk only when chosen),
-mode 0600; code and output can hold a secret, so `sandbox_transcripts = false` keeps none, and
-`kern sandbox clear` removes them with the history.
-
-`kern info` shows the values in force and where each comes from (`kern.toml` or the default), with
-the number of build records kept.
+`kern info` shows the values in force and where each comes from.
 
 ## Values
 
-- A value that is a flag's argument is a quoted string: `memory = "512m"`. A switch is `true` or
-  `false`. A repeatable flag is an array: `volumes = ["/data:/data:ro"]`.
-- Unknown keys are ignored with a warning, so a typo is skipped too: check the file with `kern
-  validate`.
-- The file must be valid TOML: a key twice in one table, `[kern]` twice, a header with no `]` or a
-  stray line is refused by line, and a file refused that way is not applied at all (boxes start on
-  the defaults, with published ports on loopback). A UTF-8 BOM at the start is fine, and so is a
-  quoted key (`"log_max_size"` is `log_max_size`). `[[kern]]` is refused: the settings are one
-  table, `[kern]`.
+- A flag's argument is a quoted string: `memory = "512m"`. A switch is `true` or `false`. A
+  repeatable flag is an array: `volumes = ["/data:/data:ro"]`.
+- Unknown keys are ignored with a warning: check the file with `kern validate`.
+- The file must be valid TOML. A duplicate key, `[kern]` twice, a broken header or a stray line is
+  refused by line number, and the whole file is then not applied (boxes start on the defaults, with
+  published ports on loopback). `[[kern]]` is refused: the settings are one table.
 - Seccomp and the cgroup caps cannot be turned off from a config file.
 
 ## Limits for many boxes

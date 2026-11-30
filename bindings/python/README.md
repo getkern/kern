@@ -228,7 +228,7 @@ card's UUID. The host's driver libraries come with them, so any image works. A g
 ## How fast
 
 Most of a call's cost is CPython starting inside the box, not the box. A
-[precompiled image](https://github.com/getkern/kern/tree/main/examples/precompiled-image) removes
+[precompiled image](https://github.com/getkern/kern/tree/main/examples/09-precompiled-image) removes
 the stock image's compile step, and a prewarm pool serves calls from boxes already started. Method
 and numbers: [BENCHMARKS.md](https://github.com/getkern/kern/blob/main/docs/BENCHMARKS.md).
 

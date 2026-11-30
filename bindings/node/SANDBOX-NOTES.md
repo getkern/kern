@@ -1,50 +1,35 @@
 # kern-sandbox (Node): the operational notes
 
-The long tail, moved out of the package README so that page stays a landing page. Every item was
-measured on a real box; none of it is needed to run your first call. Read it when a box does something
-you did not expect. The Python binding has the same list, with more of it:
+The long tail, kept out of the package README. None of it is needed for a first call; read it when a
+box does something you did not expect. The Python binding has the same list, with more of it:
 [SANDBOX-NOTES.md](https://github.com/getkern/kern/blob/main/bindings/python/SANDBOX-NOTES.md).
 
 **Writable paths: `/workspace`, `/tmp` and `/dev/shm`.** The box root is read-only, so `/tmp` is a
-64 MiB tmpfs this binding mounts for you. Without it a write naming `/tmp` fails with `EROFS` and
-temp-file helpers fall back to the current directory, quietly putting scratch into your persistent
-workspace where `listFiles` then reports it. The bytes are charged to the box's own memory cgroup, so
-filling `/tmp` OOM-kills the box and never fills the host disk. Resize with `tmpfs: { "/tmp": "512m" }`,
-remove with `tmpfs: {}`, or bind your own directory at `/tmp` through `mounts` and the default steps
-aside (a `:ro` bind included, which leaves `/tmp` read-only: your call, not an accident). **The unit is
-required and the target may not contain a `:`.** kern's CLI takes both spellings and means the
-opposite of what you do: a bare `"64"` is 64 BYTES, `"0"` is UNLIMITED, and `["/scratch:9g"]` mounts
-`/scratch` at 9 GiB rather than a directory by that name. All three measured, all three refused here. A size larger than `memoryMb` is refused for the same family
-of reason: `df` would report it to a program that preflights. The binding's own default is clamped to
-half the cap instead.
+64 MiB tmpfs this binding mounts for you. It is charged to the box's memory cgroup, so filling it
+OOM-kills the box and never fills the host disk. Resize with `tmpfs: { "/tmp": "512m" }`, remove with
+`tmpfs: {}`, or bind your own directory at `/tmp` through `mounts`. **The unit is required and the
+target may not contain a `:`**: kern's CLI reads a bare `"64"` as 64 bytes and `"0"` as unlimited, so
+both are refused here. A size larger than `memoryMb` is refused too.
 
-**`memoryMb` bounds the cgroup, not the workload's usable memory.** The cap is shared with
-memory-backed filesystems in the same box, and `/dev/shm` is one of them with **no size at all** (the
-kernel's tmpfs default, half of host RAM, so it scales with the machine and not with your config).
-Measured: 200 MiB written there under `memoryMb: 128` OOM-kills the box whatever `/tmp` is set to.
-`tmpfs: { "/dev/shm": ... }` is refused by kern; `mounts` at the same target IS accepted and stacks over
-kern's own mount; measured through it, `multiprocessing.shared_memory` and POSIX semaphores still
-work. Two costs: a plain directory is unbounded on DISK instead of in RAM, so bounding it means
-binding a host directory that is itself a sized tmpfs, and it has no tmpfs lifetime, so what the box
-writes to `/dev/shm` is still on the host after the box dies.
+**`memoryMb` bounds the cgroup, not the workload's usable memory.** Memory-backed filesystems in the
+box share the cap, and `/dev/shm` has no size of its own (the kernel default, half of host RAM): 200
+MiB written there under `memoryMb: 128` OOM-kills the box. `tmpfs: { "/dev/shm": ... }` is refused;
+`mounts` at that target is accepted, but a plain directory there is unbounded on disk and outlives the
+box.
 
-**Scratch does not survive a call.** Each `runCode` is a fresh box, so `/tmp` is fresh too while the
-workspace persists. Put anything a later call must find in the workspace. The `setup` box is the exception: an install needs unbounded scratch, so the default is not
-applied there (an explicit `tmpfs` still is).
+**Scratch does not survive a call.** Each `runCode` is a fresh box, so `/tmp` is fresh while the
+workspace persists. Put anything a later call needs in the workspace. The `setup` box gets no default
+`/tmp` cap, because an install needs room.
 
-**A fault ends a `kernel()`, and only the workspace comes back.** A cell that is killed (OOM, timeout,
-a blocked syscall) takes the interpreter with it. Measured with `memoryMb: 128`: cell A sets a name and
-writes a file, cell B allocates until the cap bites (`exitCode` 137, `fault.type === "oom"`), and the next
-`runCode` THROWS `kernel is dead: a prior cell ended it (oom). Files written to the workspace are still
-there; names and imports from the earlier cells are gone` rather than handing back a fresh interpreter in
-silence. `fault` is the signal: if it is not `null`, the names are gone and the files are not, so open a
-new kernel and re-run the setup cell.
+**A fault ends a `kernel()`, and only the workspace comes back.** A killed cell (OOM, timeout, a
+blocked syscall) takes the interpreter with it, and the next `runCode` throws `kernel is dead: a prior
+cell ended it (oom)` rather than handing back a fresh interpreter in silence. Open a new kernel and
+re-run the setup cell.
 
-**Toolchains in the box** need two writable places, and the error names neither. Go reports `failed to
-initialize build cache at /root/.cache`, which says nothing about `HOME`; npm renders a failed
-`mkdir /root/.npm` as `Invalid response body while trying to fetch https://registry.npmjs.org/...`,
-which reads as a network fault and is not one. Measured on `node:22`: neither -> exit 2, `HOME` alone
-with a read-only `/tmp` -> still exit 2, both -> exit 0. Pass both:
+**Toolchains in the box need two writable places, and the error names neither.** Go reports `failed to
+initialize build cache at /root/.cache`; npm reports a failed `mkdir /root/.npm` as `Invalid response
+body while trying to fetch https://registry.npmjs.org/...`, which reads as a network fault and is not
+one. Pass both:
 
 ```js
 new Sandbox({
@@ -54,67 +39,43 @@ new Sandbox({
 });
 ```
 
-`runCode`/`run` also take `timeoutS`/`onStdout`/`onStderr` as **per-call** options that override the
-session defaults for that one call. The **MCP server** (`kern-mcp`, for Claude Desktop / Cursor) ships
-in the Python package `kern-sandbox` (`pip install kern-sandbox`).
+**The fault taxonomy does not depend on the language.** `fault` comes from a descriptor kern writes at
+teardown, so a Node process or a Go binary past its cap is `oom` like a Python cell, and `./hog ||
+echo handled` is still `oom` because the kill takes the whole box. A toolchain that cannot start
+(no `HOME`) is an ordinary `exitCode 1, fault null`, so give it `HOME` before reading anything into a
+clean exit 1.
 
-**The fault taxonomy is kern's, and it does not care what the workload is written in.** `fault` comes from
-a descriptor kern writes at teardown, so a compiled program gets the same verdicts as a cell. Measured: a
-Node process allocating past a 128 MiB cap is `exitCode 137, fault.type "oom"`, a sleeper past the deadline
-is `timeout`, a Go binary built in the box is `oom` (the Go compiler itself is `oom` when 128 MiB will not
-build it), and `./hog || echo handled` is still `oom`, because the kill takes the whole cgroup. What a
-language helper adds is the rich side, not the verdict. The trap that makes a non-Python workload look
-fault-free is `HOME`: without it `go run` fails on its build cache with an ordinary `exitCode 1, fault
-null`, and with `env: { HOME: "/workspace" }` the same command under the same cap reports `oom`.
+**Nothing bounds the workspace unless you ask, and `df` inside the box reports the host.** The
+workspace is a host directory charged to your disk: a 400 MiB file under `memoryMb: 128` returns
+`fault: null`. `workspaceMaxBytes` stops the call that crosses it with `workspace_full`. The default
+workspace is a temp directory removed on close; a `workspace` you pass is not.
 
-**Nothing bounds the WORKSPACE, and `df` inside the box agrees with the host.** `memoryMb` bounds RAM
-and the tmpfs mounts charged to it; the workspace is a host directory, charged to your disk. Measured
-under `memoryMb: 128`: a cell writing a 400 MiB file there returns `exitCode: 0, fault: null` and the box
-reads the HOST's free space, so a job that preflights its own output size is told yes. The default
-workspace is a temp directory removed on close; a `workspace` you pass is not, and a 300 MiB file
-measurably stays. Nothing here caps it: put the workspace on a filesystem you size, and check what the
-last run left.
+**`network: true` puts the box in the host's network namespace**, so a server bound to the host's
+`127.0.0.1` is in reach. `network: false` refuses the same request and `egressAllow` answers `403`,
+localhost included.
 
-**`network: true` puts the box in the HOST's network namespace, so the host's own `127.0.0.1` is in
-reach.** Measured against a server bound to the host loopback: a box with `network: true` read its body.
-The services on a developer machine's loopback are the unguarded ones (a model runner, a notebook, a
-database with trust auth), so this is a real choice and not a detail. `network: false` refuses the same
-request (the box has its own loopback) and `egressAllow` answers `403` through the proxy, localhost
-included.
+**Pin the image by digest when a run must be reproducible.** `image: "alpine@sha256:..."` works and is
+cached by digest. kern does not record the digest a tag resolved to.
 
-**Pin the image by DIGEST when a run must be reproducible.** `image: "alpine@sha256:4bcff6..."` works and
-is cached by digest: two runs gave byte-identical stdout, while `alpine:latest` on the same machine gave a
-different release (3.22.1 against 3.24.1). kern does not record the digest a TAG resolved to, so a record
-that has to stand up later must carry the digest in the reference.
+**An enforced `pids` cap produces no fault, deliberately.** A refused `fork` returns `EAGAIN`; code that
+catches it and exits 0 reports `fault: null, success: true`. The cap is still enforced.
 
-**An enforced `pids` cap produces no fault, and that is deliberate.** When `pids` binds, the refused
-`fork` returns `EAGAIN`. Code that catches it exits 0, so the call reports `fault: null, success: true`
-and a contained fork bomb reads as a successful run. `EAGAIN` is an ordinary errno a program is allowed
-to handle, unlike a SIGKILL it cannot, and labelling it a sandbox fault would misreport a process that
-exited cleanly. Code that does not catch it dies naming "Resource temporarily unavailable". The cap
-itself is enforced: on WSL2, `pids: 32` blocked at 29 forks while `pids: 256` let 120 through, same code
-and same image.
+**`language` does not promise what is in the image.** On the default `python:3.12-slim`, `python`,
+`sh` and `bash` run and `node` does not: `{ language: "node" }` there is refused before a box starts.
+On an image you named, a missing interpreter comes back as `exec_failed`, naming the binary and the
+image. A `command not found` inside your script stays an ordinary non-zero exit.
 
-**The `language` enum is a convenience, not a promise about the image.** MEASURED on the default
-`python:3.12-slim`: three of the four run there (`python`, `sh`, and `bash` 5.2) and `node` does not.
-`{language:"node"}` on the DEFAULT image is REFUSED before a box is started, with the remedy, because
-that is a fact kern holds rather than a guess. On an image YOU named kern cannot know what is inside
-it, so that case still reaches the box and comes back `exec_failed`, naming the binary, the image and
-the remedy. A shell's own
-`command not found` inside your script stays an ordinary non-zero exit.
+**Which failures throw, and which come back as a fault.** kern's exit 125 with its own diagnostic (a
+mount refused at runtime, an unmappable `user`, a seccomp, AppArmor or cgroup setup error) throws:
+no code ran. An image that cannot be pulled does not: kern exits 1 and `runCode`/`run` return
+`fault.type: "startup_failed"` with kern's message in `stderr`. A `kernel()` throws for either,
+because there the box is the session. Branch on `fault`, not on `exitCode`.
 
-**Which box-not-started failures THROW, and which come back as a fault.** kern exits **125**, its
-box-not-started code, with its own diagnostic for a mount refused at runtime, an unmappable `--user` or a
-seccomp/AppArmor/cgroup setup error, and that pair (125 + kern's marker) throws: the code never ran, so
-there is no result to hand back. An **image that cannot be pulled is not one of those**: measured on a
-typo'd tag, kern exits **1** with `error: registry: ... manifest unknown`, and `runCode`/`run` return
-`exitCode: 1, success: false, fault.type: "startup_failed"` with that message in `stderr`. A `kernel()`
-throws for either, because there the box IS the session. So branch on `fault`, not on `exitCode`: a box
-that never ran exits 1 exactly like a script that did.
+**`readFile` refuses anything that is not a regular file.** A FIFO the box leaves at a name would
+otherwise make the host's read wait for a writer that never comes.
 
-**Why `readFile` refuses a non-regular file, and why the flag alone was not enough.** A symlink is not
-the only thing a box can leave at a name: `mkfifo out.png` used to make `readFile("out.png")` wait for a
-writer that never comes, with no timeout, so the box chose how long the host's call took. Opening
-`O_NONBLOCK` on its own would have been worse than the hang, because a non-blocking read of a
-writer-less FIFO returns zero bytes and the call would report an EMPTY FILE. Both halves ship: it
-returns promptly, and it refuses.
+**Snapshots are opt-in in this binding.** `snapshot()`/`restore()` need `KERN_SANDBOX_SNAPSHOT=1` and
+are not available on macOS; the Python binding has neither restriction. `restore` refuses absolute,
+`..` and symlink members.
+
+The MCP server (`kern-mcp`) ships in the Python package: `pip install kern-sandbox`.

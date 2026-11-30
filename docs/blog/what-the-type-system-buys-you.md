@@ -20,10 +20,8 @@ wiring `/dev`, mounting volumes, and it must be the *pivoted* root that gets sea
 earlier mount. Remount read-only too early and you either break setup or seal the wrong thing: a
 weaker boundary that still passes a happy-path test.
 
-The usual way you defend an ordering like this is discipline: write the steps in the right order,
-leave a comment, maybe add a test that asserts the recorded sequence. That's a test *you hope you
-wrote*, and that the next contributor hopes they didn't break. It's exactly the kind of invariant
-that rots.
+The usual defence is discipline: write the steps in order, leave a comment, maybe add a test that
+asserts the recorded sequence. That kind of invariant rots.
 
 ## Make the illegal state unrepresentable
 
@@ -80,13 +78,11 @@ Rootfs::mount(&mut ops, MountMode::Overlay, root)?
     .into_readonly(&mut ops)?;    // seal last
 ```
 
-An entire class of ordering bug moves from "hope the test exists" to "the code doesn't build."
-
 ## Proving the guarantee can't quietly decay
 
-A typestate is only worth something if it can't rot, someone adds a convenience
-`impl Rootfs<Mounted> { fn into_readonly … }` and the door's open again. So the guarantee itself is
-a test. kern ships a `compile_fail` doctest:
+A typestate is only worth something if it can't rot: someone adds a convenience
+`impl Rootfs<Mounted> { fn into_readonly … }` and the door is open again. So the guarantee itself is
+a test, a `compile_fail` doctest:
 
 ```rust
 /// ```compile_fail
@@ -98,9 +94,8 @@ a test. kern ships a `compile_fail` doctest:
 /// ```
 ```
 
-`cargo test` asserts that this snippet *fails to compile*. If a future change ever makes the
-read-only step reachable before the pivot, the snippet starts compiling and the test goes red. The
-invariant is enforced by CI, not by anyone's memory.
+`cargo test` asserts that this snippet *fails to compile*. If a change makes the read-only step
+reachable before the pivot, the snippet compiles and the test goes red.
 
 ## The same code drives tests and production
 
@@ -125,24 +120,20 @@ pivot(/root,/root/.old_root)
 remount_ro(/)
 ```
 
-So the ordering the type system enforces and the ordering that actually hits the kernel are the
-same code path, not a model of it. The guarantee isn't decorative.
+So the ordering the type system enforces and the ordering that hits the kernel are the same code
+path, not a model of it.
 
 ## Being honest about what it buys
 
-Here's the part worth saying plainly, because it's the first thing a skeptic should ask: **the
-typestate enforces the *order* of the steps, not the *correctness* of each step.**
+**The typestate enforces the *order* of the steps, not the *correctness* of each step.**
 `RealMounts::remount_ro` still has to pass the right flags; the seccomp filter still has to be
 right; the whole thing still rides on the host kernel, and a kernel privilege-escalation bug is
-still an escape. The type system doesn't make kern a hypervisor, and it doesn't turn a shared-kernel
-sandbox into a microVM. (kern is explicit about that boundary: it's the right tool for your own or
-semi-trusted code, CI, dev, edge, your own agents' code, not actively hostile multi-tenant
-workloads, where you want a microVM.)
+still an escape. It doesn't turn a shared-kernel sandbox into a microVM: kern is for your own or
+semi-trusted code, and actively hostile multi-tenant workloads want a microVM.
 
-What it *does* buy is specific and real: one category of "the steps ran in the wrong order" bug,
-the kind that survives a reading and slips past happy-path tests, is gone at compile time, and stays
-gone because CI proves it. For security-critical sequencing, that's a good trade: a few marker
-structs and a `PhantomData` in exchange for an invariant you cannot forget to check.
+What it *does* buy: one category of "the steps ran in the wrong order" bug, the kind that survives
+a reading and slips past happy-path tests, is gone at compile time and stays gone. A few marker
+structs and a `PhantomData` buy an invariant you cannot forget to check.
 
 The lesson isn't "use typestates everywhere." It's this: when the *order* of a sequence is
 load-bearing for safety, the order is something the type system can hold for you, so a later pass,
@@ -150,6 +141,6 @@ and every future contributor, doesn't have to.
 
 ---
 
-*kern is a fast, rootless container runtime and sandbox, built on virtual resources: one static binary, one Rust dependency (`libc`), no daemon. The
-mount-ordering typestate is `Rootfs<S>` in the `kern-isolation` crate. Code, benchmarks, and an honest account of the security boundary:
-[github.com/getkern/kern](https://github.com/getkern/kern).*
+*kern is a fast, rootless container runtime and sandbox: one static binary, no daemon. The
+mount-ordering typestate is `Rootfs<S>` in the `kern-isolation` crate. Code, benchmarks and the
+security boundary: [github.com/getkern/kern](https://github.com/getkern/kern).*

@@ -68,7 +68,7 @@ kern ps
 
 `--security-profile untrusted` is the seccomp allowlist, `--cap-drop ALL` and `--read-only` in one
 flag; `--network none` leaves the box loopback only. Your compose file: [below](#run-a-whole-stack-your-docker-composeyml-unchanged).
-[examples/](examples/) holds 93 runnable scripts, one per thing kern does.
+[examples/](examples/) holds 10 examples, one per thing kern does.
 
 ### A sandbox
 
@@ -212,18 +212,17 @@ Each service gets its own network namespace and they reach each other by name.
 | Resident memory, nothing running | **0** | 154 to 160 MB | 0 |
 | Root required | **never** | opt-in to avoid it | never |
 
-<sub>Same machine, same workload, same day, rounded down, with the image already local. A first run is
-a registry pull, and the pull dominates: fetching and unpacking `alpine:3.19` took about 11 s on this
-link against 3.6 ms to start the box, so cold against cold kern and `docker run` land inside each
-other's noise. The method and every runtime: [BENCHMARKS.md](docs/BENCHMARKS.md); on your machine:
+<sub>Same machine, same workload, same day, rounded down, with the image already local. A first run
+includes the registry pull, which dominates: about 11 s for `alpine:3.19` on this link against 3.6 ms
+to start the box. The method and every runtime: [BENCHMARKS.md](docs/BENCHMARKS.md); on your machine:
 `kern bench --image alpine:3.19`.</sub>
 
 ## Security
 
 Namespaces, a `pivot_root`, dangerous capabilities dropped before exec, an always-on seccomp
 **allowlist** that keeps kern's 37 escape syscalls denied, cgroup v2 limits and a deny-by-default
-`/dev`. Where a boundary is cooperative rather
-than kernel-enforced, [SECURITY.md](SECURITY.md) says so and names the bypass.
+`/dev`. Where a boundary is cooperative rather than kernel-enforced, [SECURITY.md](SECURITY.md) says
+so and names the bypass.
 [docs/CVE-POSTURE.md](docs/CVE-POSTURE.md) runs 25 published container-runtime escapes against this
 tree, one at a time, and [pentest/](pentest/) asserts the boundaries against the kernel.
 
