@@ -1001,7 +1001,34 @@ class _Server:
         return content, (not r.success)
 
 
+_TERMINAL_HELP = """kern-mcp {v}: a kern sandbox as an MCP server (run_code, write_file, read_file, list_files).
+
+It is not run by hand: your MCP client starts it and talks to it over stdin/stdout, so typed at a
+prompt it would only wait. Register it once in the client, then ask the model to run code:
+
+  {{ "mcpServers": {{ "kern": {{ "command": "kern-mcp" }} }} }}     Cursor, Claude Desktop, LM Studio
+  claude mcp add kern -- kern-mcp                               Claude Code
+
+The code runs in a kern sandbox with no network. `kern sandbox ls` and `kern top` show the
+sandboxes while they run, `kern sandbox history` afterwards.
+Every client: https://github.com/getkern/kern/blob/main/docs/MCP.md
+"""
+
+
+def _terminal_help() -> bool:
+    """Print what this is and how to register it when a PERSON started it: `--help`/`-h`, or stdin a
+    terminal. MEASURED: `kern-mcp` typed at a prompt printed nothing and waited for JSON-RPC, which reads
+    as a hung command. No MCP client gives the server a terminal for stdin, so this never fires for one."""
+    args = sys.argv[1:]
+    if not (any(a in ("-h", "--help") for a in args) or sys.stdin.isatty()):
+        return False
+    sys.stderr.write(_TERMINAL_HELP.format(v=__version__))
+    return True
+
+
 def main() -> None:
+    if _terminal_help():
+        return
     # Non-fatal kern notes (the uncapped-caps warning, the overlayfs-scratch note) are diagnostics for a
     # human at a terminal; on the MCP channel they would land in the model's run_code output as if the
     # cell had printed them. Default them off (KERN_QUIET) so tools/call returns only the cell's own

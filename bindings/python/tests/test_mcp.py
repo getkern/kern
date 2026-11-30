@@ -2160,3 +2160,14 @@ def test_the_client_name_becomes_a_safe_label_word():
     assert _client_word(None) == "unknown"
     assert _client_word(42) == "unknown"
     assert _client_word("éé") == "unknown"
+
+
+def test_a_person_at_a_terminal_gets_what_it_is_not_a_silent_wait():
+    """`kern-mcp --help` (and a terminal on stdin) prints what the server is and how a client registers
+    it, then exits 0: typed at a prompt it used to wait silently for JSON-RPC."""
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    r = subprocess.run([sys.executable, "-m", "kern_sandbox.mcp", "--help"], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=30, env=env)
+    assert r.returncode == 0
+    assert r.stdout == ""
+    assert "MCP server" in r.stderr and "kern-mcp" in r.stderr and "mcpServers" in r.stderr
