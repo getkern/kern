@@ -12125,6 +12125,26 @@ mod shed_tests {
         let mut report = [0i32; 2];
         assert_eq!(unsafe { libc::pipe(report.as_mut_ptr()) }, 0, "pipe");
         let (rd, wr) = (report[0], report[1]);
+        // THE TEST RAISES ITS OWN SOFT LIMIT to reach fd 1500, within the hard one: a terminal's
+        // default is 1024 (Ubuntu's), and there `dup2(0, 1500)` failed with EBADF and so did the test,
+        // inside `cut-release.sh` (MEASURED: passed under 1048576, failed under `ulimit -Sn 1024`).
+        let mut lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) },
+            0,
+            "getrlimit"
+        );
+        if lim.rlim_cur < 2048 && lim.rlim_max >= 2048 {
+            lim.rlim_cur = 2048;
+            assert_eq!(
+                unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) },
+                0,
+                "setrlimit"
+            );
+        }
         let at = |n: i32| -> i32 { unsafe { libc::dup2(0, n) } };
         // Two kept (40 and `wr`), leaks below, between and above, and one past the old loop's end.
         let (below, keep_a, between, above, far) = (at(30), at(40), at(50), at(60), at(1500));
