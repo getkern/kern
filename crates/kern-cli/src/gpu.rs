@@ -947,6 +947,23 @@ pub fn foreign_shape_note(root: &Path) -> String {
 /// width by a test: on a WSL2 guest the note was 329 characters and the test failed there, while on
 /// a host without `/dev/dxg` it never ran. MEASURED 2026-11-14 in `kern-ubuntu`. The row's TITLE
 /// already says whether `--gpus` grants the GPU, so the note carries only what the title cannot.
+/// Why there is no GPU when kern runs in the Linux VM of a Mac: said wherever "no GPU" is, because
+/// "no DRM card" and "no NVIDIA driver in this kernel" read there as a fault to fix (measured: `kern
+/// doctor`, `kern top` and `--gpus` on a Mac). Apple's virtualization gives a Linux VM no GPU to
+/// compute on, and kern's runtime is Linux.
+pub const MAC_VM_NOTE: &str =
+    "kern runs in a Linux VM on this Mac, and a Mac's GPU does not reach \
+     the VM: `--gpus` works on Linux with an NVIDIA card and on Windows under WSL. The GPU works for \
+     programs on macOS: a model server there (MLX, Ollama) is reached from a box at \
+     `host.kern.internal` (a sandbox needs `--net`)";
+
+/// How the Mac's GPU IS used, for the one place with room for it (`kern top`'s Overview). The
+/// address is Lima's for the Mac seen from the VM; MEASURED: a `kern sandbox run --net` reached an
+/// MLX server on the Mac's 127.0.0.1:8080 at that address, by the name `host.docker.internal` kern gives
+/// every box on a Mac, and got a generation in 0.3 s.
+pub const MAC_GPU_USE: &str = "the Mac's GPU works for macOS programs, not inside boxes: run the \
+     model on macOS (MLX, Ollama) and call it from a box at host.kern.internal (a sandbox needs --net)";
+
 pub fn foreign_shape_short(root: &Path) -> String {
     let Some(shape) = foreign_shape_in(root) else {
         return String::new();
@@ -975,7 +992,9 @@ pub fn foreign_shape_short(root: &Path) -> String {
 /// For the surfaces that have one line to say everything in, where `doctor` has a note line.
 pub fn with_foreign_shape(base: &str, root: &Path) -> String {
     let note = foreign_shape_note(root);
-    if note.is_empty() {
+    if note.is_empty() && crate::localtls::in_the_macs_vm() {
+        format!("{base}; {MAC_VM_NOTE}")
+    } else if note.is_empty() {
         base.to_string()
     } else {
         format!("{base}; {note}")
@@ -1367,6 +1386,8 @@ mod tests {
     /// no foreign shape, so a `Some` elsewhere is the node and not the function's optimism.
     #[test]
     fn a_root_with_nothing_in_it_has_no_foreign_shape() {
+        // Reads KERN_HOST_SHARED (the Mac case), so the environment is held.
+        let _g = crate::env_guard();
         let t = TmpDir::new("noshape");
         assert_eq!(foreign_shape_in(&t.0), None);
         assert_eq!(foreign_shape_note(&t.0), "");

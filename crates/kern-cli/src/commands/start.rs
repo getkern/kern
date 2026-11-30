@@ -2350,6 +2350,18 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
     // at `max-1` serialize instead of both passing. `KERN_MAX_CONCURRENT` is read unconditionally (not
     // gated on `KERN_SCOPE`) because this is the single point every box - direct or scope-re-exec'd -
     // passes exactly once. Cooperative, not a security boundary (see `fleet_gate_and_budget`).
+    // A SANDBOX'S NAME IS NOT A CONTAINER'S. `kern sandbox` and the SDKs name their boxes with a
+    // prefix (`history::kind_of`, the one statement of which), and every surface files a box by it:
+    // MEASURED, `kern run --name clisbx-x` was listed by `kern sandbox ls` as sandbox `x`, from
+    // `kern sandbox`, and removed by `kern sandbox rm x`. Refused on the verbs a person names
+    // containers with; `kern box` stays open, because the sandboxes themselves are started with it.
+    if crate::cli::run_verb() && crate::history::kind_of(name.as_str()) != "box" {
+        return Err(Error::Cli(format!(
+            "the name '{n}' starts with a prefix kern keeps for its sandboxes; give the container \
+             another --name (`kern sandbox create` makes a sandbox)",
+            n = name.as_str()
+        )));
+    }
     let name_claim = match registry::claim_name_capped(name.as_str(), fleet_max()) {
         Ok(registry::StartOutcome::Claimed(c)) => Some(c),
         Ok(registry::StartOutcome::NameBusy) => {
@@ -2431,7 +2443,7 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
             // contract; `run` keeps its boxes only because Docker does, so it must not also adopt a
             // box it did not make. `kern start` replays the record as `box`, so it is not refused.
             if crate::cli::run_verb() && previous.is_some() {
-                return Err(Error::Sandbox(format!(
+                return Err(Error::Cli(format!(
                     "the name '{n}' is already in use by a box `kern ps -a` lists: `kern rm {n}` \
                      removes it, `kern start {n}` starts it again, or give this one another --name",
                     n = name.as_str()
@@ -3234,14 +3246,19 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         } else {
             format!("cap-drop=ALL, cap-add={}", args.cap_add.join(","))
         };
-        // Announced on stderr (not TTY-gated): this is an HONESTY confirmation of the resolved posture
-        // - "never advertise a posture it did not get" - and is asserted by the sandbox_run tests. An
-        // SDK capturing the box's stderr must not mistake it for a box-start failure: the classifier
-        // skips benign `kern:` banner/warning/note lines before its startup-failure heuristic.
-        eprintln!(
-            "kern: security-profile=untrusted: seccomp={sec}, {caps_line}, read-only=on, \
-             no-new-privileges=on (Landlock and --require-limits untouched)"
-        );
+        // An HONESTY confirmation of the resolved posture ("never advertise a posture it did not
+        // get"), FOR A PERSON AT A TERMINAL, as the status panel is. Not into a pipe: a program
+        // running `kern box --security-profile untrusted` for each command it is given got this line
+        // in the stderr of every command it ran (measured with a real integrator's invocation; Docker
+        // prints nothing for its security options). `KERN_QUIET` silences it too. `kern inspect`
+        // shows the posture to anyone who asks after the fact.
+        // SAFETY: `isatty` on descriptor 2 reads nothing.
+        if unsafe { libc::isatty(2) } == 1 && !kern_common::env_flag("KERN_QUIET") {
+            eprintln!(
+                "kern: security-profile=untrusted: seccomp={sec}, {caps_line}, read-only=on, \
+                 no-new-privileges=on (Landlock and --require-limits untouched)"
+            );
+        }
     }
     // `--cap-add`/`--cap-drop`: resolve names to a CapSpec (unknown name → error) layered on the
     // always-dropped dangerous baseline.
@@ -3306,7 +3323,12 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
     if keep_groups {
         let would_clear = (!matches!(uid_range, UidRange::Off) || args.pod.is_some())
             && kern_isolation::id_range_available();
-        if would_clear {
+        // FOR A PERSON AT A TERMINAL, as the security-profile line: on a Jetson this note led the
+        // output of every `--gpus` call and sat inside what a program captured from a sandbox
+        // (measured: three GPU calls, three copies between the results). `KERN_QUIET` silences it.
+        // SAFETY: `isatty` on descriptor 2 reads nothing.
+        let at_terminal = unsafe { libc::isatty(2) } == 1;
+        if would_clear && at_terminal && !kern_common::env_flag("KERN_QUIET") {
             let ids: Vec<String> = kept_for.iter().map(u32::to_string).collect();
             eprintln!(
                 "kern: note: the granted device nodes open only through group(s) {}, so this box \
@@ -3409,6 +3431,19 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         extra_hosts: {
             let mut h = joined.as_ref().map(|j| j.hosts.clone()).unwrap_or_default();
             h.extend(resolve_add_hosts(args.add_hosts, args.share_net));
+            // ON A MAC EVERY BOX KNOWS THE MAC BY NAME, as every container does under Docker
+            // Desktop: `host.docker.internal` is the Mac, so a model server or a database running on
+            // macOS is reached by name rather than by Lima's address. A box that names it itself
+            // keeps its own entry.
+            // `host.kern.internal` is kern's own name for it, `host.docker.internal` the one files
+            // written for Docker already use.
+            if let Some(mac) = crate::commands::mac_host_address() {
+                for name in ["host.kern.internal", "host.docker.internal"] {
+                    if !h.iter().any(|(n, _)| n == name) {
+                        h.push((name.to_string(), mac.to_string()));
+                    }
+                }
+            }
             h
         },
         user_etc_files,
@@ -3714,24 +3749,6 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
     if !args.quiet && !managed {
         print_box_status(&args, cpus);
     }
-    if args.tty {
-        // Release the start-claim: `run_box_interactive` leaves via `process::exit` (raw-terminal
-        // teardown), which skips Drop - holding it here would leak one stale claim file per `-it`
-        // session. An interactive box never registers, so duplicate `-it` names stay allowed,
-        // exactly as before the claim existed.
-        drop(name_claim);
-        // `-it --egress-allow`: the same filter, gate and pump as the foreground box. MEASURED before:
-        // npm and `wget` in an `-it` box got "connection refused" from 127.0.0.1:3128, no proxy.
-        let egress = EgressPlan::from_args(&args)?;
-        return run_box_interactive(
-            spec,
-            scratch,
-            ports,
-            args.timeout,
-            egress.as_ref(),
-            args.keep.then_some(name.as_str()),
-        );
-    }
     // A persistent box (`--restart always`) is started by systemd in the foreground - systemd is the
     // supervisor. Send its output to the per-box log and register it so `kern ps`/`logs`/`stop` still
     // see it; below we re-register with PID 1 once it's up (so `kern exec` works) and unregister on exit.
@@ -3837,6 +3854,24 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
     // path (`run_detached` above) instead drops it on `return` - after the supervisor has
     // registered (readiness is signalled post-register, and `await_box_started` waits for it).
     drop(name_claim);
+    // `-it`: REGISTERED like every foreground box, then run on its terminal. It used to leave before
+    // the registration ("an interactive box never registers"), so a `kern run -it` shell that was
+    // answering commands was missing from `kern ps`, listed as `never ran` by `ps -a` and offered as
+    // stopped in `kern top` (measured; `docker ps` shows it `Up`).
+    if args.tty {
+        // `-it --egress-allow`: the same filter, gate and pump as the foreground box. MEASURED before:
+        // npm and `wget` in an `-it` box got "connection refused" from 127.0.0.1:3128, no proxy.
+        let egress = EgressPlan::from_args(&args)?;
+        return run_box_interactive(
+            spec,
+            scratch,
+            ports,
+            args.timeout,
+            egress.as_ref(),
+            args.keep.then_some(name.as_str()),
+            reg_state.take(),
+        );
+    }
     // Foreground: run the box (the runtime forks `-p` forwarders before the unshare and tears them
     // down when the box exits). `--timeout N`: arm a watchdog that SIGKILLs the box's PID 1 after N
     // seconds. The watchdog MUST be forked here - BEFORE `run_in_sandbox_with` makes the box's pid
@@ -3908,6 +3943,9 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         alive_fd,
         |pid1| {
             feed_timeout_pid(timeout_wd, pid1);
+            if let Some((dir, _, _)) = keep_record.as_ref() {
+                crate::keepbox::set_exit(dir, crate::keepbox::RUNNING_EXIT);
+            }
             if let Some((inst, path)) = reg_state.as_mut() {
                 inst.record_pid1(pid1);
                 // Record the box's DEDICATED cgroup PATH and its `(dev, ino)` IDENTITY now that PID 1
@@ -7053,13 +7091,11 @@ fn reexec_in_scope_if_possible(p: ScopeReexec) {
             ONCE.call_once(|| {
                 let what = if asked { "--memory is" } else { "resource caps are" };
                 eprintln!(
-                    "kern: warning: {what} not enforced on this host - the kernel doesn't delegate \
-                     the cgroup v2 `memory` controller (Microsoft's default WSL2 kernel, or Raspberry Pi \
-                     OS without `cgroup_enable=memory`). The box still runs and stays isolated \
-                     (namespaces + seccomp), but its RAM is UNCAPPED, including the 512M default. \
-                     Fix on WSL: add `kernelCommandLine = cgroup_enable=memory cgroup_memory=1` under \
-                     `[wsl2]` in `%UserProfile%\\.wslconfig`, then `wsl --shutdown`. Same limit as \
-                     Docker/Podman here. `kern doctor` reports it every time; this line prints once."
+                    "kern: warning: {what} not enforced on this host - {}. The box still runs and \
+                     stays isolated (namespaces + seccomp), but its RAM is UNCAPPED, including the \
+                     512M default. Same limit as Docker/Podman here. `kern doctor` reports it every \
+                     time.",
+                    uncapped_cause_and_fix()
                 );
             });
         }
@@ -8371,6 +8407,33 @@ fn image_id_now(image: Option<&str>) -> String {
         return String::new();
     }
     kern_compat::image_id_for_entry(&cache, &stem, r)
+}
+
+/// Why `--memory` does not bind here and what fixes it, for THIS host. One sentence named every
+/// host "Microsoft's default WSL2 kernel, or Raspberry Pi OS" and gave the WSL fix everywhere:
+/// MEASURED on openSUSE Leap 16, where the kernel has the controller and systemd hands the user
+/// manager only `pids`, so the `.wslconfig` advice was a dead end and the real step is a delegation
+/// drop-in (the one `kern doctor` and Docker's rootless guide name).
+fn uncapped_cause_and_fix() -> String {
+    let wsl = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .is_ok_and(|r| r.to_ascii_lowercase().contains("microsoft"));
+    if wsl {
+        return "the WSL2 kernel does not delegate the cgroup v2 `memory` controller. Fix: add \
+                `kernelCommandLine = cgroup_enable=memory cgroup_memory=1` under `[wsl2]` in \
+                `%UserProfile%\\.wslconfig`, then `wsl --shutdown`"
+            .into();
+    }
+    let in_kernel = std::fs::read_to_string("/sys/fs/cgroup/cgroup.controllers")
+        .is_ok_and(|c| c.split_whitespace().any(|x| x == "memory"));
+    if !in_kernel {
+        return "the kernel has no cgroup v2 `memory` controller enabled. Fix: boot it with \
+                `cgroup_enable=memory` (Raspberry Pi OS: append it to /boot/firmware/cmdline.txt)"
+            .into();
+    }
+    "the kernel has the `memory` controller and systemd does not hand it to your user. Fix: \
+     `/etc/systemd/system/user@.service.d/delegate.conf` with `[Service]` and \
+     `Delegate=cpu cpuset io memory pids`, then `sudo systemctl daemon-reload` and log in again"
+        .into()
 }
 
 /// Whether a recorded `box <name> ...` argv asks for a restart policy, among kern's flags (before

@@ -577,7 +577,7 @@ fn in_kerns_wsl_distro() -> bool {
 /// Whether this kern runs in the Mac's VM, whose browsers are the Mac's: the shim says which Mac
 /// directories it shares (`KERN_HOST_SHARED`), and the Mac's `kern` adds the authority to the login
 /// keychain right after `kern proxy trust` here.
-fn in_the_macs_vm() -> bool {
+pub(crate) fn in_the_macs_vm() -> bool {
     crate::global_env("KERN_HOST_SHARED").is_some()
 }
 

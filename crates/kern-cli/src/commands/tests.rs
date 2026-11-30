@@ -9093,6 +9093,8 @@ fn the_gpu_gate_names_every_service_that_asks_and_one_asker_keeps_its_sentence()
 /// it the GPU is refused and the sentence names the key; `allow_device_grants` still opens all.
 #[test]
 fn allow_gpu_grants_grants_the_gpu_and_nothing_else() {
+    // The gate reads KERN_HOST_SHARED (the Mac case), so the environment is held.
+    let _g = crate::env_guard();
     use super::{device_grant_problem_under, Grants};
     let svc = |f: &dyn Fn(&mut crate::compose::ComposeBox)| {
         let mut b = crate::compose::ComposeBox {

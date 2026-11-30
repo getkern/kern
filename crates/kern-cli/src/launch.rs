@@ -76,6 +76,18 @@ pub(crate) fn handoff() -> Option<u8> {
         crate::unset_global_env(GUARD);
         return None;
     }
+    // KERN'S OWN HELPERS STAY WHERE THEY WERE STARTED. A `__` verb is one kern spawns itself, and the
+    // spawner uses ITS pid: `__pod-holder` is recorded as the pod, and boxes and pasta enter
+    // `/proc/<that pid>/ns/*`. Handed over, the pod's namespaces were made by the launcher's child
+    // and the recorded pid was this process, still in the host's: every member failed with
+    // `setns(pod user) failed: Invalid argument` (measured: `kern compose up` typed on the Mac,
+    // whose progress display leaves the holder no terminal, so it qualified for the handoff).
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a.to_string_lossy().starts_with("__"))
+    {
+        return None;
+    }
     let path = socket_path()?;
     let meta = std::fs::symlink_metadata(&path).ok()?;
     {

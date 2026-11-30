@@ -405,6 +405,12 @@ pub fn release_held_layer() {
 
 /// Record this run's exit code against the kept box at `dir`, leaving the argv alone. Best effort:
 /// a box whose record cannot be updated is still a box the operator can start.
+/// The code a kept box's run is filed under from the moment it STARTS until it ends: what the box
+/// gets when its launcher dies first (the box goes with it, by SIGKILL). The run's own end overwrites
+/// it. MEASURED without it: a `kern run -it` whose terminal was closed, or whose `kern` was killed,
+/// read `never ran` in `kern ps -a` for a box that had run. Docker shows such a container `Exited`.
+pub const RUNNING_EXIT: i32 = 137;
+
 pub fn set_exit(dir: &Path, code: i32) {
     if let Some((argv, mut meta)) = read(dir) {
         meta.last_exit = Some(code);

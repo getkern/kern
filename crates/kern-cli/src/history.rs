@@ -118,6 +118,15 @@ pub fn classify(code: i32, signal: u8, oom: bool, timeout_s: u64, ran_ms: u64) -
     }
 }
 
+/// A sandbox's name as a PERSON uses it: a `kern sandbox create dev` box is `clisbx-dev` inside and
+/// `dev` to every verb that takes it, so the human surfaces show `dev`. Any other name is shown as
+/// it is. The JSON of `sandbox ls`/`history` has both: `name` is this one, the name the sandbox verbs
+/// take (MEASURED in an external round: `"name":"clisbx-dev"` was not a name `sandbox show` accepted),
+/// and `box` is the box's own, the one `kern ps`, `kern logs` and `kern inspect` take.
+pub fn shown_name(name: &str) -> &str {
+    name.strip_prefix(crate::sandboxcli::PREFIX).unwrap_or(name)
+}
+
 /// What kind of box a name is: see [`Entry::kind`].
 pub fn kind_of(name: &str) -> &'static str {
     if name.starts_with("pysbx-") {
@@ -976,7 +985,7 @@ pub fn sandbox_cmd(cmd: &SandboxCmd) -> Result<(), crate::error::Error> {
                 println!(
                     "{:<19} {:<24} {:<17} {:<26} {:>8}  {:<12} {}",
                     local_datetime(e.ended_ms),
-                    cut(&e.name, 24),
+                    cut(shown_name(&e.name), 24),
                     cut(&origin_with(&e.name, &e.via), 17),
                     cut(&e.image, 26),
                     dur(e.ran_ms),
@@ -1054,8 +1063,9 @@ fn cut(s: &str, n: usize) -> String {
 pub(crate) fn entry_json(e: &Entry) -> String {
     use kern_common::json_str;
     format!(
-        "{{\"ended_ms\":{},\"name\":{},\"kind\":{},\"image\":{},\"ran_ms\":{},\"exit_code\":{},\"outcome\":{},\"gpu\":{},\"mcp_client\":{}}}",
+        "{{\"ended_ms\":{},\"name\":{},\"box\":{},\"kind\":{},\"image\":{},\"ran_ms\":{},\"exit_code\":{},\"outcome\":{},\"gpu\":{},\"mcp_client\":{}}}",
         e.ended_ms,
+        json_str(shown_name(&e.name)),
         json_str(&e.name),
         json_str(e.kind()),
         json_str(&e.image),
@@ -1081,7 +1091,8 @@ fn sandbox_ls(json: bool) -> Result<(), crate::error::Error> {
     if json {
         for b in &live {
             println!(
-                "{{\"name\":{},\"kind\":{},\"pid\":{},\"up_s\":{}}}",
+                "{{\"name\":{},\"box\":{},\"kind\":{},\"pid\":{},\"up_s\":{}}}",
+                kern_common::json_str(shown_name(&b.name)),
                 kern_common::json_str(&b.name),
                 kern_common::json_str(kind(&b.name)),
                 b.pid,
@@ -1098,7 +1109,7 @@ fn sandbox_ls(json: bool) -> Result<(), crate::error::Error> {
     for b in &live {
         println!(
             "{:<32} {:<17} {:>8} {:>8}",
-            cut(&b.name, 32),
+            cut(shown_name(&b.name), 32),
             cut(&origin_with(&b.name, &via_of_labels(&b.labels)), 17),
             b.pid,
             match now.saturating_sub(b.started) {
@@ -1216,6 +1227,9 @@ mod tests {
         );
         assert_eq!(origin_with("pysbx-000000000001", "-"), "Python SDK/MCP");
         assert_eq!(origin_with("clisbx-dev", "-"), "kern sandbox");
+        assert_eq!(shown_name("clisbx-dev"), "dev");
+        assert_eq!(shown_name("pysbx-000000000001"), "pysbx-000000000001");
+        assert_eq!(shown_name("web"), "web");
         // A line of neither shape is not a row.
         assert!(Entry::parse("v2\t1\tx\n").is_none());
         assert!(Entry::parse("v3\t1000\tn\ti\t1\t0\tok\t-\t-\n").is_none());

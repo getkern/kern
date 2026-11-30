@@ -73,12 +73,19 @@ type BridgeNets = Vec<(String, String)>;
 /// overlaps a network already placed, is replaced by kern's own and SAID, because silently moving a
 /// network moves every address a peer may hard-code. Networks with no declaration take
 /// `10.89.<n>.0/24`, skipping any that overlap one already placed.
+/// Whether a service's network is the stack's: every service but one with its own `network_mode`
+/// (`host`, `none`), which stays out of the pod and off its bridges. THE ONE STATEMENT of that rule,
+/// read by the pod decision, the bridges, the join and the one-offs.
+pub(crate) fn in_pod_network(b: &crate::compose::ComposeBox) -> bool {
+    !b.net && !b.net_none
+}
+
 fn stack_bridge_networks(
     boxes: &[crate::compose::ComposeBox],
 ) -> Result<(BridgeNets, Vec<String>), Error> {
     let mut names: Vec<String> = boxes
         .iter()
-        .filter(|b| !b.net && !b.net_none)
+        .filter(|b| in_pod_network(b))
         .flat_map(|b| crate::nopod::effective_networks(&b.networks))
         .collect();
     names.sort_unstable();
@@ -833,7 +840,7 @@ fn outbound_targets(
     }
     boxes
         .iter()
-        .filter(|b| !b.net && !b.net_none && !b.only_internal_networks)
+        .filter(|b| in_pod_network(b) && !b.only_internal_networks)
         .filter(|b| members_supervised_in_process || !b.restart_always)
         .map(|b| b.name.clone())
         .collect()
@@ -905,8 +912,8 @@ fn gate_release(fd: &std::os::fd::OwnedFd) -> bool {
 /// Expand every service with more than one replica (`scale:`, `deploy.replicas`, `--scale
 /// svc=N`, the flag winning) into one box per replica, BEFORE the names are scoped: replica 1 keeps
 /// the service's name, replica N becomes the service `<name>-N`, a box of its own with its own
-/// namespace, address and ports, and each replica starts after the one before it, so replicas
-/// sharing a host port range pick their ports one at a time (MEASURED: three replicas of
+/// namespace, address and ports, and a replica of a service that publishes ports starts after the
+/// one before it, so replicas sharing a host port range pick their ports one at a time (MEASURED: three replicas of
 /// `18410-18413:80` took three different ports in each of four runs). A replica count of 0 runs
 /// none, as Docker's does.
 ///
@@ -986,7 +993,12 @@ fn expand_replicas(
             } else {
                 format!("{base}-{}", k - 1)
             };
-            if !r.depends_on.contains(&previous) {
+            // ONLY A SERVICE THAT PUBLISHES PORTS IS CHAINED: the order exists so replicas take a
+            // shared host range one at a time. Without ports there is nothing to pick, and the chain
+            // only serialised the start and printed one dependency level per replica (MEASURED on a
+            // Jetson: three CUDA replicas as `[cuda-1] -> [cuda-2] -> [cuda-3]`), where docker starts
+            // them together.
+            if !b.ports.is_empty() && !r.depends_on.contains(&previous) {
                 r.depends_on.push(previous);
             }
             out.push(r);
@@ -2601,7 +2613,7 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
     // sentence chosen without it described the bridge on a stack that ran on relays.
     let running_without_pod: Vec<String> = boxes
         .iter()
-        .filter(|b| registry::find(&b.name).is_some_and(|i| i.pod.is_empty() && !b.net))
+        .filter(|b| in_pod_network(b) && registry::find(&b.name).is_some_and(|i| i.pod.is_empty()))
         .map(|b| b.service.clone())
         .collect();
     let mode = stack_mode(no_pod, want_bridge, !running_without_pod.is_empty());
@@ -3449,7 +3461,11 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
     // port, two binds): `curl http://1.1.1.1` failed in 0 ms, and the box's `/etc/resolv.conf` came
     // from the IMAGE and looked perfectly healthy, which is why it reads as a DNS fault. A single
     // service is the first thing anyone tries.
-    let mut use_pod = !no_pod && boxes.iter().any(|b| !b.net);
+    // A POD ONLY FOR A STACK WITH A SERVICE TO PUT IN IT: one whose services all keep their own
+    // network mode (`host`, `none`) made a pod nobody joined, announced its outbound, and removed it
+    // again saying every service had exited, about a `network_mode: none` service that was running
+    // (measured; Docker says nothing of the kind).
+    let mut use_pod = !no_pod && boxes.iter().any(in_pod_network);
     // `start` CARRIES THE MODE, from the same registry fact the refusal above uses.
     //
     // MEASURED, and it is the reason this exists rather than a precaution. Bring a stack up with
@@ -3567,7 +3583,7 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
     } else {
         boxes
             .iter()
-            .filter(|b| !b.net && !b.net_none)
+            .filter(|b| in_pod_network(b))
             .filter_map(|b| {
                 let t = b.net_share.as_deref()?;
                 let target = boxes.iter().find(|o| o.service == t || o.name == t)?;
@@ -3845,6 +3861,12 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
             .iter()
             // A box that joins another's namespace has no alias of its own (see `joins`).
             .filter(|b| !joins.contains_key(&b.name))
+            // NOR DOES A SERVICE OFF THE STACK'S NETWORK (`network_mode: host` / `none`): under
+            // Docker its peers do not reach it by name and it does not reach theirs, and a relay
+            // cannot enter it. MEASURED in an external round: `--no-pod` with a `host` service and
+            // nginx failed `up` with "peer relay: entering the calling box's namespaces to serve
+            // 127.0.0.3:80: errno 1", where Docker started both.
+            .filter(|b| in_pod_network(b))
             .map(|b| {
                 // ITS JOINERS' PORTS ARE ITS PORTS: a box that joined this one listens in this
                 // namespace, so a peer reaches it at this service's name, as under Docker.
@@ -4330,7 +4352,7 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
                                 if let Some(f) = &ipc_arg {
                                     cmd.arg("--ipc").arg(f);
                                 }
-                                if use_pod && !b.net && !b.net_none && joining.is_none() {
+                                if use_pod && in_pod_network(b) && joining.is_none() {
                                     cmd.arg("--pod").arg(pod);
                                     // ON A BRIDGE the box joins the pod's USER namespace and keeps its
                                     // OWN network one, taking its address on the bridge. That is what
@@ -4926,6 +4948,29 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
                         b.service
                     )));
                 }
+                // COUNTED AS IT IS RELEASED, so a later failure in this loop does not leave the guard
+                // believing nothing started: it then waited its 5 s for a released box that was never
+                // going to leave. MEASURED: `up --wait-timeout 5` on a dependency still running
+                // returned after 10.0 s, Docker after 5.5 s.
+                if let Some(g) = _pod_guard.as_ref() {
+                    g.started.set(g.started.get() + 1);
+                }
+                // ITS RUN STARTS NOW, not when it was prepared: `ps` counts `Up` from the attempt
+                // record, which the supervisor wrote before the gate. MEASURED in an external round:
+                // a service released after an 8 s dependency read `Up 10 seconds` at once, Docker
+                // `Up Less than a second`.
+                if !b.depends_healthy.is_empty() || !b.depends_completed.is_empty() {
+                    if let Some(i) = crate::registry::find(&b.name) {
+                        crate::registry::set_box_attempt(
+                            &i.name,
+                            i.pid,
+                            crate::registry::Attempt::Running {
+                                since_ms: crate::registry::unix_ms(),
+                                restarts: 0,
+                            },
+                        );
+                    }
+                }
             }
         }
     }
@@ -5387,7 +5432,7 @@ fn compose_run(
     let join_target: Option<String> = boxes.get(idx).and_then(|b| {
         let t = b.net_share.as_deref()?;
         let host = boxes.iter().find(|o| o.service == t || o.name == t)?;
-        (!host.net && !b.net && !b.net_none).then(|| host.name.clone())
+        (!host.net && in_pod_network(b)).then(|| host.name.clone())
     });
     // `ipc:` for the one-off, resolved before the service is borrowed mutably below.
     let ipc_value: Option<String> = boxes.get(idx).and_then(|b| ipc_flag(b, boxes));
@@ -5419,7 +5464,7 @@ fn compose_run(
     // pod would hand a `none` service peers and egress. MEASURED with a sandbox service declaring
     // `network_mode: none`: `compose run` joined the stack's pod and announced outbound through
     // pasta, where Docker's one-off had no network at all.
-    } else if !b.net && !b.net_none && crate::pod::holder_pid(pod).is_some() {
+    } else if in_pod_network(b) && crate::pod::holder_pid(pod).is_some() {
         c.arg("--pod").arg(pod);
         // ON A BRIDGE, JOINING THE POD IS NOT ENOUGH. A member keeps its own network namespace and
         // takes an address on the bridge; a one-off that only joined the pod's USER namespace had no

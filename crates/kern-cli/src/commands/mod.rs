@@ -86,7 +86,7 @@ pub fn banner() -> Result<(), Error> {
     {b}kern sandbox create dev{z}                   {d}one that stays up: kern sandbox exec dev '...'{z}
     {b}kern sandbox ls{z}                           {d}the sandboxes running; history for the finished{z}
     {b}pip install kern-sandbox{z}                  {d}the Python SDK (npm install kern-sandbox: Node){z}
-    {b}kern-mcp --help{z}                           {d}kern MCP: how to add it to your MCP client{z}
+    {b}kern-mcp{z}                                  {d}kern MCP: how to add it to your MCP client{z}
   {c}This host{z}
     {b}kern top{z}                                  {d}live: host, GPUs, boxes, sandboxes, logs{z}
     {b}kern doctor{z}                               {d}what works here, and the fix for what does not{z}
@@ -490,6 +490,10 @@ pub struct BoxRunArgs<'a> {
 /// to the box. With an address of its own the host's address is the host.
 fn resolve_add_hosts(raw: &[(String, String)], share_net: bool) -> Vec<(String, String)> {
     let gateway = || -> String {
+        // ON A MAC THE HOST IS THE MAC, not the VM kern runs in: see `mac_host_address`.
+        if let Some(mac) = mac_host_address() {
+            return mac.to_string();
+        }
         if share_net {
             return "127.0.0.1".to_string();
         }
@@ -505,6 +509,27 @@ fn resolve_add_hosts(raw: &[(String, String)], share_net: bool) -> Vec<(String, 
             (name.clone(), ip)
         })
         .collect()
+}
+
+/// The Mac's address as kern's VM reaches it, when kern runs in the Mac's VM: Lima writes it into the
+/// VM's `/etc/hosts` as `host.lima.internal` (192.168.5.2 by default, Lima's own setting). It is what
+/// `host-gateway` and `host.docker.internal` mean there, as they mean the Mac under Docker Desktop.
+/// MEASURED before: `host-gateway` gave the VM's own address on the Mac (192.168.5.15), and a box
+/// asking `host.docker.internal:8080` for the Mac's model server was refused. `None` off a Mac.
+pub(crate) fn mac_host_address() -> Option<&'static str> {
+    static A: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    A.get_or_init(|| {
+        if !crate::localtls::in_the_macs_vm() {
+            return None;
+        }
+        let hosts = std::fs::read_to_string("/etc/hosts").ok()?;
+        hosts.lines().find_map(|l| {
+            let mut f = l.split_whitespace();
+            let ip = f.next()?;
+            (!ip.starts_with('#') && f.any(|n| n == "host.lima.internal")).then(|| ip.to_string())
+        })
+    })
+    .as_deref()
 }
 
 /// The host's primary IPv4 (the source address the default route would use), found by `connect()`ing a
@@ -1124,6 +1149,9 @@ fn run_box_interactive(
     // The kept box's name, when `kern run` keeps it: its last exit is recorded as the other paths
     // record it, so `kern ps -a` and `kern top` show `exited (N)`.
     keep: Option<&str>,
+    // The box's registry entry and its file, as the foreground path registered it: PID 1 is recorded
+    // in it once the box exists (`kern exec` reads it) and it is removed when the box is over.
+    mut reg: Option<(crate::registry::Instance, Option<PathBuf>)>,
 ) -> Result<(), Error> {
     let pty = crate::pty::open().map_err(|e| Error::Sandbox(format!("openpty: {e}")))?;
     spec.tty_slave = Some(pty.slave);
@@ -1156,6 +1184,19 @@ fn run_box_interactive(
         None,
         |pid1| {
             feed_timeout_pid(timeout_wd, pid1);
+            if let Some(dir) = keep.and_then(crate::keepbox::dir_of) {
+                crate::keepbox::set_exit(&dir, crate::keepbox::RUNNING_EXIT);
+            }
+            if let Some((inst, Some(_))) = reg.as_mut() {
+                inst.record_pid1(pid1);
+                (inst.cgroup, inst.cgroup_id) = crate::registry::box_cgroup_record(pid1);
+                if let Err(e) = crate::registry::register(inst) {
+                    eprintln!(
+                        "kern: warning: could not record the box's PID 1 in the registry: {e} - \
+                         `kern exec` on this box will not find it"
+                    );
+                }
+            }
             if let Some(e) = deliver_egress(&mut egress_pending, &mut egress_guard, pid1) {
                 egress_failed = Some(e);
             } else if let Some(gate) = egress_gate.as_mut() {
@@ -1178,6 +1219,14 @@ fn run_box_interactive(
         false,
     );
     cancel_foreground_timeout(timeout_wd);
+    // The box is over: out of the registry, with what sits beside its entry, as the foreground path
+    // leaves it (this one exits through `process::exit`, before that path's teardown).
+    if let Some((inst, Some(path))) = reg.as_ref() {
+        crate::commands::boxlog::finish_log_pump();
+        crate::registry::unregister(path);
+        crate::registry::clear_box_env(&inst.name, inst.pid);
+        crate::registry::clear_box_dirs(&inst.name);
+    }
     drop(egress_gate);
     // The box is over: its egress helpers go now (this path leaves through `process::exit`).
     drop(egress_guard);
@@ -6732,9 +6781,9 @@ fn handovers_to(name: &str) -> Vec<std::path::PathBuf> {
         .unwrap_or_default()
 }
 
-/// How long `compose up` waits for a `depends_healthy` / `depends_completed` condition before it
-/// gives up and aborts the bring-up. Docker's default `--wait` has no ceiling; we cap it so a stuck
-/// dependency fails loudly instead of hanging a scripted `up` forever. Generous enough for a cold
+/// How long `compose up` waits for a `depends_healthy` condition, or for a `depends_completed` one
+/// whose dependency is no longer running, before it gives up and aborts the bring-up. A completion
+/// dependency that is still running is waited for without a ceiling, as docker does. Generous enough for a cold
 /// database (postgres init + first health pass is a few seconds).
 const COMPOSE_CONDITION_TIMEOUT_SECS: u64 = 120;
 
@@ -7579,6 +7628,7 @@ fn wait_for_conditions(
         }
         eprintln!("  ⋯ waiting for '{dep}' to complete (for '{}')", b.name);
         let waited = Instant::now();
+        let mut gone_since: Option<Instant> = None;
         let mut beat = Duration::from_secs(30);
         loop {
             if waited.elapsed() >= beat {
@@ -7602,10 +7652,22 @@ fn wait_for_conditions(
                 )));
             }
             if Instant::now() >= deadline {
-                return Err(Error::Compose(format!(
-                    "box '{}': timed out after {limit}s waiting for '{dep}' to complete",
-                    b.name
-                )));
+                // A ONE-SHOT THAT IS STILL RUNNING IS WAITED FOR, as docker does: its condition has no
+                // ceiling. MEASURED on a Jetson: a `pull` service fetching a 1 GB model took over two
+                // minutes, and `up` gave up on it at 120 s while it was at 92%. The default ceiling now
+                // applies only once the dependency is gone without an exit record (with a short grace
+                // for the record to land); `--wait-timeout` still bounds the wait outright.
+                if wait_timeout.is_none() && is_box_alive(dep) {
+                    gone_since = None;
+                } else if wait_timeout.is_some()
+                    || gone_since.get_or_insert_with(Instant::now).elapsed()
+                        >= Duration::from_secs(5)
+                {
+                    return Err(Error::Compose(format!(
+                        "box '{}': timed out after {limit}s waiting for '{dep}' to complete",
+                        b.name
+                    )));
+                }
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -7846,7 +7908,16 @@ fn stop_stack(
     // for a box that was already gone, so the only way to say what this teardown stopped is to know
     // what was alive when it began.
     let was_alive: Vec<String> = names.iter().filter(|n| is_box_alive(n)).cloned().collect();
-    for batch in stop_batches(boxes, &names) {
+    // A SERVICE THAT HAS ALREADY EXITED IS NOT ASKED TO STOP: `stop` answers such a box with its
+    // bare name, as `docker stop` does, and inside a teardown that line said nothing (MEASURED: a
+    // `down` printed `home-pull-1` alone between two `stopped '...'` lines). Only a name that is not
+    // running AND has an exit record is left out, so a box running without a record is still reached.
+    let exited = registry::list_exited();
+    for mut batch in stop_batches(boxes, &names) {
+        batch.retain(|n| is_box_alive(n) || !exited.iter().any(|e| &e.name == n));
+        if batch.is_empty() {
+            continue;
+        }
         // A compose teardown waits the grace even for an init that cannot hear the signal, as
         // Docker does: see `DeafInit::WaitGrace`.
         let _ =
@@ -8258,7 +8329,7 @@ fn reconcile_decision(
 /// was reported clean by the dry run. One statement of the rule, three callers that cannot restate it
 /// differently.
 ///
-/// Not gated on `use_pod`'s third term (`any(!b.net)`) on purpose: services on the HOST network share
+/// Not gated on `use_pod`'s third term (`any(in_pod_network)`) on purpose: services on the HOST network share
 /// the host's namespace, so their internal ports collide just as surely. `use_pod` answers "create a
 /// pod?", this answers "can these ports coexist?" - different questions that happen to share two terms.
 /// Refuse a stack whose profiles resolve to HOST DEVICE NODES, unless the person running it said so
@@ -9047,6 +9118,38 @@ pub(crate) fn device_grant_problem_under<'a, I>(boxes: I, grants: Grants) -> Opt
 where
     I: IntoIterator<Item = &'a crate::compose::ComposeBox> + Clone,
 {
+    // ON A MAC THE ANSWER IS NOT A GRANT, AND NOT EVEN `--allow-device-grants` MAKES ONE: checked
+    // before that flag is read. MEASURED: with it, a `gpus: all` stack made its pod and printed the
+    // same `--gpus` error once per service before failing.
+    // The VM has no GPU to grant, so the grant advice below led
+    // to a second refusal (measured: `deploy.resources.reservations.devices` on the Mac mini asked
+    // for `--allow-device-grants`, and with it `--gpus` found no driver). The reason goes first.
+    if crate::localtls::in_the_macs_vm() {
+        let wants: Vec<String> = boxes
+            .clone()
+            .into_iter()
+            .filter(|b| b.device.is_some() || b.gpus.is_some() || b.runtime_nvidia)
+            // A replica is its service: `cuda` once, not `cuda`, `cuda-2`, `cuda-3`.
+            .map(|b| format!("'{}'", b.replica_of.as_deref().unwrap_or(b.service_name())))
+            .fold(Vec::new(), |mut v, n| {
+                if !v.contains(&n) {
+                    v.push(n);
+                }
+                v
+            });
+        if !wants.is_empty() {
+            let (noun, verb) = if wants.len() == 1 {
+                ("service", "asks")
+            } else {
+                ("services", "ask")
+            };
+            return Some(format!(
+                "{noun} {} {verb} for a GPU, and on a Mac there is none to hand it: {}",
+                wants.join(", "),
+                crate::gpu::MAC_VM_NOTE
+            ));
+        }
+    }
     if grants.all {
         return None;
     }
@@ -10319,10 +10422,26 @@ fn remove_orphan_boxes(boxes: &[crate::compose::ComposeBox], pod: &str) -> Vec<S
         .filter(|i| i.pod == pod && !declared.iter().any(|d| *d == i.name))
         .map(|i| i.name)
         .collect();
+    // AN ORPHAN THAT HAS ALREADY EXITED IS REMOVED TOO, as Docker removes a stopped orphan
+    // container: MEASURED in an external round, a finished one-shot of the other file stayed in
+    // `kern ps -a` after `down --remove-orphans` while the running orphan beside it went.
+    for e in registry::list_exited() {
+        if e.pod == pod && !declared.iter().any(|d| *d == e.name) && !orphans.contains(&e.name) {
+            registry::clear_waitexit_pod(pod, std::slice::from_ref(&e.name));
+            registry::clear_exited_named(&e.name, None);
+            remove_logs_of(&e.name);
+        }
+    }
     let mut stopped = Vec::new();
     for name in orphans {
         // Best effort and one at a time: an orphan that is already gone must not stop the rest.
         if stop(std::slice::from_ref(&name), false).is_ok() {
+            // REMOVED, NOT ONLY STOPPED, as `down` removes the file's own services and Docker its
+            // orphans: MEASURED on the VPS, `down --remove-orphans` left the orphan in `kern ps -a`
+            // as `exit 137`.
+            registry::clear_waitexit_pod(pod, std::slice::from_ref(&name));
+            registry::clear_exited_named(&name, None);
+            remove_logs_of(&name);
             stopped.push(name);
         }
     }
@@ -10513,10 +10632,34 @@ pub(crate) fn tear_down_stack_keeping(
     // not call this) leaves the exited services visible.
     if reap {
         registry::clear_waitexit_pod(pod, &names);
+        // EVERY SERVICE'S RECORD GOES BY ITS NAME TOO, because the reap above is keyed on the pod
+        // and a box with no pod records its exit with an empty one: a service outside the pod
+        // (`network_mode: none` or `host`) and every service of a `--no-pod` stack. Both stayed in
+        // `kern ps -a` after `down` (MEASURED: `exit 137` for the first, `Exited (0)` in an external
+        // round for the second), where Docker removes the containers. The names are this file's.
+        for n in &names {
+            registry::clear_exited_named(n, None);
+        }
     }
     // Tear the pod down QUIETLY (we just stopped the members, so `pod::remove`'s "members keep
     // running" note would contradict this). Only claim it was removed if one existed - a `--no-pod`
     // stack has none.
+    // A POD STILL IN USE IS KEPT, as docker keeps a network with active endpoints ("Resource is
+    // still in use") and names the orphan containers. MEASURED on a Jetson: two files in one directory
+    // are one project, and `compose -f other.yaml down` removed the pod under the first file's
+    // running services, whose published port stopped answering (curl exit 56).
+    let others: Vec<String> = registry::list()
+        .into_iter()
+        .filter(|i| i.pod == pod && !names.contains(&i.name))
+        .map(|i| i.name)
+        .collect();
+    if !others.is_empty() {
+        eprintln!(
+            "kern: warning: pod '{pod}' kept: still used by {}, of this project but not in this file (`down --remove-orphans` stops them)",
+            others.join(", ")
+        );
+        return ((outcome.stopped.len(), false), names);
+    }
     let (pod_existed, _) = crate::pod::teardown(pod);
     ((outcome.stopped.len(), pod_existed), names)
 }
@@ -11274,29 +11417,19 @@ fn run_terminal_verb(
             return Ok(true);
         }
         ComposeAction::Ps => {
-            // Reuse `kern ps` itself, scoped to this stack's pod - one renderer, so the compose view
-            // can never drift from `kern ps` (same columns, same status rules, same --json). `-a`
+            // Reuse `kern ps` itself, scoped to this stack - one renderer, so the compose view can
+            // never drift from `kern ps` (same columns, same status rules, same --json). `-a`
             // threads straight through, so `compose ps -a` shows the stack's recently-exited services;
             // the phantom worry (a PRIOR run of the same pod name) is closed at the source by `down`
             // reaping its own boxes' sidecars precisely (see `ComposeAction::Down`).
-            // THE POD FILTER FINDS NOTHING IN A `--no-pod` STACK, and the report was not "no pod",
-            // it was "no services". MEASURED: two boxes up and visible in `kern ps`, and
-            // `kern compose <file> ps` printing `0/2 services running` for the same stack, because a
-            // no-pod box carries an EMPTY `pod` field and the filter compared it against the stack's
-            // name. A status view that reports a running service as gone is worse than one that
-            // refuses, since it is the view a person consults to decide whether something is wrong.
             //
-            // The stack's box NAMES are the identity that holds in both modes, and they are already
-            // scoped `<pod>-<service>`, so a substring filter on `<pod>-` selects this stack and no
-            // other. Used only when the pod filter would match nothing, so a pod stack keeps the
-            // exact selection it had, including any member renamed by `container_name` (which the
-            // prefix would miss, and which keeps its `pod` field either way).
-            let in_pod = registry::list().iter().any(|b| b.pod == pod);
-            let filter = if in_pod {
-                ("pod".to_string(), pod.to_string())
-            } else {
-                ("name".to_string(), format!("{pod}-"))
-            };
+            // THE STACK'S OWN BOX NAMES ARE THE SELECTION, in every mode, and no registry filter is
+            // passed. Each filter tried before lost something, all MEASURED: `pod=` showed nothing for a
+            // `--no-pod` stack (an empty `pod` field) and missed the services outside the pod
+            // (`network_mode: host` / `none`: `compose ps -a` listed `web` and not the two running
+            // beside it, where Docker lists all three); the `<pod>-` substring caught other projects'
+            // boxes (`compose -p dn ps -a` listed `rdn-1922546`). The names come from the file, so a
+            // `container_name:` member and every running replica are in them.
             // `--services` ANSWERS FROM THE FILE, not from the registry, which is Docker's
             // behaviour and the only one that is useful: the list a deploy script iterates must be
             // the same whether the stack is up or down. Every other form asks `kern ps`.
@@ -11319,13 +11452,12 @@ fn run_terminal_verb(
             // `compose ps SERVICE...` LISTS THOSE SERVICES. The names were parsed and dropped, so
             // `ps -q stable` printed every service of the stack (MEASURED against Docker on a
             // recreate check, where it made the answer depend on the order of two lines).
-            let only: Option<Vec<String>> = (!services.is_empty()).then(|| {
-                boxes
-                    .iter()
-                    .filter(|b| selected(b))
-                    .map(|b| b.name.clone())
-                    .collect()
-            });
+            // With no service named, every box of this stack: its names are the selection.
+            let only: Vec<String> = boxes
+                .iter()
+                .filter(|b| selected(b))
+                .map(|b| b.name.clone())
+                .collect();
             // Each box's SERVICE as the file names it: a replica's is the replicated service's, a
             // `container_name:`'s is still its service's, as Docker's SERVICE column shows them.
             let service_of_box: Vec<(String, String, String)> = boxes
@@ -11344,12 +11476,12 @@ fn run_terminal_verb(
                 shape,
                 o.ps_quiet,
                 all,
-                std::slice::from_ref(&filter),
+                &[],
                 template,
                 // `--no-trunc`/`--last` are `kern ps`'s; the compose view adds the service selection
                 // and Docker's `-q` answer, an ID, through the ONE renderer.
                 PsView {
-                    only: only.as_deref(),
+                    only: Some(&only),
                     ids: true,
                     compose: true,
                     services: Some(&service_of_box),
@@ -11395,15 +11527,14 @@ fn run_terminal_verb(
                 // Counted the same way the view above selects, or the count contradicts the rows.
                 let running = registry::list()
                     .iter()
-                    .filter(|b| {
-                        if in_pod {
-                            b.pod == pod
-                        } else {
-                            boxes.iter().any(|x| x.name == b.name)
-                        }
-                    })
+                    .filter(|b| boxes.iter().any(|x| x.name == b.name))
                     .count();
-                if running < defined {
+                // ONLY WHEN `ps -a` HAS SOMETHING TO SHOW: before the first `up` and after a `down`
+                // it pointed at a view with only its header (MEASURED in an external round).
+                let exited = registry::list_exited()
+                    .iter()
+                    .any(|e| boxes.iter().any(|x| x.name == e.name));
+                if running < defined && exited {
                     let p = crate::ui::Palette::detect();
                     eprintln!(
                         "{d}{running}/{defined} services running - exited: kern compose … ps -a{z}",

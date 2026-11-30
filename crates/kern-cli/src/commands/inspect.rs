@@ -380,8 +380,9 @@ pub fn ps(
     // act on with a single `kill`.
     //
     // Silent when the two agree, which is every ordinary run, and silent under `--quiet`/`--format`,
-    // whose callers are parsing.
-    if !quiet && format.is_none() && filters.is_empty() {
+    // whose callers are parsing. Silent too in a view narrowed to some boxes (`compose ps`, which
+    // names its stack's boxes): a box with no record is not one of them.
+    if !quiet && format.is_none() && filters.is_empty() && view.only.is_none() {
         // A BOX IS KNOWN BY ITS IDENTITY, NOT ITS NAME. The cgroup's directory and a supervisor's
         // command line carry the name the box STARTED with, and `kern rename` changes the record
         // only: MEASURED on 0.56.0, `rename r r2` then `ps` warned that a box `r` ran with no
@@ -1528,6 +1529,12 @@ pub(crate) fn gpu_nodes_in(dev: &std::path::Path, host_dev: &std::path::Path) ->
             }
             // The per-card nodes only. `nvidiactl`, `nvidia-uvm` and `nvidia-modeset` go with any
             // card, so listing them would make one card look like four.
+            // WSL2'S GPU IS ONE NODE, `/dev/dxg`, carrying every adapter: a box granted it holds the
+            // GPU as surely as one holding `nvidia0` does. MEASURED: on WSL2 with an RTX 3060 a box
+            // running CUDA showed no GPU in `kern inspect` and no owner on `kern top`'s card row.
+            if n == "dxg" {
+                return Some(n);
+            }
             let rest = n.strip_prefix("nvidia")?;
             (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())).then_some(n)
         })
@@ -2658,7 +2665,7 @@ pub fn diff(name: &str, json: bool) -> Result<(), Error> {
 /// audit trail without a separate history store (prune/gc remove these, so it's "recent", not "all").
 pub fn history(count: usize) -> Result<(), Error> {
     registry::logs_dir().map_err(|e| Error::Sandbox(format!("logs dir: {e}")))?;
-    let mut rows: Vec<(String, i32, u64, bool)> = Vec::new(); // name, pid, mtime, alive
+    let mut rows: Vec<(String, Option<i32>, u64, bool)> = Vec::new(); // name, pid, mtime, alive
     for dir in registry::log_dirs() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -2683,7 +2690,30 @@ pub fn history(count: usize) -> Result<(), Error> {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs());
             let alive = unsafe { libc::kill(pid, 0) } == 0;
-            rows.push((name.to_string(), pid, mtime, alive));
+            rows.push((name.to_string(), Some(pid), mtime, alive));
+        }
+    }
+    // THE BOX HISTORY STORE TOO, because the logs are not a history: `run --rm` and `compose down`
+    // remove a box's log with it, as docker removes a container's. MEASURED on a Jetson after a day
+    // of `--rm` boxes and compose stacks: `kern history` said "no box history yet" while
+    // `kern sandbox history --all` listed 202 rows, the same boxes among them. A box already listed
+    // from its log is not repeated: each store row takes one exited log row of the same name whose
+    // last write is not after the end (a quiet box writes its log long before it ends), at most once.
+    let from_logs = rows.len();
+    let mut matched = vec![false; from_logs];
+    for e in crate::history::read_all() {
+        // `_`-prefixed names are kern's own throwaway boxes (a build's overlay probe), not runs.
+        if crate::history::kind_of(&e.name) != "box" || e.name.starts_with('_') {
+            continue;
+        }
+        let ended = e.ended_ms / 1000;
+        let twin = (0..from_logs).find(|&i| {
+            let (n, _, t, alive) = &rows[i];
+            !matched[i] && !alive && *n == e.name && *t <= ended + 5
+        });
+        match twin {
+            Some(i) => matched[i] = true,
+            None => rows.push((e.name, None, ended, false)),
         }
     }
     rows.sort_by_key(|b| std::cmp::Reverse(b.2)); // newest first
@@ -2716,7 +2746,7 @@ pub fn history(count: usize) -> Result<(), Error> {
         println!(
             "{b}{c}{:<nw$}{z} {:>8} {:>12}  {status}",
             truncate(name, nw),
-            pid,
+            pid.map_or_else(|| "-".to_string(), |p| p.to_string()),
             fmt_age(now.saturating_sub(*mtime)),
             b = p.b,
             c = p.c,
@@ -3995,6 +4025,15 @@ pub fn pause(names: &[String], all: bool, freeze: bool) -> Result<(), Error> {
 /// IN THE DIRECTORY THE BOX WAS CREATED IN, because a relative `-v ./data:/data` means nothing
 /// anywhere else. A directory that is gone is a refusal that names it, rather than a box whose mounts
 /// quietly resolve against wherever the operator happens to stand.
+/// Start one kept box and return its start's exit code: the start that `kern top`'s `r` makes.
+/// NOT [`start_kept`], which makes the code THIS PROCESS'S (`std::process::exit`), as `kern start
+/// <one>` must. MEASURED: `r` on a stopped box started it and ended `kern top` with it.
+pub fn start_kept_code(name: &str) -> Result<i32, Error> {
+    let self_exe = std::env::current_exe()
+        .map_err(|e| Error::Sandbox(format!("cannot locate the kern binary: {e}")))?;
+    start_one_kept(&self_exe, name)
+}
+
 pub fn start_kept(names: &[String], attach_after: bool) -> Result<(), Error> {
     let self_exe = std::env::current_exe()
         .map_err(|e| Error::Sandbox(format!("cannot locate the kern binary: {e}")))?;
@@ -4157,6 +4196,13 @@ pub fn restart(names: &[String], grace: Option<u64>) -> Result<(), Error> {
 /// `start`. The image is resolved (pulled when it is missing), as Docker's `create` pulls. Prints
 /// the box's name, which is what kern's other verbs take, where Docker prints an id.
 pub fn create(name: &str, image: &str, argv: &[String]) -> Result<(), Error> {
+    // The prefixes kern keeps for its sandboxes, refused as `kern run` refuses them (see there).
+    if crate::history::kind_of(name) != "box" {
+        return Err(Error::Cli(format!(
+            "the name '{name}' starts with a prefix kern keeps for its sandboxes; give the container \
+             another --name (`kern sandbox create` makes a sandbox)"
+        )));
+    }
     crate::cli::parse(argv)?;
     if registry::find_ref(name).is_some()
         || crate::keepbox::dir_of(name).is_some_and(|d| std::fs::symlink_metadata(d).is_ok())

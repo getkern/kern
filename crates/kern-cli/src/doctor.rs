@@ -131,6 +131,14 @@ fn check_scope_toll() -> R {
     // carry its method, and is not what the reader acts on. The action is the command, and the
     // command is the same whether the toll is 4 ms or 40. Per-host numbers belong in BENCHMARKS.md,
     // beside the machine and the method, which is the only place a figure means anything.
+    // ON A MAC THERE IS NOTHING TO TYPE. A command reaches the VM over ssh, in a login session; a
+    // typed one keeps its terminal there and pays the move, and one with no terminal (a script, an
+    // agent, the SDKs) goes through kern's launcher, already inside the tree. The advice below,
+    // `systemd-run --user --scope bash`, is a shell in the VM the Mac's user never sees (measured:
+    // `kern doctor` from the Mac's Terminal printed it as the one warning of a working install).
+    if crate::localtls::in_the_macs_vm() {
+        return mac_scope_row();
+    }
     R::Warn(
         "this session is outside the systemd user manager, so every box first asks systemd to move it"
             .into(),
@@ -2600,13 +2608,10 @@ fn check_tools() -> Vec<R> {
             "",
             "install zstd (apt install zstd / dnf install zstd / apk add zstd); gzip images pull without it",
         ),
-        // Optional, per-feature.
-        tool_opt(
-            "sshd",
-            "kern box --ssh",
-            "",
-            "install openssh-server in your images",
-        ),
+        // NO `sshd` ROW: `--ssh` starts the sshd of the box's IMAGE (`kern_isolation::ssh` looks in
+        // the box's own root), so the host's copy was a reading of something kern does not use. It
+        // warned on a WSL2 host without one, where `--ssh` works with an image that has it, and it
+        // said "found" on a Mac, where that proved nothing (measured on both, 30/11).
         // INFORMATION, NOT A WARNING: only `-v sshfs://` volumes need it, and a host without it
         // runs every box. As a warning it was one of the two on a clean WSL2 host (18/11), which
         // trains a reader to skip the yellow lines that do matter (pasta, below, stays a warning).
@@ -2627,9 +2632,15 @@ fn check_tools() -> Vec<R> {
             // was loopback-only whatever pasta does, which was the default before.
             "outbound networking for boxes and pods (NAT + DNS)",
             "`--net none` keeps a box on its own loopback; `--net host` gives it the host's stack",
-            "install passt (apt install passt / dnf install passt / apk add passt / zypper install passt); without it a box or a pod \
-             starts with its own loopback only (kern warns) - nothing reaches the network (no apk add / \
-             pip install). kern uses pasta if present, it does not ship it",
+            // WHERE THERE IS NO PACKAGE, THE SOURCE: Ubuntu 22.04 has none, and that is every Jetson on
+            // L4T 36 (`apt-cache policy passt`: no candidate, measured on an Orin), so the line ended at
+            // an `apt` error. passt builds with `make` alone: 20 s there, and the box then reached the
+            // internet. passt.top's static builds are x86_64 only.
+            "install passt (apt install passt / dnf install passt / apk add passt / zypper install passt; \
+             with no package, as on Ubuntu 22.04 and a Jetson: `git clone https://passt.top/passt && \
+             cd passt && make && sudo make install`); without it a box or a pod starts with its own \
+             loopback only (kern warns) - nothing reaches the network (no apk add / pip install). kern \
+             uses pasta if present, it does not ship it",
         ),
         landlock(),
     ]
@@ -2884,6 +2895,9 @@ fn no_card_row(root: &std::path::Path) -> R {
         );
     }
     let note = crate::gpu::foreign_shape_short(root);
+    if note.is_empty() && crate::localtls::in_the_macs_vm() {
+        return mac_gpu_row();
+    }
     if note.is_empty() {
         return R::ok(
             "gpu none: no DRM card on this host, so there is nothing for --gpus to hand over"
@@ -3124,6 +3138,20 @@ fn gpu_row(
             .iter()
             .find(|c| c.pci_address.as_deref() == Some(addr))
     });
+    // A JETSON'S GPU IS NOT ON PCI and has no `/dev/nvidiaN`, so the join above finds nothing; it
+    // is granted by `--gpus all` through the board's own path. MEASURED on an Orin (L4T R36.4): this
+    // row said "no grant path, --gpus does not name this card" while `--gpus all` ran CUDA in a box
+    // and in a sandbox. The display controller beside it (`drm`) is still not a GPU to grant.
+    if matched.is_none()
+        && g.pci_address.is_none()
+        && g.driver.as_deref() == Some("nv_platform")
+        && std::path::Path::new("/etc/nv_tegra_release").exists()
+    {
+        return R::ok_note(
+            &format!("gpu {id}: the Jetson's integrated GPU, which --gpus all grants"),
+            "it shares the board's RAM (`kern top` shows it as memory unified with RAM)",
+        );
+    }
     let Some(card) = matched else {
         // A card with no grant. Saying WHY keeps this from reading as a fault of the host: an AMD
         // card or a display core is not broken, it is outside what this build hands over.
@@ -3210,6 +3238,24 @@ fn join_paths(paths: &[std::path::PathBuf]) -> String {
             .iter()
             .map(|p| p.display().to_string())
             .collect::<Vec<_>>(),
+    )
+}
+
+/// The GPU row on a Mac: the GPU is there and works for macOS programs, which boxes reach over the
+/// network. Its own function so `every_doctor_row_fits_a_terminal` holds it to the bounds too.
+fn mac_gpu_row() -> R {
+    R::ok_note(
+        "gpu: the Mac's GPU stays with macOS, outside kern's VM",
+        "run the model on macOS (MLX, Ollama) and reach it from a box at host.kern.internal",
+    )
+}
+
+/// The session row on a Mac (see the caller). Its own function for the same test.
+fn mac_scope_row() -> R {
+    R::ok_note(
+        "the Mac's commands reach the VM over ssh",
+        "a typed one pays a few ms to join the user manager; one with no terminal (scripts, agents, \
+         SDKs) goes through kern's launcher",
     )
 }
 
@@ -4079,6 +4125,9 @@ mod tests {
         let _g = crate::env_guard();
         let mut all = rows();
         assert!(all.len() > 5, "the list did not assemble: {}", all.len());
+        // The Mac's rows, which a Linux test host never produces.
+        all.push(mac_gpu_row());
+        all.push(mac_scope_row());
         // EVERY state each pure verdict can be in, not the one this host happens to be in. Driven
         // exhaustively rather than sampled: the first two versions of this test each found exactly
         // one more row per CI run, because each added only the state that had just failed.
@@ -4217,6 +4266,8 @@ mod tests {
     /// Both shapes are built under a root, so both are asserted on any host.
     #[test]
     fn the_no_card_row_is_ok_and_names_a_gpu_it_cannot_grant() {
+        // Reads KERN_HOST_SHARED (the Mac case), so the environment is held.
+        let _g = crate::env_guard();
         let base = std::env::temp_dir().join(format!("kern-doctor-nocard-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let empty = base.join("empty");

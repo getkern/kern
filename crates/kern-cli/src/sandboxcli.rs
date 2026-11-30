@@ -98,6 +98,8 @@ pub enum Verb {
         image: Option<String>,
         net: bool,
         memory: Option<String>,
+        /// `--gpus SPEC`, handed to `kern box` as it is (the SDKs' `gpus=`).
+        gpus: Option<String>,
         timeout_s: u64,
         code: String,
     },
@@ -107,6 +109,7 @@ pub enum Verb {
         image: Option<String>,
         net: bool,
         memory: Option<String>,
+        gpus: Option<String>,
     },
     /// Run `code` in a sandbox `create` made.
     Exec {
@@ -119,8 +122,9 @@ pub enum Verb {
 }
 
 const USAGE_RUN: &str =
-    "sandbox run [-l python|node|sh] [--image IMG] [--net] [--memory SIZE] [--timeout SECONDS] <code | ->";
-const USAGE_CREATE: &str = "sandbox create <name> [--image IMG] [--net] [--memory SIZE]";
+    "sandbox run [-l python|node|sh] [--image IMG] [--net] [--memory SIZE] [--gpus SPEC] [--timeout SECONDS] <code | ->";
+const USAGE_CREATE: &str =
+    "sandbox create <name> [--image IMG] [--net] [--memory SIZE] [--gpus SPEC]";
 const USAGE_EXEC: &str = "sandbox exec <name> [-l python|node|sh] <code | ->";
 const USAGE_RM: &str = "sandbox rm <name>";
 
@@ -158,6 +162,7 @@ fn parse_verb(verb: &str, args: &[&str]) -> Option<Result<Verb, Error>> {
     let mut image = None;
     let mut net = false;
     let mut memory = None;
+    let mut gpus = None;
     let mut timeout_s = 30u64;
     let mut words: Vec<&str> = Vec::new();
     let mut i = 0;
@@ -179,6 +184,13 @@ fn parse_verb(verb: &str, args: &[&str]) -> Option<Result<Verb, Error>> {
                 i += 1;
                 memory = Some((*args.get(i)?).to_string());
             }
+            // THE SDKs' `gpus=`, from the shell: without it a sandbox from here could not use a GPU
+            // that one from Python could (measured on WSL2 with an RTX 3060). The spec is `kern
+            // box`'s and goes through untouched, refused there by the parser that owns it.
+            "--gpus" if verb == "run" || verb == "create" => {
+                i += 1;
+                gpus = Some((*args.get(i)?).to_string());
+            }
             "--timeout" if verb == "run" => {
                 i += 1;
                 timeout_s = args.get(i)?.parse().ok().filter(|t| *t > 0)?;
@@ -189,17 +201,30 @@ fn parse_verb(verb: &str, args: &[&str]) -> Option<Result<Verb, Error>> {
         }
         i += 1;
     }
-    let name = |w: &str| -> Option<String> {
-        let full = format!("{PREFIX}{w}");
-        kern_common::BoxName::parse(&full).ok()?;
-        Some(w.to_string())
-    };
+    // THE NAME IS CHECKED AS ITSELF, and refused with the rule it broke. Checked only behind the
+    // prefix, `.` and `..` were taken (`clisbx-.` is a valid box name) and `a b` was answered with
+    // the usage line, which does not say the NAME was the problem (measured).
+    if matches!(verb, "create" | "exec" | "rm") {
+        if let Some(w) = words.first() {
+            let full = format!("{PREFIX}{w}");
+            if let Err(why) =
+                kern_common::BoxName::parse(w).and_then(|_| kern_common::BoxName::parse(&full))
+            {
+                return Some(Err(Error::Sandbox(format!(
+                    "name '{w}': {}",
+                    why.replacen("box name", "a name", 1)
+                ))));
+            }
+        }
+    }
+    let name = |w: &str| -> Option<String> { Some(w.to_string()) };
     Some(Ok(match (verb, words.as_slice()) {
         ("run", [code]) => Verb::Run {
             lang,
             image,
             net,
             memory,
+            gpus,
             timeout_s,
             code: (*code).to_string(),
         },
@@ -208,6 +233,7 @@ fn parse_verb(verb: &str, args: &[&str]) -> Option<Result<Verb, Error>> {
             image,
             net,
             memory,
+            gpus,
         },
         ("exec", [n, code]) => Verb::Exec {
             name: name(n)?,
@@ -267,20 +293,78 @@ fn box_argv(name: &str, image: &str, net: bool, memory: Option<&str>) -> Vec<Str
     argv
 }
 
+/// `--gpus SPEC` onto a sandbox's `kern box` argv, before the workload (`--`).
+fn push_gpus(argv: &mut Vec<String>, gpus: Option<&str>) {
+    if let Some(g) = gpus {
+        argv.extend(["--gpus".to_string(), g.to_string()]);
+    }
+}
+
 /// Run this binary with `argv`, its output captured; `(exit code, stdout, stderr)`.
 fn kern_captured(argv: &[String]) -> Result<(i32, Vec<u8>, Vec<u8>), Error> {
     let exe = std::env::current_exe()
         .map_err(|e| Error::Sandbox(format!("locating this kern binary: {e}")))?;
-    let out = Command::new(exe)
+    let mut child = Command::new(exe)
         .args(argv)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| Error::Sandbox(format!("starting the sandbox: {e}")))?;
-    let code = out.status.code().unwrap_or_else(|| {
+    // EACH STREAM READ ON ITS OWN THREAD, and waited for only so long once the command has exited.
+    // A process the code left running in the sandbox (`setsid ... &`) keeps a copy of the call's
+    // stdout, so reading to EOF waited for it: MEASURED, `kern sandbox exec dev '(setsid sleep 779
+    // &); echo started'` never returned, where `docker exec` returns in 2 s. Same bound here.
+    let reader = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        if let Some(mut p) = pipe {
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 65536];
+                while let Ok(n) = p.read(&mut buf) {
+                    if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        rx
+    };
+    use std::io::Read;
+    let out_rx = reader(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err_rx = reader(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let status = child
+        .wait()
+        .map_err(|e| Error::Sandbox(format!("waiting for the sandbox: {e}")))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let drain = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+        let mut v = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(chunk) => v.extend_from_slice(&chunk),
+                // Disconnected: the stream ended. Timeout: something in the sandbox still holds it.
+                Err(_) => break,
+            }
+        }
+        v
+    };
+    let stdout = drain(out_rx);
+    let stderr = drain(err_rx);
+    let code = status.code().unwrap_or_else(|| {
         use std::os::unix::process::ExitStatusExt;
-        128 + out.status.signal().unwrap_or(0)
+        128 + status.signal().unwrap_or(0)
     });
-    Ok((code, out.stdout, out.stderr))
+    Ok((code, stdout, stderr))
 }
 
 /// Print what the box printed, keep the call in `kern sandbox show`, and say the exit code.
@@ -308,6 +392,11 @@ fn finish(box_name: &str, lang: Lang, code_text: &str, run: (i32, Vec<u8>, Vec<u
     code
 }
 
+/// The start of kern's OOM line for a box that hit ITS OWN cap (`commands/start.rs`), which `sandbox
+/// run` says in its own words. The host-wide OOM line is a different sentence and is kept.
+const OOM_NOTE: &[u8] =
+    b"kern: the workload was killed by the kernel's OOM killer against this box's own memory cap";
+
 /// Carry out a verb. Returns the exit code to leave with.
 pub fn run(verb: &Verb) -> Result<i32, Error> {
     match verb {
@@ -316,6 +405,7 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
             image,
             net,
             memory,
+            gpus,
             timeout_s,
             code,
         } => {
@@ -323,14 +413,26 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
             let name = format!("{PREFIX}{}", random_hex());
             let image = image.as_deref().unwrap_or(lang.image());
             let mut argv = box_argv(&name, image, *net, memory.as_deref());
+            push_gpus(&mut argv, gpus.as_deref());
             argv.extend([
                 "--timeout".to_string(),
                 timeout_s.to_string(),
                 "--".to_string(),
             ]);
             argv.extend(lang.argv(code));
-            let out = kern_captured(&argv)?;
-            let rc = finish(&name, *lang, code, out);
+            let (rc, stdout, stderr) = kern_captured(&argv)?;
+            // kern's OOM note speaks of a box and of `vcpu:` profiles; this verb says it in its own
+            // words below, from the history's verdict.
+            let own_cap = stderr
+                .split(|b| *b == b'\n')
+                .any(|l| l.starts_with(OOM_NOTE));
+            let stderr: Vec<u8> = stderr
+                .split_inclusive(|b| *b == b'\n')
+                .filter(|l| !l.starts_with(OOM_NOTE))
+                .flatten()
+                .copied()
+                .collect();
+            let rc = finish(&name, *lang, code, (rc, stdout, stderr));
             // A 137 SAYS NOTHING BY ITSELF, and for a timeout nothing else did: the box printed
             // nothing (an OOM has kern's own line already). The verdict is the one kern wrote to the
             // history for this box.
@@ -340,10 +442,22 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
                     .rev()
                     .find(|e| e.name == name)
                     .map(|e| e.outcome);
-                if ended == Some(crate::history::Outcome::Timeout) {
-                    eprintln!(
+                match ended {
+                    Some(crate::history::Outcome::Timeout) => eprintln!(
                         "kern: sandbox: timed out after {timeout_s} s (--timeout to give it longer)"
-                    );
+                    ),
+                    // SIGSYS IS THE SANDBOX'S OWN FILTER: its posture is `--seccomp-deny=kill`, so a
+                    // blocked system call (`mount`, `unshare`, `ptrace`, `bpf`...) ends the code.
+                    // MEASURED: it left with 159 and said nothing, and the history read `signal-31`.
+                    Some(crate::history::Outcome::Signal(31)) => eprintln!(
+                        "kern: sandbox: stopped by its seccomp filter, the code made a system call \
+                         sandboxes do not allow (SIGSYS)"
+                    ),
+                    Some(crate::history::Outcome::Oom) if own_cap => eprintln!(
+                        "kern: sandbox: out of memory, past its {} cap (--memory to give it more)",
+                        memory.as_deref().unwrap_or(DEFAULT_MEMORY)
+                    ),
+                    _ => {}
                 }
             }
             Ok(rc)
@@ -353,6 +467,7 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
             image,
             net,
             memory,
+            gpus,
         } => {
             let full = format!("{PREFIX}{name}");
             // IN THIS VERB'S WORDS, because the refusal `kern box` gives names the box
@@ -367,6 +482,7 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
             }
             let image = image.as_deref().unwrap_or(Lang::Python.image());
             let mut argv = box_argv(&full, image, *net, memory.as_deref());
+            push_gpus(&mut argv, gpus.as_deref());
             argv.extend(
                 ["-d", "--init", "--", "sleep", "infinity"]
                     .iter()
@@ -374,12 +490,22 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
             );
             let (code, _, stderr) = kern_captured(&argv)?;
             if code != 0 {
+                // THE RACE THE CHECK ABOVE CANNOT SEE: two `create`s of one name at once both pass
+                // it, and the loser gets `kern box`'s refusal, which names `clisbx-<name>` (measured,
+                // three in parallel: one up, two refused that way). Same words as the check.
+                if String::from_utf8_lossy(&stderr).contains("is already starting or running") {
+                    eprintln!(
+                        "kern: sandbox '{name}' is already running: `kern sandbox exec {name} <code>` \
+                         runs code in it, `kern sandbox rm {name}` removes it"
+                    );
+                    return Ok(1);
+                }
                 let _ = std::io::Write::write_all(&mut std::io::stderr(), &stderr);
                 return Ok(code);
             }
             println!(
                 "sandbox '{name}' is up ({image}, {}): `kern sandbox exec {name} <code>`, `kern sandbox rm {name}`",
-                if *net { "network on" } else { "no network" }
+                if *net { "the host's network, loopback included" } else { "no network" }
             );
             Ok(0)
         }
@@ -437,6 +563,7 @@ mod tests {
                 image: None,
                 net: false,
                 memory: None,
+                gpus: None,
                 timeout_s: 30,
                 code: "print(1)".into()
             })
@@ -459,6 +586,7 @@ mod tests {
                 image: None,
                 net: true,
                 memory: Some("1g".into()),
+                gpus: None,
                 timeout_s: 5,
                 code: "console.log(1)".into()
             })
@@ -470,6 +598,7 @@ mod tests {
                 image: None,
                 net: true,
                 memory: None,
+                gpus: None,
             })
         );
         assert_eq!(
@@ -494,7 +623,6 @@ mod tests {
             &["run", "-l", "cobol", "x"],
             &["run", "--timeout", "0", "x"],
             &["create"],
-            &["create", "../x"],
             &["exec", "dev"],
             &["rm", "a", "b"],
             &["rm", "--net", "dev"],
@@ -502,6 +630,29 @@ mod tests {
             assert!(
                 matches!(parse(bad), Some(Err(Error::Usage(_)))),
                 "{bad:?} must be a usage error"
+            );
+        }
+        // `--gpus` is the SDKs' `gpus=`: carried to `kern box` untouched, on run and create.
+        match parse(&["run", "--gpus", "all", "print(1)"]).and_then(Result::ok) {
+            Some(Verb::Run { gpus, .. }) => assert_eq!(gpus.as_deref(), Some("all")),
+            other => panic!("{other:?}"),
+        }
+        match parse(&["create", "g", "--gpus", "device=0"]).and_then(Result::ok) {
+            Some(Verb::Create { gpus, .. }) => assert_eq!(gpus.as_deref(), Some("device=0")),
+            other => panic!("{other:?}"),
+        }
+        let mut argv = box_argv("clisbx-g", "python:3.12-slim", false, None);
+        push_gpus(&mut argv, Some("all"));
+        assert_eq!(
+            argv.iter().rev().take(2).collect::<Vec<_>>(),
+            ["all", "--gpus"]
+        );
+        // A name that is not one is refused with the rule it broke, not the usage line.
+        for bad in ["../x", ".", "..", "a b"] {
+            let r = parse(&["create", bad]);
+            assert!(
+                matches!(&r, Some(Err(Error::Sandbox(m))) if m.starts_with(&format!("name '{bad}'"))),
+                "{bad:?}: {r:?}"
             );
         }
     }

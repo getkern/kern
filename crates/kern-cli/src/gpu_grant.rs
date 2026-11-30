@@ -2511,7 +2511,21 @@ fn resolve_recorded(
         symlinks,
         ldconfig_dirs: dirs,
         tools: driver_tools_under(root),
-        configs: driver_configs_under(root),
+        configs: {
+            let mut c = driver_configs_under(root);
+            // A JETSON'S RELEASE FILE GOES WITH ITS GPU, as docker's NVIDIA runtime binds it: it is
+            // how a framework tells JetPack from a desktop CUDA. MEASURED on an Orin (L4T R36.4):
+            // without it ollama logged "jetpack not detected ... skipping" for its `cuda_jetpack6`
+            // libraries, found the desktop builds unable to run the Orin (`cc=870`) and ran on the
+            // CPU; docker's container, given the file, has it. The CSV lists do not name it.
+            if csv.is_some() {
+                let release = root.join(TEGRA_RELEASE_REL);
+                if release.is_file() && !c.iter().any(|(_, t)| t == "/etc/nv_tegra_release") {
+                    c.push((release, "/etc/nv_tegra_release".to_string()));
+                }
+            }
+            c
+        },
         dirs: csv
             .as_ref()
             .map(|c| c.dirs.iter().filter(|d| d.is_dir()).cloned().collect())
@@ -4807,6 +4821,19 @@ mod tests {
             "without nv_tegra_release the desktop rule must apply (the positive control)"
         );
         assert!(g.at_host_paths, "a Jetson grant must keep NVIDIA's paths");
+        // The release file goes with a Jetson's GPU, as docker's NVIDIA runtime binds it (ollama
+        // reads it to pick its JetPack libraries), and never with a desktop's.
+        let tegra_release =
+            |c: &[(PathBuf, String)]| c.iter().any(|(_, t)| t == "/etc/nv_tegra_release");
+        assert!(
+            tegra_release(&g.configs),
+            "nv_tegra_release not bound: {:?}",
+            g.configs
+        );
+        assert!(
+            !tegra_release(&desktop.configs),
+            "a desktop grant binds nv_tegra_release"
+        );
         assert!(
             has(&g.libraries, "libcuda.so.1.1"),
             "libcuda.so.1.1 is not in the grant: {:?}",

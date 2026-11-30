@@ -520,6 +520,11 @@ pub fn run() -> Result<(), crate::error::Error> {
     if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } != 0 {
         return snapshot();
     }
+    // WHAT WAS TYPED BEFORE THE SCREEN OPENED IS NOT FOR IT: lines pasted after `kern top` in one
+    // block reached it as keys. MEASURED on WSL2: `kern rm -f gpuhold` pasted under `kern top` was
+    // read as keystrokes, and its `r` restarted the selected box.
+    // SAFETY: tcflush on stdin only discards bytes the terminal has queued for us.
+    unsafe { libc::tcflush(fd, libc::TCIFLUSH) };
     // Save the cooked termios for the signal handler, then install handlers (before the alt screen)
     // so a SIGHUP/SIGTERM mid-TUI still restores the terminal. `orig`/`fd` are `Copy`.
     unsafe { *std::ptr::addr_of_mut!(RESTORE) = Some((orig, fd)) };
@@ -784,9 +789,11 @@ pub fn run() -> Result<(), crate::error::Error> {
         // are re-read immediately; a pure navigation key just re-renders the existing snapshot.
         let mut dirty = false;
         match std::mem::replace(&mut mode, Mode::Nav) {
-            // A read-only pane: any key closes it, quit still quits.
+            // A read-only pane: any key closes it, `q` still quits. Esc CLOSES it, as it does the
+            // live sandbox's pane and the footer's "[any key] back" says: MEASURED, Esc on a finished
+            // sandbox's code ended `kern top`.
             Mode::Overlay(_) => {
-                if is_quit(key) {
+                if is_quit(key) && key != [0x1b] {
                     break;
                 }
             }
@@ -957,6 +964,13 @@ pub fn run() -> Result<(), crate::error::Error> {
                 }
                 if is_quit(key) {
                     break;
+                }
+                // A LETTER IN A BURST IS PASTED TEXT, NOT A KEY PRESS: `r`, `p` and `u` act at once,
+                // with no question to answer, so a word pasted into a running top restarted or
+                // paused the selected box (see the flush at start). Keys that arrive one by one
+                // keep working, and so do the arrows, which are sequences and repeat when held.
+                if burst && key.len() == 1 && key.first().is_some_and(u8::is_ascii_alphanumeric) {
+                    continue;
                 }
                 dirty = handle_nav(
                     key,
@@ -1165,7 +1179,7 @@ fn nav_boxes(k: u8, sel: usize, rows: &[Row], mode: &mut Mode) -> bool {
                 "sandbox"
             };
             *mode = Mode::Confirm {
-                prompt: format!("stop {what} {name}?  (y/n)"),
+                prompt: format!("stop {what} {}?  (y/n)", crate::history::shown_name(&name)),
                 action: Pending::StopBox(name.clone()),
             };
             return false;
@@ -1269,7 +1283,7 @@ fn box_log_text(name: &str) -> String {
 /// the only one.
 fn sandbox_live_text(name: &str) -> String {
     use std::fmt::Write as _;
-    let mut s = format!("sandbox {name}\n");
+    let mut s = format!("sandbox {}\n", crate::history::shown_name(name));
     let Some(inst) = crate::registry::find_ref(name) else {
         let _ = writeln!(
             s,
@@ -1315,7 +1329,11 @@ fn sandbox_live_text(name: &str) -> String {
             let _ = writeln!(s, "  (its processes could not be read)");
         }
     }
-    let _ = writeln!(s, "\nlast calls (kern sandbox show {name})");
+    let _ = writeln!(
+        s,
+        "\nlast calls (kern sandbox show {})",
+        crate::history::shown_name(name)
+    );
     match crate::transcript::text_for(name, 2) {
         Some(t) => s.push_str(&t),
         None => {
@@ -3258,9 +3276,10 @@ fn box_isolation(pid: i32, pod: &str) -> String {
     let gpus = crate::commands::inspect::gpu_nodes_of(Some(pid));
     let gpu_flag;
     if !gpus.is_empty() {
+        // `dxg` (WSL2) stays as it is: it is every card, see `gpu_nodes_from_flag`.
         let idx: Vec<&str> = gpus
             .split_whitespace()
-            .filter_map(|n| n.strip_prefix("nvidia"))
+            .filter_map(|n| n.strip_prefix("nvidia").or((n == "dxg").then_some(n)))
             .collect();
         gpu_flag = format!("gpu:{}", idx.join(","));
         flags.push(&gpu_flag);
@@ -5375,11 +5394,10 @@ fn nav_kept(k: u8, name: &str, mode: &mut Mode) -> bool {
             false
         }
         b'r' => {
-            let n = name.to_string();
-            if let Err(e) =
-                quiet_io(|| crate::commands::start_kept(std::slice::from_ref(&n), false))
-            {
-                *mode = Mode::Overlay(format!("{name}: {e}"));
+            match quiet_io(|| crate::commands::start_kept_code(name)) {
+                Ok(0) => {}
+                Ok(code) => *mode = Mode::Overlay(format!("{name}: its start exited {code}")),
+                Err(e) => *mode = Mode::Overlay(format!("{name}: {e}")),
             }
             true
         }
@@ -5537,7 +5555,7 @@ fn sandboxes_table_at(
                 "  {}{g}●{z} {}{:<26}{z} {d}{:<17}{z} {:>8} {:>8}  {:>5.1}%\n",
                 sel_marker(p, sel == slot).0,
                 sel_marker(p, sel == slot).1,
-                trunc(&row.name, 26),
+                trunc(crate::history::shown_name(&row.name), 26),
                 trunc(&crate::history::origin_with(&row.name, &row.via), 17),
                 fmt_uptime(row.uptime),
                 row.mem.map_or_else(|| "-".to_string(), human_bytes),
@@ -5595,7 +5613,7 @@ fn sandboxes_table_at(
         };
         s.push_str(&format!(
             "  {lead}{fresh} {col}{ended:<19}{z} {col}{:<26}{z} {d}{:<17}{z} {ran:>8}  {oc}{word:<12}{z} {d}{}{z}\n",
-            trunc(&e.name, 26),
+            trunc(crate::history::shown_name(&e.name), 26),
             trunc(&crate::history::origin_with(&e.name, &e.via), 17),
             e.gpu
         ));
@@ -5653,7 +5671,7 @@ fn nav_sandboxes(k: u8, sel: usize, rows: &[Row], mode: &mut Mode) -> bool {
     });
     *mode = Mode::Overlay(format!(
         "sandbox {}\nfrom     {}\nimage    {}\nended    {ended}\nran      {ran}\nexit     {}\noutcome  {}\ngpu      {}\n\n{recorded}",
-        e.name,
+        crate::history::shown_name(&e.name),
         crate::history::origin_with(&e.name, &e.via),
         e.image,
         e.code,
@@ -5805,6 +5823,10 @@ fn alerts(p: &Palette, host: &HostStats) -> String {
 /// The title bar's GPU figure, on every tab: how many cards and their memory, summed. `GPU none`
 /// on a host without one, so the absence reads as a fact rather than as a figure that failed.
 fn gpu_header(p: &Palette, gpus: &[GpuStat]) -> String {
+    // On a Mac "none" is the platform, not a fault: said so in the header the reader scans.
+    if gpus.is_empty() && crate::localtls::in_the_macs_vm() {
+        return format!("{}GPU: macOS only{}", p.d, p.z);
+    }
     gpu_header_with(p, gpus, detected_cards())
 }
 
@@ -5849,7 +5871,13 @@ fn gpu_nodes_from_flag(r: &Row) -> String {
         .map(|list| {
             list.split(',')
                 .filter(|n| !n.is_empty())
-                .map(|n| format!("nvidia{n}"))
+                .map(|n| {
+                    if n == "dxg" {
+                        n.to_string()
+                    } else {
+                        format!("nvidia{n}")
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join(" ")
         })
@@ -5890,6 +5918,11 @@ fn gpu_rows(
     minor_of: impl Fn(&str) -> Option<u32>,
 ) -> String {
     let (b, d, z) = (p.b, p.d, p.z);
+    // ON A MAC THE ANSWER TO "IS THERE A GPU" IS YES, AND WHERE: the header's short form left the
+    // reader asking whether it worked at all (measured, `GPU none (Mac VM)`).
+    if gpus.is_empty() && crate::localtls::in_the_macs_vm() {
+        return format!("\n  {b}GPU{z}  {d}{}{z}\n", crate::gpu::MAC_GPU_USE);
+    }
     if gpus.is_empty() {
         return String::new();
     }
@@ -5904,12 +5937,15 @@ fn gpu_rows(
     let mut s = String::new();
     for g in gpus {
         let node = minor_of(&g.bus).map(|m| format!("nvidia{m}"));
-        let names: Vec<&str> = node.as_ref().map_or(Vec::new(), |n| {
-            held.iter()
-                .filter(|(h, _)| h.split_whitespace().any(|x| x == n))
-                .map(|(_, name)| *name)
-                .collect()
-        });
+        // `dxg` holds every card (WSL2 has no per-card node, so `node` is `None` there).
+        let names: Vec<&str> = held
+            .iter()
+            .filter(|(h, _)| {
+                h.split_whitespace()
+                    .any(|x| x == "dxg" || node.as_deref() == Some(x))
+            })
+            .map(|(_, name)| *name)
+            .collect();
         let mem = match (g.mem_used_mib, g.mem_total_mib) {
             (Some(u), Some(t)) => format!(
                 "{} / {}",

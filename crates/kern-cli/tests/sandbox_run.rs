@@ -1996,10 +1996,8 @@ fn box_security_profile_untrusted_forces_read_only_root() {
         eprintln!("skip: userns unavailable at runtime");
         return;
     }
-    assert!(
-        err.contains("security-profile"),
-        "the profile must announce its resolved constituents (stderr: {err})"
-    );
+    // The line naming the resolved constituents is printed on a terminal only; its content is
+    // checked there (`box_security_profile_announcement_reflects_a_surviving_cap_add`).
     assert!(
         outp.contains("READONLY"),
         "the untrusted profile must force a read-only root (stdout: {outp}, stderr: {err})"
@@ -2015,10 +2013,6 @@ fn box_security_profile_untrusted_forces_read_only_root() {
         Some("1"),
         "the untrusted profile must arm no-new-privileges (stdout: {outp}, stderr: {err})"
     );
-    assert!(
-        err.contains("no-new-privileges=on"),
-        "the profile line must name no-new-privileges (stderr: {err})"
-    );
 }
 
 #[test]
@@ -2032,18 +2026,51 @@ fn box_security_profile_announcement_reflects_a_surviving_cap_add() {
     // while the box retains a re-added cap - the same "never advertise a posture it did not get"
     // standard the seccomp value is held to. The line is printed during setup (before the userns clone),
     // so this asserts the honesty of the message regardless of whether the box fully starts here.
+    // ON A TERMINAL, because that is where the line is printed (into a pipe it is not: see the
+    // next test). `script` gives the command one and copies what it printed to stdout.
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("skip: no `script` to give kern a terminal");
+        return;
+    }
     let root = build_rootfs(&busybox, "spcapadd");
     let rootfs = root.to_str().unwrap();
+    let line = format!(
+        "'{}' box spcapadd --rootfs '{rootfs}' --security-profile untrusted --cap-add NET_BIND_SERVICE -- /bin/busybox true",
+        env!("CARGO_BIN_EXE_kern")
+    );
+    let out = Command::new("script")
+        .args(["-qec", &line, "/dev/null"])
+        .output()
+        .expect("run kern on a terminal");
+    let err = String::from_utf8_lossy(&out.stdout);
+    let _ = fs::remove_dir_all(&root);
+    assert!(
+        err.contains("no-new-privileges=on"),
+        "the profile line must name no-new-privileges (terminal: {err})"
+    );
+    assert!(
+        err.contains("cap-add=NET_BIND_SERVICE"),
+        "the untrusted-profile line must reflect a surviving --cap-add, not just cap-drop=ALL \
+         (stderr: {err})"
+    );
+}
+
+/// Into a PIPE the profile line is not printed: a program that runs `kern box --security-profile
+/// untrusted` per command and hands the command's stderr back got it in every result (measured with a
+/// real integrator's invocation; Docker prints nothing for its security options).
+#[test]
+fn box_security_profile_line_stays_out_of_a_pipe() {
+    let Some(busybox) = static_busybox() else {
+        eprintln!("skip: no busybox available");
+        return;
+    };
+    let root = build_rootfs(&busybox, "spquiet");
     let out = kern()
+        .args(["box", "spquiet", "--rootfs"])
+        .arg(&root)
         .args([
-            "box",
-            "spcapadd",
-            "--rootfs",
-            rootfs,
             "--security-profile",
             "untrusted",
-            "--cap-add",
-            "NET_BIND_SERVICE",
             "--",
             "/bin/busybox",
             "true",
@@ -2052,11 +2079,7 @@ fn box_security_profile_announcement_reflects_a_surviving_cap_add() {
         .expect("run kern");
     let err = String::from_utf8_lossy(&out.stderr);
     let _ = fs::remove_dir_all(&root);
-    assert!(
-        err.contains("cap-add=NET_BIND_SERVICE"),
-        "the untrusted-profile line must reflect a surviving --cap-add, not just cap-drop=ALL \
-         (stderr: {err})"
-    );
+    assert!(!err.contains("security-profile="), "stderr: {err}");
 }
 
 #[test]

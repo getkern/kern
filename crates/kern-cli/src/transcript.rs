@@ -288,6 +288,13 @@ fn places() -> Vec<PathBuf> {
 pub fn read(box_name: Option<&str>, n: usize) -> Vec<Transcript> {
     let mut all: Vec<(PathBuf, u64)> = places().iter().flat_map(|d| files_in(d)).collect();
     all.sort_by(|a, b| b.0.file_name().cmp(&a.0.file_name()));
+    // A NAME IS ITS LIVE BOX FROM THAT BOX'S START: `kern sandbox create dev` after an earlier `dev`
+    // is another sandbox, and its calls are its own. MEASURED: `kern sandbox show dev` listed the
+    // calls of every `dev` the host had had, the removed ones first. With no live box of that name
+    // the name's whole record is shown, as history. Seconds on the box, so its start second counts.
+    let since_ms = box_name
+        .and_then(crate::registry::find)
+        .map_or(0, |i| i.started.saturating_mul(1000));
     let mut out = Vec::new();
     for (p, _) in all {
         if out.len() >= n {
@@ -297,7 +304,7 @@ pub fn read(box_name: Option<&str>, n: usize) -> Vec<Transcript> {
             continue;
         };
         if let Some(t) = Transcript::parse(&bytes) {
-            if box_name.is_none_or(|b| b == t.box_name) {
+            if box_name.is_none_or(|b| b == t.box_name) && t.ended_ms >= since_ms {
                 out.push(t);
             }
         }
@@ -410,14 +417,21 @@ fn json_of(t: &Transcript) -> String {
 
 /// `kern sandbox show [<box>] [-n N] [--json]`.
 pub fn show(box_name: Option<&str>, n: usize, json: bool) -> Result<(), crate::error::Error> {
-    let rows = read(box_name, n);
-    if json {
-        for t in &rows {
-            println!("{}", json_of(t));
-        }
-        return Ok(());
-    }
+    // ONE MORE THAN ASKED, to know whether the list is cut: it showed the 5 newest calls of a name
+    // with 8 and said nothing of the other 3 (measured on the Mac).
+    let mut rows = read(box_name, n.saturating_add(1));
+    // THE NAME `kern sandbox exec` TAKES: `show dev` reads `clisbx-dev`'s calls, as every other
+    // `kern sandbox` verb resolves it. MEASURED: it answered "no transcript recorded" for `dev` and
+    // found the calls only under the box's inside name.
     if rows.is_empty() {
+        if let Some(b) = box_name.filter(|b| !b.starts_with(crate::sandboxcli::PREFIX)) {
+            rows = read(
+                Some(&format!("{}{b}", crate::sandboxcli::PREFIX)),
+                n.saturating_add(1),
+            );
+        }
+    }
+    if rows.is_empty() && !json {
         let (on, keep, _) = settings();
         if on {
             println!(
@@ -433,7 +447,22 @@ pub fn show(box_name: Option<&str>, n: usize, json: bool) -> Result<(), crate::e
         }
         return Ok(());
     }
+    let cut = rows.len() > n;
+    rows.truncate(n);
+    if json {
+        for t in &rows {
+            println!("{}", json_of(t));
+        }
+        return Ok(());
+    }
     print!("{}", human(&rows));
+    if cut {
+        println!(
+            "(the {n} newest; older ones: kern sandbox show{} -n {})",
+            box_name.map(|b| format!(" {b}")).unwrap_or_default(),
+            n.saturating_mul(4)
+        );
+    }
     Ok(())
 }
 
@@ -447,7 +476,7 @@ fn human(rows: &[Transcript]) -> String {
             s,
             "== {} {} {} exit {}",
             crate::history::local_datetime_pub(t.ended_ms),
-            t.box_name,
+            crate::history::shown_name(&t.box_name),
             t.language,
             t.exit
         );
