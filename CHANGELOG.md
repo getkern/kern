@@ -26,7 +26,7 @@ both halves of that rule, so removing one from the parser fails the build by nam
 root, every capability dropped, no new privileges, a denied syscall kills, 512 MiB, 256 processes, a
 64 MiB `/tmp`, 30 s), prints what it printed and exits with its code; `-l node|sh`, `--image`,
 `--memory`, `--timeout`, and `-` reads the code from stdin. `kern sandbox create dev` keeps one up for
-`kern sandbox exec dev '...'` until `kern sandbox rm dev`. They are listed by `kern sandbox ls`,
+`kern sandbox exec dev '...'` until `kern sandbox rm dev`; `--gpus` grants NVIDIA cards, as for a box. They are listed by `kern sandbox ls`,
 `history`, `stats` and `show` as kind `sandbox-cli`. Bare `kern` lists five runnable commands for
 containers and five for sandboxes, and a build's hint is `kern run <tag>`. In `kern top` the
 Sandboxes tab acts on a live sandbox as the Boxes tab does on a box (Enter its live log, `s` stop, `p`/`u`,
@@ -68,7 +68,8 @@ pick its JetPack libraries: ollama ran on the CPU (45 tokens/s) and runs on the 
 **On a Mac, a published port another program already holds is said.** `localhost:8080` reached an MLX
 server on 8080 instead of the box, silently; `kern run -p` and `compose up` now warn, naming the program
 (about 1 ms on `run -p`, nothing on a `run` without ports). A compose file that asks for a GPU on a Mac is
-refused once, before anything starts, with the reason, also under `--allow-device-grants`.
+refused once, before anything starts, with the reason, also under `--allow-device-grants`. Every box
+reaches the Mac at `host.kern.internal` (and `host.docker.internal`), and `host-gateway` is the Mac.
 
 **kern as root runs images that change owners, with no setup.** As root with no row of its own in
 `/etc/subuid`, a box got a one-id map, so an image whose entrypoint `chown`s to a service user (nginx,
