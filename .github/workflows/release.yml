@@ -178,10 +178,13 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.event.inputs.tag || github.ref_name }}
+      # NOT `assets`: this job checks the repository out, and the repository has its own `assets/`
+      # (the README's images, since 28/11). Downloaded there, the release files were mixed with
+      # them and v0.61.0's SBOM stopped on `demo.svg has no demo.svg.sha256`.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: release-*
-          path: assets
+          path: dist
           merge-multiple: true
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -195,7 +198,7 @@ jobs:
         run: |
           set -eu
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" python3 scripts/sbom.py assemble \
-            --tag "$TAG" --assets assets --inputs sbom-inputs --out kern.spdx.json
+            --tag "$TAG" --assets dist --inputs sbom-inputs --out kern.spdx.json
           sha256sum -c kern.spdx.json.sha256
       - name: Hand the SBOM to the publish job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
