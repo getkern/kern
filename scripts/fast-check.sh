@@ -107,6 +107,26 @@ if has '^bindings/node/'; then
     ok "node binding parses"
 fi
 
+# THE RUST TESTS THAT READ A PAGE: CI does not start on a push of only `.md` files, so a page these
+# tests pin could go red on main unseen. On 2026-11-30 the concise SECURITY.md dropped the two seccomp
+# counts the filter test checks, and CI stayed red with the fix pushed, because the fix was Markdown.
+if has '^SECURITY\.md$\|^README\.md$'; then
+    cargo test -q -p kern-isolation --lib the_syscall_counts_in_the_docs_match_the_filter \
+        >/tmp/fast-check-doc.$$ 2>&1 || { tail -20 /tmp/fast-check-doc.$$ >&2; die "seccomp counts in SECURITY.md/README.md"; }
+    ok "seccomp counts in the pages"
+fi
+if has '^docs/CONFIG\.md$'; then
+    cargo test -q -p kern-compose --lib every_box_key_is_documented \
+        >/tmp/fast-check-doc.$$ 2>&1 || { tail -20 /tmp/fast-check-doc.$$ >&2; die "box keys in docs/CONFIG.md"; }
+    ok "box keys in docs/CONFIG.md"
+fi
+if has '^docs/INSTALL\.md$'; then
+    cargo test -q -p getkern --bins the_installer_and_the_signing_script_carry_the_same_keys \
+        >/tmp/fast-check-doc.$$ 2>&1 || { tail -20 /tmp/fast-check-doc.$$ >&2; die "release keys in docs/INSTALL.md"; }
+    ok "release keys in docs/INSTALL.md"
+fi
+rm -f /tmp/fast-check-doc.$$
+
 # Every gate's self-test case must still find the text it sabotages (milliseconds, writes nothing):
 # the full gates-selftest takes minutes, and a moved anchor turned CI red twice.
 python3 scripts/gates-selftest.py --anchors >/tmp/fast-check-anchors.$$ 2>&1 \
