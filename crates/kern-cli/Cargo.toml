@@ -39,5 +39,5 @@ time = { version = "0.3", default-features = false, features = ["std"] }
 [dev-dependencies]
 # The tests SIGN fake releases with a throwaway key, which a verifier cannot do. Test builds only:
 # none of this is in the shipped binary.
-ed25519-dalek = "2.2"
+ed25519-dalek = "3.0"
 blake2 = "0.10"

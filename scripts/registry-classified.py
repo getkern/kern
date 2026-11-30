@@ -60,7 +60,11 @@ CHOKEPOINT_CONSTRUCTORS = ["pods_root", "scratch_dir"]
 # box's own root filesystem, never through another mount or a magic link.
 SIBLING_TREES = {"images", "volumes", "builds", "boxes", "uncapped-notice", "expose", "ldcache"}  # under $XDG_DATA_HOME/$XDG_CACHE_HOME
 COSMETIC_FILES = {"runstats", ".greeted"}  # runtime FILES kern only DISPLAYS: run counter, greet marker
-NON_DIR_CHILDREN = SIBLING_TREES | COSMETIC_FILES
+# Runtime SOCKETS kern listens on, not records: `launch.sock` is the Mac VM's launcher (`launch.rs`).
+# Not a directory, so not in the registry's dir classes; never mountable all the same, because the
+# mount guard refuses the whole `<runtime>/kern` root except the box-data dirs.
+CONTROL_FILES = {"launch.sock"}
+NON_DIR_CHILDREN = SIBLING_TREES | COSMETIC_FILES | CONTROL_FILES
 
 
 def const_names(text: str, const: str) -> set[str]:

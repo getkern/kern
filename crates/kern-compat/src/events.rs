@@ -630,8 +630,18 @@ mod tests {
             labels: Vec::new(),
             exit: None,
         });
-        let line = rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert!(line.contains("\"Action\":\"create\"") && line.contains("kd-pub"));
+        // ITS OWN EVENT, NOT THE FIRST ONE: the subscriber list is global and another test of this
+        // binary publishes while this one listens (MEASURED: in a whole-suite run the first line read
+        // was another test's, where the test alone passed 6 times in 6).
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let line = loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let l = rx.recv_timeout(left).unwrap();
+            if l.contains("kd-pub") {
+                break l;
+            }
+        };
+        assert!(line.contains("\"Action\":\"create\""));
         assert!(SUBSCRIBERS.lock().unwrap().len() < before);
     }
 }

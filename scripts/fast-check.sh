@@ -47,6 +47,9 @@ if has '\.rs$\|Cargo\.toml$\|Cargo\.lock$'; then
     ok "fmt"
     for dir in $(printf '%s\n' "$files" | sed -n 's|^crates/\([^/]*\)/.*|\1|p' | sort -u); do
         [ -f "crates/$dir/Cargo.toml" ] || continue
+        # A crate the workspace EXCLUDES (`crates/fuzz`, `crates/kern-win`) is not a package `-p`
+        # can name: `clippy -p kern-fuzz` stopped this check on a branch that touched the fuzz targets.
+        grep '^exclude' Cargo.toml | grep -q "\"crates/$dir\"" && continue
         pkg=$(sed -n 's/^name = "\(.*\)"/\1/p' "crates/$dir/Cargo.toml" | head -1)
         RUSTFLAGS="${RUSTFLAGS:-} -D warnings" cargo clippy -q -p "$pkg" --all-targets -- -D warnings \
             >/tmp/fast-check-clippy.$$ 2>&1 || { tail -20 /tmp/fast-check-clippy.$$ >&2; die "clippy -p $pkg"; }
