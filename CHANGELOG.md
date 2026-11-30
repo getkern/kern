@@ -19,7 +19,7 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
-## Unreleased
+## v0.61.0 - 2026-11-30
 
 **A sandbox from the shell: `kern sandbox run`, `create`, `exec`, `rm`.** `kern sandbox run 'print(6 *
 7)'` runs code in a one-off box with the SDKs' default posture (no network unless `--net`, a read-only
