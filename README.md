@@ -96,7 +96,7 @@ Node, a session that keeps state, GPUs and MCP: [below](#kern-sandbox-run-an-age
 A rootless container runtime in one static binary, with no daemon. The same binary is the sandbox an
 agent's code runs in, called from Python, Node or any MCP client. kern calls a container a **box**.
 
-- **Containers**: its own container runtime, for any OCI image.
+- **Containers**: its own container runtime, for any OCI image: `kern run --rm alpine echo hi`.
 - **A sandbox for code your AI agent or LLM wrote.** It runs where it can't reach your files unless
   you hand them over, with no network unless you ask.
 - **Your `docker-compose.yml`, unchanged**, and the `docker` CLI, Testcontainers and VS Code
