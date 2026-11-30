@@ -1099,6 +1099,12 @@ with v0.56.0 a descriptor 1500 of the caller was open in both services of such a
   a multi-layer one.
 
 
+## kern sandbox 0.4.2 - 2026-11-30
+
+The package pages catch up with the documentation: the npm README is the current one, and the PyPI
+README's link to the precompiled-image example points to `examples/09-precompiled-image`. No code
+changes.
+
 ## kern sandbox 0.4.1 - 2026-11-30
 
 The LangChain shell policy's memory cap is the whole budget again: since kern 0.61.0 a box gets as much
