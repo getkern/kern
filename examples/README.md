@@ -122,7 +122,7 @@ by folder:
 | [multi-uid.sh](security/multi-uid.sh) | Who runs inside a box: single-uid default vs `--uid-range` (a ~65k sub-uid range) vs `--user 1000`; degrades honestly when `newuidmap`/`/etc/subuid` are absent |
 | [bind-rootfs-edge.sh](security/bind-rootfs-edge.sh) | `--bind-rootfs`, the edge/Android fast path that binds a `--rootfs` directly instead of an overlay; honest trade: writable & **shared**, not copy-on-write |
 | [init-reaper.sh](basics/init-reaper.sh) | `--init`, a reaping PID 1: orphaned children pile up as zombies without it, get reaped (0) with it |
-| [edge-webserver-ssh.sh](edge/edge-webserver-ssh.sh) | A web server on a headless board, published to the LAN, with `--ssh` into the box. The two things that bite on a board: build with `--net` but SERVE without it (`-p` and `--net` don't combine), and `loginctl enable-linger` or a detached box dies at logout. The only example that leaves a box running on purpose (it holds host 8080 + 2222 so you can reach it from another machine); `KEEP=0` makes it clean up instead |
+| [edge-webserver-ssh.sh](edge/edge-webserver-ssh.sh) | A web server on a headless board, published to the LAN, with `--ssh` into the box. The two things that bite on a board: build and serve with the default network (`-p` and `--net` don't combine), and `loginctl enable-linger` or a detached box dies at logout. The only example that leaves a box running on purpose (it holds host 8080 + 2222 so you can reach it from another machine); `KEEP=0` makes it clean up instead |
 
 ## Real-life scenarios
 
@@ -144,7 +144,7 @@ by folder:
 
 | Example | What it shows |
 |---|---|
-| [node-app.sh](build/node-app.sh) | Run a Node.js service with no node/npm on the host: `npm install` a dep with `--net`, then serve it network-isolated with `-p` |
+| [node-app.sh](build/node-app.sh) | Run a Node.js service with no node/npm on the host: `npm install` a dep with `--net`, then serve it with `-p` |
 | [go-static-build.sh](build/go-static-build.sh) | Build a static Go binary (`CGO_ENABLED=0`) in a `golang` box, then run the extracted artifact in a bare `alpine` box that has no Go |
 | [python-data.sh](edge/python-data.sh) | A Python data task with no python/pip on the host: `pip install` in the one `--net` step, then process a bound-in CSV network-off, output to `-v` |
 | [rust-build.sh](build/rust-build.sh) | Compile Rust in a `--memory`/`--cpus`-capped `rust` box (governed build), run the extracted binary in a separate minimal box |
@@ -183,7 +183,7 @@ Call the `kern_sandbox` SDK to execute untrusted or LLM-generated code in a fres
 | Example | What it shows |
 |---|---|
 | [batch-process.sh](edge/batch-process.sh) | Per-file fan-out: each input file processed in its own capped box; one fails on purpose and the batch keeps going; results collected via `-v`, input `:ro` |
-| [scrape-in-a-box.sh](edge/scrape-in-a-box.sh) | A network-on but otherwise-locked fetch: `--net` is the sole relaxation; root/PID/mount isolation + caps stay; output to a mounted dir |
+| [scrape-in-a-box.sh](edge/scrape-in-a-box.sh) | A fetch from an otherwise-locked box: root/PID/mount isolation + caps stay; output to a mounted dir |
 | [etl-with-deps.sh](edge/etl-with-deps.sh) | Deps installed once online (a `kern build` `RUN` step) into an image snapshot, then the transform runs that image **network-off** over `:ro` data |
 | [parallel-fanout-limited.sh](resources/parallel-fanout-limited.sh) | Bounded-concurrency fan-out: a POSIX sliding window caps in-flight boxes at N so a big batch never spawns them all at once |
 

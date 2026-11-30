@@ -11,7 +11,8 @@
 #                   the package's lifecycle scripts. They run, but with the wire cut they cannot
 #                   exfiltrate anything, and there are no host files to steal.
 #
-# NETWORK OPTIONS: a box's network is off by default; `--net` shares the host net. For a middle ground,
+# NETWORK OPTIONS: since kern 0.61.0 a box gets a NAT of its own by default; `--network none` is
+# loopback only, and `--net` shares the host net. For a middle ground,
 # `--egress-allow registry.npmjs.org,...` confines a (foreground) box to a DOMAIN ALLOWLIST through kern's
 # filtering proxy - the fetch reaches the index and nothing else. The two-box split above is the strongest
 # form: the RUN box has NO network at all, so a lifecycle script cannot exfiltrate even to an allowed host.
@@ -48,8 +49,8 @@ echo "==> 1) FETCH: download a real dependency in a networked box, scripts DISAB
 
 echo
 echo "==> 2) RUN: execute the untrusted lifecycle script in a box with NO network and no secrets:"
-# No --net here. The postinstall runs, tries to read keys + phone home, and fails at both.
-"$kern" box dep-run --image node:alpine \
+# --network none: the postinstall runs, tries to read keys + phone home, and fails at both.
+"$kern" box dep-run --image node:alpine --network none \
   -v "$work:/audit" -w /audit/suspicious-pkg -- \
   sh -c 'npm run postinstall 2>&1'
 

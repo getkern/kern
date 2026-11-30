@@ -4,7 +4,7 @@
 # Two phases, deliberately split by network access:
 #   1. INSTALL (--net):  pip install a pure-Python library into a bind-mounted /deps dir (kept on the
 #                        host). The only step that touches the network.
-#   2. PROCESS (no --net): a network-isolated box reads a bound-in data file, transforms it using the
+#   2. PROCESS (--network none): a network-isolated box reads a bound-in data file, transforms it using the
 #                        already-installed library (PYTHONPATH=/deps), and writes the result to an /out
 #                        directory you keep. No outbound access while it crunches your data.
 #
@@ -52,8 +52,8 @@ echo "==> 1. INSTALL phase (--net on): pip install 'tabulate' into a host-side /
   sh -c 'pip install --quiet --target /deps tabulate && echo "   installed into /deps"'
 
 echo
-echo "==> 2. PROCESS phase (NO --net): transform the bound-in CSV, write /out/report.md:"
-"$kern" box py_process --image python:alpine \
+echo "==> 2. PROCESS phase (--network none): transform the bound-in CSV, write /out/report.md:"
+"$kern" box py_process --image python:alpine --network none \
   -v "$work/deps:/deps:ro" -v "$work/data:/data:ro" -v "$work/out:/out" \
   -e PYTHONPATH=/deps -- \
   python3 /data/process.py

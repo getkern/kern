@@ -6,7 +6,7 @@
 #   1. SETUP  - `kern build` bakes a tool into an image. A build's RUN steps get
 #               network (to `apk add` / `pip install`), so this is the one online
 #               step. The result is a cached image = the snapshot.
-#   2. PROCESS - run that image with NO `--net`, mounting the data :ro. The
+#   2. PROCESS - run that image with `--network none`, mounting the data :ro. The
 #               transform uses the baked-in tool with zero network access, which
 #               we prove by having it try (and fail) to reach the internet.
 #
@@ -48,12 +48,12 @@ fi
 
 # ---- 2. PROCESS: transform offline over bound-in data -------------------------
 echo
-echo "==> 2. transform in a box with NO --net (data mounted :ro):"
-"$kern" box etl-run --image "$img" \
+echo "==> 2. transform in a box with --network none (data mounted :ro):"
+"$kern" box etl-run --image "$img" --network none \
   --memory 128m --cpus 1 --timeout 30 \
   -v "$work/data:/data:ro" -- \
   sh -c '
-    # Prove there is no network here - this MUST fail (default-off, no --net).
+    # Prove there is no network here - this MUST fail (--network none).
     if wget -q -T 3 -O /dev/null https://example.com 2>/dev/null; then
       echo "  UNEXPECTED: network reachable in the process step" >&2; exit 1
     fi

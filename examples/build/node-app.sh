@@ -4,7 +4,7 @@
 # Two phases, on purpose:
 #   1. INSTALL (--net):   pull a dependency from the npm registry into node_modules, which lives on
 #                         your host via a bind mount (-v). This is the only step that touches the network.
-#   2. SERVE (no --net):  a SEPARATE, network-isolated box runs the app against the already-installed
+#   2. SERVE:             a SEPARATE box runs the app against the already-installed
 #                         dependency and publishes its port to localhost (-p). No outbound access.
 #
 # The split is the point: fetch deps once with the network on, then run the app sealed off. Your host
@@ -51,8 +51,8 @@ echo "==> 1. INSTALL phase (--net on): npm install the dependency into a host-si
   sh -c 'npm install --no-audit --no-fund >/dev/null 2>&1 && echo "   installed: $(ls node_modules)"'
 
 echo
-echo "==> 2. SERVE phase (NO --net): run the app in an isolated box, published on localhost:$port:"
-# The server box has no network access; it only reuses the node_modules from phase 1 (bound in at /app).
+echo "==> 2. SERVE phase: run the app in its own box, published on localhost:$port:"
+# The server box reuses the node_modules from phase 1 (bound in at /app); `-p` needs its network.
 "$kern" box "$name" --image node:alpine -d \
   -v "$app:/app" -w /app -p "$port:8000" -- \
   node app.js
