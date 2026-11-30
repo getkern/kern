@@ -83,6 +83,13 @@ fn eagain_hint_survives_a_real_failure_not_a_constructed_one() {
         eprintln!("SKIP: this host did not refuse the fork with EAGAIN; stderr was: {err}");
         return;
     }
+    // A HOST THAT CANNOT BUILD A BOX AT ALL never reaches the box's fork: since 0.61.0 the first
+    // EAGAIN here can be the default network's helper, and the box then stops on the host's own
+    // refusal (a CI runner's AppArmor), which is the true reason and not this test's question.
+    if host_cannot_build_a_box(&err) {
+        eprintln!("SKIP: this host cannot build a box; stderr was: {err}");
+        return;
+    }
     assert!(
         err.contains("ulimit -u"),
         "a real EAGAIN failure did not get the process-limit hint: {err}"
@@ -1589,6 +1596,10 @@ fn no_fork_failure_is_ever_blamed_on_user_namespaces_or_the_rootfs() {
     let err = String::from_utf8_lossy(&out.stderr).into_owned();
     if !err.contains("fork") {
         eprintln!("skip: this host did not fail at a fork under RLIMIT_NPROC=1, so the branch under test was never reached: {err}");
+        return;
+    }
+    if host_cannot_build_a_box(&err) {
+        eprintln!("skip: this host cannot build a box, so the box's fork was never reached: {err}");
         return;
     }
     assert!(
@@ -7239,8 +7250,8 @@ fn compose_entrypoint_compose_file_unknown_keys_first_exit_and_long_projects() {
         typo.contains("not a compose key") && typo.contains("`environment:`"),
         "the typo names the key it is one edit from:\n{typo}"
     );
-    if !ps.contains("NAME") {
-        eprintln!("SKIP (runtime half): this host lists no boxes");
+    if !ps.contains("NAME") || host_cannot_build_a_box(&ep) {
+        eprintln!("SKIP (runtime half): this host lists no boxes or cannot build one");
         return;
     }
     assert_eq!(

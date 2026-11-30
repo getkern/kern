@@ -825,6 +825,13 @@ mod tests {
                 eprintln!("skip: {e}");
                 return;
             }
+            // EPERM IS THE HOST, NOT THE BATCH: a namespace whose uid map the host refused (a CI
+            // runner's AppArmor userns restriction) has no CAP_NET_ADMIN to take any batch. A batch
+            // the kernel rejects on its content answers EINVAL or ENOENT, which still fail here.
+            Err(e) if e.raw_os_error() == Some(libc::EPERM) => {
+                eprintln!("skip: no CAP_NET_ADMIN in this test's namespace: {e}");
+                return;
+            }
             Err(e) => panic!("the kernel refused the batch: {e}"),
         }
         // SAFETY: fork; the child unshares and exits with the second install's outcome.

@@ -448,7 +448,13 @@ fn compose_config_and_up_agree_on_what_the_file_may_say() {
                 "config's refusal must name the thing it refused ({label}): {config_out}"
             );
             // THE PAIR. `up` must refuse the same file for the same reason - not merely fail, which
-            // it would do anyway on an unreachable registry.
+            // it would do anyway on an unreachable registry. A host that cannot build a box at all
+            // (a CI runner whose AppArmor refuses the rootless map) has `up` stop before the file's
+            // reason, so the pair cannot be asked there.
+            if host_cannot_build_a_box(&up_out) {
+                eprintln!("SKIP {label}: this host cannot build a box: {up_out}");
+                continue;
+            }
             assert!(
                 up_out.contains(needle),
                 "up refused {label} for a different reason than config did: {up_out}"
@@ -4851,6 +4857,11 @@ fn a_box_applies_a_vcpu_profile_from_kern_toml() {
         ])
         .output()
         .expect("run kern");
+    let e = String::from_utf8_lossy(&out.stderr);
+    if host_cannot_build_a_box(&e) {
+        eprintln!("SKIP: this host cannot build a box: {e}");
+        return;
+    }
     let o = String::from_utf8_lossy(&out.stdout).into_owned();
     let list = o
         .lines()

@@ -569,9 +569,12 @@ jobs:
           m=$(/fix/kern box a --image alpine --memory 64m -- sh -c 'cat /sys/fs/cgroup/memory.max' 2>&1 | grep -E '^[0-9]+$|^max$' | tail -1)
           echo "memory.max=$m"
           [ "$m" = "67108864" ] || { echo "the cap was not written" >&2; exit 1; }
-          out=$(/fix/kern box b --image alpine --memory 64m -- sh -c 'dd if=/dev/zero of=/dev/shm/x bs=1M count=400 2>/dev/null; echo SURVIVED' 2>&1 | tail -1)
+          # 400 MiB OF MEMORY, in `dd`'s own buffer: the kernel must kill that process (137). Since
+          # 0.61.0 an OOM kills the process it picks and the box goes on, so "the box printed after
+          # it" proves nothing; and a file in /dev/shm measured /dev/shm's own size, not the cap.
+          out=$(/fix/kern box b --image alpine --memory 64m -- sh -c 'dd if=/dev/zero of=/dev/null bs=400M count=1 2>/dev/null; echo "dd=$?"' 2>&1 | tail -1)
           echo "400 MiB under 64m: $out"
-          case "$out" in *SURVIVED*) echo "the cap did not bite" >&2; exit 1 ;; esac
+          [ "$out" = "dd=137" ] || { echo "the cap did not bite" >&2; exit 1; }
           S
           docker run --rm --privileged --tmpfs /run \
             -v "$PWD/target/release/kern:/fix/kern:ro" -v /tmp/yes.sh:/t.sh ubuntu:24.04 sh /t.sh
