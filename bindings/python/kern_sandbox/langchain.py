@@ -561,7 +561,9 @@ def _build_policy_class():
             argv = [binary, "box", _BOX_PREFIX + uuid.uuid4().hex[:12], "--image", self.image, "-q"]
             argv.extend(["--net", "host" if self.network_enabled else "none"])
             if self.memory_bytes is not None:
-                argv.extend(["-m", str(self.memory_bytes)])
+                # THE CAP IS THE WHOLE BUDGET, NO SWAP, as the sandboxes pass it: since kern 0.61.0 a
+                # box gets as much swap as memory unless told, so `-m 512m` alone was 1 GiB in effect.
+                argv.extend(["-m", str(self.memory_bytes), "--memory-swap-max", "0"])
             if self.cpus is not None:
                 argv.extend(["--cpus", self.cpus])
             if self.pids_limit is not None:

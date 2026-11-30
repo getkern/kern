@@ -1099,6 +1099,12 @@ with v0.56.0 a descriptor 1500 of the caller was open in both services of such a
   a multi-layer one.
 
 
+## kern sandbox 0.4.1 - 2026-11-30
+
+The LangChain shell policy's memory cap is the whole budget again: since kern 0.61.0 a box gets as much
+swap as memory unless told, and the policy passed `-m` alone, so its 512 MiB cap allowed 512 MiB of swap
+on top. It passes `--memory-swap-max 0`, as the sandboxes do. Nothing else changes.
+
 ## kern sandbox 0.3.0 - 2026-11-20
 
 **It carries the kern v0.56.0 binary**, and both bindings gain what v0.56.0 lists under "kern sandbox":

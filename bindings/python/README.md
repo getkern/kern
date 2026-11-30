@@ -212,32 +212,18 @@ relaxation is a named argument.
 - **A compromised dependency** is stopped by the filesystem and the network. **A prompt-injected
   agent** runs the code you asked for, so the defence is that credentials are never in the box.
 - **Mounts over sensitive sources are refused, with no opt-out**: the host's own directories, kern's
-  own state, and 17 credential directories by name (`.ssh`, `.aws`, `.kube`, `.gnupg`, `.netrc`,
-  `.npmrc`, `.git-credentials` and the rest), plus `~/.config/gh` and `~/.config/gcloud`. A parent
-  of any of these is refused too (`/home` holds your home), and so is a directory with a credential
-  directory or a shell history in its first two levels (`.npmrc`, `.pypirc` and `.docker` excepted,
-  since projects carry their own). Mount a copy. A source whose listing does not come back within
-  10 s is refused unchecked; if it is a network or FUSE filesystem that never answers, the scan's
-  thread stays in the kernel's uninterruptible wait, and the process cannot exit until that
-  filesystem answers or is unmounted.
+  own state, credential directories (`.ssh`, `.aws`, `.kube`, `.gnupg` and the rest) and any parent
+  of them. Mount a copy. A refused mount raises `MountRefused`.
 - **Each call's code and output are kept** for `kern sandbox show` and `kern sandbox history`, until
-  reboot by default (`kern sandbox keep disk` keeps them across reboots). `Sandbox(transcripts=False)`
-  keeps none for that sandbox, `[kern] sandbox_transcripts = false` none for every one.
+  reboot by default; `Sandbox(transcripts=False)` keeps none.
 - **`network=True` includes the host's loopback**, where unauthenticated services live: a test read
   the host's SSH banner off `127.0.0.1:22`. `egress_allow` is the route-level middle setting.
-- **No network means no interface, not no channel**: a mount is one. A sandbox with `network=False`
-  that mounts a directory holding a Unix socket of a process with network (another box, a host
-  daemon) reaches through it; a test fetched a web page that way. Mount only what the code may use.
-- **A mount kern itself refuses** (a data directory or an image cache moved in `kern.toml`, which
-  this package cannot see) raises `MountRefused` with kern's reason, as one refused here does.
+- **No network means no interface, not no channel**: a mounted Unix socket of a process with network
+  reaches through. Mount only what the code may use.
 
-`gpus=` hands the box NVIDIA cards, in docker's grammar: `gpus="2"` is how many, `gpus="device=0,1"`
-is which, `gpus="all"` is all, and a card's UUID works where its index does
-(`gpus="device=GPU-1950be8a-…"`), with a UUID no card carries refused and the present ones named. The host's driver libraries come with them, so the image does not
-have to be a CUDA one. A granted card talks to the host's driver and is **not** a boundary against
-the code in the box; a card you did not ask for has no device node there, so CUDA cannot initialise
-it. Every box the session starts gets the cards, the `setup=` box included, because a wheel that
-picks its build from the visible card has to see the same one the later calls will.
+`gpus=` hands the box NVIDIA cards: `gpus="all"`, `gpus="2"` (how many), `gpus="device=0,1"` or a
+card's UUID. The host's driver libraries come with them, so any image works. A granted card is
+**not** a boundary against the code in the box; a card you did not ask for is not there at all.
 
 ## How fast
 
@@ -254,19 +240,10 @@ and numbers: [BENCHMARKS.md](https://github.com/getkern/kern/blob/main/docs/BENC
 - **Caps bind only where your host delegates a cgroup.** `kern doctor` says whether yours does;
   `require_limits=True` refuses to start rather than run uncapped.
 - **The workspace is bounded only if you ask.** It is a host directory, so by default a job can fill
-  your disk. `workspace_max_bytes` is measured while a call runs and stops the box with a
-  `workspace_full` fault. The overshoot depends on what the tree costs to walk: ~1.2x for a few
-  files, ~13x for 50,000. A measurement and a kill, not a refusal from the filesystem.
-- **A directory the box closes to the host comes back at `0o500`.** The host walks the workspace to
-  report changes, so read and search are restored on directories it owns, never write, and a warning
-  says how many. A file at mode 0 is left alone.
-- **A non-root `user=` shares the workspace through a POSIX ACL.** It needs a filesystem with ACLs
-  and a host range in `/etc/subuid`. A file that account closes on purpose (`mkstemp`'s 0600,
-  `mkdtemp`'s 0700) is reached through a short-lived box running as that account, one box start per
-  access.
-- **Not inside a container without `--privileged`, and not on Google Colab.** A box mounts a fresh
-  `/proc`, which the kernel allows only where an unmasked `/proc` exists; a container masks its own,
-  so the box stops at `mount(proc) failed: Permission denied`. Measured on Colab, kernel 6.6.122.
+  your disk; `workspace_max_bytes` stops the box with a `workspace_full` fault.
+- **A non-root `user=` needs a filesystem with ACLs** and a host range in `/etc/subuid`.
+- **Not inside a container without `--privileged`, and not on Google Colab**: a box needs to mount a
+  fresh `/proc`, which a container's masked one does not allow.
 - **The binary ships with the package only on Linux x86_64 and aarch64.** Elsewhere pip picks the
   wheel without it, and the package drives a `kern` on `PATH` or in `$KERN_BIN`, installed with the
   [install script](https://github.com/getkern/kern/blob/main/docs/INSTALL.md). `$KERN_BIN` always

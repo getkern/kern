@@ -86,8 +86,8 @@ restarts, in either runtime.
 
 ## Defaults, and three differences from the Docker policy
 
-`--net none`, `--cap-drop ALL`, a 512 MiB memory cap (with kern 0.61.0, as much swap again), a
-256-process ceiling and a reaping init.
+`--net none`, `--cap-drop ALL`, a 512 MiB memory cap with no swap, a 256-process
+ceiling and a reaping init.
 
 - **The default image can run the default shell.** The middleware's default is `/bin/bash`, and
   alpine does not ship it; `python:3.12-alpine3.19`, the Docker policy's own default, cannot start
