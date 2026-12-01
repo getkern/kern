@@ -477,18 +477,84 @@ pub(crate) fn fill_verb(kind: &str) -> i32 {
         return 0; // another filler of this kind is at work
     }
     sweep(&root);
-    // Asked again before each slot: the runtime directory can go while this fills.
-    while root.is_dir() && ready_count(&root, kind) < target() {
-        match build(&root, kind) {
-            Ok(()) => {}
-            Err(why) => {
-                let _ = std::fs::write(root.join(format!("{FAILED}-{}", kind.as_str())), why);
-                return 1;
+    let failed_path = root.join(format!("{FAILED}-{}", kind.as_str()));
+    // Asked again before each round: the runtime directory can go while this fills.
+    while root.is_dir() {
+        let missing = target().saturating_sub(ready_count(&root, kind));
+        if missing == 0 {
+            break;
+        }
+        if let Err(why) = build_together(&root, kind, missing) {
+            let _ = std::fs::write(&failed_path, why);
+            return 1;
+        }
+    }
+    let _ = std::fs::remove_file(&failed_path);
+    0
+}
+
+/// Build `n` slots AT ONCE: `n - 1` in forked children, one here. Each slot waits on its own
+/// holder and pasta, so slots built one after the other cost the sum of those waits, and a burst
+/// of boxes that took every slot met the pool still refilling (MEASURED on a VPS, about 60 ms a
+/// slot: back-to-back starts alternated fast and slow with two slots). Forked only from a process
+/// with one thread, which is what `kern __netpool-fill` is; with more, one at a time as before.
+fn build_together(root: &Path, kind: Kind, n: usize) -> Result<(), String> {
+    let mut children: Vec<libc::pid_t> = Vec::new();
+    if n > 1 && single_threaded() {
+        for _ in 1..n {
+            // SAFETY: this process has one thread (checked above), so the child is a full copy
+            // that may run any code; it leaves by `_exit`, never through this process's return path.
+            match unsafe { libc::fork() } {
+                0 => {
+                    let code = i32::from(build(root, kind).is_err());
+                    // SAFETY: `_exit` ends the child without running the parent's destructors (the
+                    // fill lock's descriptor stays the parent's).
+                    unsafe { libc::_exit(code) };
+                }
+                -1 => break,
+                pid => children.push(pid),
             }
         }
     }
-    let _ = std::fs::remove_file(root.join(format!("{FAILED}-{}", kind.as_str())));
-    0
+    let mut result = build(root, kind);
+    let mut more = n.saturating_sub(1).saturating_sub(children.len());
+    while result.is_ok() && more > 0 {
+        result = build(root, kind);
+        more -= 1;
+    }
+    for pid in children {
+        let mut status = 0;
+        // SAFETY: waiting for a child this function forked.
+        let waited = loop {
+            let r = unsafe { libc::waitpid(pid, &mut status, 0) };
+            if r == -1 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
+            }
+            break r;
+        };
+        let ok = waited == pid && libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0;
+        if !ok && result.is_ok() {
+            result = Err(format!(
+                "a {} slot built beside this one failed",
+                kind.as_str()
+            ));
+        }
+    }
+    result
+}
+
+/// Does this process run one thread (`Threads:` of its status)? A fork from more than one copies
+/// a single thread with every lock the others held, so only a one-thread process forks to build.
+fn single_threaded() -> bool {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("Threads:"))
+                .and_then(|v| v.trim().parse::<u32>().ok())
+        })
+        == Some(1)
 }
 
 /// Remove what nobody will use: a slot whose holder is gone, a claimed slot whose claimer is gone,
