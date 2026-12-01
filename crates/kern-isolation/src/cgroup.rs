@@ -2964,20 +2964,34 @@ pub fn live_box_supervisors_via_proc() -> Vec<(String, u32)> {
         let Ok(cmdline) = fs::read(format!("/proc/{ppid}/cmdline")) else {
             continue;
         };
-        let args: Vec<&[u8]> = cmdline.split(|b| *b == 0).collect();
-        if let Some(tag) = args
-            .iter()
-            .position(|a| *a == b"box")
-            .and_then(|i| args.get(i + 1))
-            .and_then(|t| std::str::from_utf8(t).ok())
-            .filter(|t| !t.is_empty() && !t.starts_with('-'))
-        {
+        if let Some(tag) = box_tag_of_argv(&cmdline) {
             out.push((tag.to_string(), sup));
         }
     }
     out.sort();
     out.dedup_by(|a, b| a.0 == b.0);
     out
+}
+
+/// The box name in a supervisor's raw `/proc/<pid>/cmdline`: `kern box <tag> …`, or the value of
+/// `--name` (`--name X` / `--name=X`) after `box`, the form `kern box -d --name X` and every caller
+/// that leads with flags uses. MEASURED: `kern box -d -q --name osb-…` (the OpenSandbox server's
+/// boxes) read `-d` as the word after `box`, which was refused, and the box was invisible here.
+fn box_tag_of_argv(cmdline: &[u8]) -> Option<&str> {
+    let args: Vec<&[u8]> = cmdline.split(|b| *b == 0).collect();
+    let at = args.iter().position(|a| *a == b"box")?;
+    let rest = args.get(at + 1..)?;
+    let named = rest.iter().enumerate().find_map(|(i, a)| {
+        if *a == b"--name" {
+            rest.get(i + 1).copied()
+        } else {
+            a.strip_prefix(b"--name=")
+        }
+    });
+    named
+        .or_else(|| rest.first().copied())
+        .and_then(|t| std::str::from_utf8(t).ok())
+        .filter(|t| !t.is_empty() && !t.starts_with('-'))
 }
 
 pub fn gc_orphan_box_cgroups() -> usize {
@@ -5710,6 +5724,19 @@ mod tests {
     /// SKIPS RATHER THAN ASSERTS WHEN THERE IS NOTHING TO FIND, and says so. But the empty case is
     /// still asserted: a channel that invented boxes when none are running would be worse than one
     /// that misses them, and only one of those two errors is caught by a test that just returns.
+    #[test]
+    fn a_box_tag_is_read_positionally_or_from_name() {
+        assert_eq!(box_tag_of_argv(b"kern\0box\0web\0--init\0"), Some("web"));
+        assert_eq!(
+            box_tag_of_argv(b"kern\0box\0-d\0-q\0--name\0osb-1\0--init\0"),
+            Some("osb-1")
+        );
+        assert_eq!(box_tag_of_argv(b"kern\0box\0-d\0--name=db\0"), Some("db"));
+        assert_eq!(box_tag_of_argv(b"kern\0box\0-d\0-q\0"), None);
+        assert_eq!(box_tag_of_argv(b"kern\0box\0-d\0--name\0"), None);
+        assert_eq!(box_tag_of_argv(b"kern-init\0"), None);
+    }
+
     #[test]
     fn the_proc_channel_sees_a_box_the_cgroup_channel_may_not() {
         let found = live_box_supervisors_via_proc();
