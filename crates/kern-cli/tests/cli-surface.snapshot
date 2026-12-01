@@ -41,6 +41,7 @@ COMMANDS:
     sandbox keep|clear [memory|disk|off]                             Where the finished ones are kept (default memory: until reboot), or remove them
     inspect <name> [--json] [-f|--format T] [--platform P]         Full detail for one box, running or kept (stopped, or between two runs); -f renders a Go-style template
     port <box> [<container-port>[/tcp|/udp]]                       Host address serving that box port, or every mapping it has
+    port-forward <box> [--address A] [LOCAL:]PORT...              A running box's port on 127.0.0.1 until Ctrl-C, no restart (your user only)
     attach <name>                                                  Enter a `-dit`/`-di` box (Ctrl-P Ctrl-Q detaches); any other: follow its output
     cp [-L] <box>:<src> <dst> | [-L] <src> <box>:<dst>               Copy files or directories host<->box, running or kept (stopped, or between two runs) (- = a tar on stdout/stdin; -L follows a symlink SRC)
     pause <name>... | --all                                        Freeze box(es) (cgroup freezer)
@@ -60,6 +61,7 @@ COMMANDS:
     unshare [--] [CMD...]                                          Run CMD (default: your shell) with the ids a box's files carry on disk
     compat docker (-- CMD...|link <dir>|unlink <dir>|status)        Run CMD with `docker` answered by kern (kern-docker) and DOCKER_HOST on kern's API, or a recorded `docker` link
     compat docker (enable [--with-cli]|disable|serve|status [--json])  The Docker API on a socket of this user, answered by kern (Testcontainers);
+    compat opensandbox (serve|status [--json]|key|enable|disable)   The OpenSandbox API on 127.0.0.1:8080, answered by kern: their SDKs and CLI drive kern boxes
     proxy (trust|untrust|status)                                   HTTPS for the .localhost names, with kern's own local CA
     events                                                         Stream box start/die/rename events (Ctrl-C; best-effort)
     prune                                                          Remove the leftovers of every ended box: logs, health, environment, recorded exit codes (one box: rm <name>)

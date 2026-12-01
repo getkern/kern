@@ -22,81 +22,7 @@ pub(crate) fn connect(srv: &Server, s: &Sbx, port: u16) -> std::io::Result<TcpSt
             "the sandbox's box is not running",
         )
     })?;
-    connect_via_helper(srv, pid1, sup, port)
-}
-
-/// `kern __osb-connect` does the joining in a fresh single-threaded process and hands the socket
-/// back over a socketpair given as its stdin; this server has threads, and joining a user namespace
-/// is for a process with one.
-fn connect_via_helper(srv: &Server, pid1: i32, sup: i32, port: u16) -> std::io::Result<TcpStream> {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    let mut pair = [0i32; 2];
-    // SAFETY: `pair` is a valid two-element array for the kernel to fill.
-    if unsafe {
-        libc::socketpair(
-            libc::AF_UNIX,
-            libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
-            0,
-            pair.as_mut_ptr(),
-        )
-    } != 0
-    {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: both ends were just made and are owned once each.
-    let (mine, theirs) = unsafe { (OwnedFd::from_raw_fd(pair[0]), OwnedFd::from_raw_fd(pair[1])) };
-    let child = std::process::Command::new(&srv.cfg.kern)
-        .args([
-            "__osb-connect",
-            &pid1.to_string(),
-            &sup.to_string(),
-            &port.to_string(),
-        ])
-        .stdin(std::process::Stdio::from(theirs))
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
-    let mut data = [0u8; 1];
-    let mut cbuf = [0u64; 8];
-    let mut iov = libc::iovec {
-        iov_base: data.as_mut_ptr().cast(),
-        iov_len: 1,
-    };
-    // SAFETY: a zeroed msghdr pointed at buffers that outlive the call.
-    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-    msg.msg_iov = &mut iov;
-    msg.msg_iovlen = 1;
-    msg.msg_control = cbuf.as_mut_ptr().cast();
-    msg.msg_controllen = std::mem::size_of_val(&cbuf) as _;
-    // SAFETY: `mine` is open; `msg` points at valid buffers.
-    let n = unsafe { libc::recvmsg(mine.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
-    let out = child.wait_with_output();
-    if n > 0 {
-        // SAFETY: `msg` was filled by recvmsg; the header pointer is checked before use.
-        unsafe {
-            let c = libc::CMSG_FIRSTHDR(&msg);
-            if !c.is_null()
-                && (*c).cmsg_level == libc::SOL_SOCKET
-                && (*c).cmsg_type == libc::SCM_RIGHTS
-            {
-                let mut fd: i32 = -1;
-                std::ptr::copy_nonoverlapping(
-                    libc::CMSG_DATA(c),
-                    (&mut fd as *mut i32).cast::<u8>(),
-                    4,
-                );
-                if fd >= 0 {
-                    return Ok(TcpStream::from(OwnedFd::from_raw_fd(fd)));
-                }
-            }
-        }
-    }
-    let why = out
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
-        .filter(|w| !w.is_empty())
-        .unwrap_or_else(|| "the connecting process gave no socket".into());
-    Err(std::io::Error::other(why))
+    kern_isolation::connect_in_box_via_helper(&srv.cfg.kern, pid1, sup, port)
 }
 
 /// The host pids of the box's init and of its supervisor, from `kern inspect` (3 ms measured).
@@ -477,7 +403,9 @@ fn direct_accept(
         // SAFETY: geteuid takes nothing and cannot fail.
         let me = unsafe { libc::geteuid() };
         let allowed = match (client.peer_addr(), client.local_addr()) {
-            (Ok(peer), Ok(local)) => peer_uid(peer, local).is_some_and(|u| u == me || u == 0),
+            (Ok(peer), Ok(local)) => {
+                kern_isolation::loopback_peer_uid(peer, local).is_some_and(|u| u == me || u == 0)
+            }
             _ => false,
         };
         if !allowed {
@@ -502,45 +430,6 @@ fn direct_accept(
     direct_map()
         .as_mut()
         .map(|m| m.remove(&(id.to_string(), port)));
-}
-
-/// `/proc/net/tcp`'s spelling of an address: the IPv4 address as the 32-bit word in host order,
-/// then the port, both in upper-case hex (`0100007F:1F90` is 127.0.0.1:8080 on little endian).
-fn proc_tcp_addr(a: std::net::SocketAddr) -> Option<String> {
-    match a {
-        std::net::SocketAddr::V4(v4) => Some(format!(
-            "{:08X}:{:04X}",
-            u32::from_ne_bytes(v4.ip().octets()),
-            v4.port()
-        )),
-        std::net::SocketAddr::V6(v6) => {
-            let o = v6.ip().octets();
-            let mut s = String::with_capacity(37);
-            for w in o.chunks_exact(4) {
-                let b = [w[0], w[1], w[2], w[3]];
-                s.push_str(&format!("{:08X}", u32::from_ne_bytes(b)));
-            }
-            Some(format!("{s}:{:04X}", v6.port()))
-        }
-    }
-}
-
-/// The uid owning the client end of an accepted loopback connection: the socket whose local
-/// address is our `peer` and whose remote address is our `local`.
-fn peer_uid(peer: std::net::SocketAddr, local: std::net::SocketAddr) -> Option<u32> {
-    let (want_l, want_r) = (proc_tcp_addr(peer)?, proc_tcp_addr(local)?);
-    let file = if peer.is_ipv4() {
-        "/proc/net/tcp"
-    } else {
-        "/proc/net/tcp6"
-    };
-    let text = std::fs::read_to_string(file).ok()?;
-    text.lines().skip(1).find_map(|l| {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        (f.get(1) == Some(&want_l.as_str()) && f.get(2) == Some(&want_r.as_str()))
-            .then(|| f.get(7).and_then(|u| u.parse::<u32>().ok()))
-            .flatten()
-    })
 }
 
 /// End every direct listener of a sandbox (it is being deleted).
@@ -569,27 +458,6 @@ pub(crate) fn close_direct(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::strip_cookie;
-
-    #[test]
-    fn a_loopback_connection_is_owned_by_this_user() {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
-        let (srv_side, _) = l.accept().unwrap();
-        let uid = super::peer_uid(
-            srv_side.peer_addr().unwrap(),
-            srv_side.local_addr().unwrap(),
-        );
-        assert_eq!(uid, Some(unsafe { libc::geteuid() }));
-        assert_eq!(
-            super::proc_tcp_addr("127.0.0.1:8080".parse().unwrap()).as_deref(),
-            Some(if cfg!(target_endian = "little") {
-                "0100007F:1F90"
-            } else {
-                "7F000001:1F90"
-            })
-        );
-        drop(c);
-    }
 
     #[test]
     fn kerns_cookie_never_reaches_the_sandbox() {

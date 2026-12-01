@@ -18,6 +18,7 @@ const VERBS: &[&str] = &[
     "box",
     "run",
     "exec",
+    "port-forward",
     "attach",
     "cp",
     "logs",

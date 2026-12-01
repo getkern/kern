@@ -369,6 +369,9 @@ pub enum Command {
         user: Option<String>,
         /// `-d`/`--detach`: start the command and return, its output discarded, as `docker exec -d`.
         detach: bool,
+        /// `--isolate[-share-net]` / `--isolate-workspace P[:ro|:overlay]`: the command in a session
+        /// nested in the box (see `nestedplan`), as the JSON `KERN_EXEC_ISOLATE` carries.
+        isolate: Option<String>,
     },
     /// `kern stop <name>... | --all`: stop running box(es) by name, or every running box.
     Stop {
@@ -847,6 +850,13 @@ pub enum Command {
         name: String,
         /// `None` lists every mapping, as `docker port <container>` with no port does.
         container_port: Option<String>,
+    },
+    /// `kern port-forward <box> [--address A] [LOCAL:]BOX_PORT...`: a running box's port on this
+    /// machine, for as long as the command runs (see `portfwd`).
+    PortForward {
+        name: String,
+        address: String,
+        specs: Vec<String>,
     },
     /// `kern update <box> [--memory M] [--cpus N] [--pids-limit P]`: change a running box's caps live.
     Update {
@@ -2729,6 +2739,37 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
                 None => return Err(Error::Usage("port <box> [<container-port>[/tcp|/udp]]")),
             }
         }
+        // `port-forward <box> [--address A] [LOCAL:]BOX_PORT...`: kubectl's verb for a running box.
+        Some("port-forward") => {
+            reject_unknown_flags("port-forward", &rest, &["--address"])?;
+            let mut address = "127.0.0.1".to_string();
+            let mut pos: Vec<String> = Vec::new();
+            let mut i = 1;
+            while i < rest.len() {
+                if rest[i] == "--address" {
+                    address = rest
+                        .get(i + 1)
+                        .ok_or(Error::Usage("port-forward --address <ip>"))?
+                        .to_string();
+                    i += 2;
+                    continue;
+                }
+                pos.push(rest[i].to_string());
+                i += 1;
+            }
+            match pos.split_first() {
+                Some((name, specs)) if !specs.is_empty() => Command::PortForward {
+                    name: name.clone(),
+                    address,
+                    specs: specs.to_vec(),
+                },
+                _ => {
+                    return Err(Error::Usage(
+                        "port-forward <box> [--address ADDR] [LOCAL:]BOX_PORT...",
+                    ))
+                }
+            }
+        }
         Some("history") => {
             reject_unknown_flags("history", &rest, &["-n"])?;
             // A NAME IS NOT A FILTER HERE, and it was dropped in silence: `kern history <image>`,
@@ -4518,8 +4559,14 @@ const NO_VALUE_FLAGS: &[&str] = &[
 /// The other parsers that have flags, read from their own arms rather than derived: `box` spells a
 /// value `i += 1` and these do not all agree. `build` takes its values through a helper closure,
 /// and `exec`'s `--interactive` arm is empty.
-const EXEC_VALUE_FLAGS: &[&str] = &["--env", "--user", "--workdir"];
-const EXEC_NO_VALUE_FLAGS: &[&str] = &["--detach", "--interactive", "--tty"];
+const EXEC_VALUE_FLAGS: &[&str] = &["--env", "--isolate-workspace", "--user", "--workdir"];
+const EXEC_NO_VALUE_FLAGS: &[&str] = &[
+    "--detach",
+    "--interactive",
+    "--isolate",
+    "--isolate-share-net",
+    "--tty",
+];
 const PULL_VALUE_FLAGS: &[&str] = &["--dest", "--platform"];
 const BUILD_VALUE_FLAGS: &[&str] = &[
     "--build-arg",
@@ -6507,6 +6554,9 @@ fn parse_exec(rest: &[&str]) -> Result<Command, Error> {
     let mut command: Vec<String> = Vec::new();
     let mut tty = false;
     let mut detach = false;
+    let mut isolate = false;
+    let mut share_net = false;
+    let mut workspace: Option<String> = None;
     let mut after_dd = false;
     let mut i = 1; // rest[0] == "exec"
     while i < rest.len() {
@@ -6556,6 +6606,29 @@ fn parse_exec(rest: &[&str]) -> Result<Command, Error> {
                 "-it" | "-ti" | "-t" | "--tty" => tty = true,
                 "-i" | "--interactive" => {}
                 "-d" | "--detach" => detach = true,
+                // An ISOLATED SESSION inside the box: its own mount, pid and (unless shared) network
+                // namespaces and a private /tmp, nested in the box's and confined by everything the
+                // box is confined by. `--isolate-workspace P[:ro|:overlay]` gives it one directory of
+                // the box, read-write, read-only or copy-on-write (its writes are thrown away).
+                "--isolate" => isolate = true,
+                "--isolate-share-net" => {
+                    isolate = true;
+                    share_net = true;
+                }
+                "--isolate-workspace" => {
+                    i += 1;
+                    match rest.get(i).filter(|v| !v.is_empty()) {
+                        Some(v) => {
+                            isolate = true;
+                            workspace = Some((*v).to_string());
+                        }
+                        None => {
+                            return Err(Error::Usage(
+                                "exec --isolate-workspace <path>[:ro|:overlay]",
+                            ))
+                        }
+                    }
+                }
                 s if s.starts_with('-') => {
                     return Err(Error::Cli(format!(
                         "exec: unknown flag {s:?} - run `kern exec --help` for what it accepts"
@@ -6591,6 +6664,14 @@ fn parse_exec(rest: &[&str]) -> Result<Command, Error> {
             tty,
             user,
             detach,
+            isolate: if isolate {
+                Some(crate::nestedplan::isolate_json(
+                    workspace.as_deref(),
+                    share_net,
+                )?)
+            } else {
+                None
+            },
         }),
         None => Err(Error::Usage("exec <name> [--] [cmd...]")),
     }
@@ -7798,8 +7879,16 @@ pub fn run(args: &[String]) -> Result<(), Error> {
             workdir,
             user,
             detach: true,
+            isolate,
             ..
-        } => commands::exec_detached(&name, &command, &env, workdir.as_deref(), user.as_deref()),
+        } => commands::exec_detached(
+            &name,
+            &command,
+            &env,
+            workdir.as_deref(),
+            user.as_deref(),
+            isolate.as_deref(),
+        ),
         Command::Exec {
             name,
             command,
@@ -7808,18 +7897,24 @@ pub fn run(args: &[String]) -> Result<(), Error> {
             tty,
             user,
             detach: false,
-        } => commands::exec(
-            &name,
-            &command,
-            &env,
-            workdir.as_deref(),
-            tty,
-            // THE BOX'S OWN USER BY DEFAULT, as `docker exec` uses the container's (the image's `USER`,
-            // `--user`): it entered as box root, so `kern exec app id` said uid 0 for a box whose
-            // workload runs as 1234 (MEASURED on 0.51.3). `-u root` is the way in as root.
-            user.as_deref()
-                .map_or(commands::ExecAs::Workload, commands::ExecAs::User),
-        ),
+            isolate,
+        } => {
+            if let Some(j) = isolate {
+                commands::set_exec_isolate(j);
+            }
+            commands::exec(
+                &name,
+                &command,
+                &env,
+                workdir.as_deref(),
+                tty,
+                // THE BOX'S OWN USER BY DEFAULT, as `docker exec` uses the container's (the image's `USER`,
+                // `--user`): it entered as box root, so `kern exec app id` said uid 0 for a box whose
+                // workload runs as 1234 (MEASURED on 0.51.3). `-u root` is the way in as root.
+                user.as_deref()
+                    .map_or(commands::ExecAs::Workload, commands::ExecAs::User),
+            )
+        }
         Command::Build {
             check,
             tag,
@@ -8172,6 +8267,11 @@ pub fn run(args: &[String]) -> Result<(), Error> {
             name,
             container_port,
         } => commands::port(&name, container_port.as_deref()),
+        Command::PortForward {
+            name,
+            address,
+            specs,
+        } => crate::portfwd::port_forward(&name, &address, &specs),
         Command::Update {
             name,
             memory,

@@ -36,6 +36,31 @@ fn abs_clean(p: &str) -> Result<String, String> {
     Ok(format!("/{}", parts.join("/")))
 }
 
+/// The `KERN_EXEC_ISOLATE` value of `kern exec --isolate`: a private /tmp, the box's network only
+/// with `share_net`, and `workspace` as `PATH[:rw|:ro|:overlay]` (read-write by default).
+pub fn isolate_json(
+    workspace: Option<&str>,
+    share_net: bool,
+) -> Result<String, crate::error::Error> {
+    let mut o = format!("{{\"share_net\":{share_net},\"tmp\":\"private\"");
+    if let Some(w) = workspace {
+        let (path, mode) = match w.rsplit_once(':') {
+            Some((p, m @ ("rw" | "ro" | "overlay"))) => (p, m),
+            _ => (w, "rw"),
+        };
+        let path = abs_clean(path)
+            .map_err(|e| crate::error::Error::Cli(format!("exec --isolate-workspace: {e}")))?;
+        o.push_str(&format!(
+            ",\"workspace\":{{\"path\":{},\"mode\":\"{mode}\"}}",
+            kern_common::json_str(&path)
+        ));
+    }
+    o.push('}');
+    // Checked here, so a bad request is a usage error before anything starts.
+    plan_of(&o).map_err(|e| crate::error::Error::Cli(format!("exec --isolate: {e}")))?;
+    Ok(o)
+}
+
 /// The plan for one `KERN_EXEC_ISOLATE` value.
 pub fn plan_of(text: &str) -> Result<Plan, String> {
     let v = json::parse(text).map_err(|e| format!("KERN_EXEC_ISOLATE is not JSON: {e}"))?;

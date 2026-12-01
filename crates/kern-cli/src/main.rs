@@ -367,6 +367,7 @@ mod osbfs;
 mod osbshim;
 mod pidfd;
 mod pod;
+mod portfwd;
 mod ports;
 mod progress;
 mod pty;

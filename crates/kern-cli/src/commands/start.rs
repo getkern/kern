@@ -4971,6 +4971,14 @@ pub enum ExecAs<'a> {
     User(&'a str),
 }
 
+/// `kern exec --isolate...`, set by the CLI before `exec` runs (once per process).
+static EXEC_ISOLATE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Ask this process's `exec` to nest its command in an isolated session (`nestedplan` JSON).
+pub fn set_exec_isolate(json: String) {
+    let _ = EXEC_ISOLATE.set(json);
+}
+
 /// `kern exec -d <name> ...`: start the command in the box and return at once, its output
 /// discarded, as `docker exec -d` does. The same `kern exec` runs it, in a child with its stdio on
 /// /dev/null and in its own process group (a Ctrl-C to this terminal is not its), so everything
@@ -4982,6 +4990,7 @@ pub fn exec_detached(
     env: &[String],
     workdir: Option<&str>,
     user: Option<&str>,
+    isolate: Option<&str>,
 ) -> Result<(), Error> {
     use std::os::unix::process::CommandExt;
     let parsed = BoxName::parse(name).map_err(Error::InvalidBox)?;
@@ -4998,6 +5007,10 @@ pub fn exec_detached(
         .map_err(|e| Error::Sandbox(format!("exec -d: finding kern itself: {e}")))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("exec");
+    // The isolated session travels to the child as the compat server passes it.
+    if let Some(j) = isolate {
+        cmd.env("KERN_EXEC_ISOLATE", j);
+    }
     if let Some(u) = user {
         cmd.args(["-u", u]);
     }
@@ -5034,8 +5047,11 @@ pub fn exec(
     // An isolated session's nested namespaces (`kern compat opensandbox`): prepared here, before
     // anything forks, and run by the exec child. Read from kern's own environment and never passed
     // to the command (the box's environment replaces this one).
-    if let Some(spec) = crate::global_env("KERN_EXEC_ISOLATE") {
-        let plan = crate::nestedplan::plan_of(&spec.to_string_lossy())
+    let asked = EXEC_ISOLATE.get().cloned().or_else(|| {
+        crate::global_env("KERN_EXEC_ISOLATE").map(|s| s.to_string_lossy().into_owned())
+    });
+    if let Some(spec) = asked {
+        let plan = crate::nestedplan::plan_of(&spec)
             .map_err(|e| Error::Cli(format!("exec: isolated session: {e}")))?;
         kern_isolation::nested::set_exec_isolation(plan)
             .map_err(|e| Error::Cli(format!("exec: isolated session: {e}")))?;

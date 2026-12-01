@@ -45,6 +45,20 @@ whose isolation file asks for the hardening floor gets it: capabilities dropped,
 extra denied syscalls, Landlock. OpenSandbox's own Python end-to-end suites pass against it but for
 the tests that read execd's internals; [docs/OPENSANDBOX.md](docs/OPENSANDBOX.md) lists them and why.
 
+**`kern port-forward <box> [LOCAL:]PORT...`: a running box's port on this machine, no restart.**
+`kern port-forward web 8080` prints `Forwarding from 127.0.0.1:<free port> -> web:8080` and serves it
+until Ctrl-C or until the box ends; `9000:8080` picks the local port, several specs forward several
+ports, `--address` changes the address. Each connection is opened into the box's own network, so
+nothing was published when the box started. Only your own user's programs (and root's) are let
+through: the owner of a connecting socket is read from the kernel. A connection costs 2.2 ms (p50,
+release build, n=50).
+
+**`kern exec --isolate`: a command in a session nested in the box.** Its own pid, mount and network
+namespaces (loopback only; `--isolate-share-net` keeps the box's network) and a private `/tmp`,
+confined by everything the box is confined by. `--isolate-workspace /w:ro` gives it a directory of the
+box read-only, `/w:overlay` copy-on-write (its writes are thrown away when it ends), `/w` read-write.
+Works with `-d` too.
+
 **`--security-opt seccomp-deny-extra=NAME,...`** refuses those syscalls with `EPERM` in a box, on top
 of its filter, for PID 1 and for every `kern exec`. A name kern does not know is refused.
 
