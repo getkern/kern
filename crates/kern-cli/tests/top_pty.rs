@@ -209,9 +209,25 @@ fn r_on_a_stopped_box_restarts_it_and_top_stays_usable() {
         top.drawn()
     );
     // 20 s, not 10: measured once at 10 s while cargo was rebuilding kern beside the test.
-    wait_for("the box to be removed", 20, || {
-        !w.out(&["ps", "-a"]).1.contains(name)
-    });
+    // A ROW NAMED `name`, not the name anywhere: `ps -a` warns about a box of ANOTHER runtime dir
+    // running on the host, and that warning prints this world's path, which carries the name
+    // (MEASURED: a `vscode` box of the user's made this wait time out on every run).
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let listing = w.out(&["ps", "-a"]).1;
+        if !listing
+            .lines()
+            .any(|l| l.split_whitespace().next() == Some(name))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "timed out after 20 s waiting for the box to be removed; `ps -a` said:\n{listing}\nkern top drew:\n{}",
+            top.drawn()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     assert_eq!(top.quit(), Some(0), "`q` quits kern top with 0");
     let _ = w.out(&["rm", "-f", name]);
 }
