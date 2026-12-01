@@ -55,6 +55,14 @@ image already pulled.
 | Hardening | the isolation file's floor (below) |
 | Ports | `/sandboxes/<id>/proxy/<port>/...`, WebSocket included; port 8080 asked for without the server proxy (the SDKs' default) gets a direct loopback address with no header, as OpenSandbox's Docker backend publishes it |
 
+**In a browser.** A browser cannot send the token header the proxy route asks for. Open the address
+once as `http://127.0.0.1:8080/sandboxes/<id>/proxy/<port>/?access_token=<token>`, where the token is
+the `X-EXECD-ACCESS-TOKEN` of the sandbox's endpoint answer: kern redirects to the same address without
+it and sets a cookie for that sandbox's port only, so the page and everything it loads work. The
+cookie is not passed on to the program in the sandbox. OpenSandbox's own server leaves this route
+open to anyone who knows the sandbox id; kern does not, because on a shared machine the id can be read
+from the process list.
+
 Each sandbox is a kern box named `osb-<id>`, with the label `opensandbox.id`; `kern ps` and
 `kern top` list it with the other boxes.
 

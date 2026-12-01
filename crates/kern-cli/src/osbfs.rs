@@ -1263,6 +1263,48 @@ fn open_regular(fs: &BoxFs, abs: &str, access: i32) -> R<std::fs::File> {
     }
 }
 
+/// Every non-overlapping occurrence of `old` in `hay`, left to right, replaced by `new`, as
+/// `str::replace` does; and how many there were. `old` is never empty (the caller refuses it).
+fn replace_bytes(hay: &[u8], old: &[u8], new: &[u8]) -> (Vec<u8>, usize) {
+    let mut out = Vec::with_capacity(hay.len());
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < hay.len() {
+        if !old.is_empty() && hay.get(i..i + old.len()) == Some(old) {
+            out.extend_from_slice(new);
+            i += old.len();
+            count += 1;
+        } else {
+            out.push(hay[i]);
+            i += 1;
+        }
+    }
+    (out, count)
+}
+
+/// Write `content` over the open file from offset 0 and cut it to that length, keeping the inode.
+///
+/// THE SPACE IS RESERVED FIRST. Truncating and then writing lost the file when the write failed
+/// partway (a full disk, a quota): OpenSandbox's own execd has the defect (their issue #2889).
+/// `posix_fallocate` of the new length fails with the file untouched when the space is not there;
+/// after it the write cannot run out of blocks. A filesystem without fallocate (EOPNOTSUPP) goes
+/// on as before.
+fn rewrite_in_place(f: &mut std::fs::File, content: &[u8]) -> std::io::Result<()> {
+    use std::io::Seek;
+    let len = libc::off_t::try_from(content.len())
+        .map_err(|_| std::io::Error::from_raw_os_error(libc::EFBIG))?;
+    if len > 0 {
+        // SAFETY: an open regular file and a non-negative range.
+        let rc = unsafe { libc::posix_fallocate(f.as_raw_fd(), 0, len) };
+        if rc != 0 && rc != libc::EOPNOTSUPP && rc != libc::ENOSYS {
+            return Err(std::io::Error::from_raw_os_error(rc));
+        }
+    }
+    f.seek(std::io::SeekFrom::Start(0))?;
+    f.write_all(content)?;
+    f.set_len(content.len() as u64)
+}
+
 /// `POST /files/replace`: `{path: {old, new}}`, every occurrence replaced in place (the inode and
 /// its mode kept), the count returned per path.
 fn op_replace(fs: &BoxFs, req: &Value, out: &mut impl Write) -> R<()> {
@@ -1284,14 +1326,12 @@ fn op_replace(fs: &BoxFs, req: &Value, out: &mut impl Write) -> R<()> {
         let mut content = Vec::new();
         f.read_to_end(&mut content)
             .map_err(|e| Fail::io(&abs, &e))?;
-        let text = String::from_utf8_lossy(&content).into_owned();
-        let count = text.matches(old).count();
-        let replaced = text.replace(old, new);
-        use std::io::Seek;
-        f.seek(std::io::SeekFrom::Start(0))
-            .and_then(|_| f.set_len(0))
-            .and_then(|()| f.write_all(replaced.as_bytes()))
-            .map_err(|e| Fail::io(&abs, &e))?;
+        // On BYTES: a file that is not UTF-8 keeps every byte the match does not touch (a lossy
+        // decode replaced each invalid sequence with U+FFFD and wrote that back).
+        let (replaced, count) = replace_bytes(&content, old.as_bytes(), new.as_bytes());
+        if count > 0 {
+            rewrite_in_place(&mut f, &replaced).map_err(|e| Fail::io(&abs, &e))?;
+        }
         res.push(format!("{}:{{\"replacedCount\":{count}}}", json_str(p)));
     }
     writeln!(out, "{{{}}}", res.join(",")).map_err(|e| Fail::runtime(e.to_string()))
@@ -1406,7 +1446,17 @@ fn op_write(fs: &mut BoxFs, req: &Value, data: &mut impl Read, out: &mut impl Wr
 fn op_read(fs: &BoxFs, req: &Value, out: &mut impl Write) -> R<()> {
     let abs = expand(s(req, "path"))?;
     let mut f = open_regular(fs, &abs, libc::O_RDONLY)?;
-    let st = fstat_empty(f.as_raw_fd()).map_err(|e| Fail::io(&abs, &e))?;
+    let mut st = fstat_empty(f.as_raw_fd()).map_err(|e| Fail::io(&abs, &e))?;
+    // A file that reports no size may still have content: procfs and sysfs files are generated when
+    // read and report 0. Trusting the 0 answered them with an empty 200, the defect OpenSandbox's
+    // execd has (their issue #3231). Read whole into an anonymous memory file (16 MiB at most) and
+    // serve that, so lines, ranges and offsets work on the real length.
+    if st.size == 0 {
+        if let Some((m, n)) = materialize(&mut f).map_err(|e| Fail::io(&abs, &e))? {
+            f = m;
+            st.size = n;
+        }
+    }
     let offset = req
         .get("offset")
         .and_then(Value::as_i64)
@@ -1490,6 +1540,35 @@ fn op_read(fs: &BoxFs, req: &Value, out: &mut impl Write) -> R<()> {
     let mut take = f.take(len);
     std::io::copy(&mut take, out).map_err(|e| Fail::io(&abs, &e))?;
     out.flush().map_err(|e| Fail::runtime(e.to_string()))
+}
+
+/// The most a zero-size file is read into memory for a download.
+const MATERIALIZE_MAX: u64 = 16 << 20;
+
+/// The content of a file that reports size 0, in a memory file positioned at 0, and its length:
+/// `None` when it really is empty. Refused past `MATERIALIZE_MAX`.
+fn materialize(f: &mut std::fs::File) -> std::io::Result<Option<(std::fs::File, u64)>> {
+    use std::io::Seek;
+    let mut buf = Vec::new();
+    (&mut *f).take(MATERIALIZE_MAX + 1).read_to_end(&mut buf)?;
+    if buf.is_empty() {
+        return Ok(None);
+    }
+    if buf.len() as u64 > MATERIALIZE_MAX {
+        return Err(std::io::Error::other(
+            "a generated file larger than 16 MiB cannot be downloaded",
+        ));
+    }
+    // SAFETY: a NUL-terminated literal name and plain flags; the descriptor is owned right after.
+    let fd = unsafe { libc::memfd_create(c"osb-download".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `fd` was just returned by memfd_create and nothing else holds it.
+    let mut m = unsafe { std::fs::File::from_raw_fd(fd) };
+    m.write_all(&buf)?;
+    m.seek(std::io::SeekFrom::Start(0))?;
+    Ok(Some((m, buf.len() as u64)))
 }
 
 /// Signal every process of the box whose environment carries `KERN_OSB_RUN=<marker>`: a command
@@ -1929,6 +2008,39 @@ mod tests {
         assert_eq!(byte_range("bytes=10-", 10), Some(None));
         assert_eq!(byte_range("bytes=4-2", 10), Some(None));
         assert_eq!(byte_range("items=0-1", 10), None);
+    }
+
+    #[test]
+    fn replace_works_on_bytes_and_counts_like_str_replace() {
+        assert_eq!(
+            replace_bytes(b"aXaXa", b"a", b"bb"),
+            (b"bbXbbXbb".to_vec(), 3)
+        );
+        assert_eq!(replace_bytes(b"aaa", b"aa", b"b"), (b"ba".to_vec(), 1));
+        // A byte that is not UTF-8 survives untouched.
+        assert_eq!(
+            replace_bytes(b"\xff old \xfe", b"old", b"new"),
+            (b"\xff new \xfe".to_vec(), 1)
+        );
+        assert_eq!(replace_bytes(b"none", b"zz", b"y"), (b"none".to_vec(), 0));
+    }
+
+    #[test]
+    fn rewrite_in_place_keeps_the_inode_and_cuts_to_length() {
+        use std::os::unix::fs::MetadataExt;
+        let p = std::env::temp_dir().join(format!("kern-osb-replace-{}", std::process::id()));
+        std::fs::write(&p, b"0123456789").unwrap();
+        let ino = std::fs::metadata(&p).unwrap().ino();
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&p)
+            .unwrap();
+        rewrite_in_place(&mut f, b"abc").unwrap();
+        drop(f);
+        assert_eq!(std::fs::read(&p).unwrap(), b"abc");
+        assert_eq!(std::fs::metadata(&p).unwrap().ino(), ino);
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

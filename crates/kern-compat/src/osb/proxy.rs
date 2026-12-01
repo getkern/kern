@@ -152,9 +152,59 @@ pub(crate) fn forward(
             &format!("Sandbox {id} not found"),
         ));
     };
-    let token_ok = req
-        .header("x-execd-access-token")
-        .is_some_and(|t| super::same_secret(t, &s.token))
+    // A BROWSER cannot send a header. It opens the address once with `?access_token=<token>` and
+    // is answered with a redirect to the same address without it and a cookie scoped to this
+    // sandbox's port, which it then sends on every request of the page. The cookie never reaches
+    // the program in the sandbox (`strip_cookie` below), and the address still needs the token:
+    // the sandbox id alone, which other users of this machine can read off a process list, opens
+    // nothing.
+    if let Some(t) = req.param(ACCESS_PARAM) {
+        if !super::same_secret(t, &s.token) {
+            return Done::Resp(http::err(
+                401,
+                "UNAUTHORIZED",
+                "invalid access_token for this sandbox",
+            ));
+        }
+        let scope = req.path.find("/proxy/").map_or_else(
+            || format!("/sandboxes/{id}/proxy/{port}"),
+            |i| format!("{}/proxy/{port}", &req.path[..i]),
+        );
+        let rest_q: Vec<String> = req
+            .query
+            .iter()
+            .filter(|(k, _)| k != ACCESS_PARAM)
+            .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+            .collect();
+        let mut location = req.path.clone();
+        if !rest_q.is_empty() {
+            location.push('?');
+            location.push_str(&rest_q.join("&"));
+        }
+        let mut r = http::Resp::empty(302);
+        r.headers.push(("Location".into(), location));
+        r.headers.push((
+            "Set-Cookie".into(),
+            format!(
+                "{COOKIE}={}; Path={scope}; HttpOnly; SameSite=Strict",
+                s.token
+            ),
+        ));
+        r.headers.push(("Cache-Control".into(), "no-store".into()));
+        return Done::Resp(r);
+    }
+    let cookie_ok = req
+        .header("cookie")
+        .and_then(|c| {
+            c.split(';')
+                .map(str::trim)
+                .find_map(|kv| kv.strip_prefix(COOKIE).and_then(|r| r.strip_prefix('=')))
+        })
+        .is_some_and(|t| super::same_secret(t, &s.token));
+    let token_ok = cookie_ok
+        || req
+            .header("x-execd-access-token")
+            .is_some_and(|t| super::same_secret(t, &s.token))
         || req
             .header("open-sandbox-api-key")
             .is_some_and(|k| super::same_secret(k, &srv.cfg.api_key));
@@ -163,6 +213,13 @@ pub(crate) fn forward(
             401,
             "UNAUTHORIZED",
             "missing or invalid X-EXECD-ACCESS-TOKEN for this sandbox",
+        ));
+    }
+    if s.paused {
+        return Done::Resp(http::err(
+            503,
+            "SANDBOX_PAUSED",
+            &format!("sandbox {id} is paused; resume it to reach port {port}"),
         ));
     }
     let mut up = match connect(srv, &s, port) {
@@ -211,6 +268,12 @@ pub(crate) fn forward(
     let mut head = format!("{} {} HTTP/1.1\r\n", req.method, path);
     for (k, v) in &req.headers {
         if hop_header(k) || k == "host" {
+            continue;
+        }
+        if k == "cookie" {
+            if let Some(rest) = strip_cookie(v) {
+                head.push_str(&format!("{k}: {rest}\r\n"));
+            }
             continue;
         }
         head.push_str(&format!("{k}: {v}\r\n"));
@@ -272,6 +335,21 @@ pub(crate) fn forward(
     let _ = std::io::copy(&mut up, w);
     let _ = w.flush();
     Done::Streamed(false)
+}
+
+/// The query parameter a browser hands the token in, once.
+const ACCESS_PARAM: &str = "access_token";
+/// The cookie it is kept in afterwards, scoped to one sandbox port.
+const COOKIE: &str = "kern_osb_token";
+
+/// A `Cookie` header without kern's own cookie; `None` when nothing else is left.
+fn strip_cookie(v: &str) -> Option<String> {
+    let rest: Vec<&str> = v
+        .split(';')
+        .map(str::trim)
+        .filter(|kv| !kv.is_empty() && !kv.starts_with(&format!("{COOKIE}=")))
+        .collect();
+    (!rest.is_empty()).then(|| rest.join("; "))
 }
 
 fn enc(s: &str) -> String {
@@ -423,6 +501,26 @@ pub(crate) fn close_direct(id: &str) {
         let _ = TcpStream::connect_timeout(
             &std::net::SocketAddr::from(([127, 0, 0, 1], p)),
             std::time::Duration::from_millis(200),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_cookie;
+
+    #[test]
+    fn kerns_cookie_never_reaches_the_sandbox() {
+        assert_eq!(strip_cookie("kern_osb_token=abc"), None);
+        assert_eq!(
+            strip_cookie("a=1; kern_osb_token=abc; b=2").as_deref(),
+            Some("a=1; b=2")
+        );
+        assert_eq!(strip_cookie("a=1").as_deref(), Some("a=1"));
+        // A cookie whose name only starts the same is not kern's.
+        assert_eq!(
+            strip_cookie("kern_osb_token_x=1").as_deref(),
+            Some("kern_osb_token_x=1")
         );
     }
 }
