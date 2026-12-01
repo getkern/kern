@@ -326,7 +326,7 @@ pub(crate) const SETTABLE_KERN_KEYS: &[(&str, SettingKind, &str)] = &[
     (
         "net_pool",
         SettingKind::CountOrZero,
-        "NATs kept ready so a box starts without waiting for pasta, about 29 MB each (default 1, 0 = off, at most 8)",
+        "NATs kept ready so a box starts without waiting for pasta, about 29 MB each (default 2, 0 = off, at most 8)",
     ),
     (
         "sandbox_history_max_size",
@@ -3538,6 +3538,18 @@ pub(crate) fn check_kern_value(key: &str, value: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn net_pool_help_states_the_default_the_pool_uses() {
+        // The help said "default 1" after the default became 2: one number, two places.
+        let help = super::SETTABLE_KERN_KEYS
+            .iter()
+            .find(|(k, _, _)| *k == "net_pool")
+            .map(|(_, _, h)| *h)
+            .unwrap();
+        let want = format!("(default {},", crate::netpool::TARGET_DEFAULT);
+        assert!(help.contains(&want), "{help:?} lacks {want:?}");
+    }
+
     use super::*;
 
     /// `[kern] data_dir` moves the data AND the image cache, through the one resolver every path of
