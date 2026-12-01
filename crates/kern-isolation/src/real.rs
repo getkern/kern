@@ -1708,6 +1708,28 @@ fn exec(argv: &[CString], ready_fd: Option<libc::c_int>, gate: Option<libc::c_in
     }
     let mut ptrs: Vec<*const c_char> = argv.iter().map(|c| c.as_ptr()).collect();
     ptrs.push(ptr::null());
+    // THE WORKLOAD STARTS FROM THE DEFAULT SIGNAL STATE, not the caller's. A handler is reset by
+    // `execve` anyway, but an IGNORED signal and the blocked mask survive it, so a box started from
+    // `nohup` (SIGHUP ignored) or from a shell that ignores SIGQUIT handed that to its workload, and
+    // a POSIX shell may not trap a signal ignored on entry. MEASURED: `kern run alpine grep SigIgn
+    // /proc/self/status` printed the caller's `0000000000000004`, and a dash entrypoint under a
+    // server started with `nohup` never ran its `trap ... HUP`. Signals 32 and 33 belong to the C
+    // library and are refused, which is harmless here.
+    // SAFETY: plain signal-state calls on this process, with a zeroed `sigaction` (SIG_DFL, empty
+    // mask) and an empty set.
+    unsafe {
+        let mut dfl: libc::sigaction = std::mem::zeroed();
+        dfl.sa_sigaction = libc::SIG_DFL;
+        libc::sigemptyset(&mut dfl.sa_mask);
+        for sig in 1..libc::SIGRTMAX() + 1 {
+            if sig != libc::SIGKILL && sig != libc::SIGSTOP {
+                libc::sigaction(sig, &dfl, ptr::null_mut());
+            }
+        }
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        libc::sigprocmask(libc::SIG_SETMASK, &none, ptr::null_mut());
+    }
     unsafe { libc::execvp(ptrs[0], ptrs.as_ptr()) };
     Error::last("execvp")
 }
@@ -2414,6 +2436,14 @@ fn child_setup_and_exec(
     // that size with no marker is the largest thing in this file nobody can attribute, and the fd shed
     // walks `/proc/self/fd`, so it is the first candidate the residue has to be split against.
     t.mark("shed-fds");
+    if spec.idle || spec.init {
+        // This process stays in the box and never execs, so its argument and environment blocks
+        // are still the launcher's: the caller's HOST environment (every token in it) and kern's
+        // command line. Any process of the box reads them from `/proc/1/environ` and
+        // `/proc/1/cmdline` (MEASURED: `SECRET_PROBE=x kern run --init alpine cat /proc/1/environ`
+        // printed it). Overwritten here, before the workload exists.
+        scrub_own_cmdline_and_environ(b"kern-init\0");
+    }
     if spec.idle {
         // An idle PID 1 (`SandboxSpec::idle`): nothing is executed. Never returns.
         run_idle(ready_fd, gate)
@@ -2424,6 +2454,88 @@ fn child_setup_and_exec(
         // Default: PID 1 IS the workload - exec directly, byte-for-byte the original path.
         Err(exec(argv, ready_fd, gate))
     }
+}
+
+/// Overwrite this process's original argument and environment blocks (what `/proc/<pid>/cmdline`
+/// and `/proc/<pid>/environ` read): the command line and the task name (`/proc/<pid>/comm`) become
+/// `name` (NUL-terminated, at most 15 bytes before the NUL), the environment all NUL bytes. For a kern process that stays visible inside a box without exec'ing (its `--init`, an idle
+/// PID 1, the waiter of an isolated session), whose blocks are otherwise the launcher's: the
+/// caller's host environment.
+///
+/// No allocation: `/proc/self/stat` is read into a stack buffer and parsed in place, so it is safe
+/// in a forked child. Best effort by construction: a `/proc` that cannot be read leaves the blocks
+/// as they are and the caller goes on (the box's own confinement is unchanged either way).
+///
+/// After this, nothing in the process may read its original `argv` or environment strings:
+/// `clearenv` has already replaced the environment array, and the callers never read `argv` again.
+pub(crate) fn scrub_own_cmdline_and_environ(name: &'static [u8]) {
+    // SAFETY: PR_SET_NAME copies at most 16 bytes from a NUL-terminated buffer; `name` is one.
+    if name.last() == Some(&0) && name.len() <= 16 {
+        unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr() as libc::c_ulong, 0, 0, 0) };
+    }
+    let mut buf = [0u8; 2048];
+    // SAFETY: a NUL-terminated literal path, a stack buffer of the length passed, the fd closed.
+    let n = unsafe {
+        let fd = libc::open(
+            c"/proc/self/stat".as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC,
+        );
+        if fd < 0 {
+            return;
+        }
+        let n = libc::read(fd, buf.as_mut_ptr().cast(), buf.len());
+        libc::close(fd);
+        n
+    };
+    let Ok(n) = usize::try_from(n) else { return };
+    let text = &buf[..n.min(buf.len())];
+    // Fields after the command name, which is in parentheses and may hold spaces: the last ')'.
+    let Some(close) = text.iter().rposition(|b| *b == b')') else {
+        return;
+    };
+    // `text[close + 2..]` starts at field 3 (state); arg_start is field 48, env_end field 51.
+    let mut fields: [u64; 4] = [0; 4];
+    let mut idx = 3usize;
+    let mut cur: u64 = 0;
+    let mut in_num = false;
+    for &b in text.get(close + 2..).unwrap_or(&[]) {
+        if b.is_ascii_digit() {
+            cur = cur.saturating_mul(10).saturating_add(u64::from(b - b'0'));
+            in_num = true;
+        } else if b == b' ' || b == b'\n' {
+            if (48..=51).contains(&idx) {
+                fields[idx - 48] = if in_num { cur } else { 0 };
+            }
+            idx += 1;
+            cur = 0;
+            in_num = false;
+            if idx > 51 {
+                break;
+            }
+        } else {
+            // A non-numeric field (state, a negative number): its value is not needed.
+            in_num = false;
+        }
+    }
+    let [arg_start, arg_end, env_start, env_end] = fields;
+    let wipe = |start: u64, end: u64, text: &[u8]| {
+        if start == 0 || end <= start || end - start > (1 << 24) {
+            return;
+        }
+        let (Ok(start), Ok(len)) = (usize::try_from(start), usize::try_from(end - start)) else {
+            return;
+        };
+        let keep = text.len().min(len.saturating_sub(1));
+        // SAFETY: [start, start+len) is this process's own argument or environment block, as the
+        // kernel reports it in /proc/self/stat: mapped and writable (it is on the initial stack).
+        unsafe {
+            let p = start as *mut u8;
+            std::ptr::copy_nonoverlapping(text.as_ptr(), p, keep);
+            std::ptr::write_bytes(p.add(keep), 0, len - keep);
+        }
+    };
+    wipe(arg_start, arg_end, name.strip_suffix(b"\0").unwrap_or(name));
+    wipe(env_start, env_end, b"");
 }
 
 /// An idle PID 1 ([`SandboxSpec::idle`]): the box is up once the readiness pipe reads EOF, which
@@ -2510,14 +2622,30 @@ fn run_init(
     }
     // Publish the child pid, THEN install the forwarders - so an early signal can't `kill(0)` the
     // whole group. `SA_RESTART` is deliberately OFF so `waitpid` returns EINTR and we can re-loop.
+    //
+    // THE APPLICATION SIGNALS TOO, not only TERM and INT: an entrypoint that reloads on HUP, rotates
+    // on USR1/USR2 or resizes on WINCH gets them whether they come from `kern stop`/`kern kill` or
+    // from a process of the box (`kill -HUP 1`, which the kernel delivers to PID 1 only because a
+    // handler is installed; SIGKILL from inside stays ignored). The job-control and synchronous
+    // signals are not forwarded.
     CHILD.store(child, std::sync::atomic::Ordering::SeqCst);
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
         sa.sa_sigaction = forward as extern "C" fn(libc::c_int) as usize;
         sa.sa_flags = 0; // no SA_RESTART
         libc::sigemptyset(&mut sa.sa_mask);
-        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
-        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+        for sig in [
+            libc::SIGTERM,
+            libc::SIGINT,
+            libc::SIGHUP,
+            libc::SIGQUIT,
+            libc::SIGUSR1,
+            libc::SIGUSR2,
+            libc::SIGALRM,
+            libc::SIGWINCH,
+        ] {
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
     }
     // Reap loop: wait for ANY child. The workload's status is what we exit with; every other reaped
     // pid is a reparented orphan (the zombie-reaping guarantee). EINTR = a forwarded signal → re-loop.
