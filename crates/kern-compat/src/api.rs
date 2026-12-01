@@ -2847,6 +2847,44 @@ pub const TOP_TITLES: [&str; 8] = ["UID", "PID", "PPID", "C", "STIME", "TTY", "T
 
 /// Every process in the pid namespace `pid1` is in, in pid order, one row of [`TOP_TITLES`] each,
 /// with host pids, as Docker's daemon gives `docker top`. `None` when `pid1` is gone.
+/// `(device, inode)` of a namespace file: what identifies the namespace.
+fn ns_identity(path: &str) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.dev(), m.ino()))
+}
+
+/// Is the pid namespace at `path` nested (at any depth) in the one identified by `target`?
+/// `NS_GET_PARENT` (`_IO(0xb7, 0x2)`) climbs one level a call; it fails at the top this process
+/// can see, which ends the climb.
+fn pid_ns_nested_in(path: &str, target: (u64, u64)) -> bool {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::MetadataExt;
+    const NS_GET_PARENT: libc::c_ulong = 0xb702;
+    let Ok(f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut fd: OwnedFd = f.into();
+    for _ in 0..32 {
+        // SAFETY: `fd` is an open namespace file; the request takes no argument and returns a new
+        // descriptor, or -1.
+        let up = unsafe { libc::ioctl(fd.as_raw_fd(), NS_GET_PARENT as _) };
+        if up < 0 {
+            return false;
+        }
+        // SAFETY: `up` was just returned by the kernel and is owned by nothing else.
+        let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(up) });
+        let Ok(m) = file.metadata() else {
+            return false;
+        };
+        if (m.dev(), m.ino()) == target {
+            return true;
+        }
+        fd = file.into();
+    }
+    false
+}
+
 /// The cgroup directory of the box `pid1` is the init of, when that cgroup is the box's alone: the
 /// deepest component of its path named `kern-box-...`, the per-box cgroup kern makes.
 fn box_cgroup_dir(pid1: i32) -> Option<std::path::PathBuf> {
@@ -2906,6 +2944,22 @@ pub fn box_processes(pid1: i32) -> Option<Vec<Vec<String>>> {
                         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
                         .map(|e| e.path()),
                 );
+            }
+        }
+    }
+    // AND A PID NAMESPACE NESTED IN THE BOX'S, where no per-box cgroup says so (a host without a
+    // user manager puts every box under one cgroup): the kernel names each namespace's parent, so
+    // one that leads up to the box's belongs to it. MEASURED on WSL without systemd: the
+    // `--isolate` session was missing from `kern top <box>` with the cgroup read alone. Only the
+    // namespaces of processes that are neither the box's nor this one's are asked about.
+    if let Some(boxns) = ns_identity(&format!("/proc/{pid1}/ns/pid")) {
+        let own_ns = std::fs::read_link("/proc/self/ns/pid").ok();
+        for (p, n) in &pids {
+            if members.contains(p) || n.is_none() || n.as_ref() == Some(&ns) || *n == own_ns {
+                continue;
+            }
+            if pid_ns_nested_in(&format!("/proc/{p}/ns/pid"), boxns) {
+                members.insert(*p);
             }
         }
     }
