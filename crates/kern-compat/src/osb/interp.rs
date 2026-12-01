@@ -43,6 +43,8 @@ pub(crate) struct Ctx {
     pub(crate) id: String,
     kernel: String,
     busy: AtomicBool,
+    /// The kernel answered a `kernel_info_request` once: later runs skip the handshake.
+    ready: AtomicBool,
 }
 
 /// One bash session: its environment and working directory between runs.
@@ -388,6 +390,7 @@ fn try_create_context(
         id: id.clone(),
         kernel: kid,
         busy: AtomicBool::new(false),
+        ready: AtomicBool::new(false),
     });
     ctxs()
         .get_or_insert_with(HashMap::new)
@@ -543,6 +546,63 @@ impl Ws {
     }
 }
 
+/// The longest wait for a kernel to answer its first `kernel_info_request`.
+const KERNEL_READY_WAIT: Duration = Duration::from_secs(60);
+
+/// Wait until the kernel behind `ws` answers a `kernel_info_request`, sent again every 3 s (the
+/// socket's read timeout) until it does. A kernel that has just been started can drop a request
+/// sent before it is listening, and an `execute_request` lost that way is never answered: MEASURED,
+/// a context created and run at once in their sync e2e (`test_03_python_code_execution`) waited
+/// forever on its first run. Jupyter's own clients do this handshake for the same reason.
+fn wait_kernel_ready(ws: &mut Ws, out: &mut http::Chunked<'_>) -> bool {
+    let started = Instant::now();
+    let session = super::uuid4();
+    let mut sent: Vec<String> = Vec::new();
+    while started.elapsed() < KERNEL_READY_WAIT {
+        let id = super::uuid4();
+        let req = format!(
+            "{{\"header\":{{\"msg_id\":{},\"username\":\"kern\",\"session\":{},\"date\":{},\"msg_type\":\"kernel_info_request\",\"version\":\"5.3\"}},\"parent_header\":{{}},\"metadata\":{{}},\"content\":{{}},\"channel\":\"shell\",\"buffers\":[]}}",
+            json_str(&id),
+            json_str(&session),
+            json_str(&super::rfc3339_ms(now_ms()))
+        );
+        if ws.send(0x1, req.as_bytes()).is_err() {
+            return false;
+        }
+        sent.push(id);
+        // The client hears that the run is alive while the kernel comes up.
+        if !out.send(&text_event("ping", "pong")) {
+            return false;
+        }
+        let round = Instant::now();
+        while round.elapsed() < Duration::from_secs(3) {
+            let Some(text) = ws.recv() else {
+                if ws.s.peer_addr().is_err() {
+                    return false;
+                }
+                break; // read timeout: ask again
+            };
+            let Ok(m) = json::parse(&text) else {
+                continue;
+            };
+            let parent = m
+                .get("parent_header")
+                .and_then(|p| p.get("msg_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let kind = m
+                .get("header")
+                .and_then(|h| h.get("msg_type"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if kind == "kernel_info_reply" && sent.iter().any(|s| s == parent) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Run `code` in context `c`, streaming execd's events to `out`.
 fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Chunked<'_>) {
     let started = Instant::now();
@@ -554,6 +614,18 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
         }
     };
     let _ = ws.s.set_read_timeout(Some(Duration::from_secs(3)));
+    if !c.ready.load(Ordering::Acquire) {
+        if !wait_kernel_ready(&mut ws, out) {
+            out.send(&error_event(
+                "KernelNotReady",
+                "the context's kernel did not answer within 60 s",
+                "the context's kernel did not answer within 60 s",
+                None,
+            ));
+            return;
+        }
+        c.ready.store(true, Ordering::Release);
+    }
     let msg_id = super::uuid4();
     let session = super::uuid4();
     let req = format!(
