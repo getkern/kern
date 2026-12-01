@@ -3073,7 +3073,7 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
                             .ok_or(Error::Usage("compose kill -s <SIGNAL>"))?;
                         kill_signal = Some(parse_signal(&raw).map_err(|_| {
                             Error::Usage(
-                                "compose kill -s <NAME|NUM>: TERM INT QUIT HUP USR1 USR2 KILL (or a number)",
+                                "compose kill -s <NAME|NUM>: a signal name (TERM, HUP, USR1, WINCH, KILL, ... with or without SIG) or a number",
                             )
                         })?);
                     }
@@ -3869,7 +3869,7 @@ pub(crate) fn parse_signal_name(s: &str) -> Option<i32> {
 }
 
 fn parse_signal(s: &str) -> Result<i32, Error> {
-    const USAGE: &str = "--stop-signal <NAME|NUM>: TERM INT QUIT HUP USR1 USR2 KILL (or a number)";
+    const USAGE: &str = "--stop-signal <NAME|NUM>: a signal name (TERM, HUP, USR1, WINCH, KILL, ... with or without SIG) or a number";
     let t = s.trim();
     if let Ok(n) = t.parse::<i32>() {
         return if (1..=64).contains(&n) {
@@ -3888,6 +3888,32 @@ fn parse_signal(s: &str) -> Result<i32, Error> {
         "USR1" => libc::SIGUSR1,
         "USR2" => libc::SIGUSR2,
         "KILL" => libc::SIGKILL,
+        // The rest of Linux's standard names, as `docker kill -s` takes them. MEASURED: `kern kill -s
+        // WINCH box` was a usage error while `-s 28` and `docker kill -s WINCH` both worked.
+        "ABRT" | "IOT" => libc::SIGABRT,
+        "ALRM" => libc::SIGALRM,
+        "BUS" => libc::SIGBUS,
+        "CHLD" | "CLD" => libc::SIGCHLD,
+        "CONT" => libc::SIGCONT,
+        "FPE" => libc::SIGFPE,
+        "ILL" => libc::SIGILL,
+        "IO" | "POLL" => libc::SIGIO,
+        "PIPE" => libc::SIGPIPE,
+        "PROF" => libc::SIGPROF,
+        "PWR" => libc::SIGPWR,
+        "SEGV" => libc::SIGSEGV,
+        "STKFLT" => libc::SIGSTKFLT,
+        "STOP" => libc::SIGSTOP,
+        "SYS" => libc::SIGSYS,
+        "TRAP" => libc::SIGTRAP,
+        "TSTP" => libc::SIGTSTP,
+        "TTIN" => libc::SIGTTIN,
+        "TTOU" => libc::SIGTTOU,
+        "URG" => libc::SIGURG,
+        "VTALRM" => libc::SIGVTALRM,
+        "WINCH" => libc::SIGWINCH,
+        "XCPU" => libc::SIGXCPU,
+        "XFSZ" => libc::SIGXFSZ,
         _ => return Err(Error::Usage(USAGE)),
     })
 }
@@ -3942,7 +3968,7 @@ fn parse_kill(rest: &[&str]) -> Result<Command, Error> {
                 };
                 signal = parse_signal(v).map_err(|_| {
                     Error::Usage(
-                        "kill -s <NAME|NUM>: TERM INT QUIT HUP USR1 USR2 KILL (or a number)",
+                        "kill -s <NAME|NUM>: a signal name (TERM, HUP, USR1, WINCH, KILL, ... with or without SIG) or a number",
                     )
                 })?;
             }

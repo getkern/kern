@@ -35,6 +35,11 @@ whether they come from `kern kill` or from a process of the box (`kill -HUP 1`).
 with every signal at its default and none blocked, whatever the caller had ignored: under `nohup`,
 SIGHUP used to stay ignored in the box, and a POSIX shell cannot trap a signal ignored on entry.
 
+**Every standard signal name**, as `docker kill -s` takes them: `kern kill -s WINCH`, `--stop-signal`,
+compose `stop_signal` and an image's `STOPSIGNAL` (with or without `SIG`). An image that stops on
+`SIGWINCH` (httpd, nextcloud: Apache's graceful stop) now gets it on `kern stop`, where kern sent
+`SIGTERM`.
+
 **`kern compat opensandbox`: the OpenSandbox API, answered by kern.** `kern compat opensandbox serve`
 answers OpenSandbox 1.3.0 (lifecycle, execd, egress) on `127.0.0.1:8080`, so OpenSandbox's SDKs and CLI
 create, run and file-transfer in kern boxes: commands and sessions, the code interpreter, isolated

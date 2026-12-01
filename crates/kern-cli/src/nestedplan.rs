@@ -93,7 +93,15 @@ pub fn plan_of(text: &str) -> Result<Plan, String> {
         });
     }
     if let Some(p) = &ws_path {
-        steps.push(Step::Mkdir(c(p)?, 0o755));
+        // A read-write workspace is the box's own directory, made when missing (the session writes
+        // into the box anyway). A read-only or copy-on-write one must already be there: making it
+        // would leave a directory in the box that the session promised not to touch (MEASURED:
+        // `--isolate-workspace /new:ro` created `/new` in the box).
+        if ws_mode == "rw" {
+            steps.push(Step::Mkdir(c(p)?, 0o755));
+        } else {
+            steps.push(Step::RequireDir(c(p)?));
+        }
         match ws_mode.as_str() {
             "rw" => {}
             "ro" => steps.push(Step::ReadOnly(c(p)?)),

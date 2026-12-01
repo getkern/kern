@@ -22,6 +22,8 @@ use std::sync::OnceLock;
 pub enum Step {
     /// `mkdir(path, mode)`; an existing directory is not an error.
     Mkdir(CString, u32),
+    /// `path` must already be a directory (nothing is created).
+    RequireDir(CString),
     /// Make the mount at `path` read-only: a bind of it onto itself, then a remount that keeps the
     /// flags the kernel locked on the original (`nosuid`, `nodev`, `noexec`, read from `statvfs`) and
     /// adds `rdonly`. Dropping a locked flag would be refused (EPERM).
@@ -137,6 +139,17 @@ pub(crate) fn enter_if_asked() {
                     && unsafe { *libc::__errno_location() } != libc::EEXIST
                 {
                     fail(b"kern: exec: cannot create a mount point of the isolated session\n");
+                }
+            }
+            Step::RequireDir(path) => {
+                // SAFETY: a prepared NUL-terminated path; `st` is a valid out-pointer.
+                let is_dir = unsafe {
+                    let mut st: libc::stat = std::mem::zeroed();
+                    libc::stat(path.as_ptr(), &mut st) == 0
+                        && st.st_mode & libc::S_IFMT == libc::S_IFDIR
+                };
+                if !is_dir {
+                    fail(b"kern: exec: the isolated session's workspace is not a directory of the box (a read-only or overlay workspace must exist)\n");
                 }
             }
             Step::ReadOnly(path) => {

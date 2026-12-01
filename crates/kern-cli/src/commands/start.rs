@@ -8327,8 +8327,10 @@ mod image_defaults_tests {
         // `SIGTERM` folded in as a value, this case and the one above are indistinguishable.
         assert_eq!(r(Some(libc::SIGTERM), Some("SIGQUIT")), libc::SIGTERM);
         assert_eq!(r(Some(libc::SIGINT), Some("SIGQUIT")), libc::SIGINT);
-        // A name kern's table lacks leaves the box on the default rather than stopping it.
-        assert_eq!(r(None, Some("SIGWINCH")), libc::SIGTERM);
+        // An image's SIGWINCH (httpd, nextcloud: Apache's graceful stop) is sent, as Docker sends it.
+        assert_eq!(r(None, Some("SIGWINCH")), libc::SIGWINCH);
+        // A name no table has leaves the box on the default rather than stopping it.
+        assert_eq!(r(None, Some("SIGNOPE")), libc::SIGTERM);
         assert_eq!(r(None, Some("")), libc::SIGTERM);
     }
 
@@ -8346,8 +8348,13 @@ mod image_defaults_tests {
         );
         assert_eq!(crate::cli::parse_signal_name("QUIT"), Some(libc::SIGQUIT));
         assert_eq!(crate::cli::parse_signal_name("15"), Some(libc::SIGTERM));
-        // Unknown to kern's table, and to any table: neither may panic or refuse.
-        assert_eq!(crate::cli::parse_signal_name("SIGWINCH"), None);
+        // Every standard name now, as `docker kill -s` takes them; nextcloud's `SIGWINCH` is one.
+        assert_eq!(
+            crate::cli::parse_signal_name("SIGWINCH"),
+            Some(libc::SIGWINCH)
+        );
+        // Unknown to any table: neither may panic or refuse.
+        assert_eq!(crate::cli::parse_signal_name("SIGNOPE"), None);
         assert_eq!(crate::cli::parse_signal_name(""), None);
         assert_eq!(crate::cli::parse_signal_name("999"), None);
     }
