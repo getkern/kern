@@ -2292,7 +2292,7 @@ fn start_kern_anchor(anchor: &std::path::Path) -> bool {
                   mkdir -p \"$cg/holder\" && echo 0 > \"$cg/holder/cgroup.procs\" && \
                   while :; do sleep 86400; done";
     let unit = format!("--unit={}", KERN_ANCHOR_UNIT.trim_end_matches(".service"));
-    let _ = Command::new(systemd_run)
+    let started = Command::new(systemd_run)
         .envs(manager_envs())
         .args([
             systemd_scope_mode(),
@@ -2340,7 +2340,8 @@ fn start_kern_anchor(anchor: &std::path::Path) -> bool {
         // SDK caller's stderr is actually made of.
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|st| st.success());
     // Polled, with the backoff of kern's other waits: the unit's cgroup appears, its process moves
     // into the leaf, and only then can the children's controllers be turned on.
     let holder_in_leaf = || {
@@ -2348,6 +2349,13 @@ fn start_kern_anchor(anchor: &std::path::Path) -> bool {
             .is_ok_and(|p| !p.trim().is_empty())
             && fs::read_to_string(anchor.join("cgroup.procs")).is_ok_and(|p| p.trim().is_empty())
     };
+    // A `systemd-run` that did not start the unit has nothing coming to wait for, unless the unit
+    // was already there (another kern started it: then it fails as "already exists" and its holder
+    // is in place). MEASURED on WSL without a user manager: every box waited the full 2 s below
+    // (`parent:limits+cgroup` 2037 ms) for a holder no manager would ever start.
+    if !started && !holder_in_leaf() {
+        return false;
+    }
     let (mut waited, mut step) = (0u64, 1u64);
     while !holder_in_leaf() {
         if waited >= 2000 {
