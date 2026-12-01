@@ -70,7 +70,8 @@ that context in the background as soon as each sandbox is created; the extension
 `kern.interpreter.warm` does it for one sandbox (`""` turns the server's `--warm` off for it). A
 client that does something else first then finds the kernel ready: with one CPU and the first run 5 s
 after the create, it answered in 8 ms instead of 536 ms. The cost is a running kernel per language
-for a sandbox that may never run code, so it is off unless asked for.
+for a sandbox that may never run code: 59 MB for Python (the sandbox at 164 MB instead of 105 MB,
+20 s after the create, three times), so it is off unless asked for.
 
 ```python
 sandbox = SandboxSync.create(

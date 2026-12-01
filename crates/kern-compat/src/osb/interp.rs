@@ -358,7 +358,8 @@ pub(crate) fn warm_languages(v: &str) -> Result<Vec<String>, String> {
 /// background, so its first `/code` finds the kernel running and connected. Without it the first
 /// call pays the image's Jupyter server and first kernel starting (MEASURED: 3.6 s on a desktop,
 /// 12.5 s with cpu 0.25), which a client with a short timeout of its own gives up on. The cost is
-/// a kernel per language for a sandbox that may never run code, hence not the default (execd does
+/// a kernel per language for a sandbox that may never run code (MEASURED: 59 MB for Python, the
+/// sandbox at 164 MB instead of 105 MB), hence not the default (execd does
 /// not do it either). A failure here leaves nothing: the first call then makes the context itself.
 pub(crate) fn warm(srv: Arc<Server>, s: Sbx, languages: Vec<String>) {
     let keys: Vec<(String, String)> = languages.into_iter().map(|l| (s.id.clone(), l)).collect();
