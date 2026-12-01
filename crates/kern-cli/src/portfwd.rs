@@ -125,6 +125,20 @@ fn serve(
     }
 }
 
+/// `http://<addr>` for a listening address, with an unspecified one shown as loopback.
+fn link_of(a: std::net::SocketAddr) -> String {
+    let ip = match a.ip() {
+        std::net::IpAddr::V4(v) if v.is_unspecified() => {
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        }
+        std::net::IpAddr::V6(v) if v.is_unspecified() => {
+            std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+        }
+        ip => ip,
+    };
+    format!("http://{}", std::net::SocketAddr::new(ip, a.port()))
+}
+
 /// `kern port-forward <box> [--address A] [LOCAL:]BOX_PORT...`.
 pub(crate) fn port_forward(name: &str, address: &str, specs: &[String]) -> Result<(), Error> {
     if specs.is_empty() {
@@ -160,7 +174,15 @@ pub(crate) fn port_forward(name: &str, address: &str, specs: &[String]) -> Resul
             ))
         })?;
         let local = l.local_addr().map_err(|e| Error::Cli(e.to_string()))?;
-        let _ = writeln!(out, "Forwarding from {local} -> {}:{}", name, s.remote);
+        // A LINK a terminal makes clickable (an address without the scheme is not), opened on this
+        // machine: an unspecified listen address is shown as loopback, which it also serves.
+        let _ = writeln!(
+            out,
+            "Forwarding {} -> {}:{}",
+            link_of(local),
+            name,
+            s.remote
+        );
         bound.push((l, s.remote, local));
     }
     let _ = writeln!(out, "Ctrl-C to stop; it also ends with the box.");
@@ -189,6 +211,23 @@ pub(crate) fn port_forward(name: &str, address: &str, specs: &[String]) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_printed_address_is_a_link_opened_locally() {
+        assert_eq!(
+            link_of("127.0.0.1:9443".parse().unwrap()),
+            "http://127.0.0.1:9443"
+        );
+        assert_eq!(
+            link_of("0.0.0.0:9443".parse().unwrap()),
+            "http://127.0.0.1:9443"
+        );
+        assert_eq!(link_of("[::]:80".parse().unwrap()), "http://[::1]:80");
+        assert_eq!(
+            link_of("192.168.1.5:80".parse().unwrap()),
+            "http://192.168.1.5:80"
+        );
+    }
 
     #[test]
     fn specs_read_like_kubectl() {
