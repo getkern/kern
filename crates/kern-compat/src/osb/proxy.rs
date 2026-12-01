@@ -278,7 +278,14 @@ pub(crate) fn forward(
         }
         head.push_str(&format!("{k}: {v}\r\n"));
     }
-    head.push_str(&format!("host: 127.0.0.1:{port}\r\n"));
+    // THE CLIENT'S OWN HOST, as a reverse proxy passes it. Web applications compare a WebSocket's
+    // `Origin` with the `Host` they are given and refuse a mismatch: MEASURED, VS Code (code-server)
+    // in a browser answered its workbench WebSocket with 403 while the proxy rewrote `Host` to
+    // `127.0.0.1:<port>`, and the page showed "WebSocket close with status code 1006".
+    let host = req
+        .header("host")
+        .map_or_else(|| format!("127.0.0.1:{port}"), str::to_string);
+    head.push_str(&format!("host: {host}\r\n"));
     if upgrade {
         head.push_str("connection: Upgrade\r\n");
     } else {
