@@ -30,7 +30,8 @@ block before the workload starts and shows as `kern-init`; a box's own environme
 `ENV`) is unchanged, and `kern exec` still gets it from kern's record. Upgrade the SDKs (kern sandbox
 0.4.3) to get this binary.
 
-**`--init` forwards HUP, QUIT, USR1, USR2, ALRM and WINCH** to the workload, besides TERM and INT,
+**`--init` forwards every signal a workload can catch** (HUP, QUIT, USR1, USR2, ALRM, WINCH, CONT
+and the rest), besides TERM and INT,
 whether they come from `kern kill` or from a process of the box (`kill -HUP 1`). A workload starts
 with every signal at its default and none blocked, whatever the caller had ignored: under `nohup`,
 SIGHUP used to stay ignored in the box, and a POSIX shell cannot trap a signal ignored on entry.
@@ -40,6 +41,13 @@ ready ahead of it; with one kept ready, the next box came while its replacement 
 and paid for its own, so back-to-back starts went fast, slow, fast, slow. Two are kept ready now
 (about 29 MB each; `kern config set net_pool 1` for the old default, `0` turns it off). Measured on
 WSL2, 12 back-to-back `kern run --rm alpine true`: 265 ms in all with one, 167 to 171 ms with two.
+The missing ones are made at once, not one after the other: two from empty in 6 to 8 ms instead of 21
+to 22 ms.
+
+**No 2 s wait at every box on a host without a systemd user manager.** kern asked for a cgroup no
+manager was there to make and waited 2 s for it before running the box without caps, which it then
+said. It no longer waits for what was not started. Measured on WSL as a user without systemd:
+`kern run --rm alpine true` took 2036 to 2041 ms, now 5 to 7 ms.
 
 **An interrupted `kern stop` no longer leaves the box half stopped.** During its grace period
 `kern stop` (and `kern rm -f`) holds the box's runner so it can read the exit code; Ctrl-C, a `kill`,
