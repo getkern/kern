@@ -25,8 +25,8 @@ A box is one short-lived process tree: no daemon, no shared state.
 1. **Namespaces.** `unshare` into a fresh user, PID, UTS, IPC and net namespace. The net namespace
    gets a NAT of its own (pasta) with outbound access and no reach into the host's loopback;
    `--network none` leaves it loopback only, as every SDK sandbox has it; `--net` shares the host's.
-   One user and net namespace with its NAT already up is kept ready between boxes, so a box usually
-   enters it instead of waiting for pasta (`KERN_NET_POOL=0` turns it off). An `--image` box maps a
+   Two user and net namespaces with their NAT already up are kept ready between boxes, so a box
+   usually enters one instead of waiting for pasta, also when boxes start one right after another (`KERN_NET_POOL=0` turns it off). An `--image` box maps a
    sub-uid range by default; your uid is root *inside* the box only.
 2. **Root filesystem.** An **overlay** by default (the image is the read-only lower, a private upper
    takes writes). `--read-only` remounts it read-only *after* a self-pivot

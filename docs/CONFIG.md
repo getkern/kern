@@ -72,7 +72,7 @@ kern config unset log_max_size      # remove it: kern's default again
 | `allow_device_grants` | `false` | compose stacks may use host devices |
 | `allow_gpu_grants` | `false` | compose stacks may take the GPUs they ask for (`gpus:`, a `deploy` reservation, `runtime: nvidia`, an `nvidia.com/gpu` CDI name), and no other device |
 | `compose_privileged` | `false` | compose `privileged: true`, and a Docker client's `Privileged`, are honoured |
-| `net_pool` | `1` | NATs kept ready so a box starts without waiting for pasta; 0 to 8, about 29 MB each |
+| `net_pool` | `2` | NATs kept ready so a box starts without waiting for pasta; 0 to 8, about 29 MB each |
 | `log_level` | | kern's own log level: `trace`, `debug`, `info`, `warn`, `error` |
 
 The grant and privilege keys are read only from your own config, never from a file a stack names, so

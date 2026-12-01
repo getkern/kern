@@ -51,9 +51,16 @@ const BUILDER: &str = "builder";
 const FAILED: &str = ".failed";
 /// How long a failure stops new attempts.
 const FAILED_BACKOFF: std::time::Duration = std::time::Duration::from_secs(300);
-/// Slots kept ready per kind when `[kern] net_pool` is not set. One serves a box started after the
-/// previous one's slot was refilled; a burst beyond it takes the in-place path, as before.
-pub(crate) const TARGET_DEFAULT: usize = 1;
+/// Slots kept ready per kind when `[kern] net_pool` is not set. A burst beyond them takes the in-place
+/// path, as before.
+///
+/// TWO, NOT ONE. With one slot, boxes started one right after another found the pool empty every
+/// other time: the first took the slot and the second came while its replacement was still starting
+/// pasta (12-20 ms), so starts alternated fast and slow. MEASURED on WSL2 rootless, 12 back-to-back
+/// `kern run --rm alpine true`: one slot 265 ms in all (6 of 12 from the pool), two 171 ms (9 of 12),
+/// three 146 ms (10 of 12). A slot holds about 29 MB; `kern config set net_pool 1` keeps the old
+/// default, `0` turns the pool off.
+pub(crate) const TARGET_DEFAULT: usize = 2;
 
 /// Slots kept ready per kind: `[kern] net_pool`, else [`TARGET_DEFAULT`]. Read from the config the
 /// starting box has already loaded (`load_cached`), so asking costs no second read of kern.toml.
