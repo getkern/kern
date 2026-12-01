@@ -411,6 +411,7 @@ mod tests {
             drop_capabilities: Vec::new(),
             no_new_privileges: false,
             run_as_init: true,
+            warm: Vec::new(),
         }
     }
 

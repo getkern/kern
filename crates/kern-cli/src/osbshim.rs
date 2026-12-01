@@ -16,7 +16,7 @@ const UNIT_MARK: &str =
 
 fn usage() -> Error {
     Error::Usage(
-        "compat opensandbox serve [--port N] [--host ADDR] [--config FILE] | status [--json] | key | enable [--port N] | disable",
+        "compat opensandbox serve [--port N] [--host ADDR] [--config FILE] [--warm LANG,...] | status [--json] | key | enable [--port N] | disable",
     )
 }
 
@@ -147,12 +147,17 @@ fn serve(args: &[String]) -> Result<(), Error> {
     let mut port = None;
     let mut host = None;
     let mut config = None;
+    let mut warm = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--port" => port = Some(parse_port(it.next().ok_or_else(usage)?)?),
             "--host" => host = Some(it.next().ok_or_else(usage)?.clone()),
             "--config" => config = Some(it.next().ok_or_else(usage)?.clone()),
+            "--warm" => {
+                warm = kern_compat::osb::warm_languages(it.next().ok_or_else(usage)?)
+                    .map_err(|e| Error::Cli(format!("compat opensandbox serve: --warm: {e}")))?
+            }
             _ => return Err(usage()),
         }
     }
@@ -174,6 +179,7 @@ fn serve(args: &[String]) -> Result<(), Error> {
         drop_capabilities: Vec::new(),
         no_new_privileges: false,
         run_as_init: true,
+        warm,
     };
     // An OpenSandbox server file, read for what kern applies; `--port`/`--host` win over it.
     if let Some(path) = &config {

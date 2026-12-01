@@ -63,6 +63,23 @@ cookie is not passed on to the program in the sandbox. OpenSandbox's own server 
 open to anyone who knows the sandbox id; kern does not, because on a shared machine the id can be read
 from the process list.
 
+**The first code run.** On a new sandbox of OpenSandbox's code-interpreter image, the first `/code`
+waits for the image's Jupyter server and its first kernel to start: 3.6 s on the development machine
+with one CPU, 12.5 s with `cpu: "0.25"`. `serve --warm python` (several: `--warm python,java`) starts
+that context in the background as soon as each sandbox is created; the extension
+`kern.interpreter.warm` does it for one sandbox (`""` turns the server's `--warm` off for it). A
+client that does something else first then finds the kernel ready: with one CPU and the first run 5 s
+after the create, it answered in 8 ms instead of 536 ms. The cost is a running kernel per language
+for a sandbox that may never run code, so it is off unless asked for.
+
+```python
+sandbox = SandboxSync.create(
+    "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/code-interpreter:v1.1.0",
+    entrypoint=["/opt/code-interpreter/code-interpreter.sh"],
+    extensions={"kern.interpreter.warm": "python"},
+)
+```
+
 Each sandbox is a kern box named `osb-<id>`, with the label `opensandbox.id`; `kern ps` and
 `kern top` list it with the other boxes.
 

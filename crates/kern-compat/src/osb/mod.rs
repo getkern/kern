@@ -73,6 +73,9 @@ pub struct Config {
     pub no_new_privileges: bool,
     /// `[runtime] execd_run_as_init` (default true): the hardening floor covers the entrypoint too.
     pub run_as_init: bool,
+    /// `serve --warm LANG,...`: the code-interpreter languages whose default context every new
+    /// sandbox starts at once, in the background (see `interp::warm`). Empty: none, as execd.
+    pub warm: Vec<String>,
 }
 
 /// The state shared by every connection.
@@ -90,6 +93,11 @@ pub(crate) struct Server {
 /// but does not apply. See `hardening::load_server_file`.
 pub fn load_server_file(cfg: &mut Config, text: &str) -> Result<Vec<String>, String> {
     hardening::load_server_file(cfg, text)
+}
+
+/// `serve --warm python,java`: the languages read as the `kern.interpreter.warm` extension is.
+pub fn warm_languages(v: &str) -> Result<Vec<String>, String> {
+    interp::warm_languages(v)
 }
 
 pub fn serve(cfg: Config) -> Result<(), String> {

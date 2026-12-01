@@ -297,6 +297,10 @@ type Start = (
     Vec<(String, String)>,
 );
 
+/// The extension that asks for a sandbox's interpreter contexts started at once (empty: none,
+/// over the server's `--warm`).
+const WARM_EXTENSION: &str = "kern.interpreter.warm";
+
 fn create(srv: &Arc<Server>, body: &mut Body<'_>) -> Done {
     let v = match json_body(body) {
         Ok(v) => v,
@@ -488,6 +492,19 @@ fn create(srv: &Arc<Server>, body: &mut Body<'_>) -> Done {
             renew_extend_s = Some(x);
         }
     }
+    // `kern.interpreter.warm` (this sandbox) over `serve --warm` (every sandbox): see `interp::warm`.
+    let warm = match v
+        .get("extensions")
+        .and_then(|e| e.get(WARM_EXTENSION))
+        .and_then(Value::as_str)
+    {
+        Some(x) if x.trim().is_empty() => Vec::new(),
+        Some(x) => match super::interp::warm_languages(x) {
+            Ok(l) => l,
+            Err(e) => return bad(&format!("extensions.{WARM_EXTENSION}: {e}")),
+        },
+        None => srv.cfg.warm.clone(),
+    };
     let id = super::uuid4();
     let boxname = format!("osb-{}", id.replace('-', "").get(0..20).unwrap_or(&id));
     let token = super::random_hex(24);
@@ -777,6 +794,9 @@ fn create(srv: &Arc<Server>, body: &mut Body<'_>) -> Done {
     };
     srv.store.put(s.clone());
     super::lifehooks::start_for(srv, &s);
+    if !warm.is_empty() {
+        super::interp::warm(Arc::clone(srv), s.clone(), warm);
+    }
     let b = BoxState {
         status: "running".into(),
         exit_code: None,

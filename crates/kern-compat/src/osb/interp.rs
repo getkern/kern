@@ -24,7 +24,7 @@ use super::store::Sbx;
 use super::{now_ms, Done, Server};
 use kern_common::json::{self, Value};
 use kern_common::json_str;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::Stdio;
@@ -58,6 +58,8 @@ pub(crate) struct BashSession {
 
 static CONTEXTS: Mutex<Option<HashMap<String, Arc<Ctx>>>> = Mutex::new(None);
 static DEFAULTS: Mutex<Option<HashMap<(String, String), String>>> = Mutex::new(None);
+/// The `(sandbox, language)` default contexts a warm-up is still making (`warm`).
+static WARMING: Mutex<Option<HashSet<(String, String)>>> = Mutex::new(None);
 static SESSIONS: Mutex<Option<HashMap<String, Arc<BashSession>>>> = Mutex::new(None);
 /// `(port, token)` of each sandbox's Jupyter server, once found.
 static JUPYTER: Mutex<Option<HashMap<String, (u16, String)>>> = Mutex::new(None);
@@ -331,6 +333,91 @@ fn acquire(busy: &AtomicBool) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The code-interpreter languages of `serve --warm` or of a sandbox's `kern.interpreter.warm`
+/// extension: `python` or `python,java`, each a lowercase language name, none twice.
+pub(crate) fn warm_languages(v: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in v.split(',').map(str::trim) {
+        if l.is_empty() || !l.bytes().all(|b| b.is_ascii_lowercase()) {
+            return Err(format!(
+                "{l:?} is not a language name (python, java, go, typescript, ...)"
+            ));
+        }
+        if !out.iter().any(|x| x == l) {
+            out.push(l.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// OPT-IN: start the default context of each of `languages` for a sandbox just created, in the
+/// background, so its first `/code` finds the kernel running and connected. Without it the first
+/// call pays the image's Jupyter server and first kernel starting (MEASURED: 3.6 s on a desktop,
+/// 12.5 s with cpu 0.25), which a client with a short timeout of its own gives up on. The cost is
+/// a kernel per language for a sandbox that may never run code, hence not the default (execd does
+/// not do it either). A failure here leaves nothing: the first call then makes the context itself.
+pub(crate) fn warm(srv: Arc<Server>, s: Sbx, languages: Vec<String>) {
+    let keys: Vec<(String, String)> = languages.into_iter().map(|l| (s.id.clone(), l)).collect();
+    {
+        let mut w = lock(&WARMING);
+        let set = w.get_or_insert_with(HashSet::new);
+        for k in &keys {
+            set.insert(k.clone());
+        }
+    }
+    let spawned = std::thread::Builder::new().name("osb-warm".into()).spawn({
+        let keys = keys.clone();
+        move || {
+            for key in keys {
+                warm_one(&srv, &s, &key.1);
+                if let Some(set) = lock(&WARMING).as_mut() {
+                    set.remove(&key);
+                }
+            }
+        }
+    });
+    if spawned.is_err() {
+        if let Some(set) = lock(&WARMING).as_mut() {
+            for k in &keys {
+                set.remove(k);
+            }
+        }
+    }
+}
+
+fn warm_one(srv: &Server, s: &Sbx, language: &str) {
+    let Ok(c) = create_context(srv, s, language, "") else {
+        return;
+    };
+    let cid = c.id.clone();
+    let mut still_there = || ctxs().as_ref().is_some_and(|m| m.contains_key(&cid));
+    let Ok(ws) = open_ready(srv, s, &c, &mut still_there) else {
+        // Not left behind as a context nobody can name: the first call makes its own.
+        if let Some(m) = ctxs().as_mut() {
+            m.remove(&cid);
+        }
+        return;
+    };
+    *c.ws
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ws);
+    if still_there() {
+        lock(&DEFAULTS)
+            .get_or_insert_with(HashMap::new)
+            .insert((s.id.clone(), language.to_string()), cid);
+    }
+}
+
+/// A first call for a default context a warm-up is making waits for it instead of making a
+/// second one: the warm-up is already the first call's work, started earlier. Bounded by the
+/// longest a warm-up can take (the context, then the kernel's handshake).
+fn wait_for_warm_up(key: &(String, String)) {
+    let deadline = Instant::now() + Duration::from_secs(60) + KERNEL_READY_WAIT;
+    while Instant::now() < deadline && lock(&WARMING).as_ref().is_some_and(|w| w.contains(key)) {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -628,23 +715,29 @@ const FIRST_MESSAGE_WAIT: Duration = Duration::from_secs(10);
 /// connection is opened once per context and kept (`Ctx::ws`), each fresh one waits
 /// `FRESH_CHANNEL_SETTLE` and must answer a `kernel_info_request` within `KERNEL_INFO_WAIT`, and one
 /// that does not is dropped for a NEW connection, never asked again.
-fn open_ready(srv: &Server, s: &Sbx, c: &Ctx, out: &mut http::Chunked<'_>) -> Result<Ws, String> {
+fn open_ready(
+    srv: &Server,
+    s: &Sbx,
+    c: &Ctx,
+    still_wanted: &mut dyn FnMut() -> bool,
+) -> Result<Ws, String> {
     let started = Instant::now();
     let mut last = String::from("the context's kernel did not answer within 60 s");
     // THE CLIENT IS ASKED ONCE A SECOND WHETHER IT IS STILL THERE, through every wait below. A client
     // that gave up (a timeout of its own) used to leave this loop waiting out its full minute with the
     // context marked busy: MEASURED on WSL2, a first `/code` on a fresh sandbox whose kernel was slow
     // to start was abandoned by its 12 s client, and the next nine calls answered "session is busy".
-    let mut last_ping = Instant::now();
-    let mut gone = |out: &mut http::Chunked<'_>| -> bool {
-        if last_ping.elapsed() < Duration::from_secs(1) {
+    // (`still_wanted` is that question; for a warm-up it is whether the sandbox is still there.)
+    let mut last_ask = Instant::now();
+    let mut gone = || -> bool {
+        if last_ask.elapsed() < Duration::from_secs(1) {
             return false;
         }
-        last_ping = Instant::now();
-        !out.send(&text_event("ping", "pong"))
+        last_ask = Instant::now();
+        !still_wanted()
     };
     while started.elapsed() < KERNEL_READY_WAIT {
-        if gone(out) {
+        if gone() {
             return Err("the client went away".into());
         }
         let mut ws = match Ws::connect(srv, s, &c.kernel) {
@@ -669,7 +762,7 @@ fn open_ready(srv: &Server, s: &Sbx, c: &Ctx, out: &mut http::Chunked<'_>) -> Re
         }
         let round = Instant::now();
         while round.elapsed() < KERNEL_INFO_WAIT && !ws.closed {
-            if gone(out) {
+            if gone() {
                 return Err("the client went away".into());
             }
             let Some(text) = ws.recv() else { continue };
@@ -734,7 +827,7 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
             .filter(|w| !w.closed);
     let mut ws = match kept {
         Some(w) => w,
-        None => match open_ready(srv, s, c, out) {
+        None => match open_ready(srv, s, c, &mut || out.send(&text_event("ping", "pong"))) {
             Ok(w) => w,
             Err(e) => {
                 out.send(&error_event("KernelNotReady", &e, &e, None));
@@ -1089,6 +1182,7 @@ pub(crate) fn code_route(
                 .to_string();
             let c = if id.is_empty() {
                 let key = (s.id.clone(), language.clone());
+                wait_for_warm_up(&key);
                 let existing = lock(&DEFAULTS)
                     .as_ref()
                     .and_then(|m| m.get(&key).cloned())
@@ -1549,5 +1643,23 @@ mod tests {
             "{w}"
         );
         assert!(w.contains(EXIT_MARK) && w.contains(PWD_MARK) && w.contains("export -p"));
+    }
+}
+
+#[cfg(test)]
+mod warm_tests {
+    use super::warm_languages;
+
+    #[test]
+    fn warm_languages_are_lowercase_names_once_each() {
+        assert_eq!(warm_languages("python").unwrap(), ["python"]);
+        assert_eq!(
+            warm_languages("python, java,python").unwrap(),
+            ["python", "java"]
+        );
+        assert!(warm_languages("").is_err());
+        assert!(warm_languages("py,").is_err());
+        assert!(warm_languages("Python").is_err());
+        assert!(warm_languages("py thon").is_err());
     }
 }

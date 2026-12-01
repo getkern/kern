@@ -61,7 +61,7 @@ COMMANDS:
     unshare [--] [CMD...]                                          Run CMD (default: your shell) with the ids a box's files carry on disk
     compat docker (-- CMD...|link <dir>|unlink <dir>|status)        Run CMD with `docker` answered by kern (kern-docker) and DOCKER_HOST on kern's API, or a recorded `docker` link
     compat docker (enable [--with-cli]|disable|serve|status [--json])  The Docker API on a socket of this user, answered by kern (Testcontainers);
-    compat opensandbox (serve|status [--json]|key|enable|disable)   The OpenSandbox API on 127.0.0.1:8080, answered by kern: their SDKs and CLI drive kern boxes
+    compat opensandbox (serve [--warm LANG]|status [--json]|key|enable|disable)   The OpenSandbox API on 127.0.0.1:8080, answered by kern: their SDKs and CLI drive kern boxes
     proxy (trust|untrust|status)                                   HTTPS for the .localhost names, with kern's own local CA
     events                                                         Stream box start/die/rename events (Ctrl-C; best-effort)
     prune                                                          Remove the leftovers of every ended box: logs, health, environment, recorded exit codes (one box: rm <name>)
