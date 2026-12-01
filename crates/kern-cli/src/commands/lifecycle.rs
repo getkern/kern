@@ -818,9 +818,119 @@ pub(crate) fn zombie_exit_code(pid: i32) -> Option<i32> {
 /// and the next `kern stop` reaps it whole ("reaped via cgroup.kill", no stopped process and no
 /// stray left); with no cgroup and no hold, the runner dies with the group and the init reparents
 /// and reaps itself, which is the behaviour that existed before this type and is left intact.
-pub(crate) struct ReaperHold(pub(crate) Option<i32>);
+pub(crate) struct ReaperHold(pub(crate) Option<i32>, Option<usize>);
+
+/// The signals that end a `kern stop` the user or its caller can send: Ctrl-C, a `kill`, a closed
+/// terminal, a closed pipe (the caller went away), and an abort (a panic under `panic = "abort"`).
+const RELEASE_ON: [libc::c_int; 6] = [
+    libc::SIGINT,
+    libc::SIGTERM,
+    libc::SIGHUP,
+    libc::SIGQUIT,
+    libc::SIGPIPE,
+    libc::SIGABRT,
+];
+
+/// The reapers this process holds stopped right now, one per slot (0: free). `kern stop a b c`
+/// holds one per box at once; past the table a box is stopped without a hold, as before holds.
+static HELD: [std::sync::atomic::AtomicI32; 64] =
+    [const { std::sync::atomic::AtomicI32::new(0) }; 64];
+/// How many holds are live: the handlers go in with the first and come out with the last.
+static HOLDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The dispositions `RELEASE_ON` had before the first hold, put back after the last.
+static SAVED: std::sync::Mutex<Option<[libc::sigaction; 6]>> = std::sync::Mutex::new(None);
+
+/// A signal that ends this process while it holds reapers: let every one of them go first, then die
+/// of the signal as if no handler had been installed.
+///
+/// THE HOLD WAS LEFT IN PLACE BY ANY OF THEM. The release is a `Drop`, which a process killed by a
+/// signal never runs: MEASURED, Ctrl-C on a `kern stop` waiting out its grace left the box's runner
+/// stopped (`T`) for good, its init a zombie and its supervisor waiting, and so did a `kern rm -f`
+/// whose caller had gone away (SIGPIPE). Only SIGKILL is left, which no handler can see.
+extern "C" fn release_held_reapers_and_die(sig: libc::c_int) {
+    for slot in &HELD {
+        let pid = slot.swap(0, std::sync::atomic::Ordering::SeqCst);
+        if pid > 0 {
+            // SAFETY: kill is async-signal-safe; nothing is allocated here.
+            unsafe { libc::kill(pid, libc::SIGCONT) };
+        }
+    }
+    // SAFETY: signal and raise are async-signal-safe.
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
+}
+
+/// Take a hold slot for `reaper`, installing the handlers when it is the first hold. `None` when no
+/// slot is free or the handlers cannot be installed: the box is then stopped without a hold.
+fn hold_slot(reaper: i32) -> Option<usize> {
+    let i = HELD.iter().position(|s| {
+        s.compare_exchange(
+            0,
+            reaper,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .is_ok()
+    })?;
+    if HOLDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+        let mut saved = SAVED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: zeroed `sigaction` values are valid out-parameters; the new action has a handler
+        // of the right type, an empty mask and no flags.
+        let ok = unsafe {
+            let mut new: libc::sigaction = std::mem::zeroed();
+            new.sa_sigaction = release_held_reapers_and_die as extern "C" fn(libc::c_int) as usize;
+            libc::sigemptyset(&mut new.sa_mask);
+            let mut old: [libc::sigaction; 6] = std::mem::zeroed();
+            let mut all = true;
+            for (k, sig) in RELEASE_ON.iter().enumerate() {
+                if libc::sigaction(*sig, &new, &mut old[k]) != 0 {
+                    for (j, s) in RELEASE_ON.iter().enumerate().take(k) {
+                        libc::sigaction(*s, &old[j], std::ptr::null_mut());
+                    }
+                    all = false;
+                    break;
+                }
+            }
+            if all {
+                *saved = Some(old);
+            }
+            all
+        };
+        if !ok {
+            HOLDS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            HELD[i].store(0, std::sync::atomic::Ordering::SeqCst);
+            return None;
+        }
+    }
+    Some(i)
+}
+
+/// Give a slot back; the last one out puts the old dispositions back.
+fn release_slot(i: usize) {
+    HELD[i].store(0, std::sync::atomic::Ordering::SeqCst);
+    if HOLDS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+        let mut saved = SAVED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(old) = saved.take() {
+            for (k, sig) in RELEASE_ON.iter().enumerate() {
+                // SAFETY: restoring an action read by sigaction for the same signal.
+                unsafe { libc::sigaction(*sig, &old[k], std::ptr::null_mut()) };
+            }
+        }
+    }
+}
 
 impl ReaperHold {
+    /// Nothing held.
+    pub(crate) fn none() -> Self {
+        Self(None, None)
+    }
+
     /// Hold this box's reaper, or hold nothing when it is not ours to hold.
     ///
     /// Returning before the target is ACTUALLY stopped would lose the race it exists to remove:
@@ -832,20 +942,31 @@ impl ReaperHold {
     /// lands must not turn a stop into a hang.
     pub(crate) fn new(supervisor: i32, pid1: i32) -> Self {
         let Some(reaper) = parent_of(pid1) else {
-            return Self(None);
+            return Self(None, None);
         };
         if reaper <= 1 || parent_of(reaper) != Some(supervisor) {
-            return Self(None);
+            return Self(None, None);
         }
+        // The handlers BEFORE the stop: a signal arriving between the two must find them in place.
+        let Some(slot) = hold_slot(reaper) else {
+            return Self(None, None);
+        };
+        // SAFETY: a signal to the box's reaper, checked above to be this supervisor's child.
         if unsafe { libc::kill(reaper, libc::SIGSTOP) } != 0 {
-            return Self(None);
+            release_slot(slot);
+            return Self(None, None);
         }
-        let held = Self(Some(reaper));
+        let held = Self(Some(reaper), Some(slot));
         for _ in 0..200 {
             match proc_state(reaper) {
                 Some('T') => break,
                 // Gone while we waited: nothing to hold, and nothing to release.
-                None => return Self(None),
+                None => {
+                    let mut h = held;
+                    h.0 = None; // no SIGCONT for a pid that is gone (and may be reused)
+                    drop(h); // gives the slot back
+                    return Self(None, None);
+                }
                 _ => {
                     unsafe { libc::usleep(50) };
                 }
@@ -857,7 +978,8 @@ impl ReaperHold {
         // window and the damage would be small (a stop-and-continue), but it is closed for free -
         // a reused pid is no longer the init's parent, and dropping `held` here resumes it at once.
         if parent_of(pid1) != Some(reaper) {
-            return Self(None);
+            drop(held); // resumes it at once and gives the slot back
+            return Self(None, None);
         }
         held
     }
@@ -869,8 +991,14 @@ impl Drop for ReaperHold {
     /// without the hold. A reaper left stopped would never tear its cgroup, forwarders and scratch
     /// dir down, so this is a `Drop` and not a call at the end of the happy path.
     fn drop(&mut self) {
+        // The handler no longer has anything to release, then the reaper goes, then the old
+        // dispositions come back (SIGPIPE ignored, as Rust's runtime sets it).
         if let Some(pid) = self.0 {
+            // SAFETY: a signal to a pid this process stopped.
             unsafe { libc::kill(pid, libc::SIGCONT) };
+        }
+        if let Some(slot) = self.1.take() {
+            release_slot(slot);
         }
     }
 }

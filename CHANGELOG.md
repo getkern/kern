@@ -35,6 +35,18 @@ whether they come from `kern kill` or from a process of the box (`kill -HUP 1`).
 with every signal at its default and none blocked, whatever the caller had ignored: under `nohup`,
 SIGHUP used to stay ignored in the box, and a POSIX shell cannot trap a signal ignored on entry.
 
+**Boxes started one right after another no longer alternate fast and slow.** kern keeps a box's NAT
+ready ahead of it; with one kept ready, the next box came while its replacement was still starting
+and paid for its own, so back-to-back starts went fast, slow, fast, slow. Two are kept ready now
+(about 29 MB each; `kern config set net_pool 1` for the old default, `0` turns it off). Measured on
+WSL2, 12 back-to-back `kern run --rm alpine true`: 265 ms in all with one, 167 to 171 ms with two.
+
+**An interrupted `kern stop` no longer leaves the box half stopped.** During its grace period
+`kern stop` (and `kern rm -f`) holds the box's runner so it can read the exit code; Ctrl-C, a `kill`,
+a closed terminal or a caller that went away ended `kern stop` with the runner still held, and the box
+stayed behind with a zombie init until it was killed by hand. The runner is released on all of them
+now; only a SIGKILL of `kern stop` itself still cannot be caught.
+
 **Every standard Linux signal name**: `kern kill -s WINCH`, `--stop-signal`,
 compose `stop_signal` and an image's `STOPSIGNAL` (with or without `SIG`). An image that stops on
 `SIGWINCH` (httpd, nextcloud: Apache's graceful stop) now gets it on `kern stop`, where kern sent

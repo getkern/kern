@@ -3544,7 +3544,7 @@ fn stop_boxes_with_grace(
             {
                 ReaperHold::new(b.pid, b.pid1_recorded)
             } else {
-                ReaperHold(None)
+                ReaperHold::none()
             }
         })
         .collect();
