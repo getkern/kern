@@ -174,16 +174,15 @@ pub(crate) fn port_forward(name: &str, address: &str, specs: &[String]) -> Resul
             ))
         })?;
         let local = l.local_addr().map_err(|e| Error::Cli(e.to_string()))?;
+        bound.push((l, s.remote, local));
+    }
+    // EVERY PORT IS BOUND BEFORE ANY LINK IS PRINTED: a later port already in use used to fail the
+    // command after the first link had been printed, a link to a listener that was then closed
+    // (MEASURED with `18080:8000 18081:8001` and 18081 taken).
+    for (_, remote, local) in &bound {
         // A LINK a terminal makes clickable (an address without the scheme is not), opened on this
         // machine: an unspecified listen address is shown as loopback, which it also serves.
-        let _ = writeln!(
-            out,
-            "Forwarding {} -> {}:{}",
-            link_of(local),
-            name,
-            s.remote
-        );
-        bound.push((l, s.remote, local));
+        let _ = writeln!(out, "Forwarding {} -> {}:{}", link_of(*local), name, remote);
     }
     let _ = writeln!(out, "Ctrl-C to stop; it also ends with the box.");
     let _ = out.flush();
