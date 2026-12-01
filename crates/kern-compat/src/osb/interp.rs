@@ -43,8 +43,10 @@ pub(crate) struct Ctx {
     pub(crate) id: String,
     kernel: String,
     busy: AtomicBool,
-    /// The kernel answered a `kernel_info_request` once: later runs skip the handshake.
-    ready: AtomicBool,
+    /// The context's WebSocket to its kernel, kept open between runs (see `open_ready`), and the
+    /// Jupyter session every message of the context carries.
+    ws: Mutex<Option<Ws>>,
+    session: String,
 }
 
 /// One bash session: its environment and working directory between runs.
@@ -390,7 +392,8 @@ fn try_create_context(
         id: id.clone(),
         kernel: kid,
         busy: AtomicBool::new(false),
-        ready: AtomicBool::new(false),
+        ws: Mutex::new(None),
+        session: super::uuid4(),
     });
     ctxs()
         .get_or_insert_with(HashMap::new)
@@ -588,45 +591,57 @@ impl Ws {
     }
 }
 
-/// The longest wait for a kernel to answer its first `kernel_info_request`.
+/// The longest wait for a kernel connection that answers.
 const KERNEL_READY_WAIT: Duration = Duration::from_secs(60);
+/// How long one fresh connection is given to answer its `kernel_info_request`.
+const KERNEL_INFO_WAIT: Duration = Duration::from_secs(5);
+/// The pause between opening a connection and the first message on it.
+const FRESH_CHANNEL_SETTLE: Duration = Duration::from_millis(100);
+/// The longest wait for the first message of a run after its `execute_request` was written.
+const FIRST_MESSAGE_WAIT: Duration = Duration::from_secs(10);
 
-/// Wait until the kernel behind `ws` answers a `kernel_info_request`, sent again every 3 s (the
-/// socket's read timeout) until it does. A kernel that has just been started can drop a request
-/// sent before it is listening, and an `execute_request` lost that way is never answered: MEASURED,
-/// a context created and run at once in their sync e2e (`test_03_python_code_execution`) waited
-/// forever on its first run. Jupyter's own clients do this handshake for the same reason.
-fn wait_kernel_ready(ws: &mut Ws, out: &mut http::Chunked<'_>) -> bool {
+/// A connection to the context's kernel that has answered a `kernel_info_request`.
+///
+/// A MESSAGE WRITTEN ON A FRESH JUPYTER WEBSOCKET CAN BE LOST. OpenSandbox measured it in their
+/// issue #3070 (about 2.6% of calls with a new websocket per call and an immediate send), traced
+/// the loss below jupyter_server's channel write, and found that resending on the same socket is
+/// lost too while a short pause before the first send avoids it. kern had the same race: MEASURED,
+/// one call in about 600 hung, and the context answered "busy" until the client gave up. So: the
+/// connection is opened once per context and kept (`Ctx::ws`), each fresh one waits
+/// `FRESH_CHANNEL_SETTLE` and must answer a `kernel_info_request` within `KERNEL_INFO_WAIT`, and one
+/// that does not is dropped for a NEW connection, never asked again.
+fn open_ready(srv: &Server, s: &Sbx, c: &Ctx, out: &mut http::Chunked<'_>) -> Result<Ws, String> {
     let started = Instant::now();
-    let session = super::uuid4();
-    let mut sent: Vec<String> = Vec::new();
+    let mut last = String::from("the context's kernel did not answer within 60 s");
     while started.elapsed() < KERNEL_READY_WAIT {
+        let mut ws = match Ws::connect(srv, s, &c.kernel) {
+            Ok(w) => w,
+            Err(e) => {
+                last = e;
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+        };
+        let _ = ws.s.set_read_timeout(Some(Duration::from_secs(1)));
+        std::thread::sleep(FRESH_CHANNEL_SETTLE);
         let id = super::uuid4();
         let req = format!(
             "{{\"header\":{{\"msg_id\":{},\"username\":\"kern\",\"session\":{},\"date\":{},\"msg_type\":\"kernel_info_request\",\"version\":\"5.3\"}},\"parent_header\":{{}},\"metadata\":{{}},\"content\":{{}},\"channel\":\"shell\",\"buffers\":[]}}",
             json_str(&id),
-            json_str(&session),
+            json_str(&c.session),
             json_str(&super::rfc3339_ms(now_ms()))
         );
         if ws.send(0x1, req.as_bytes()).is_err() {
-            return false;
+            continue;
         }
-        sent.push(id);
         // The client hears that the run is alive while the kernel comes up.
         if !out.send(&text_event("ping", "pong")) {
-            return false;
+            return Err("the client went away".into());
         }
         let round = Instant::now();
-        while round.elapsed() < Duration::from_secs(3) {
-            let Some(text) = ws.recv() else {
-                if ws.closed {
-                    return false;
-                }
-                break; // read timeout: ask again
-            };
-            let Ok(m) = json::parse(&text) else {
-                continue;
-            };
+        while round.elapsed() < KERNEL_INFO_WAIT && !ws.closed {
+            let Some(text) = ws.recv() else { continue };
+            let Ok(m) = json::parse(&text) else { continue };
             let parent = m
                 .get("parent_header")
                 .and_then(|p| p.get("msg_id"))
@@ -637,12 +652,13 @@ fn wait_kernel_ready(ws: &mut Ws, out: &mut http::Chunked<'_>) -> bool {
                 .and_then(|h| h.get("msg_type"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if kind == "kernel_info_reply" && sent.iter().any(|s| s == parent) {
-                return true;
+            if kind == "kernel_info_reply" && parent == id {
+                let _ = ws.s.set_read_timeout(Some(Duration::from_secs(3)));
+                return Ok(ws);
             }
         }
     }
-    false
+    Err(last)
 }
 
 /// How long the rest of a started WebSocket frame may take to arrive.
@@ -677,28 +693,25 @@ fn read_patient<R: Read>(r: &mut R, mut buf: &mut [u8]) -> Option<()> {
 /// Run `code` in context `c`, streaming execd's events to `out`.
 fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Chunked<'_>) {
     let started = Instant::now();
-    let mut ws = match Ws::connect(srv, s, &c.kernel) {
-        Ok(w) => w,
-        Err(e) => {
-            out.send(&error_event("KernelConnectionLost", &e, &e, None));
-            return;
-        }
+    // The context's open connection, or a new one that answered (`open_ready`). Runs of one
+    // context are serialized by `Ctx::busy`, so the lock is never contended.
+    let kept =
+        c.ws.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .filter(|w| !w.closed);
+    let mut ws = match kept {
+        Some(w) => w,
+        None => match open_ready(srv, s, c, out) {
+            Ok(w) => w,
+            Err(e) => {
+                out.send(&error_event("KernelNotReady", &e, &e, None));
+                return;
+            }
+        },
     };
-    let _ = ws.s.set_read_timeout(Some(Duration::from_secs(3)));
-    if !c.ready.load(Ordering::Acquire) {
-        if !wait_kernel_ready(&mut ws, out) {
-            out.send(&error_event(
-                "KernelNotReady",
-                "the context's kernel did not answer within 60 s",
-                "the context's kernel did not answer within 60 s",
-                None,
-            ));
-            return;
-        }
-        c.ready.store(true, Ordering::Release);
-    }
     let msg_id = super::uuid4();
-    let session = super::uuid4();
+    let session = c.session.clone();
     let req = format!(
         "{{\"header\":{{\"msg_id\":{},\"username\":\"kern\",\"session\":{},\"date\":{},\"msg_type\":\"execute_request\",\"version\":\"5.3\"}},\"parent_header\":{{}},\"metadata\":{{}},\"content\":{{\"code\":{},\"silent\":false,\"store_history\":true,\"user_expressions\":{{}},\"allow_stdin\":false,\"stop_on_error\":true}},\"channel\":\"shell\",\"buffers\":[]}}",
         json_str(&msg_id),
@@ -720,7 +733,22 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
     let mut reply = false;
     let mut idle = false;
     let mut last_ping = Instant::now();
+    let sent_at = Instant::now();
+    let mut acked = false;
     while !(reply && idle) {
+        // NOTHING OF THIS RUN CAME BACK: the request was lost on its way to the kernel. Said as an
+        // error and the connection dropped, never sent again: a lost request can still reach the
+        // kernel later (OpenSandbox saw one run minutes after), and a second send would run the
+        // code twice.
+        if !acked && sent_at.elapsed() > FIRST_MESSAGE_WAIT {
+            error = Some(
+                "\"error\":{\"ename\":\"KernelNoResponse\",\"evalue\":\"the kernel did not acknowledge the execution within 10 s\",\"traceback\":[]}"
+                    .into(),
+            );
+            ws.closed = true;
+            reply = true;
+            break;
+        }
         if last_ping.elapsed() >= Duration::from_secs(3) {
             last_ping = Instant::now();
             if !out.send(&text_event("ping", "pong")) {
@@ -755,6 +783,7 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
         if parent != msg_id {
             continue;
         }
+        acked = true;
         let kind = m
             .get("header")
             .and_then(|h| h.get("msg_type"))
@@ -862,7 +891,9 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
             _ => {}
         }
     }
-    let _ = ws.send(0x8, &[]);
+    // KEPT for the context's next run when this one ended as a run ends (its reply and the
+    // kernel back to idle); otherwise closed, and the next run opens a new one.
+    let healthy = reply && idle && !ws.closed;
     // THE KERNEL NEVER ANSWERED: the connection to it closed first. That is an error, said as one;
     // it used to end as `status ok` and `execution_complete` with no output at all, a run that
     // looked successful and had printed nothing.
@@ -871,6 +902,13 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
             "\"error\":{\"ename\":\"KernelConnectionLost\",\"evalue\":\"the connection to the kernel closed before the execution finished\",\"traceback\":[]}"
                 .into(),
         );
+    }
+    if healthy {
+        *c.ws
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ws);
+    } else {
+        let _ = ws.send(0x8, &[]);
     }
     if count > 0 {
         out.send(&event(
