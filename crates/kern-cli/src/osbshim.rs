@@ -29,29 +29,53 @@ fn key_path() -> Result<PathBuf, Error> {
         })
 }
 
-fn api_key() -> Result<String, Error> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let p = key_path()?;
-    if let Ok(meta) = std::fs::symlink_metadata(&p) {
-        if !meta.is_file() {
+/// The key in `p`, when `p` is there: `None` when it is not.
+fn read_key(p: &std::path::Path) -> Result<Option<String>, Error> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = match std::fs::symlink_metadata(p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
             return Err(Error::Cli(format!(
-                "compat opensandbox: {} is not a regular file",
+                "compat opensandbox: {}: {e}",
                 p.display()
-            )));
+            )))
         }
-        if meta.permissions().mode() & 0o077 != 0 {
-            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
-        }
-        let k = std::fs::read_to_string(&p)
-            .map_err(|e| Error::Cli(format!("compat opensandbox: {}: {e}", p.display())))?;
-        let k = k.trim().to_string();
-        if k.len() >= 32 && k.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Ok(k);
-        }
+    };
+    if !meta.is_file() {
         return Err(Error::Cli(format!(
-            "compat opensandbox: {} does not hold a key; remove it and a new one is made",
+            "compat opensandbox: {} is not a regular file",
             p.display()
         )));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600));
+    }
+    let k = std::fs::read_to_string(p)
+        .map_err(|e| Error::Cli(format!("compat opensandbox: {}: {e}", p.display())))?;
+    let k = k.trim().to_string();
+    if k.len() >= 32 && k.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Ok(Some(k));
+    }
+    Err(Error::Cli(format!(
+        "compat opensandbox: {} does not hold a key; remove it and a new one is made",
+        p.display()
+    )))
+}
+
+/// This user's API key, made on first use.
+///
+/// MADE ATOMICALLY, because two kern processes ask for it at once on a fresh machine (`serve` in
+/// the background and `key` right after it). MEASURED on a VPS where the file did not exist yet:
+/// the two raced on `create_new`, `key` won and `serve` died with `File exists`. The key is now
+/// written whole to a private temporary file and published with `link(2)`, which refuses an
+/// existing name: the file under the real name is always complete, and the process that loses the
+/// race reads the winner's key.
+fn api_key() -> Result<String, Error> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let p = key_path()?;
+    if let Some(k) = read_key(&p)? {
+        return Ok(k);
     }
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir)
@@ -66,15 +90,31 @@ fn api_key() -> Result<String, Error> {
         ));
     }
     let k: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    let mut f = std::fs::OpenOptions::new()
+    let tmp = p.with_file_name(format!(".opensandbox.key.{}", std::process::id()));
+    let written = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&p)
-        .map_err(|e| Error::Cli(format!("compat opensandbox: {}: {e}", p.display())))?;
-    std::io::Write::write_all(&mut f, format!("{k}\n").as_bytes())
-        .map_err(|e| Error::Cli(format!("compat opensandbox: {}: {e}", p.display())))?;
-    Ok(k)
+        .open(&tmp)
+        .and_then(|mut f| {
+            std::io::Write::write_all(&mut f, format!("{k}\n").as_bytes())?;
+            f.sync_all()
+        });
+    let published = written.and_then(|()| std::fs::hard_link(&tmp, &p));
+    let _ = std::fs::remove_file(&tmp);
+    match published {
+        Ok(()) => Ok(k),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_key(&p)?.ok_or_else(|| {
+            Error::Cli(format!(
+                "compat opensandbox: {} vanished while being read",
+                p.display()
+            ))
+        }),
+        Err(e) => Err(Error::Cli(format!(
+            "compat opensandbox: {}: {e}",
+            p.display()
+        ))),
+    }
 }
 
 fn dirs() -> Result<(PathBuf, PathBuf), Error> {

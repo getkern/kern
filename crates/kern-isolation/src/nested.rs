@@ -45,6 +45,10 @@ pub struct Plan {
 
 static PLAN: OnceLock<Plan> = OnceLock::new();
 
+/// `ST_RELATIME` from `<sys/statvfs.h>` (the kernel's `MNT_RELATIME` as `statvfs` reports it, 4096):
+/// the libc crate defines it for glibc and not for musl.
+const ST_RELATIME: libc::c_ulong = 4096;
+
 /// Ask the next `exec_in_box` of this process to nest the command in `plan`. Once per process (a
 /// `kern exec` runs one command); a second call is refused.
 pub fn set_exec_isolation(plan: Plan) -> Result<(), &'static str> {
@@ -86,9 +90,9 @@ fn loopback_up() -> bool {
         let mut ifr: libc::ifreq = std::mem::zeroed();
         ifr.ifr_name[0] = b'l' as libc::c_char;
         ifr.ifr_name[1] = b'o' as libc::c_char;
-        let ok = libc::ioctl(s, libc::SIOCGIFFLAGS, &mut ifr) == 0 && {
+        let ok = libc::ioctl(s, libc::SIOCGIFFLAGS as _, &mut ifr) == 0 && {
             ifr.ifr_ifru.ifru_flags |= (libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short;
-            libc::ioctl(s, libc::SIOCSIFFLAGS, &ifr) == 0
+            libc::ioctl(s, libc::SIOCSIFFLAGS as _, &ifr) == 0
         };
         libc::close(s);
         ok
@@ -155,7 +159,7 @@ pub(crate) fn enter_if_asked() {
                                 (libc::ST_NOEXEC, libc::MS_NOEXEC),
                                 (libc::ST_NOATIME, libc::MS_NOATIME),
                                 (libc::ST_NODIRATIME, libc::MS_NODIRATIME),
-                                (libc::ST_RELATIME, libc::MS_RELATIME),
+                                (ST_RELATIME, libc::MS_RELATIME),
                             ] {
                                 if st.f_flag & st_flag != 0 {
                                     keep |= ms_flag;

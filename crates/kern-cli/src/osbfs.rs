@@ -436,21 +436,69 @@ struct St {
     btime: Option<(i64, u32)>,
 }
 
+/// One `statx_timestamp` of `<linux/stat.h>`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct StatxTs {
+    tv_sec: i64,
+    tv_nsec: u32,
+    reserved: i32,
+}
+
+/// `struct statx` of `<linux/stat.h>` (256 bytes), declared here because the libc crate has it
+/// for glibc and not for musl, and the shipped binary is musl. The syscall is the same on both.
+#[repr(C)]
+struct Statx {
+    stx_mask: u32,
+    stx_blksize: u32,
+    stx_attributes: u64,
+    stx_nlink: u32,
+    stx_uid: u32,
+    stx_gid: u32,
+    stx_mode: u16,
+    spare0: u16,
+    stx_ino: u64,
+    stx_size: u64,
+    stx_blocks: u64,
+    stx_attributes_mask: u64,
+    stx_atime: StatxTs,
+    stx_btime: StatxTs,
+    stx_ctime: StatxTs,
+    stx_mtime: StatxTs,
+    stx_rdev_major: u32,
+    stx_rdev_minor: u32,
+    stx_dev_major: u32,
+    stx_dev_minor: u32,
+    spare: [u64; 14],
+}
+
+const _: () = assert!(std::mem::size_of::<Statx>() == 256);
+
+/// `STATX_BASIC_STATS` and `STATX_BTIME` of `<linux/stat.h>`.
+const STATX_BASIC_STATS: u32 = 0x7ff;
+const STATX_BTIME: u32 = 0x800;
+
 /// `statx` of `name` in `dir`, not following a final symlink (execd uses `Lstat`).
 fn statx_at(dir: RawFd, name: &str, follow: bool) -> std::io::Result<St> {
     let c = CString::new(if name.is_empty() { "." } else { name })
         .map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
-    // SAFETY: a zeroed `statx` is a valid value for the kernel to overwrite.
-    let mut sx: libc::statx = unsafe { std::mem::zeroed() };
-    let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
-    // SAFETY: `c` is NUL-terminated, `sx` is a valid out-pointer, `dir` is an open descriptor.
+    raw_statx(dir, &c, if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW })
+}
+
+/// The `statx(2)` system call itself, for both C libraries.
+fn raw_statx(dir: RawFd, path: &std::ffi::CStr, flags: libc::c_int) -> std::io::Result<St> {
+    // SAFETY: all-zero bytes are a valid `Statx` (plain integers) for the kernel to overwrite.
+    let mut sx: Statx = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is NUL-terminated, `sx` is a valid out-pointer to 256 bytes laid out as the
+    // kernel's `struct statx`, `dir` is an open descriptor (or AT_FDCWD).
     let rc = unsafe {
-        libc::statx(
+        libc::syscall(
+            libc::SYS_statx,
             dir,
-            c.as_ptr(),
+            path.as_ptr(),
             flags,
-            libc::STATX_BASIC_STATS | libc::STATX_BTIME,
-            &mut sx,
+            STATX_BASIC_STATS | STATX_BTIME,
+            std::ptr::addr_of_mut!(sx),
         )
     };
     if rc != 0 {
@@ -462,7 +510,7 @@ fn statx_at(dir: RawFd, name: &str, follow: bool) -> std::io::Result<St> {
         gid: sx.stx_gid,
         size: sx.stx_size,
         mtime: (sx.stx_mtime.tv_sec, sx.stx_mtime.tv_nsec),
-        btime: (sx.stx_mask & libc::STATX_BTIME != 0)
+        btime: (sx.stx_mask & STATX_BTIME != 0)
             .then_some((sx.stx_btime.tv_sec, sx.stx_btime.tv_nsec)),
     })
 }
@@ -555,30 +603,7 @@ impl BoxFs {
 
 /// `statx(fd, "", AT_EMPTY_PATH)`: the inode an `O_PATH` descriptor holds.
 fn fstat_empty(fd: RawFd) -> std::io::Result<St> {
-    // SAFETY: a zeroed `statx` is a valid value for the kernel to overwrite.
-    let mut sx: libc::statx = unsafe { std::mem::zeroed() };
-    // SAFETY: the empty string literal is NUL-terminated, `sx` a valid out-pointer.
-    let rc = unsafe {
-        libc::statx(
-            fd,
-            c"".as_ptr(),
-            libc::AT_EMPTY_PATH,
-            libc::STATX_BASIC_STATS | libc::STATX_BTIME,
-            &mut sx,
-        )
-    };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(St {
-        mode: u32::from(sx.stx_mode),
-        uid: sx.stx_uid,
-        gid: sx.stx_gid,
-        size: sx.stx_size,
-        mtime: (sx.stx_mtime.tv_sec, sx.stx_mtime.tv_nsec),
-        btime: (sx.stx_mask & libc::STATX_BTIME != 0)
-            .then_some((sx.stx_btime.tv_sec, sx.stx_btime.tv_nsec)),
-    })
+    raw_statx(fd, c"", libc::AT_EMPTY_PATH)
 }
 
 // ---------------------------------------------------------------------------------------------
