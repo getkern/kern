@@ -46,6 +46,15 @@ pub fn isolate_json(
     if let Some(w) = workspace {
         let (path, mode) = match w.rsplit_once(':') {
             Some((p, m @ ("rw" | "ro" | "overlay"))) => (p, m),
+            // A suffix without a `/` is a mode, misspelled: said as one, not as a path with a
+            // character in it (MEASURED: `/area:bad` answered "has a character an overlay option
+            // cannot carry").
+            Some((_, m)) if !m.contains('/') => {
+                return Err(crate::error::Error::Cli(format!(
+                    "exec --isolate-workspace {w:?}: unknown mode {m:?}; the modes are rw (the \
+                     default), ro and overlay"
+                )))
+            }
             _ => (w, "rw"),
         };
         let path = abs_clean(path)
