@@ -2828,7 +2828,9 @@ fn image_history(bin: &Path, name: &str) -> Response {
 /// `HH:MM` of a unix time in the HOST's time zone, as `ps -ef` prints `STIME` for Docker's daemon.
 /// It was cut from the UTC timestamp, an hour off here (12:45 for a box started at 13:45 CET).
 fn local_hh_mm(t: u64) -> String {
-    let Ok(secs) = libc::time_t::try_from(t) else {
+    // The type is the one `localtime_r` takes, named by inference: the libc crate deprecates the
+    // `time_t` alias on musl (its width changes with musl 1.2).
+    let Ok(secs) = t.try_into() else {
         return String::new();
     };
     // SAFETY: `tm` is a plain C struct for which all-zero is a valid value; `localtime_r` writes
@@ -4055,6 +4057,8 @@ fn backing_fs() -> String {
         return "[]".to_string();
     }
     // SAFETY: `statfs` returned 0, so every field of `st` was written.
+    // `f_type` is an i64 under glibc and a u64 under musl: the cast is needed on one of the two.
+    #[allow(clippy::unnecessary_cast)]
     let kind = unsafe { st.assume_init() }.f_type as u64;
     let name = match kind {
         0xEF53 => "extfs",

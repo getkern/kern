@@ -462,6 +462,21 @@ fn direct_accept(
             break;
         }
         let Ok(mut client) = conn else { continue };
+        // THIS USER'S OWN PROGRAMS ONLY (and root's). The address carries no token, as OpenSandbox's
+        // published port does not; on a machine shared with other users, a port on loopback is
+        // reachable by all of them, so the connecting socket's owner is read from the kernel
+        // (`/proc/net/tcp`) and anyone else's connection is closed unanswered. A socket that cannot
+        // be found there is refused too.
+        // SAFETY: geteuid takes nothing and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        let allowed = match (client.peer_addr(), client.local_addr()) {
+            (Ok(peer), Ok(local)) => peer_uid(peer, local).is_some_and(|u| u == me || u == 0),
+            _ => false,
+        };
+        if !allowed {
+            let _ = client.shutdown(std::net::Shutdown::Both);
+            continue;
+        }
         let Some(s) = lookup(srv, id) else {
             break; // the sandbox is gone: so is its address
         };
@@ -480,6 +495,45 @@ fn direct_accept(
     direct_map()
         .as_mut()
         .map(|m| m.remove(&(id.to_string(), port)));
+}
+
+/// `/proc/net/tcp`'s spelling of an address: the IPv4 address as the 32-bit word in host order,
+/// then the port, both in upper-case hex (`0100007F:1F90` is 127.0.0.1:8080 on little endian).
+fn proc_tcp_addr(a: std::net::SocketAddr) -> Option<String> {
+    match a {
+        std::net::SocketAddr::V4(v4) => Some(format!(
+            "{:08X}:{:04X}",
+            u32::from_ne_bytes(v4.ip().octets()),
+            v4.port()
+        )),
+        std::net::SocketAddr::V6(v6) => {
+            let o = v6.ip().octets();
+            let mut s = String::with_capacity(37);
+            for w in o.chunks_exact(4) {
+                let b = [w[0], w[1], w[2], w[3]];
+                s.push_str(&format!("{:08X}", u32::from_ne_bytes(b)));
+            }
+            Some(format!("{s}:{:04X}", v6.port()))
+        }
+    }
+}
+
+/// The uid owning the client end of an accepted loopback connection: the socket whose local
+/// address is our `peer` and whose remote address is our `local`.
+fn peer_uid(peer: std::net::SocketAddr, local: std::net::SocketAddr) -> Option<u32> {
+    let (want_l, want_r) = (proc_tcp_addr(peer)?, proc_tcp_addr(local)?);
+    let file = if peer.is_ipv4() {
+        "/proc/net/tcp"
+    } else {
+        "/proc/net/tcp6"
+    };
+    let text = std::fs::read_to_string(file).ok()?;
+    text.lines().skip(1).find_map(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        (f.get(1) == Some(&want_l.as_str()) && f.get(2) == Some(&want_r.as_str()))
+            .then(|| f.get(7).and_then(|u| u.parse::<u32>().ok()))
+            .flatten()
+    })
 }
 
 /// End every direct listener of a sandbox (it is being deleted).
@@ -508,6 +562,27 @@ pub(crate) fn close_direct(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::strip_cookie;
+
+    #[test]
+    fn a_loopback_connection_is_owned_by_this_user() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (srv_side, _) = l.accept().unwrap();
+        let uid = super::peer_uid(
+            srv_side.peer_addr().unwrap(),
+            srv_side.local_addr().unwrap(),
+        );
+        assert_eq!(uid, Some(unsafe { libc::geteuid() }));
+        assert_eq!(
+            super::proc_tcp_addr("127.0.0.1:8080".parse().unwrap()).as_deref(),
+            Some(if cfg!(target_endian = "little") {
+                "0100007F:1F90"
+            } else {
+                "7F000001:1F90"
+            })
+        );
+        drop(c);
+    }
 
     #[test]
     fn kerns_cookie_never_reaches_the_sandbox() {

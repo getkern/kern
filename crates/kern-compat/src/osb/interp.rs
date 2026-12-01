@@ -436,6 +436,10 @@ fn contexts_of(sandbox: &str, language: &str) -> Vec<Arc<Ctx>> {
 struct Ws {
     s: TcpStream,
     r: BufReader<TcpStream>,
+    /// The connection ended (EOF, an error, a close frame). A read timeout does not set it.
+    closed: bool,
+    /// The last `recv` ended on a read timeout before any byte of a frame.
+    idle_timeout: bool,
 }
 
 impl Ws {
@@ -472,7 +476,12 @@ impl Ws {
                 break;
             }
         }
-        Ok(Ws { s: w, r })
+        Ok(Ws {
+            s: w,
+            r,
+            closed: false,
+            idle_timeout: false,
+        })
     }
 
     fn send(&mut self, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
@@ -497,23 +506,56 @@ impl Ws {
         self.s.write_all(&f)
     }
 
-    /// The next text message, pings answered and continuations joined. `None` at close.
+    /// The next text message, pings answered and continuations joined. `None` at close, and on a
+    /// read timeout BEFORE a frame starts (the caller tells the two apart).
+    ///
+    /// A TIMEOUT INSIDE A FRAME IS NOT AN END. The socket's 3 s read timeout used to apply to every
+    /// read, so a frame whose bytes arrived across it lost what had been read and the stream fell
+    /// out of step with the frames. Once the first byte of a frame is in, the rest is read through
+    /// timeouts, for up to `FRAME_PATIENCE`.
     fn recv(&mut self) -> Option<String> {
+        let got = self.recv_inner();
+        if got.is_none() && !self.idle_timeout {
+            self.closed = true;
+        }
+        got
+    }
+
+    fn recv_inner(&mut self) -> Option<String> {
+        self.idle_timeout = false;
         let mut msg = Vec::new();
         loop {
             let mut h = [0u8; 2];
-            self.r.read_exact(&mut h).ok()?;
+            if msg.is_empty() {
+                // The one read that may time out: nothing of a frame has arrived yet.
+                match self.r.read(&mut h[..1]) {
+                    Ok(1) => {}
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        self.idle_timeout = true;
+                        return None;
+                    }
+                    _ => return None,
+                }
+            } else {
+                read_patient(&mut self.r, &mut h[..1])?;
+            }
+            read_patient(&mut self.r, &mut h[1..])?;
             let fin = h[0] & 0x80 != 0;
             let op = h[0] & 0x0f;
             let masked = h[1] & 0x80 != 0;
             let mut len = u64::from(h[1] & 0x7f);
             if len == 126 {
                 let mut b = [0u8; 2];
-                self.r.read_exact(&mut b).ok()?;
+                read_patient(&mut self.r, &mut b)?;
                 len = u64::from(u16::from_be_bytes(b));
             } else if len == 127 {
                 let mut b = [0u8; 8];
-                self.r.read_exact(&mut b).ok()?;
+                read_patient(&mut self.r, &mut b)?;
                 len = u64::from_be_bytes(b);
             }
             if len > 256 << 20 {
@@ -521,10 +563,10 @@ impl Ws {
             }
             let mut mask = [0u8; 4];
             if masked {
-                self.r.read_exact(&mut mask).ok()?;
+                read_patient(&mut self.r, &mut mask)?;
             }
             let mut data = vec![0u8; usize::try_from(len).ok()?];
-            self.r.read_exact(&mut data).ok()?;
+            read_patient(&mut self.r, &mut data)?;
             if masked {
                 for (i, b) in data.iter_mut().enumerate() {
                     *b ^= mask[i % 4];
@@ -577,7 +619,7 @@ fn wait_kernel_ready(ws: &mut Ws, out: &mut http::Chunked<'_>) -> bool {
         let round = Instant::now();
         while round.elapsed() < Duration::from_secs(3) {
             let Some(text) = ws.recv() else {
-                if ws.s.peer_addr().is_err() {
+                if ws.closed {
                     return false;
                 }
                 break; // read timeout: ask again
@@ -601,6 +643,35 @@ fn wait_kernel_ready(ws: &mut Ws, out: &mut http::Chunked<'_>) -> bool {
         }
     }
     false
+}
+
+/// How long the rest of a started WebSocket frame may take to arrive.
+const FRAME_PATIENCE: Duration = Duration::from_secs(60);
+
+/// `read_exact` that keeps reading through read timeouts, for up to `FRAME_PATIENCE`: the bytes
+/// of a frame already started are in flight. `None` at close, on an error, or past the patience.
+fn read_patient<R: Read>(r: &mut R, mut buf: &mut [u8]) -> Option<()> {
+    let started = Instant::now();
+    while !buf.is_empty() {
+        match r.read(buf) {
+            Ok(0) => return None,
+            Ok(n) => buf = &mut buf[n..],
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                if started.elapsed() > FRAME_PATIENCE {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    Some(())
 }
 
 /// Run `code` in context `c`, streaming execd's events to `out`.
@@ -664,9 +735,11 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
             }
         }
         let Some(text) = ws.recv() else {
-            // A read timeout lands here too: keep waiting while the socket is alive.
-            if ws.s.peer_addr().is_ok() && !(reply && idle) {
-                let _ = ws.s.set_read_timeout(Some(Duration::from_secs(3)));
+            // A read timeout: keep waiting while the connection is open. It used to be told apart
+            // with `peer_addr()`, which still succeeds on a connection the other side has closed:
+            // a Jupyter that died left the run spinning on EOF forever (MEASURED, a `kill -9` of the
+            // Jupyter server mid-run answered pings until the client gave up).
+            if !ws.closed && !(reply && idle) {
                 continue;
             }
             break;
@@ -790,6 +863,15 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
         }
     }
     let _ = ws.send(0x8, &[]);
+    // THE KERNEL NEVER ANSWERED: the connection to it closed first. That is an error, said as one;
+    // it used to end as `status ok` and `execution_complete` with no output at all, a run that
+    // looked successful and had printed nothing.
+    if !reply && error.is_none() {
+        error = Some(
+            "\"error\":{\"ename\":\"KernelConnectionLost\",\"evalue\":\"the connection to the kernel closed before the execution finished\",\"traceback\":[]}"
+                .into(),
+        );
+    }
     if count > 0 {
         out.send(&event(
             "execution_count",
