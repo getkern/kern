@@ -317,6 +317,24 @@ fn kernel_for(srv: &Server, s: &Sbx, language: &str) -> Result<String, String> {
 }
 
 /// Create a context (a Jupyter session) for `language`, retrying while the server starts.
+/// Take a context for one run, waiting up to three seconds for the run before it to let go. A
+/// client that gave up on a run is noticed within a second and the kernel is then interrupted,
+/// so a call right after an abandoned one waited out here instead of answering "session is busy"
+/// (MEASURED: the first call on a fresh sandbox cut by a 12 s client limit made the next one
+/// fail). A context still running a live client's cell after that is busy, as execd says.
+fn acquire(busy: &AtomicBool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if !busy.swap(true, Ordering::AcqRel) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn create_context(
     srv: &Server,
     s: &Sbx,
@@ -613,7 +631,22 @@ const FIRST_MESSAGE_WAIT: Duration = Duration::from_secs(10);
 fn open_ready(srv: &Server, s: &Sbx, c: &Ctx, out: &mut http::Chunked<'_>) -> Result<Ws, String> {
     let started = Instant::now();
     let mut last = String::from("the context's kernel did not answer within 60 s");
+    // THE CLIENT IS ASKED ONCE A SECOND WHETHER IT IS STILL THERE, through every wait below. A client
+    // that gave up (a timeout of its own) used to leave this loop waiting out its full minute with the
+    // context marked busy: MEASURED on WSL2, a first `/code` on a fresh sandbox whose kernel was slow
+    // to start was abandoned by its 12 s client, and the next nine calls answered "session is busy".
+    let mut last_ping = Instant::now();
+    let mut gone = |out: &mut http::Chunked<'_>| -> bool {
+        if last_ping.elapsed() < Duration::from_secs(1) {
+            return false;
+        }
+        last_ping = Instant::now();
+        !out.send(&text_event("ping", "pong"))
+    };
     while started.elapsed() < KERNEL_READY_WAIT {
+        if gone(out) {
+            return Err("the client went away".into());
+        }
         let mut ws = match Ws::connect(srv, s, &c.kernel) {
             Ok(w) => w,
             Err(e) => {
@@ -634,12 +667,11 @@ fn open_ready(srv: &Server, s: &Sbx, c: &Ctx, out: &mut http::Chunked<'_>) -> Re
         if ws.send(0x1, req.as_bytes()).is_err() {
             continue;
         }
-        // The client hears that the run is alive while the kernel comes up.
-        if !out.send(&text_event("ping", "pong")) {
-            return Err("the client went away".into());
-        }
         let round = Instant::now();
         while round.elapsed() < KERNEL_INFO_WAIT && !ws.closed {
+            if gone(out) {
+                return Err("the client went away".into());
+            }
             let Some(text) = ws.recv() else { continue };
             let Ok(m) = json::parse(&text) else { continue };
             let parent = m
@@ -749,7 +781,10 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
             reply = true;
             break;
         }
-        if last_ping.elapsed() >= Duration::from_secs(3) {
+        // Once a second: a client that gave up is seen within that, the kernel is interrupted and the
+        // context is free again for the next call (at 3 s, a burst of calls after an abandoned one
+        // answered "session is busy" for up to three seconds).
+        if last_ping.elapsed() >= Duration::from_secs(1) {
             last_ping = Instant::now();
             if !out.send(&text_event("ping", "pong")) {
                 let _ = jupyter_http(
@@ -1083,7 +1118,7 @@ pub(crate) fn code_route(
                     }
                 }
             };
-            if c.busy.swap(true, Ordering::AcqRel) {
+            if !acquire(&c.busy) {
                 return err(500, "RUNTIME_ERROR", "error running codes session is busy");
             }
             let mut out = start_stream(w);
