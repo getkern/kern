@@ -216,6 +216,8 @@ fn help_text(p: &crate::ui::Palette) -> String {
     {c}compat docker{z} (enable [--with-cli]|disable|serve|status [--json])  The Docker API on a socket of this user, answered by kern (Testcontainers);
                                                                      beside Docker a `kern` docker context, else DOCKER_HOST at login; --with-cli installs Docker's CLI
                                                                      Windows programs: `kern compat docker pipe` in Windows (\\\\.\\pipe\\kern-docker)
+    {c}compat opensandbox{z} (serve|status [--json]|key|enable|disable)   The OpenSandbox API on 127.0.0.1:8080, answered by kern: their SDKs and CLI drive kern boxes
+                                                                     serve [--port N] [--host A] [--config F]: --config reads their server file (~/.sandbox.toml)
     {c}proxy{z} (trust|untrust|status)                                   HTTPS for the .localhost names, with kern's own local CA
                                                                      (localhost names only): trust adds it to your browsers' stores, untrust
                                                                      takes it out and deletes it

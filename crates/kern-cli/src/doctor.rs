@@ -483,6 +483,7 @@ pub fn info() -> Result<(), Error> {
         "docker API",
         api.strip_prefix("Docker API socket: ").unwrap_or(&api),
     );
+    row("opensandbox API", &crate::osbshim::status_line());
     row("https", &crate::localtls::status_line());
     if let Ok(d) = crate::registry::dir() {
         if let Some(parent) = d.parent() {

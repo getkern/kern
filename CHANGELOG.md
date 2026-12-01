@@ -19,6 +19,38 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
+## v0.62.0 - 2026-12-01
+
+**A box started with `--init` keeps the caller's environment to itself.** Its PID 1 is kern's init,
+which never execs, and until now its environment block was still the one kern was started with: code
+in the box could read the caller's environment from `/proc/1/environ`, and `kern exec`, which takes
+the box's environment from that file, passed it to every command. The SDKs' kept sandboxes,
+`kern sandbox create` and compose's `init: true` start their boxes this way. PID 1 now clears that
+block before the workload starts and shows as `kern-init`; a box's own environment (`-e`, the image's
+`ENV`) is unchanged, and `kern exec` still gets it from kern's record. Upgrade the SDKs (kern sandbox
+0.4.3) to get this binary.
+
+**`--init` forwards HUP, QUIT, USR1, USR2, ALRM and WINCH** to the workload, besides TERM and INT,
+whether they come from `kern kill` or from a process of the box (`kill -HUP 1`). A workload starts
+with every signal at its default and none blocked, whatever the caller had ignored: under `nohup`,
+SIGHUP used to stay ignored in the box, and a POSIX shell cannot trap a signal ignored on entry.
+
+**`kern compat opensandbox`: the OpenSandbox API, answered by kern.** `kern compat opensandbox serve`
+answers OpenSandbox 1.3.0 (lifecycle, execd, egress) on `127.0.0.1:8080`, so OpenSandbox's SDKs and CLI
+create, run and file-transfer in kern boxes: commands and sessions, the code interpreter, isolated
+sessions with diff and commit, network policies changed while the sandbox runs, renew-on-access and
+pause-on-idle, lifecycle hooks, diagnostics and port proxying. `enable` installs a socket unit that
+starts it on demand; `kern info` shows it. `--config` reads an OpenSandbox server file, and a sandbox
+whose isolation file asks for the hardening floor gets it: capabilities dropped, no new privileges,
+extra denied syscalls, Landlock. OpenSandbox's own Python end-to-end suites pass against it but for
+the tests that read execd's internals; [docs/OPENSANDBOX.md](docs/OPENSANDBOX.md) lists them and why.
+
+**`--security-opt seccomp-deny-extra=NAME,...`** refuses those syscalls with `EPERM` in a box, on top
+of its filter, for PID 1 and for every `kern exec`. A name kern does not know is refused.
+
+**`--mount type=volume,src=V,dst=D,volume-subpath=P`** mounts a directory inside a named volume,
+which must stay inside it.
+
 ## v0.61.0 - 2026-11-30
 
 **A sandbox from the shell: `kern sandbox run`, `create`, `exec`, `rm`.** `kern sandbox run 'print(6 *

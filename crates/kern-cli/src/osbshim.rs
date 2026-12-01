@@ -189,6 +189,22 @@ fn probe(port: u16) -> bool {
     head.starts_with("HTTP/1.1 200") && head.contains("healthy")
 }
 
+/// The one line `kern info` shows. An installed socket unit is NOT probed: a connection would start
+/// the server just to answer `kern info`.
+pub(crate) fn status_line() -> String {
+    if let Some(port) = enabled_port() {
+        return format!(
+            "enabled on 127.0.0.1:{port} (starts at the first connection); OPEN_SANDBOX_DOMAIN=localhost:{port}"
+        );
+    }
+    let port = kern_compat::osb::DEFAULT_PORT;
+    if probe(port) {
+        format!("answering on 127.0.0.1:{port} (`kern compat opensandbox serve`)")
+    } else {
+        "off (`kern compat opensandbox serve`, or `enable` for a socket unit)".to_string()
+    }
+}
+
 fn status(json: bool) -> Result<(), Error> {
     let port = enabled_port().unwrap_or(kern_compat::osb::DEFAULT_PORT);
     let up = probe(port);
