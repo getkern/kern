@@ -503,7 +503,8 @@ fn help_text(p: &crate::ui::Palette) -> String {
     --apparmor <profile>  Enter a pre-loaded AppArmor profile on exec (the
                         `--security-opt apparmor=` form too), layered over seccomp; a missing/unloaded profile fails closed
     --security-opt V    no-new-privileges[:true|:false]; seccomp-deny=eperm|kill: a denied syscall
-                        answers EPERM, as under Docker (default), or kill ends the caller with SIGSYS
+                        answers EPERM, as under Docker (default), or kill ends the caller with SIGSYS;
+                        seccomp-deny-extra=NAME,...: these syscalls also answer EPERM, in kern exec too
     --plan              Preview the isolation sequence and any device grants, without running
 
 {b}OPTIONS:{z}

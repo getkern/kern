@@ -378,6 +378,11 @@ fn create(srv: &Arc<Server>, body: &mut Body<'_>) -> Done {
     }
     // What the box runs: the entrypoint, behind the preStart hook when there is one.
     let mut entrypoint_run = entrypoint.clone();
+    // The server's own environment for every sandbox (`[docker] sandbox_env`), under the request's.
+    for (k, val) in &srv.cfg.sandbox_env {
+        env.retain(|(ek, _)| ek != k);
+        env.push((k.clone(), val.clone()));
+    }
     for (k, val) in pairs_of(v.get("env")) {
         env.retain(|(ek, _)| ek != &k);
         env.push((k, val));
@@ -499,7 +504,27 @@ fn create(srv: &Arc<Server>, body: &mut Body<'_>) -> Done {
         // PID 1 reaps the orphans a command leaves and forwards signals to the entrypoint, as
         // OpenSandbox's execd does as the container's init.
         "--init".into(),
+        // The sandbox's id, as OpenSandbox's backends give every sandbox.
+        "-e".into(),
+        format!("OPENSANDBOX_ID={id}"),
     ];
+    // The server's ceiling (`[docker] drop_capabilities`, `no_new_privileges`) and its binds.
+    for c in &srv.cfg.drop_capabilities {
+        argv.push("--cap-drop".into());
+        argv.push(c.clone());
+    }
+    if srv.cfg.no_new_privileges {
+        argv.push("--security-opt".into());
+        argv.push("no-new-privileges".into());
+    }
+    let mut binds: Vec<(String, String)> = Vec::new();
+    for b in &srv.cfg.sandbox_binds {
+        if let Some((host, dst, ro)) = super::hardening::split_bind(b) {
+            argv.push("-v".into());
+            argv.push(format!("{host}:{dst}{}", if ro { ":ro" } else { "" }));
+            binds.push((host, dst));
+        }
+    }
     if let Some(t) = timeout_s {
         argv.push("--timeout".into());
         argv.push(t.to_string());
@@ -678,7 +703,18 @@ fn create(srv: &Arc<Server>, body: &mut Body<'_>) -> Done {
         };
         argv.push("-v".into());
         argv.push(format!("{src}:{mount}{}", if ro { ":ro" } else { "" }));
+        if vol.get("host").is_some() {
+            binds.push((src.clone(), mount.to_string()));
+        }
     }
+    // The hardening floor the sandbox's isolation file asks for (`EXECD_ISOLATION_CONFIG`).
+    let applied = match super::hardening::plan(&srv.cfg, &env, &binds) {
+        Ok(a) => a,
+        Err(e) => {
+            return Done::Resp(http::err(400, "SANDBOX::INVALID_PARAMETER", &e));
+        }
+    };
+    argv.extend(applied.box_args.iter().cloned());
     if let Some(e) = entrypoint_run.first() {
         argv.push("--entrypoint".into());
         argv.push(e.clone());
@@ -736,6 +772,8 @@ fn create(srv: &Arc<Server>, body: &mut Body<'_>) -> Done {
         idle_paused: false,
         lifecycle: lc.as_ref().map(to_json),
         paused: false,
+        floor: applied.floor,
+        hardening: Some(applied.report),
     };
     srv.store.put(s.clone());
     super::lifehooks::start_for(srv, &s);

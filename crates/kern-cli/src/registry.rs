@@ -488,6 +488,39 @@ pub fn box_seccomp_kills(name: &str, pid: i32) -> bool {
     seccomp_kill_marker(name, pid).is_some_and(|p| p.exists())
 }
 
+/// The box's extra seccomp denials (`--security-opt seccomp-deny-extra=`), one syscall name per
+/// line, beside the kill marker in the same authoritative directory.
+fn seccomp_extra_file(name: &str, pid: i32) -> Option<PathBuf> {
+    // Not `with_extension`: a box name may hold a dot, which it would cut at.
+    runtime_subdir("seccomp-kill")
+        .ok()
+        .map(|d| d.join(format!("{name}-{pid}.extra")))
+}
+
+/// Record the box's extra denials; nothing for a box without any.
+pub fn set_box_seccomp_extra(name: &str, pid: i32, names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    if let Some(p) = seccomp_extra_file(name, pid) {
+        let _ = fs::write(p, names.join("\n"));
+    }
+}
+
+/// The box's extra denials, empty for a box that has none.
+pub fn box_seccomp_extra(name: &str, pid: i32) -> Vec<String> {
+    seccomp_extra_file(name, pid)
+        .and_then(|p| fs::read_to_string(p).ok())
+        .map(|t| {
+            t.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Drop a box's environment and deadline sidecars. Called wherever the health sidecar is dropped,
 /// so none of them can outlive the box while another does not.
 pub fn clear_box_env(name: &str, pid: i32) {
@@ -495,6 +528,9 @@ pub fn clear_box_env(name: &str, pid: i32) {
         let _ = fs::remove_file(d.join(format!("{name}-{pid}")));
     }
     if let Some(p) = seccomp_kill_marker(name, pid) {
+        let _ = fs::remove_file(p);
+    }
+    if let Some(p) = seccomp_extra_file(name, pid) {
         let _ = fs::remove_file(p);
     }
     clear_box_deadline(name, pid);

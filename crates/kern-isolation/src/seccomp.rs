@@ -1143,10 +1143,212 @@ pub fn install_with(
     if r != 0 {
         return Err(Error::last("prctl(SET_SECCOMP)"));
     }
+    // The box's own extra denials (`--security-opt seccomp-deny-extra=`), a second filter stacked on
+    // the first: the kernel runs both and the stricter verdict wins, so it can only take syscalls
+    // away. Prepared before the fork (`set_extra_deny`); here it is one more `prctl`.
+    if let Some((extra, _)) = EXTRA_DENY.get() {
+        let fprog = libc::sock_fprog {
+            len: extra.len() as u16,
+            filter: extra.as_ptr() as *mut libc::sock_filter,
+        };
+        // SAFETY: the kernel copies the program; `extra` is 'static.
+        let r = unsafe {
+            libc::prctl(
+                libc::PR_SET_SECCOMP,
+                libc::SECCOMP_MODE_FILTER as libc::c_ulong,
+                std::ptr::addr_of!(fprog) as libc::c_ulong,
+                0,
+                0,
+            )
+        };
+        if r != 0 {
+            return Err(Error::last("prctl(SET_SECCOMP extra)"));
+        }
+    }
     // The filter is now in force in this process; the exec choke point may proceed. `Release` pairs
     // with the `Acquire` in `is_installed` so a reader that observes `true` also observes the filter.
     SECCOMP_INSTALLED.store(true, std::sync::atomic::Ordering::Release);
     Ok(())
+}
+
+/// The extra denials of this process's box, compiled, and the names they were given by (see
+/// [`set_extra_deny`]).
+static EXTRA_DENY: std::sync::OnceLock<(Vec<libc::sock_filter>, Vec<String>)> =
+    std::sync::OnceLock::new();
+
+/// The names of this process's extra denials, as set; empty when none were.
+pub fn extra_deny_names() -> &'static [String] {
+    EXTRA_DENY.get().map_or(&[], |(_, n)| n.as_slice())
+}
+
+/// The number of a syscall by name on this architecture, for the names a box may deny by name
+/// (`--security-opt seccomp-deny-extra=`). `None` for a name this table does not know.
+pub fn syscall_number(name: &str) -> Option<u32> {
+    let nr: libc::c_long = match name {
+        "chmod" => {
+            #[cfg(target_arch = "x86_64")]
+            {
+                libc::SYS_chmod
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                return None;
+            }
+        }
+        "fchmod" => libc::SYS_fchmod,
+        "fchmodat" => libc::SYS_fchmodat,
+        // 452 on every architecture (the numbering unified at 403); older libc crates lack the name.
+        "fchmodat2" => 452,
+        "chown" => {
+            #[cfg(target_arch = "x86_64")]
+            {
+                libc::SYS_chown
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                return None;
+            }
+        }
+        "fchown" => libc::SYS_fchown,
+        "fchownat" => libc::SYS_fchownat,
+        "lchown" => {
+            #[cfg(target_arch = "x86_64")]
+            {
+                libc::SYS_lchown
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                return None;
+            }
+        }
+        "unlink" => {
+            #[cfg(target_arch = "x86_64")]
+            {
+                libc::SYS_unlink
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                return None;
+            }
+        }
+        "unlinkat" => libc::SYS_unlinkat,
+        "rename" => {
+            #[cfg(target_arch = "x86_64")]
+            {
+                libc::SYS_rename
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                return None;
+            }
+        }
+        "renameat" => libc::SYS_renameat,
+        "renameat2" => libc::SYS_renameat2,
+        "mkdir" => {
+            #[cfg(target_arch = "x86_64")]
+            {
+                libc::SYS_mkdir
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                return None;
+            }
+        }
+        "mkdirat" => libc::SYS_mkdirat,
+        "symlinkat" => libc::SYS_symlinkat,
+        "linkat" => libc::SYS_linkat,
+        "truncate" => libc::SYS_truncate,
+        "ftruncate" => libc::SYS_ftruncate,
+        "utimensat" => libc::SYS_utimensat,
+        "setxattr" => libc::SYS_setxattr,
+        "fsetxattr" => libc::SYS_fsetxattr,
+        "lsetxattr" => libc::SYS_lsetxattr,
+        "socket" => libc::SYS_socket,
+        "connect" => libc::SYS_connect,
+        "bind" => libc::SYS_bind,
+        "listen" => libc::SYS_listen,
+        "accept4" => libc::SYS_accept4,
+        "sendto" => libc::SYS_sendto,
+        "recvfrom" => libc::SYS_recvfrom,
+        "execveat" => libc::SYS_execveat,
+        "kill" => libc::SYS_kill,
+        "tkill" => libc::SYS_tkill,
+        "tgkill" => libc::SYS_tgkill,
+        "ptrace" => libc::SYS_ptrace,
+        "personality" => libc::SYS_personality,
+        "setuid" => libc::SYS_setuid,
+        "setgid" => libc::SYS_setgid,
+        "setresuid" => libc::SYS_setresuid,
+        "setresgid" => libc::SYS_setresgid,
+        "setgroups" => libc::SYS_setgroups,
+        "capset" => libc::SYS_capset,
+        "prctl" => libc::SYS_prctl,
+        "mount" => libc::SYS_mount,
+        "umount2" => libc::SYS_umount2,
+        "chroot" => libc::SYS_chroot,
+        "pivot_root" => libc::SYS_pivot_root,
+        "unshare" => libc::SYS_unshare,
+        "setns" => libc::SYS_setns,
+        "clone" => libc::SYS_clone,
+        "clone3" => libc::SYS_clone3,
+        "sethostname" => libc::SYS_sethostname,
+        "setdomainname" => libc::SYS_setdomainname,
+        "mknodat" => libc::SYS_mknodat,
+        "memfd_create" => libc::SYS_memfd_create,
+        "mlock" => libc::SYS_mlock,
+        "mprotect" => libc::SYS_mprotect,
+        "madvise" => libc::SYS_madvise,
+        "sched_setaffinity" => libc::SYS_sched_setaffinity,
+        "setpriority" => libc::SYS_setpriority,
+        "ioprio_set" => libc::SYS_ioprio_set,
+        "inotify_init1" => libc::SYS_inotify_init1,
+        "fanotify_init" => libc::SYS_fanotify_init,
+        "process_vm_readv" => libc::SYS_process_vm_readv,
+        "process_vm_writev" => libc::SYS_process_vm_writev,
+        _ => return None,
+    };
+    u32::try_from(nr).ok()
+}
+
+/// Deny these syscalls (by name) with `EPERM` in every process of this box start or exec, on top of
+/// the box's filter. Compiled here, before any fork; refused for a name this build does not know.
+pub fn set_extra_deny(names: &[String]) -> Result<(), String> {
+    let mut nrs = Vec::new();
+    let mut kept = Vec::new();
+    for n in names {
+        let n = n.trim();
+        if n.is_empty() {
+            continue;
+        }
+        if !kept.iter().any(|k: &String| k == n) {
+            kept.push(n.to_string());
+        }
+        let nr = syscall_number(n).ok_or_else(|| {
+            format!("seccomp-deny-extra: {n:?} is not a syscall kern can deny by name on this architecture")
+        })?;
+        if !nrs.contains(&nr) {
+            nrs.push(nr);
+        }
+    }
+    if nrs.is_empty() {
+        return Ok(());
+    }
+    let eperm = SECCOMP_RET_ERRNO | (libc::EPERM as u32 & SECCOMP_RET_DATA);
+    let mut prog: Vec<libc::sock_filter> = vec![
+        stmt(BPF_LD | BPF_W | BPF_ABS, OFF_ARCH),
+        // Another architecture: the box's own filter has already decided it.
+        jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH, 1, 0),
+        stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        stmt(BPF_LD | BPF_W | BPF_ABS, OFF_NR),
+    ];
+    for nr in nrs {
+        prog.push(jump(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 1));
+        prog.push(stmt(BPF_RET | BPF_K, eperm));
+    }
+    prog.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+    EXTRA_DENY
+        .set((prog, kept))
+        .map_err(|_| "seccomp-deny-extra: set twice in one process".to_string())
 }
 
 /// The compiled BPF program for `(mode, allow_nesting)`, built once per combination and memoized. The

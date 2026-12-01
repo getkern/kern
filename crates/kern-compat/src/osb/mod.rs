@@ -17,9 +17,11 @@
 //!   carries a token of its own in the `headers` the protocol already returns, and the SDK sends it.
 //! * It listens on the loopback only. OpenSandbox's server binds `0.0.0.0` by default.
 
+mod conf;
 mod egress;
 mod envfile;
 mod execd;
+mod hardening;
 mod http;
 mod interp;
 mod isolated;
@@ -60,6 +62,17 @@ pub struct Config {
     pub state_dir: PathBuf,
     /// Where snapshot and template records live (they outlive a reboot).
     pub data_dir: PathBuf,
+    /// `[docker] sandbox_env` of an OpenSandbox server file: environment every sandbox gets, under
+    /// the request's own.
+    pub sandbox_env: Vec<(String, String)>,
+    /// `[docker] sandbox_binds`: `/host:/box[:ro]` binds every sandbox gets.
+    pub sandbox_binds: Vec<String>,
+    /// `[docker] drop_capabilities`: capabilities no sandbox has (its ceiling).
+    pub drop_capabilities: Vec<String>,
+    /// `[docker] no_new_privileges`: every sandbox's box runs with no-new-privileges.
+    pub no_new_privileges: bool,
+    /// `[runtime] execd_run_as_init` (default true): the hardening floor covers the entrypoint too.
+    pub run_as_init: bool,
 }
 
 /// The state shared by every connection.
@@ -73,6 +86,12 @@ pub(crate) struct Server {
 }
 
 /// Bind and serve until killed.
+/// Apply an OpenSandbox server file (`~/.sandbox.toml`) to `cfg`; the notes name what kern reads
+/// but does not apply. See `hardening::load_server_file`.
+pub fn load_server_file(cfg: &mut Config, text: &str) -> Result<Vec<String>, String> {
+    hardening::load_server_file(cfg, text)
+}
+
 pub fn serve(cfg: Config) -> Result<(), String> {
     let addr = format!("{}:{}", cfg.host, cfg.port);
     let listener = TcpListener::bind(&addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;

@@ -329,6 +329,9 @@ pub struct BoxRunArgs<'a> {
     /// `--security-opt seccomp-deny=kill|eperm`: what a denied syscall gets. `None`: EPERM, Docker's,
     /// or the kill under `--security-profile untrusted`.
     pub seccomp_deny_kill: Option<bool>,
+    /// `--security-opt seccomp-deny-extra=NAME,...`: syscalls answered EPERM in this box on top of
+    /// its filter, by PID 1 and by every `kern exec` (recorded beside the box, as the kill verdict).
+    pub seccomp_deny_extra: &'a [String],
     /// `--oom-group`: an OOM kills the whole box (the SDKs' sandboxes); by default, one process.
     pub oom_group: bool,
     /// `--network-alias NAME` (repeatable): more names for the box in its pod's hosts file.

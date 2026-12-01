@@ -16,7 +16,7 @@ const UNIT_MARK: &str =
 
 fn usage() -> Error {
     Error::Usage(
-        "compat opensandbox serve [--port N] [--host ADDR] | status [--json] | key | enable [--port N] | disable",
+        "compat opensandbox serve [--port N] [--host ADDR] [--config FILE] | status [--json] | key | enable [--port N] | disable",
     )
 }
 
@@ -104,13 +104,15 @@ fn parse_port(v: &str) -> Result<u16, Error> {
 }
 
 fn serve(args: &[String]) -> Result<(), Error> {
-    let mut port = kern_compat::osb::DEFAULT_PORT;
-    let mut host = "127.0.0.1".to_string();
+    let mut port = None;
+    let mut host = None;
+    let mut config = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--port" => port = parse_port(it.next().ok_or_else(usage)?)?,
-            "--host" => host = it.next().ok_or_else(usage)?.clone(),
+            "--port" => port = Some(parse_port(it.next().ok_or_else(usage)?)?),
+            "--host" => host = Some(it.next().ok_or_else(usage)?.clone()),
+            "--config" => config = Some(it.next().ok_or_else(usage)?.clone()),
             _ => return Err(usage()),
         }
     }
@@ -120,14 +122,36 @@ fn serve(args: &[String]) -> Result<(), Error> {
         ))
     })?;
     let (state_dir, data_dir) = dirs()?;
-    let cfg = kern_compat::osb::Config {
+    let mut cfg = kern_compat::osb::Config {
         kern,
-        host: host.clone(),
-        port,
+        host: "127.0.0.1".to_string(),
+        port: kern_compat::osb::DEFAULT_PORT,
         api_key: api_key()?,
         state_dir,
         data_dir,
+        sandbox_env: Vec::new(),
+        sandbox_binds: Vec::new(),
+        drop_capabilities: Vec::new(),
+        no_new_privileges: false,
+        run_as_init: true,
     };
+    // An OpenSandbox server file, read for what kern applies; `--port`/`--host` win over it.
+    if let Some(path) = &config {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| Error::Cli(format!("compat opensandbox serve: --config {path}: {e}")))?;
+        for note in kern_compat::osb::load_server_file(&mut cfg, &text)
+            .map_err(|e| Error::Cli(format!("compat opensandbox serve: --config {path}: {e}")))?
+        {
+            eprintln!("  note: {note}");
+        }
+    }
+    if let Some(p) = port {
+        cfg.port = p;
+    }
+    if let Some(h) = host {
+        cfg.host = h;
+    }
+    let (host, port) = (cfg.host.clone(), cfg.port);
     if socket_activated() {
         use std::os::fd::FromRawFd;
         // SAFETY: systemd hands descriptor 3 to this process (LISTEN_PID checked above).

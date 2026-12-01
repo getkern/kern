@@ -329,18 +329,20 @@ pub use real::keep_waiting_through_signals;
 /// of looking would have shown it.
 pub use real::PhaseTimer;
 pub use real::{
-    default_dropped_cap_mask, exec_in_box, run_in_sandbox, run_in_sandbox_with, run_pod_holder,
-    set_cpu_affinity, shed_inherited_fds, shed_inherited_fds_keeping, sub_range, trusted_helper,
-    ulimit_named, username, BridgeAttach, CapSpec, OverlayDirs, RealMounts, SandboxSpec,
-    TmpfsMount, UidRange, Unplaceable, VdiskMount, Volume, ULIMITS,
+    cap_kept_mask, default_dropped_cap_mask, exec_in_box, run_in_sandbox, run_in_sandbox_with,
+    run_pod_holder, set_cpu_affinity, shed_inherited_fds, shed_inherited_fds_keeping, sub_range,
+    trusted_helper, ulimit_named, username, BridgeAttach, CapSpec, OverlayDirs, RealMounts,
+    SandboxSpec, TmpfsMount, UidRange, Unplaceable, VdiskMount, Volume, ULIMITS,
 };
 pub use real::{iface_set_ipv4, iface_up, mask_of, member_mac, pod_bridge_name, pod_bridge_parts};
 pub use real::{mount_overlay_c, overlay_escape, overlay_lowerdir, OverlayMount, OverlayOpts};
 /// The embeddable fluent SDK: `Sandbox::builder()…build()?.run(cmd, args)?`. See [`sandbox`].
 pub use sandbox::{Sandbox, SandboxBuilder, SandboxError, SandboxResult, SeccompMode};
 pub use seccomp::{
-    denied_syscall_count, deny_kills as seccomp_deny_kills, install_no_vsock_filter,
-    set_deny_kills as set_seccomp_deny_kills, SeccompFilter,
+    denied_syscall_count, deny_kills as seccomp_deny_kills,
+    extra_deny_names as seccomp_extra_deny_names, install_no_vsock_filter,
+    set_deny_kills as set_seccomp_deny_kills, set_extra_deny as set_seccomp_extra_deny,
+    syscall_number, SeccompFilter,
 };
 pub use ssh::SshSetup;
 

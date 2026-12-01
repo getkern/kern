@@ -8714,6 +8714,12 @@ fn cap_last_cap() -> u32 {
 /// contradictory explicit `--cap-drop` (the same "a keep wins over a drop" rule `--cap-add` follows),
 /// which is what keeps `--tun`/`--privileged` from silently losing the cap the feature needs even under
 /// `--cap-drop ALL`.
+/// The caps a box with this spec keeps (bit N = cap N), without the `--tun`/`--privileged` keeps:
+/// what a narrower exec may still be given and never more.
+pub fn cap_kept_mask(spec: &CapSpec) -> u64 {
+    !cap_drop_mask(spec, false, false)
+}
+
 fn cap_drop_mask(spec: &CapSpec, tun: bool, privileged: bool) -> u64 {
     let mut mask: u64 = if spec.drop_all {
         let last = cap_last_cap();
@@ -11525,6 +11531,10 @@ pub fn exec_in_box(
         .unwrap_or_default();
     let mut env_all: Vec<(String, String)> = inherited;
     env_all.extend(env.iter().cloned());
+    let unset = crate::nested::exec_env_unset();
+    if !unset.is_empty() {
+        env_all.retain(|(k, _)| !unset.iter().any(|u| u == k));
+    }
     let env: &[(String, String)] = &env_all;
 
     // Open every namespace fd BEFORE any setns: once we enter the mount namespace, `/proc` points

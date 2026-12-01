@@ -169,6 +169,12 @@ pub(crate) fn spawn_health_checker(name: String, pid: i32, hc: OwnedHealth) -> O
             // The box's verdict for a denied syscall, as its filter: the probe is killed where the
             // workload would be, and refused with EPERM where it would be.
             kern_isolation::set_seccomp_deny_kills(registry::box_seccomp_kills(&cur, pid));
+            // And its extra denials. Set once per process: the probe loop runs in one sidecar
+            // for one box, so the second round finds the same list already in place.
+            let extra = registry::box_seccomp_extra(&cur, pid);
+            if !extra.is_empty() && kern_isolation::seccomp_extra_deny_names().is_empty() {
+                let _ = kern_isolation::set_seccomp_extra_deny(&extra);
+            }
             let ok = run_probe(
                 pid1,
                 &probe,

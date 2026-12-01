@@ -151,3 +151,173 @@ mod tests {
         assert!(plan_of(r#"{"workspace":{"path":"/w","mode":"wild"}}"#).is_err());
     }
 }
+
+/// `KERN_EXEC_FLOOR` (set by `kern compat opensandbox` for a sandbox whose isolation config asks
+/// for the hardening floor, read by `kern exec`): what one exec runs under ON TOP of the box's own
+/// posture. Every field can only take away:
+///
+/// `{"keep":["NET_RAW"],"nnp":true,"landlock_rw":["/tmp"],"unset":["NAME"]}`
+///
+/// - `keep` present: every capability is dropped but these, and of these only the ones the box
+///   itself keeps (a kept cap the box dropped is not given back: it is left out, not an error);
+/// - `nnp`: no-new-privileges for the exec, whatever the box's;
+/// - `landlock_rw`: writes confined to these paths when the box has no Landlock set of its own;
+/// - `unset`: names removed from the exec's environment;
+/// - `deny`: syscalls refused with EPERM on top of the box's filter (and of its own extra denials).
+#[derive(Debug, Default, PartialEq)]
+pub struct Floor {
+    pub keep: Option<Vec<u32>>,
+    pub nnp: bool,
+    pub landlock_rw: Vec<String>,
+    pub unset: Vec<String>,
+    pub deny: Vec<String>,
+}
+
+fn str_list(v: Option<&Value>, what: &str) -> Result<Vec<String>, String> {
+    match v {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Arr(a)) => a
+            .iter()
+            .map(|x| {
+                x.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("KERN_EXEC_FLOOR: {what} holds a non-string"))
+            })
+            .collect(),
+        Some(_) => Err(format!("KERN_EXEC_FLOOR: {what} is not a list")),
+    }
+}
+
+/// The floor for one `KERN_EXEC_FLOOR` value.
+pub fn floor_of(text: &str) -> Result<Floor, String> {
+    let v = json::parse(text).map_err(|e| format!("KERN_EXEC_FLOOR is not JSON: {e}"))?;
+    let keep = match v.get("keep") {
+        None | Some(Value::Null) => None,
+        k => {
+            let mut nrs = Vec::new();
+            for n in str_list(k, "keep")? {
+                let nr = crate::caps::cap_num(&n)
+                    .ok_or_else(|| format!("KERN_EXEC_FLOOR: unknown capability {n:?}"))?;
+                if !nrs.contains(&nr) {
+                    nrs.push(nr);
+                }
+            }
+            Some(nrs)
+        }
+    };
+    let nnp = match v.get("nnp") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("KERN_EXEC_FLOOR: nnp is not a boolean".into()),
+    };
+    let landlock_rw = str_list(v.get("landlock_rw"), "landlock_rw")?
+        .iter()
+        .map(|p| abs_clean(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let unset = str_list(v.get("unset"), "unset")?;
+    let deny = str_list(v.get("deny"), "deny")?;
+    if let Some(n) = deny
+        .iter()
+        .find(|n| kern_isolation::syscall_number(n).is_none())
+    {
+        return Err(format!(
+            "KERN_EXEC_FLOOR: {n:?} is not a syscall kern can deny by name"
+        ));
+    }
+    Ok(Floor {
+        keep,
+        nnp,
+        landlock_rw,
+        unset,
+        deny,
+    })
+}
+
+impl Floor {
+    /// The box's posture narrowed by this floor: never a cap, a privilege or a writable path more.
+    pub fn narrow(
+        &self,
+        caps: kern_isolation::CapSpec,
+        nnp: bool,
+        landlock: Vec<String>,
+    ) -> (kern_isolation::CapSpec, bool, Vec<String>) {
+        let caps = match &self.keep {
+            None => caps,
+            Some(keep) => {
+                let allowed = kern_isolation::cap_kept_mask(&caps);
+                kern_isolation::CapSpec {
+                    drop_all: true,
+                    drops: Vec::new(),
+                    adds: keep
+                        .iter()
+                        .copied()
+                        .filter(|n| *n < 64 && allowed & (1u64 << n) != 0)
+                        .collect(),
+                }
+            }
+        };
+        let landlock = if landlock.is_empty() {
+            self.landlock_rw.clone()
+        } else {
+            landlock
+        };
+        (caps, nnp || self.nnp, landlock)
+    }
+}
+
+#[cfg(test)]
+mod floor_tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_cap_the_box_dropped_is_not_given_back() {
+        let f = floor_of(r#"{"keep":["CAP_NET_RAW","SYS_ADMIN"],"nnp":true}"#).unwrap();
+        let boxed = kern_isolation::CapSpec {
+            drop_all: false,
+            drops: vec![13], // NET_RAW dropped by the box
+            adds: Vec::new(),
+        };
+        let (caps, nnp, _) = f.narrow(boxed, false, Vec::new());
+        assert!(caps.drop_all);
+        assert!(nnp);
+        // NET_RAW (13) dropped by the box, SYS_ADMIN (21) in kern's default drop set: neither kept.
+        assert!(caps.adds.is_empty(), "{:?}", caps.adds);
+    }
+
+    #[test]
+    fn a_kept_cap_the_box_has_survives() {
+        let f = floor_of(r#"{"keep":["NET_RAW"]}"#).unwrap();
+        let (caps, nnp, _) = f.narrow(kern_isolation::CapSpec::default(), false, Vec::new());
+        assert_eq!(caps.adds, vec![13]);
+        assert!(caps.drop_all);
+        assert!(!nnp);
+    }
+
+    #[test]
+    fn the_box_landlock_set_is_never_widened() {
+        let f = floor_of(r#"{"landlock_rw":["/tmp","/workspace"]}"#).unwrap();
+        let (_, _, ll) = f.narrow(
+            kern_isolation::CapSpec::default(),
+            true,
+            vec!["/data".to_string()],
+        );
+        assert_eq!(ll, vec!["/data".to_string()]);
+        let (_, nnp, ll) = f.narrow(kern_isolation::CapSpec::default(), true, Vec::new());
+        assert!(nnp);
+        assert_eq!(ll, vec!["/tmp".to_string(), "/workspace".to_string()]);
+    }
+
+    #[test]
+    fn a_malformed_floor_is_refused() {
+        assert!(floor_of(r#"{"keep":["NOT_A_CAP"]}"#).is_err());
+        assert!(floor_of(r#"{"nnp":"yes"}"#).is_err());
+        assert!(floor_of(r#"{"landlock_rw":["relative"]}"#).is_err());
+        assert!(floor_of(r#"{"deny":["no_such_syscall"]}"#).is_err());
+        assert_eq!(
+            floor_of(r#"{"deny":["fchmodat"]}"#).unwrap().deny,
+            vec!["fchmodat".to_string()]
+        );
+        assert!(floor_of("not json").is_err());
+        assert_eq!(floor_of("{}").unwrap(), Floor::default());
+    }
+}

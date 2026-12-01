@@ -76,6 +76,8 @@ pub enum Command {
         copy_in: Vec<String>,
         /// `--security-opt seccomp-deny=kill|eperm` (see [`commands::BoxRunArgs::seccomp_deny_kill`]).
         seccomp_deny_kill: Option<bool>,
+        /// `--security-opt seccomp-deny-extra=a,b` (see [`commands::BoxRunArgs::seccomp_deny_extra`]).
+        seccomp_deny_extra: Vec<String>,
         /// `--platform <os/arch>`: run that platform's image, through the kernel's binfmt handler
         /// when it is not this machine's (`docker run --platform`). `None`: this machine's.
         platform: Option<kern_oci::Platform>,
@@ -4600,6 +4602,7 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
     let mut platform: Option<kern_oci::Platform> = None;
     let mut copy_in: Vec<String> = Vec::new();
     let mut seccomp_deny_kill: Option<bool> = None;
+    let mut seccomp_deny_extra: Vec<String> = Vec::new();
     let mut plan = false;
     let mut detached = false;
     let mut read_only = false;
@@ -5940,6 +5943,23 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                     }
                     // kern's own: what a denied syscall gets. `eperm` is Docker's answer and the
                     // default; `kill` ends the caller with SIGSYS, a verdict a supervisor can read.
+                    // kern's own: syscalls this box refuses with EPERM on top of its filter, by
+                    // name (repeatable, comma-separated). A name kern does not know is refused.
+                    if let Some(names) = v.strip_prefix("seccomp-deny-extra=") {
+                        for n in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                            if kern_isolation::syscall_number(n).is_none() {
+                                return Err(Error::Cli(format!(
+                                    "--security-opt {v:?}: {n:?} is not a syscall kern can deny by \
+                                     name on this architecture"
+                                )));
+                            }
+                            if !seccomp_deny_extra.iter().any(|x| x == n) {
+                                seccomp_deny_extra.push(n.to_string());
+                            }
+                        }
+                        i += 1;
+                        continue;
+                    }
                     if let Some(verdict) = v.strip_prefix("seccomp-deny=") {
                         seccomp_deny_kill = Some(match verdict {
                             "kill" => true,
@@ -5974,7 +5994,8 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                         _ => format!(
                             "--security-opt {v:?}: kern has no such flag. The ones with an \
                              equivalent are apparmor= (`--apparmor`), seccomp= (the KERN_SECCOMP \
-                             environment variable) and no-new-privileges[:true|:false]"
+                             environment variable) and no-new-privileges[:true|:false]; kern's \
+                             own are seccomp-deny=kill|eperm and seccomp-deny-extra=NAME,..."
                         ),
                     }));
                 }
@@ -6163,6 +6184,7 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
             platform,
             copy_in,
             seccomp_deny_kill,
+            seccomp_deny_extra,
             command,
             entrypoint,
             detached,
@@ -7502,6 +7524,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
             platform,
             copy_in,
             seccomp_deny_kill,
+            seccomp_deny_extra,
             command,
             entrypoint,
             detached,
@@ -7703,6 +7726,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
                     secrets: &secrets,
                     copy_in: &copy_in,
                     seccomp_deny_kill,
+                    seccomp_deny_extra: &seccomp_deny_extra,
                     network_aliases: &network_aliases,
                     secret_envs: &secret_envs,
                     secret_mode,

@@ -63,6 +63,11 @@ pub(crate) struct Sbx {
     /// Paused (by a client or by the idle policy): the execution plane answers 503 until resumed,
     /// as OpenSandbox's frozen execd does not answer.
     pub(crate) paused: bool,
+    /// `KERN_EXEC_FLOOR` of every command (the isolation file's hardening floor), `None` for none.
+    pub(crate) floor: Option<String>,
+    /// The `hardening` object the capabilities endpoint answers, `None` for a record written before
+    /// it was recorded.
+    pub(crate) hardening: Option<String>,
 }
 
 fn pairs_json(p: &[(String, String)]) -> String {
@@ -145,7 +150,7 @@ impl Sbx {
         let o = |v: &Option<String>| v.as_deref().map_or("null".to_string(), json_str);
         let raw = |v: &Option<String>| v.clone().unwrap_or_else(|| "null".into());
         format!(
-            "{{\"id\":{},\"box\":{},\"image\":{},\"snapshotId\":{},\"templateId\":{},\"entrypoint\":{},\"env\":{},\"metadata\":{},\"extensions\":{},\"platform\":{},\"createdMs\":{},\"expiresMs\":{},\"token\":{},\"transitionMs\":{},\"limits\":{},\"policy\":{},\"vault\":{},\"shell\":{},\"deleting\":{},\"renewExtendS\":{},\"idleTimeoutS\":{},\"wakeOnAccess\":{},\"lastAccessMs\":{},\"lastRenewMs\":{},\"idlePaused\":{},\"lifecycle\":{},\"paused\":{}}}\n",
+            "{{\"id\":{},\"box\":{},\"image\":{},\"snapshotId\":{},\"templateId\":{},\"entrypoint\":{},\"env\":{},\"metadata\":{},\"extensions\":{},\"platform\":{},\"createdMs\":{},\"expiresMs\":{},\"token\":{},\"transitionMs\":{},\"limits\":{},\"policy\":{},\"vault\":{},\"shell\":{},\"deleting\":{},\"renewExtendS\":{},\"idleTimeoutS\":{},\"wakeOnAccess\":{},\"lastAccessMs\":{},\"lastRenewMs\":{},\"idlePaused\":{},\"lifecycle\":{},\"paused\":{},\"floor\":{},\"hardening\":{}}}\n",
             json_str(&self.id),
             json_str(&self.boxname),
             o(&self.image),
@@ -172,7 +177,9 @@ impl Sbx {
             self.last_renew_ms,
             self.idle_paused,
             raw(&self.lifecycle),
-            self.paused
+            self.paused,
+            o(&self.floor),
+            raw(&self.hardening)
         )
     }
 
@@ -211,6 +218,8 @@ impl Sbx {
                 .unwrap_or(false),
             lifecycle: opt_raw(v, "lifecycle"),
             paused: v.get("paused").and_then(Value::as_bool).unwrap_or(false),
+            floor: opt_str(v, "floor"),
+            hardening: opt_raw(v, "hardening"),
         })
     }
 }
@@ -612,6 +621,8 @@ mod tests {
             expires_ms: Some(2),
             token: "t".into(),
             policy: Some("{\"defaultAction\":\"deny\"}".into()),
+            floor: Some("{\"nnp\":true}".into()),
+            hardening: Some("{\"init_mode\":\"pid1\"}".into()),
             ..Sbx::default()
         };
         let text = s.to_record();
@@ -625,6 +636,8 @@ mod tests {
         assert_eq!(back.entrypoint, s.entrypoint);
         assert_eq!(back.expires_ms, Some(2));
         assert_eq!(back.policy.as_deref(), Some("{\"defaultAction\":\"deny\"}"));
+        assert_eq!(back.floor, s.floor);
+        assert_eq!(back.hardening, s.hardening);
     }
 
     #[test]

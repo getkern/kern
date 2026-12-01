@@ -327,6 +327,13 @@ pub(crate) fn exec_command(srv: &Server, s: &Sbx, spec: &CmdSpec, marker: &str) 
     }
     if let Some(iso) = &spec.isolate {
         c.env("KERN_EXEC_ISOLATE", iso);
+        // An isolated session always runs under bubblewrap's floor in execd, and the sandbox's.
+        c.env(
+            "KERN_EXEC_FLOOR",
+            super::hardening::session_floor(s.floor.as_deref()),
+        );
+    } else if let Some(f) = &s.floor {
+        c.env("KERN_EXEC_FLOOR", f);
     }
     if let Some(u) = &spec.user {
         c.arg("-u").arg(u);

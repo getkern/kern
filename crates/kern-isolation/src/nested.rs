@@ -52,6 +52,21 @@ pub fn set_exec_isolation(plan: Plan) -> Result<(), &'static str> {
         .map_err(|_| "an isolation plan is already set for this exec")
 }
 
+static ENV_UNSET: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Names the next `exec_in_box` of this process removes from the command's environment, wherever
+/// they come from (the box's PID 1, its record, the caller's `-e`). Once per process.
+pub fn set_exec_env_unset(names: Vec<String>) -> Result<(), &'static str> {
+    ENV_UNSET
+        .set(names)
+        .map_err(|_| "an environment unset list is already set for this exec")
+}
+
+/// The names set by [`set_exec_env_unset`], empty when none were.
+pub(crate) fn exec_env_unset() -> &'static [String] {
+    ENV_UNSET.get().map_or(&[], Vec::as_slice)
+}
+
 fn fail(msg: &'static [u8]) -> ! {
     // SAFETY: write(2) and _exit with a static buffer.
     unsafe {
@@ -214,6 +229,10 @@ pub(crate) fn enter_if_asked() {
         }
         return;
     }
+    // This waiter stays in the box's pid namespace without exec'ing: its argument and environment
+    // blocks are `kern exec`'s, the caller's host environment. A process of the box could read them
+    // from `/proc/<pid>/environ`; they are overwritten before waiting.
+    crate::real::scrub_own_cmdline_and_environ(b"kern-exec\0");
     let mut status = 0;
     loop {
         // SAFETY: waits for the child forked above.

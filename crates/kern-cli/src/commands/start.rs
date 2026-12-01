@@ -3213,6 +3213,10 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         args.security_profile,
         Some(SecurityProfile::Untrusted)
     )));
+    // The box's own extra denials, compiled here before anything forks, like the verdict above.
+    if !args.seccomp_deny_extra.is_empty() {
+        kern_isolation::set_seccomp_extra_deny(args.seccomp_deny_extra).map_err(Error::Cli)?;
+    }
     // An OOM kills the process the kernel picks, as under Docker, unless the box asked for the
     // whole box to go as one (`--oom-group`, the SDKs' sandboxes): set before any limit is applied.
     kern_isolation::set_whole_box_oom(args.oom_group);
@@ -3846,6 +3850,11 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         if kern_isolation::seccomp_deny_kills() {
             registry::set_box_seccomp_kills(&inst.name, inst.pid);
         }
+        registry::set_box_seccomp_extra(
+            &inst.name,
+            inst.pid,
+            kern_isolation::seccomp_extra_deny_names(),
+        );
         crate::runstats::record_box(); // count this box start for kern top's box-start rate
         Some((inst, path))
     };
@@ -5109,6 +5118,19 @@ pub fn exec(
     // fields / is corrupt - a caller can't rebuild a usable posture without passing that gate.
     let (box_caps, box_seccomp, box_aa, box_landlock) = inst.exec_posture()?;
     let box_nnp = inst.no_new_privs;
+    // The hardening floor of one exec (`kern compat opensandbox`): it can only narrow the posture
+    // just read, and is read from kern's own environment, never passed to the command.
+    let floor = match crate::global_env("KERN_EXEC_FLOOR") {
+        Some(spec) => Some(
+            crate::nestedplan::floor_of(&spec.to_string_lossy())
+                .map_err(|e| Error::Cli(format!("exec: {e}")))?,
+        ),
+        None => None,
+    };
+    let (box_caps, box_nnp, box_landlock) = match &floor {
+        Some(f) => f.narrow(box_caps, box_nnp, box_landlock),
+        None => (box_caps, box_nnp, box_landlock),
+    };
     // With no `-w`, start where the WORKLOAD starts, not at `/`. Docker's `exec` inherits the
     // container's WorkingDir and people lean on it: a compose service with `working_dir: /app` should
     // not need `-w /app` retyped on every exec. An explicit `-w` still wins, and a box with no workdir
@@ -5129,8 +5151,27 @@ pub fn exec(
         exec_env.push(("HOME".to_string(), home));
     }
     exec_env.extend(env.iter().cloned());
+    if let Some(f) = &floor {
+        if !f.unset.is_empty() {
+            kern_isolation::nested::set_exec_env_unset(f.unset.clone())
+                .map_err(|e| Error::Cli(format!("exec: {e}")))?;
+        }
+    }
     // The verdict of the box's denied syscalls, from its record, as its filter and caps are.
     kern_isolation::set_seccomp_deny_kills(registry::box_seccomp_kills(&inst.name, inst.pid));
+    // The box's extra denials, from the same record: what it runs refuses what PID 1 refuses. A
+    // floor's denials are added to them, never in their place.
+    let mut extra = registry::box_seccomp_extra(&inst.name, inst.pid);
+    if let Some(f) = &floor {
+        for n in &f.deny {
+            if !extra.contains(n) {
+                extra.push(n.clone());
+            }
+        }
+    }
+    if !extra.is_empty() {
+        kern_isolation::set_seccomp_extra_deny(&extra).map_err(Error::Cli)?;
+    }
     let result = exec_in_box(
         pid1,
         &cmd,
@@ -6688,6 +6729,11 @@ fn run_detached(
     if kern_isolation::seccomp_deny_kills() {
         registry::set_box_seccomp_kills(&inst.name, inst.pid);
     }
+    registry::set_box_seccomp_extra(
+        &inst.name,
+        inst.pid,
+        kern_isolation::seccomp_extra_deny_names(),
+    );
     crate::runstats::record_box(); // count this box start for kern top's box-start rate
                                    // `--health-cmd`: a sidecar process that periodically probes the box and records its health for
                                    // `kern ps`. Lives in this supervisor's process group, so it's reaped on stop with everything else.

@@ -57,7 +57,7 @@ const CAP_TABLE: &[(&str, u32)] = &[
 const CAP_MAX: u32 = 40;
 
 /// Resolve one capability name (case-insensitive, optional `CAP_` prefix) to its number.
-fn cap_num(name: &str) -> Option<u32> {
+pub(crate) fn cap_num(name: &str) -> Option<u32> {
     let n = name.trim();
     let n = n
         .strip_prefix("CAP_")

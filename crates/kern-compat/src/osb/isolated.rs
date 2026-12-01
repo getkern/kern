@@ -133,7 +133,7 @@ pub(crate) fn route(
 ) -> Done {
     let m = req.method.as_str();
     match (m, rest) {
-        ("GET", ["capabilities"]) => capabilities(),
+        ("GET", ["capabilities"]) => capabilities(srv, s),
         ("POST", ["session"]) => create(srv, s, body),
         ("GET", ["sessions"]) => list(s),
         ("GET", ["session", id]) => match get(&s.id, id) {
@@ -194,11 +194,18 @@ pub(crate) fn route(
     }
 }
 
-fn capabilities() -> Done {
+fn capabilities(srv: &Server, s: &Sbx) -> Done {
+    // The floor recorded at create; a record from before it was recorded gets what the server's
+    // config gives a sandbox without an isolation file.
+    let hardening = s.hardening.clone().unwrap_or_else(|| {
+        super::hardening::plan(&srv.cfg, &[], &[])
+            .map(|a| a.report)
+            .unwrap_or_else(|_| "null".into())
+    });
     Done::Resp(Resp::json(
         200,
         format!(
-            "{{\"available\":true,\"isolator\":\"kern\",\"version\":{},\"setpriv_available\":true,\"userns_available\":true,\"setpriv_net_available\":false,\"userns_net_available\":true,\"commit_supported\":true,\"diff_supported\":true,\"hardening\":{{\"init_mode\":\"pid1\",\"signal_shield\":true,\"cap_drop\":{{\"state\":\"active\",\"message\":\"the box's capability set\"}},\"seccomp\":{{\"state\":\"active\",\"message\":\"the box's seccomp filter\"}},\"landlock\":{{\"state\":\"disabled\",\"message\":\"the box's own, when it has one\"}},\"ebpf\":{{\"state\":\"unsupported\"}},\"cgroup_qos\":{{\"state\":\"active\",\"message\":\"the box's cgroup limits\"}}}},\"runtimeInit\":{{\"version\":1}}}}",
+            "{{\"available\":true,\"isolator\":\"kern\",\"version\":{},\"setpriv_available\":true,\"userns_available\":true,\"setpriv_net_available\":false,\"userns_net_available\":true,\"commit_supported\":true,\"diff_supported\":true,\"hardening\":{hardening},\"runtimeInit\":{{\"version\":1}}}}",
             json_str(env!("CARGO_PKG_VERSION"))
         ),
     ))
