@@ -22,6 +22,7 @@ mod api;
 pub use api::{box_processes, image_id_for_entry, TOP_TITLES};
 mod events;
 mod netvol;
+pub mod osb;
 mod projnet;
 
 use std::io::{BufRead, BufReader, Read, Write};

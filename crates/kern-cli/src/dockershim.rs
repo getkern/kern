@@ -2159,7 +2159,7 @@ fn run_wrapped(cmd: &[String]) -> Result<(), Error> {
     }
 }
 
-/// `kern compat <args>`: only `docker` today.
+/// `kern compat <args>`: `docker` and `opensandbox`.
 pub(crate) fn compat(args: &[String]) -> Result<(), Error> {
     const USAGE: &str =
         "compat docker [--] <command> [args...] | compat docker link <dir> | compat docker unlink <dir> | compat docker status [--json] | compat docker enable [--with-cli] | compat docker disable | compat docker serve | compat docker pipe (Windows)";
@@ -2202,8 +2202,9 @@ pub(crate) fn compat(args: &[String]) -> Result<(), Error> {
             Some(_) => run_wrapped(rest),
             None => Err(Error::Usage(USAGE)),
         },
+        Some((tool, rest)) if tool == "opensandbox" => crate::osbshim::compat(rest),
         Some((tool, _)) => Err(Error::Cli(format!(
-            "compat {tool}: kern has a compatibility layer for docker only"
+            "compat {tool}: kern has compatibility layers for docker and opensandbox"
         ))),
         None => Err(Error::Usage(USAGE)),
     }

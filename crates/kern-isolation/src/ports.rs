@@ -1421,6 +1421,251 @@ fn write_all(fd: i32, mut data: &[u8]) {
     }
 }
 
+/// Open a TCP connection to `127.0.0.1:port` INSIDE a running box's network namespace, from a
+/// process that may have many threads (`kern compat opensandbox` reaching a sandbox's own ports and
+/// the Jupyter server its image runs on its loopback).
+///
+/// A user namespace can only be joined by a single-threaded process, so the joining happens in a
+/// forked child, which connects and hands the descriptor back over a socketpair (`SCM_RIGHTS`).
+/// The child makes plain system calls only: every buffer and path it touches is prepared before the
+/// fork, because allocating in the child of a threaded process can deadlock on a lock another
+/// thread held at the fork.
+///
+/// ONE GENERATION. `/proc/<pid1>` is opened once as a directory and the namespaces are reached
+/// through it, so they belong to the process that held the number at that moment (a directory
+/// descriptor stops resolving when its process exits; see [`enter_box_ns_pinned`]). The process must
+/// then descend from `supervisor`, the box's own supervisor as kern recorded it: a number recycled
+/// to another process before the open has another ancestry and is refused, rather than connected
+/// into.
+///
+/// A box that shares this process's network namespace (`--net`) is connected to directly.
+pub fn connect_in_box(
+    pid1: i32,
+    supervisor: i32,
+    port: u16,
+) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    let err = |what: &str| std::io::Error::other(what.to_string());
+    let dir = std::ffi::CString::new(format!("/proc/{pid1}")).map_err(|_| err("bad pid"))?;
+    // SAFETY: `dir` is NUL-terminated and lives for the call.
+    let dirfd = unsafe {
+        libc::open(
+            dir.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if dirfd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `dirfd` was just opened here and is owned once.
+    let dirfd = unsafe { std::os::fd::OwnedFd::from_raw_fd(dirfd) };
+    let at = |name: &std::ffi::CStr| -> std::io::Result<std::os::fd::OwnedFd> {
+        // SAFETY: `dirfd` is open, `name` NUL-terminated.
+        let fd = unsafe {
+            libc::openat(
+                std::os::fd::AsRawFd::as_raw_fd(&dirfd),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            // SAFETY: as above.
+            Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+        }
+    };
+    let user = at(c"ns/user")?;
+    let net = at(c"ns/net")?;
+    {
+        // The parent, read through the pinned directory (this generation), then the ancestors by
+        // path: they outlive the box's init, so a path read of them is a read of the same process.
+        let parent_in = |text: &str| -> Option<i32> {
+            let after = text.get(text.rfind(')')? + 2..)?;
+            after.split_whitespace().nth(1)?.parse().ok()
+        };
+        let mut f = std::fs::File::from(at(c"stat")?);
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut f, &mut text)?;
+        let mut p = parent_in(&text).unwrap_or(0);
+        let mut ok = false;
+        for _ in 0..16 {
+            if p == supervisor {
+                ok = true;
+                break;
+            }
+            if p <= 1 {
+                break;
+            }
+            p = std::fs::read_to_string(format!("/proc/{p}/stat"))
+                .ok()
+                .and_then(|t| parent_in(&t))
+                .unwrap_or(0);
+        }
+        if !ok {
+            return Err(err("the process under that pid is not the box's"));
+        }
+    }
+    let addr = addr_in(0x7f00_0001, port);
+    // The box shares this namespace: no namespace to enter.
+    let same_net = {
+        let mut a: libc::stat = unsafe { mem::zeroed() };
+        let mut b: libc::stat = unsafe { mem::zeroed() };
+        // SAFETY: both descriptors are open, both stat buffers valid.
+        let ok = unsafe {
+            libc::fstat(std::os::fd::AsRawFd::as_raw_fd(&net), &mut a) == 0
+                && libc::stat(c"/proc/self/ns/net".as_ptr(), &mut b) == 0
+        };
+        ok && a.st_ino == b.st_ino && a.st_dev == b.st_dev
+    };
+    if same_net {
+        // SAFETY: a fresh socket, connected to a stack address; closed on every error path.
+        unsafe {
+            let s = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+            if s < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::connect(s, &addr as *const _ as *const libc::sockaddr, ADDR_LEN) != 0 {
+                let e = std::io::Error::last_os_error();
+                libc::close(s);
+                return Err(e);
+            }
+            return Ok(std::os::fd::OwnedFd::from_raw_fd(s));
+        }
+    }
+    let mut pair = [0i32; 2];
+    // SAFETY: `pair` is a valid two-element array for the kernel to fill.
+    if unsafe {
+        libc::socketpair(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+            0,
+            pair.as_mut_ptr(),
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: both ends were just made and are owned once each.
+    let (parent_end, child_end) = unsafe {
+        (
+            std::os::fd::OwnedFd::from_raw_fd(pair[0]),
+            std::os::fd::OwnedFd::from_raw_fd(pair[1]),
+        )
+    };
+    let (user_fd, net_fd, child_fd) = (
+        std::os::fd::AsRawFd::as_raw_fd(&user),
+        std::os::fd::AsRawFd::as_raw_fd(&net),
+        std::os::fd::AsRawFd::as_raw_fd(&child_end),
+    );
+    // Everything the child sends is built here, before the fork. `u64` elements: the buffer must be
+    // aligned for `cmsghdr` (a `[u8; 64]` is not, and the header writes through it were UB).
+    let mut cmsg_buf = [0u64; 8];
+    let mut errno_buf = [0u8; 4];
+    // SAFETY: fork; the child below makes system calls only and ends in `_exit`.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if pid == 0 {
+        // SAFETY: CHILD. Plain system calls on descriptors and stack buffers prepared above.
+        unsafe {
+            let fail = |e: i32, buf: &mut [u8; 4]| {
+                *buf = e.to_ne_bytes();
+                libc::write(child_fd, buf.as_ptr().cast(), 4);
+                libc::_exit(1);
+            };
+            if libc::setns(user_fd, libc::CLONE_NEWUSER) != 0
+                || libc::setns(net_fd, libc::CLONE_NEWNET) != 0
+            {
+                fail(*libc::__errno_location(), &mut errno_buf);
+            }
+            let s = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+            if s < 0 {
+                fail(*libc::__errno_location(), &mut errno_buf);
+            }
+            if libc::connect(s, &addr as *const _ as *const libc::sockaddr, ADDR_LEN) != 0 {
+                fail(*libc::__errno_location(), &mut errno_buf);
+            }
+            let mut data = [0u8; 4];
+            let mut iov = libc::iovec {
+                iov_base: data.as_mut_ptr().cast(),
+                iov_len: 4,
+            };
+            let mut msg: libc::msghdr = mem::zeroed();
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = cmsg_buf.as_mut_ptr().cast();
+            msg.msg_controllen = libc::CMSG_SPACE(mem::size_of::<i32>() as u32) as _;
+            let c = libc::CMSG_FIRSTHDR(&msg);
+            (*c).cmsg_level = libc::SOL_SOCKET;
+            (*c).cmsg_type = libc::SCM_RIGHTS;
+            (*c).cmsg_len = libc::CMSG_LEN(mem::size_of::<i32>() as u32) as _;
+            ptr::copy_nonoverlapping(
+                (&s as *const i32).cast::<u8>(),
+                libc::CMSG_DATA(c),
+                mem::size_of::<i32>(),
+            );
+            libc::sendmsg(child_fd, &msg, 0);
+            libc::_exit(0);
+        }
+    }
+    drop(child_end);
+    drop(user);
+    drop(net);
+    // PARENT: the descriptor, or the child's errno.
+    let mut data = [0u8; 4];
+    let mut cbuf = [0u64; 8];
+    let mut iov = libc::iovec {
+        iov_base: data.as_mut_ptr().cast(),
+        iov_len: 4,
+    };
+    // SAFETY: a zeroed msghdr pointed at stack buffers that outlive the call.
+    let mut msg: libc::msghdr = unsafe { mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = cbuf.as_mut_ptr().cast();
+    msg.msg_controllen = std::mem::size_of_val(&cbuf) as _;
+    // SAFETY: `parent_end` is open; `msg` points at valid buffers.
+    let n = unsafe {
+        libc::recvmsg(
+            std::os::fd::AsRawFd::as_raw_fd(&parent_end),
+            &mut msg,
+            libc::MSG_CMSG_CLOEXEC,
+        )
+    };
+    let mut status = 0;
+    // SAFETY: reaps the child forked above.
+    unsafe { libc::waitpid(pid, &mut status, 0) };
+    if n < 4 {
+        let how = if libc::WIFSIGNALED(status) {
+            format!("killed by signal {}", libc::WTERMSIG(status))
+        } else {
+            format!("exit {}", libc::WEXITSTATUS(status))
+        };
+        return Err(err(&format!(
+            "the connecting process ended without an answer ({how})"
+        )));
+    }
+    // SAFETY: `msg` was filled by recvmsg; the header pointer is checked before use.
+    unsafe {
+        let c = libc::CMSG_FIRSTHDR(&msg);
+        if !c.is_null() && (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS
+        {
+            let mut fd: i32 = -1;
+            ptr::copy_nonoverlapping(
+                libc::CMSG_DATA(c),
+                (&mut fd as *mut i32).cast::<u8>(),
+                mem::size_of::<i32>(),
+            );
+            if fd >= 0 {
+                return Ok(std::os::fd::OwnedFd::from_raw_fd(fd));
+            }
+        }
+    }
+    Err(std::io::Error::from_raw_os_error(i32::from_ne_bytes(data)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

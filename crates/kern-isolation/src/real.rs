@@ -11734,6 +11734,10 @@ pub fn exec_in_box(
                 );
             }
         }
+        // An isolated session's nested namespaces (`kern compat opensandbox`), built while this
+        // process still holds the box root's capabilities and before the box's own confinement is
+        // applied to what runs in them. Without a plan, nothing.
+        crate::nested::enter_if_asked();
         // Fail CLOSED on the env wipe: an exec that ran with this caller's host environment still set
         // would leak host secrets/tokens into the box, the same leak `set_clean_env` exists to prevent.
         if set_clean_env("", env).is_err() {

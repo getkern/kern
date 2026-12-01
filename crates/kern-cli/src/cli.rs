@@ -548,6 +548,18 @@ pub enum Command {
     /// Hidden: every volume's size, for `kern top`, which measures in a child so the walk never
     /// blocks a frame (see `tui::VolumeSizer`).
     VolumeSizes,
+    /// Hidden: a file operation of `kern compat opensandbox` inside a running box (`osbfs`).
+    OsbFs {
+        args: Vec<String>,
+    },
+    /// Hidden: a TCP connection inside a running box, handed over stdin (`osbfs::connect_main`).
+    OsbConnect {
+        args: Vec<String>,
+    },
+    /// Hidden: replace a running box's egress lists and secrets (`egress::set_live_verb`).
+    EgressSet {
+        args: Vec<String>,
+    },
     /// Hidden: attach pasta to a throwaway namespace and exit with what happened (installer).
     PastaProbe,
     /// Hidden: check a release file's signature with this binary's keys (`install.ps1` updates).
@@ -1466,6 +1478,18 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
         },
         // Hidden: volume sizes for `kern top` (see `tui::VolumeSizer`).
         Some("__volume-sizes") => Command::VolumeSizes,
+        // Hidden: the file operations of `kern compat opensandbox` (see `osbfs`).
+        // Hidden: replace a running box's egress lists and secrets (`egress::set_live_verb`).
+        Some("__egress-set") => Command::EgressSet {
+            args: rest.iter().skip(1).map(|s| (*s).to_string()).collect(),
+        },
+        // Hidden: a connection inside a box, handed back over stdin (see `osbfs::connect_main`).
+        Some("__osb-connect") => Command::OsbConnect {
+            args: rest.iter().skip(1).map(|s| (*s).to_string()).collect(),
+        },
+        Some("__osb-fs") => Command::OsbFs {
+            args: rest.iter().skip(1).map(|s| (*s).to_string()).collect(),
+        },
         Some("__pasta-probe") => Command::PastaProbe,
         Some("__verify-release") => Command::VerifyRelease {
             args: rest.iter().skip(1).map(|s| s.to_string()).collect(),
@@ -4112,7 +4136,7 @@ pub(crate) fn csv_fields(spec: &str) -> Result<Vec<String>, Error> {
 /// applies later and the two cannot drift.
 fn parse_mount_spec(spec: &str) -> Result<MountSpec, Error> {
     const USAGE: Error = Error::Usage(
-        "--mount type=bind|volume|tmpfs,src=<source>,dst=<path>[,ro] \
+        "--mount type=bind|volume|tmpfs,src=<source>,dst=<path>[,ro][,volume-subpath=<dir>] \
          (e.g. --mount type=bind,src=/srv/app,dst=/app,ro)",
     );
     let (mut kind, mut src, mut dst, mut ro, mut size) = (
@@ -4122,6 +4146,8 @@ fn parse_mount_spec(spec: &str) -> Result<MountSpec, Error> {
         false,
         String::new(),
     );
+    // `volume-subpath=` (Docker 26): a directory INSIDE the named volume is what is mounted.
+    let mut subpath = String::new();
     for field in csv_fields(spec)? {
         let field = field.trim();
         // AN EMPTY FIELD IS NOT A KEY=VALUE PAIR, and skipping it was wrong in both directions:
@@ -4177,6 +4203,7 @@ fn parse_mount_spec(spec: &str) -> Result<MountSpec, Error> {
                 }
             }
             "tmpfs-size" => size = value.to_string(),
+            "volume-subpath" => subpath = value.to_string(),
             // A REAL DOCKER KEY WITH NOWHERE TO GO. `volume-label=` labels the volume at creation,
             // and kern's volumes carry a quota and a creation time and nothing else. Refused BY
             // NAME rather than by the generic unknown-key error, because the caller wrote something
@@ -4281,6 +4308,11 @@ fn parse_mount_spec(spec: &str) -> Result<MountSpec, Error> {
                 ));
             }
 
+            if !subpath.is_empty() && kind != "volume" {
+                return Err(Error::Usage(
+                    "--mount volume-subpath= applies to type=volume only",
+                ));
+            }
             if kind == "bind" {
                 Ok(MountSpec::Bind {
                     source: src,
@@ -4288,8 +4320,24 @@ fn parse_mount_spec(spec: &str) -> Result<MountSpec, Error> {
                     read_only: ro,
                 })
             } else {
+                // The sub-path travels as `<name>/<sub>`: a source no volume name can be (a name
+                // has no `/`), resolved and confined inside the volume by `resolve_volume`.
+                let sub = subpath.trim_matches('/');
+                if sub
+                    .split('/')
+                    .any(|c| c.is_empty() || c == "." || c == "..")
+                    && !sub.is_empty()
+                {
+                    return Err(Error::Usage(
+                        "--mount volume-subpath= is a relative path inside the volume, without '.' or '..'",
+                    ));
+                }
                 Ok(MountSpec::Volume {
-                    source: src,
+                    source: if sub.is_empty() {
+                        src
+                    } else {
+                        format!("{src}/{sub}")
+                    },
                     target: dst,
                     read_only: ro,
                 })
@@ -7893,6 +7941,10 @@ pub fn run(args: &[String]) -> Result<(), Error> {
         Command::PodHolder => crate::pod::run_holder(),
         Command::NetpoolFill { kind } => std::process::exit(crate::netpool::fill_verb(&kind)),
         Command::VolumeSizes => crate::volume::print_sizes(),
+        // Its exit status and its stdout line ARE the answer the server reads.
+        Command::OsbFs { args } => std::process::exit(crate::osbfs::main(&args)),
+        Command::OsbConnect { args } => std::process::exit(crate::osbfs::connect_main(&args)),
+        Command::EgressSet { args } => std::process::exit(crate::egress::set_live_verb(&args)),
         // A hidden verb whose exit status IS its answer, and which has already cleaned up after itself.
         Command::PastaProbe => std::process::exit(crate::pod::pasta_probe_verb()),
         Command::VerifyRelease { args } => {

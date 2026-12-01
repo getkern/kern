@@ -784,7 +784,11 @@ fn exit_dir() -> io::Result<PathBuf> {
 /// `every_registry_child_is_classified` fails the build on a registry child in neither this nor
 /// [`BOX_DATA_DIRS`] - so a dir added here is protected by construction, closing the parallel-list drift
 /// that let `waitexit/` ship mountable.
-const AUTHORITATIVE_DIRS: [&str; 22] = [
+const AUTHORITATIVE_DIRS: [&str; 23] = [
+    // `compat-opensandbox/` holds the records of `kern compat opensandbox`: each sandbox's execution
+    // token (what lets a client run commands in it) and its credential vault's values. A box able to
+    // read it would run commands in its peers and read their keys, so no box may mount it.
+    "compat-opensandbox",
     // `attach/` holds the socket of every `-di`/`-dit` box (see `crate::attach`): what reaches it is
     // that box's stdin, keystrokes into its shell. A box able to reach a peer's would type into it,
     // and one able to write a size file would resize it, so no box may mount it.

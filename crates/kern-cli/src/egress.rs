@@ -20,6 +20,7 @@ mod secret;
 pub use secret::{SecretRule, SecretSpec, USAGE as SECRET_USAGE};
 
 use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::FromRawFd; // for File::from_raw_fd (the pid-delivery pipe)
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt; // for Command::pre_exec
@@ -65,7 +66,7 @@ pub fn host_allowed(host: &str, allow: &[String]) -> bool {
 /// is 1..=63 chars and may not start or end with a hyphen; the whole name is <= 253 chars. An all-numeric
 /// entry (an IP-literal) passes syntactically but is harmless: `host_allowed` never matches a domain host
 /// against it and a CONNECT to an IP-literal is refused anyway.
-fn valid_allow_entry(entry: &str) -> bool {
+pub(crate) fn valid_allow_entry(entry: &str) -> bool {
     let e = entry.trim().trim_matches('.');
     if e.is_empty() || e.len() > 253 {
         return false;
@@ -190,6 +191,13 @@ fn never_reachable(ip: std::net::IpAddr) -> bool {
 ///
 /// With domains alone this is exactly the filter before ranges existed: the name must be listed and
 /// every address it resolves to public.
+///
+/// A PORT SCOPE narrows an address entry to some TCP ports (`1.1.1.1@443`, `10.0.0.0/8@80|443`), or
+/// is a rule of its own for every destination (`*@443` in the allow list: any public address on
+/// those ports; `*@25` in the deny list: no destination on that port). It never widens: the proxy
+/// carries TCP 80 and 443 and nothing else ([`port_allowed`]), so a scope only takes ports away. A
+/// domain with a port scope is refused, as OpenSandbox refuses it: a name resolves to addresses that
+/// other names share.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EgressPolicy {
     any_public: bool,
@@ -197,6 +205,28 @@ pub struct EgressPolicy {
     allow_nets: Vec<IpNet>,
     deny_domains: Vec<String>,
     deny_nets: Vec<IpNet>,
+    /// Address entries with a port scope: `(range, ports)`.
+    allow_scoped: Vec<(IpNet, Vec<u16>)>,
+    deny_scoped: Vec<(IpNet, Vec<u16>)>,
+    /// `*@ports`: any public address on these ports (allow), no destination on these (deny).
+    allow_ports: Vec<u16>,
+    deny_ports: Vec<u16>,
+}
+
+/// `443|80` as ports, each 1..=65535, at least one.
+fn parse_ports(s: &str) -> Option<Vec<u16>> {
+    let mut v = Vec::new();
+    for p in s.split('|') {
+        let n: u16 = p.trim().parse().ok().filter(|n| *n > 0)?;
+        if !v.contains(&n) {
+            v.push(n);
+        }
+    }
+    (!v.is_empty()).then_some(v)
+}
+
+fn ports_str(p: &[u16]) -> String {
+    p.iter().map(u16::to_string).collect::<Vec<_>>().join("|")
 }
 
 impl EgressPolicy {
@@ -213,6 +243,31 @@ impl EgressPolicy {
             for raw in list {
                 let e = raw.trim();
                 if e.is_empty() {
+                    continue;
+                }
+                if let Some((target, ports)) = e.rsplit_once('@') {
+                    let Some(ports) = parse_ports(ports) else {
+                        return Err(format!(
+                            "egress: {raw:?} in {flag}: the ports after @ must be numbers 1-65535, separated by |"
+                        ));
+                    };
+                    if target == "*" {
+                        if is_allow {
+                            p.allow_ports.extend(ports);
+                        } else {
+                            p.deny_ports.extend(ports);
+                        }
+                    } else if let Some(net) = IpNet::parse(target) {
+                        if is_allow {
+                            p.allow_scoped.push((net, ports));
+                        } else {
+                            p.deny_scoped.push((net, ports));
+                        }
+                    } else {
+                        return Err(format!(
+                            "egress: {raw:?} in {flag}: a port scope needs an address, a range or *, not a domain"
+                        ));
+                    }
                     continue;
                 }
                 if e == "*" {
@@ -255,37 +310,68 @@ impl EgressPolicy {
         }
         allow.extend(self.allow_domains.iter().cloned());
         allow.extend(self.allow_nets.iter().map(ToString::to_string));
+        allow.extend(
+            self.allow_scoped
+                .iter()
+                .map(|(n, p)| format!("{n}@{}", ports_str(p))),
+        );
+        if !self.allow_ports.is_empty() {
+            allow.push(format!("*@{}", ports_str(&self.allow_ports)));
+        }
         let mut deny: Vec<String> = self.deny_domains.clone();
         deny.extend(self.deny_nets.iter().map(ToString::to_string));
+        deny.extend(
+            self.deny_scoped
+                .iter()
+                .map(|(n, p)| format!("{n}@{}", ports_str(p))),
+        );
+        if !self.deny_ports.is_empty() {
+            deny.push(format!("*@{}", ports_str(&self.deny_ports)));
+        }
         (allow.join(","), deny.join(","))
     }
 
-    /// May a request name `host` (a domain, or an address literal)?
-    pub fn name_permitted(&self, host: &str) -> bool {
+    /// May a request name `host` (a domain, or an address literal) on TCP `port`?
+    pub fn name_permitted(&self, host: &str, port: u16) -> bool {
         let Some(h) = normalized_host(host) else {
             return false;
         };
+        if self.deny_ports.contains(&port) {
+            return false;
+        }
         let bare = h.trim_start_matches('[').trim_end_matches(']');
         if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
-            return self.address_permitted(ip, true);
+            return self.address_permitted(ip, true, port);
         }
         if host_allowed(&h, &self.deny_domains) {
             return false;
         }
-        self.any_public || host_allowed(&h, &self.allow_domains)
+        self.any_public || self.allow_ports.contains(&port) || host_allowed(&h, &self.allow_domains)
     }
 
-    /// May the proxy connect to `ip`? `literal`: the request named the address itself, so a public
-    /// address is not covered by an allowed name and needs `*`.
-    pub fn address_permitted(&self, ip: std::net::IpAddr, literal: bool) -> bool {
+    /// May the proxy connect to `ip` on TCP `port`? `literal`: the request named the address itself,
+    /// so a public address is not covered by an allowed name and needs `*` (or `*@port`).
+    pub fn address_permitted(&self, ip: std::net::IpAddr, literal: bool, port: u16) -> bool {
         let ip = canonical_ip(ip);
-        if never_reachable(ip) || self.deny_nets.iter().any(|n| n.contains(ip)) {
+        if never_reachable(ip)
+            || self.deny_ports.contains(&port)
+            || self.deny_nets.iter().any(|n| n.contains(ip))
+            || self
+                .deny_scoped
+                .iter()
+                .any(|(n, p)| n.contains(ip) && p.contains(&port))
+        {
             return false;
         }
-        if self.allow_nets.iter().any(|n| n.contains(ip)) {
+        if self.allow_nets.iter().any(|n| n.contains(ip))
+            || self
+                .allow_scoped
+                .iter()
+                .any(|(n, p)| n.contains(ip) && p.contains(&port))
+        {
             return true;
         }
-        ip_is_public(ip) && (!literal || self.any_public)
+        ip_is_public(ip) && (!literal || self.any_public || self.allow_ports.contains(&port))
     }
 }
 
@@ -353,7 +439,7 @@ fn vetted_addrs(
     }
     if let Some(bad) = addrs
         .iter()
-        .find(|a| !policy.address_permitted(a.ip(), literal))
+        .find(|a| !policy.address_permitted(a.ip(), literal, port))
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -427,6 +513,10 @@ impl Drop for EgressFilter {
             let _ = c.wait();
         }
         let _ = std::fs::remove_file(&self.sock_path);
+        // The lists and secrets a live change wrote beside the socket go with it.
+        for what in ["rules", "secrets"] {
+            let _ = std::fs::remove_file(live_path(&self.sock_path, what));
+        }
     }
 }
 
@@ -826,7 +916,7 @@ pub fn proxy_reexec(
             unsafe { libc::_exit(1) };
         }
     };
-    proxy_main(listener, policy, secrets);
+    proxy_main(listener, policy, secrets, std::path::Path::new(sock_path));
 }
 
 fn drop_signals() {
@@ -870,11 +960,23 @@ fn count_children() {
 
 /// The filtering proxy: accept a UNIX connection (relayed from the box by the pump), read the request
 /// head, decide via `host_allowed`, and either dial the target and pump bytes, or refuse.
-fn proxy_main(listener: UnixListener, policy: EgressPolicy, secrets: Vec<SecretRule>) -> ! {
+fn proxy_main(
+    listener: UnixListener,
+    policy: EgressPolicy,
+    secrets: Vec<SecretRule>,
+    sock_path: &std::path::Path,
+) -> ! {
     count_children();
     let mut live = 0usize;
+    let mut policy = policy;
+    let mut secrets = secrets;
+    let mut seen = LiveRules::default();
     for conn in listener.incoming() {
         let Ok(stream) = conn else { continue };
+        // The lists may have been changed while the box runs (`kern __egress-set`): read them again
+        // when their file did, before this connection is decided. A connection already served keeps
+        // what it was decided under.
+        seen.reload(sock_path, &mut policy, &mut secrets);
         // one child per connection (cheap; keeps a slow/hostile client from blocking others), and
         // at most `MAX_CONNECTIONS` of them
         let c = fork_capped(&mut live);
@@ -885,6 +987,214 @@ fn proxy_main(listener: UnixListener, policy: EgressPolicy, secrets: Vec<SecretR
         }
     }
     unsafe { libc::_exit(0) }
+}
+
+/// The two files beside a proxy's socket that change its lists while the box runs:
+/// `<sock>.rules` (the allow list, then the deny list, one comma-separated line each) and
+/// `<sock>.secrets` (the `--egress-secret` rules, encoded as the launch pipe carries them). Both are
+/// written whole by a rename, `0600`, in this user's runtime directory, by `kern __egress-set`.
+#[derive(Default)]
+struct LiveRules {
+    rules: Option<(i64, i64, u64)>,
+    secrets: Option<(i64, i64, u64)>,
+}
+
+fn stamp(p: &std::path::Path) -> Option<(i64, i64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(p).ok()?;
+    (m.is_file() && m.uid() == unsafe { libc::getuid() } && m.mode() & 0o077 == 0)
+        .then(|| (m.mtime(), m.mtime_nsec(), m.ino()))
+}
+
+impl LiveRules {
+    fn reload(
+        &mut self,
+        sock: &std::path::Path,
+        policy: &mut EgressPolicy,
+        secrets: &mut Vec<SecretRule>,
+    ) {
+        let rules_path = live_path(sock, "rules");
+        let now = stamp(&rules_path);
+        if now.is_some() && now != self.rules {
+            self.rules = now;
+            if let Ok(text) = std::fs::read_to_string(&rules_path) {
+                let mut lines = text.lines();
+                let list = |l: Option<&str>| -> Vec<String> {
+                    l.unwrap_or("")
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|x| !x.is_empty())
+                        .map(String::from)
+                        .collect()
+                };
+                let (allow, deny) = (list(lines.next()), list(lines.next()));
+                // A file that does not parse changes nothing: the lists in force stay in force.
+                if let Ok(p) = EgressPolicy::parse(&allow, &deny) {
+                    *policy = p;
+                }
+            }
+        }
+        let sec_path = live_path(sock, "secrets");
+        let now = stamp(&sec_path);
+        if now.is_some() && now != self.secrets {
+            self.secrets = now;
+            if let Some(r) = std::fs::read(&sec_path)
+                .ok()
+                .and_then(|b| secret::decode(&b))
+            {
+                if !r.is_empty() {
+                    // A process that holds keys is not dumpable, as at launch.
+                    // SAFETY: prctl with integer arguments.
+                    unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
+                }
+                *secrets = r;
+            }
+        }
+    }
+}
+
+/// `<sock>.rules` / `<sock>.secrets`.
+pub(crate) fn live_path(sock: &std::path::Path, what: &str) -> std::path::PathBuf {
+    let mut s = sock.as_os_str().to_owned();
+    s.push(".");
+    s.push(what);
+    std::path::PathBuf::from(s)
+}
+
+/// `kern __egress-set <box>`: the box's egress lists and secrets replaced while it runs. Reads one
+/// JSON object on stdin, `{"allow":[..],"deny":[..],"secrets":[{"host","header","value","secret"}]}`
+/// (`secrets` absent: the secrets are left as they are), checks the lists with the parser
+/// `--egress-allow` uses, and writes them beside the box's proxy socket, where the proxy reads them
+/// before its next connection. Exit 0 and `{"ok":true}`, or exit 3 and `{"message":..}`.
+pub fn set_live_verb(args: &[String]) -> i32 {
+    let say = |code: i32, msg: &str| -> i32 {
+        if code == 0 {
+            println!("{{\"ok\":true}}");
+        } else {
+            println!("{{\"message\":{}}}", kern_common::json_str(msg));
+        }
+        code
+    };
+    let Some(name) = args.first() else {
+        return say(3, "usage: __egress-set <box>");
+    };
+    let mut input = String::new();
+    if std::io::Read::read_to_string(&mut std::io::stdin(), &mut input).is_err() {
+        return say(3, "cannot read the request");
+    }
+    let Ok(v) = kern_common::json::parse(input.trim()) else {
+        return say(3, "the request is not JSON");
+    };
+    let strs = |k: &str| -> Vec<String> {
+        v.get(k)
+            .and_then(kern_common::json::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(kern_common::json::Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (allow, deny) = (strs("allow"), strs("deny"));
+    let policy = match EgressPolicy::parse(&allow, &deny) {
+        Ok(p) => p,
+        Err(e) => return say(3, &e),
+    };
+    let Some(inst) = crate::registry::find_ref(name) else {
+        return say(3, &format!("no box named '{name}' is running"));
+    };
+    let Some(sock) = proxy_socket_of(inst.pid) else {
+        return say(
+            3,
+            &format!("box '{name}' has no egress proxy: it was started without --egress-allow/--egress-deny"),
+        );
+    };
+    let (a, d) = policy.to_csv();
+    if let Err(e) = write_private(&live_path(&sock, "rules"), format!("{a}\n{d}\n").as_bytes()) {
+        return say(3, &format!("writing the rules: {e}"));
+    }
+    if let Some(arr) = v
+        .get("secrets")
+        .and_then(kern_common::json::Value::as_array)
+    {
+        let mut rules = Vec::new();
+        for r in arr {
+            let f = |k: &str| {
+                r.get(k)
+                    .and_then(kern_common::json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            };
+            match secret::rule_from_parts(&f("host"), &f("header"), &f("value"), &f("secret")) {
+                Ok(rule) => rules.push(rule),
+                Err(e) => return say(3, &e),
+            }
+        }
+        if let Err(e) = write_private(&live_path(&sock, "secrets"), &secret::encode(&rules)) {
+            return say(3, &format!("writing the secrets: {e}"));
+        }
+    }
+    say(0, "")
+}
+
+/// Write `bytes` to `path` whole (a rename), `0600`.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = live_path(path, &format!("tmp{}", std::process::id()));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let r = f.write_all(bytes).and_then(|()| f.sync_all());
+    drop(f);
+    if let Err(e) = r.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// The socket of the egress proxy a box's supervisor `sup` started: the `__egress-proxy` process
+/// whose ancestors include `sup`, read from `/proc`.
+fn proxy_socket_of(sup: i32) -> Option<std::path::PathBuf> {
+    let parent_of = |pid: i32| -> Option<i32> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let after = stat.get(stat.rfind(')')? + 2..)?;
+        after.split_whitespace().nth(1)?.parse().ok()
+    };
+    let me = unsafe { libc::getuid() };
+    for e in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
+            continue;
+        };
+        {
+            use std::os::unix::fs::MetadataExt;
+            if e.metadata().map(|m| m.uid()).ok() != Some(me) {
+                continue;
+            }
+        }
+        let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
+        let argv: Vec<&[u8]> = cmd.split(|b| *b == 0).collect();
+        if argv.get(1).copied() != Some(b"__egress-proxy".as_slice()) {
+            continue;
+        }
+        let mut p = pid;
+        for _ in 0..8 {
+            match parent_of(p) {
+                Some(pp) if pp == sup => {
+                    let sock = argv.get(2)?;
+                    return Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(sock)));
+                }
+                Some(pp) if pp > 1 => p = pp,
+                _ => break,
+            }
+        }
+    }
+    None
 }
 
 fn handle_client(mut client: UnixStream, policy: &EgressPolicy, secrets: &[SecretRule]) {
@@ -944,7 +1254,7 @@ fn handle_client(mut client: UnixStream, policy: &EgressPolicy, secrets: &[Secre
             return;
         };
         let port = connect_port(request_line).unwrap_or(443);
-        if !policy.name_permitted(&host) || !port_allowed(port) {
+        if !policy.name_permitted(&host, port) || !port_allowed(port) {
             let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n");
             return;
         }
@@ -975,7 +1285,7 @@ fn handle_client(mut client: UnixStream, policy: &EgressPolicy, secrets: &[Secre
         // to 80, so `http://allowed.com:22/` silently dialed 80; now the vetted port equals the dialed
         // port and a non-80/443 target is refused, not silently redirected.
         let port = http_target_port(request_line);
-        if !policy.name_permitted(&host) || !port_allowed(port) {
+        if !policy.name_permitted(&host, port) || !port_allowed(port) {
             let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n");
             return;
         }
@@ -1795,15 +2105,15 @@ mod policy_tests {
     #[test]
     fn domains_alone_behave_as_the_allowlist_always_did() {
         let pol = p(&["pypi.org"], &[]);
-        assert!(pol.name_permitted("files.pypi.org"));
-        assert!(!pol.name_permitted("evilpypi.org"));
+        assert!(pol.name_permitted("files.pypi.org", 443));
+        assert!(!pol.name_permitted("evilpypi.org", 443));
         assert!(
-            !pol.name_permitted("93.184.216.34"),
+            !pol.name_permitted("93.184.216.34", 443),
             "a literal needs a range or *"
         );
-        assert!(pol.address_permitted(ip("151.101.0.223"), false));
+        assert!(pol.address_permitted(ip("151.101.0.223"), false, 443));
         assert!(
-            !pol.address_permitted(ip("10.0.0.1"), false),
+            !pol.address_permitted(ip("10.0.0.1"), false, 443),
             "a name resolving private stays refused"
         );
     }
@@ -1811,29 +2121,32 @@ mod policy_tests {
     #[test]
     fn deny_wins_over_allow_for_names_and_addresses() {
         let pol = p(&["*"], &["example.com", "203.0.113.0/24"]);
-        assert!(pol.name_permitted("github.com"));
-        assert!(!pol.name_permitted("example.com"));
-        assert!(!pol.name_permitted("www.example.com"));
-        assert!(pol.name_permitted("8.8.8.8"), "* opens a public literal");
-        assert!(!pol.name_permitted("203.0.113.5"));
+        assert!(pol.name_permitted("github.com", 443));
+        assert!(!pol.name_permitted("example.com", 443));
+        assert!(!pol.name_permitted("www.example.com", 443));
         assert!(
-            !pol.address_permitted(ip("203.0.113.5"), false),
+            pol.name_permitted("8.8.8.8", 443),
+            "* opens a public literal"
+        );
+        assert!(!pol.name_permitted("203.0.113.5", 443));
+        assert!(
+            !pol.address_permitted(ip("203.0.113.5"), false, 443),
             "a name resolving into a denied range"
         );
         let both = p(&["203.0.113.0/24"], &["203.0.113.5"]);
-        assert!(both.name_permitted("203.0.113.6"));
-        assert!(!both.name_permitted("203.0.113.5"));
+        assert!(both.name_permitted("203.0.113.6", 443));
+        assert!(!both.name_permitted("203.0.113.5", 443));
     }
 
     #[test]
     fn a_written_range_opens_a_private_network_and_nothing_opens_the_host() {
         let pol = p(&["10.1.2.0/24", "registry.internal"], &[]);
-        assert!(pol.name_permitted("10.1.2.3"));
+        assert!(pol.name_permitted("10.1.2.3", 443));
         assert!(
-            pol.address_permitted(ip("10.1.2.3"), false),
+            pol.address_permitted(ip("10.1.2.3"), false, 443),
             "an allowed name may resolve into it"
         );
-        assert!(!pol.name_permitted("10.1.3.3"));
+        assert!(!pol.name_permitted("10.1.3.3", 443));
         let all = p(&["*", "0.0.0.0/0", "::/0"], &[]);
         for never in [
             "127.0.0.1",
@@ -1846,8 +2159,8 @@ mod policy_tests {
             "::ffff:127.0.0.1",
             "0.1.2.3",
         ] {
-            assert!(!all.name_permitted(never), "{never}");
-            assert!(!all.address_permitted(ip(never), false), "{never}");
+            assert!(!all.name_permitted(never, 443), "{never}");
+            assert!(!all.address_permitted(ip(never), false, 443), "{never}");
         }
     }
 
@@ -2142,6 +2455,39 @@ mod tests {
             parse_http_host("GET http://allowed.com/ HTTP/1.1", "Host: evil.com\r\n"),
             Some("allowed.com".into())
         );
+    }
+
+    #[test]
+    fn a_port_scope_only_takes_ports_away() {
+        let ip = |s: &str| {
+            s.parse::<std::net::IpAddr>()
+                .unwrap_or(std::net::IpAddr::from([0, 0, 0, 0]))
+        };
+        let pol = EgressPolicy::parse(&["1.1.1.1@443".into(), "pypi.org".into()], &["*@25".into()])
+            .unwrap_or_default();
+        assert!(
+            pol.name_permitted("1.1.1.1", 443),
+            "the scoped port is open"
+        );
+        assert!(
+            !pol.name_permitted("1.1.1.1", 80),
+            "another port of the same address is not"
+        );
+        assert!(pol.name_permitted("pypi.org", 443));
+        assert!(!pol.address_permitted(ip("8.8.8.8"), true, 25));
+        assert_eq!(
+            pol.to_csv(),
+            ("pypi.org,1.1.1.1/32@443".to_string(), "*@25".to_string()),
+            "the lists read back as they are written"
+        );
+        assert!(
+            EgressPolicy::parse(&["example.com@443".into()], &[]).is_err(),
+            "a domain takes no port scope"
+        );
+        assert!(EgressPolicy::parse(&["1.1.1.1@0".into()], &[]).is_err());
+        let ports_only = EgressPolicy::parse(&["*@443".into()], &[]).unwrap_or_default();
+        assert!(ports_only.name_permitted("example.com", 443));
+        assert!(!ports_only.name_permitted("example.com", 80));
     }
 
     #[test]

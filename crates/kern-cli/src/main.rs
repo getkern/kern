@@ -356,12 +356,15 @@ mod listing;
 mod localrouter;
 mod localtls;
 mod logview;
+mod nestedplan;
 /// Peer addressing and hosts files for a `--no-pod` stack.
 /// Networks prepared ahead for boxes on the default NAT.
 mod netpool;
 mod network;
 mod nopod;
 mod openat2;
+mod osbfs;
+mod osbshim;
 mod pidfd;
 mod pod;
 mod ports;

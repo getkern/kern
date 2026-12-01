@@ -1,0 +1,1326 @@
+//! The interpreters of the execution plane: code contexts (`/code`), bash sessions (`/session`)
+//! and isolated sessions (`/v1/isolated`).
+//!
+//! CODE CONTEXTS are Jupyter kernels, as in OpenSandbox: their `code-interpreter` image starts a
+//! Jupyter server on the sandbox's own loopback (`127.0.0.1:44771`), and execd drives it. Here the
+//! server is reached from the host inside the box's network namespace
+//! (`kern_isolation::connect_in_box`), its token read from the runtime file Jupyter writes in the
+//! box (`/tmp/opensandbox-jupyter.*/jpserver-*.json`, found the way execd finds it), and a context is
+//! a Jupyter session whose kernel is driven over its WebSocket channel. The events are execd's:
+//! `stdout`/`stderr` for each stream message, `execution_count` and `result` for an
+//! `execute_result` (its `text/plain` named `text`), and at the end `execution_count`, `status ok`,
+//! then `error` or `execution_complete`.
+//!
+//! BASH SESSIONS are execd's: each run is a fresh shell given the session's environment and working
+//! directory, the command, then `export -p`, `pwd` and the exit code between markers, which become
+//! the session's state for the next run.
+
+use super::execd::{
+    error_event, event, exec_command, kill_marker, shell_of, start_stream, text_event, CmdSpec,
+};
+use super::http::{self, Body, Req, Resp};
+use super::lifecycle::json_body;
+use super::store::Sbx;
+use super::{now_ms, Done, Server};
+use kern_common::json::{self, Value};
+use kern_common::json_str;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// One code context: a Jupyter session and its kernel.
+pub(crate) struct Ctx {
+    pub(crate) sandbox: String,
+    pub(crate) language: String,
+    pub(crate) id: String,
+    kernel: String,
+    busy: AtomicBool,
+}
+
+/// One bash session: its environment and working directory between runs.
+pub(crate) struct BashSession {
+    pub(crate) sandbox: String,
+    state: Mutex<(Vec<(String, String)>, String)>,
+    busy: AtomicBool,
+}
+
+static CONTEXTS: Mutex<Option<HashMap<String, Arc<Ctx>>>> = Mutex::new(None);
+static DEFAULTS: Mutex<Option<HashMap<(String, String), String>>> = Mutex::new(None);
+static SESSIONS: Mutex<Option<HashMap<String, Arc<BashSession>>>> = Mutex::new(None);
+/// `(port, token)` of each sandbox's Jupyter server, once found.
+static JUPYTER: Mutex<Option<HashMap<String, (u16, String)>>> = Mutex::new(None);
+
+fn ctxs() -> MutexGuard<'static, Option<HashMap<String, Arc<Ctx>>>> {
+    lock(&CONTEXTS)
+}
+
+/// A sandbox is gone: its contexts and sessions go.
+pub(crate) fn forget(sandbox: &str) {
+    if let Some(m) = ctxs().as_mut() {
+        m.retain(|_, c| c.sandbox != sandbox);
+    }
+    if let Some(m) = lock(&DEFAULTS).as_mut() {
+        m.retain(|(s, _), _| s != sandbox);
+    }
+    if let Some(m) = lock(&SESSIONS).as_mut() {
+        m.retain(|_, s| s.sandbox != sandbox);
+    }
+    if let Some(m) = lock(&JUPYTER).as_mut() {
+        m.remove(sandbox);
+    }
+}
+
+fn err(status: u16, code: &str, msg: &str) -> Done {
+    Done::Resp(http::err(status, code, msg))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Jupyter over the box's loopback.
+
+/// The default port of the Jupyter server OpenSandbox's image starts (`JUPYTER_PORT`).
+const JUPYTER_PORT: u16 = 44771;
+
+/// The token OpenSandbox's image gives its Jupyter server when `JUPYTER_TOKEN` is not set
+/// (`code-interpreter.sh`: `--NotebookApp.token=${JUPYTER_TOKEN:-opensandboxcodeinterpreterjupyter}`).
+const IMAGE_DEFAULT_TOKEN: &str = "opensandboxcodeinterpreterjupyter";
+
+/// The Jupyter server's port and token: the sandbox's own `JUPYTER_PORT`/`JUPYTER_TOKEN` when it
+/// sets them, else the runtime file a server writes (found as execd finds it), else the image's
+/// defaults. A candidate is used only once the server accepted it.
+fn jupyter_of(srv: &Server, s: &Sbx) -> Result<(u16, String), String> {
+    if let Some(found) = lock(&JUPYTER).as_ref().and_then(|m| m.get(&s.id).cloned()) {
+        return Ok(found);
+    }
+    let env = |k: &str| s.env.iter().find(|(ek, _)| ek == k).map(|(_, v)| v.clone());
+    let port = env("JUPYTER_PORT")
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(JUPYTER_PORT);
+    let mut tokens: Vec<String> = Vec::new();
+    if let Some(t) = env("JUPYTER_TOKEN").filter(|t| !t.is_empty()) {
+        tokens.push(t);
+    }
+    if let Ok((_, t)) = jupyter_runtime_file(srv, s, port) {
+        tokens.push(t);
+    }
+    tokens.push(IMAGE_DEFAULT_TOKEN.to_string());
+    for t in tokens {
+        if jupyter_accepts(srv, s, port, &t) {
+            lock(&JUPYTER)
+                .get_or_insert_with(HashMap::new)
+                .insert(s.id.clone(), (port, t.clone()));
+            return Ok((port, t));
+        }
+    }
+    Err("language runtime server not configured, please check your image runtime".into())
+}
+
+/// Does the server on `port` answer `token` (its kernel specs, 200)?
+fn jupyter_accepts(srv: &Server, s: &Sbx, port: u16, token: &str) -> bool {
+    let Ok(mut c) = super::proxy::connect(srv, s, port) else {
+        return false;
+    };
+    let _ = c.set_read_timeout(Some(Duration::from_secs(10)));
+    let head = format!(
+        "GET /api/kernelspecs HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: token {token}\r\nConnection: close\r\n\r\n"
+    );
+    if c.write_all(head.as_bytes()).is_err() {
+        return false;
+    }
+    let mut line = String::new();
+    BufReader::new(c).read_line(&mut line).is_ok() && line.split_whitespace().nth(1) == Some("200")
+}
+
+/// The token of a runtime file a Jupyter server wrote under `/tmp/opensandbox-jupyter.*`.
+fn jupyter_runtime_file(srv: &Server, s: &Sbx, want_port: u16) -> Result<(u16, String), String> {
+    let fs = |op: &str, req: String| super::execd::fs_call(srv, s, op, &req, None);
+    let listing = fs("ls", "{\"path\":\"/tmp\",\"depth\":2}".into()).map_err(|_| {
+        "language runtime server not configured, please check your image runtime".to_string()
+    })?;
+    let v = json::parse(listing.trim()).map_err(|e| e.to_string())?;
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    for f in v.as_array().unwrap_or_default() {
+        let path = f.get("path").and_then(Value::as_str).unwrap_or("");
+        let parent_ok = path
+            .strip_prefix("/tmp/opensandbox-jupyter.")
+            .is_some_and(|r| r.contains('/'));
+        let name = path.rsplit('/').next().unwrap_or("");
+        if parent_ok && name.starts_with("jpserver-") && name.ends_with(".json") {
+            let modified = f
+                .get("modified_at")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            candidates.push((modified, path.to_string()));
+        }
+    }
+    candidates.sort();
+    candidates.reverse();
+    for (_, path) in candidates {
+        let Ok(text) = read_small(srv, s, &path) else {
+            continue;
+        };
+        let Ok(info) = json::parse(text.trim()) else {
+            continue;
+        };
+        let port = info
+            .get("port")
+            .and_then(Value::as_i64)
+            .and_then(|p| u16::try_from(p).ok())
+            .unwrap_or(0);
+        let token = info
+            .get("token")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if port == want_port && !token.is_empty() {
+            return Ok((port, token));
+        }
+    }
+    Err("no runtime file".into())
+}
+
+/// A small file of the box, read whole.
+fn read_small(srv: &Server, s: &Sbx, path: &str) -> Result<String, String> {
+    let mut child = std::process::Command::new(&srv.cfg.kern)
+        .args(["__osb-fs", &s.boxname, "read"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(mut i) = child.stdin.take() {
+        let _ = writeln!(i, "{{\"path\":{},\"limit\":65536}}", json_str(path));
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("unreadable".into());
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    Ok(text
+        .split_once('\n')
+        .map(|(_, b)| b.to_string())
+        .unwrap_or_default())
+}
+
+/// One HTTP request to the sandbox's Jupyter server: `(status, body)`.
+fn jupyter_http(
+    srv: &Server,
+    s: &Sbx,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    let (port, token) = jupyter_of(srv, s)?;
+    let mut c = super::proxy::connect(srv, s, port)
+        .map_err(|e| format!("cannot reach the sandbox's Jupyter server: {e}"))?;
+    let _ = c.set_read_timeout(Some(Duration::from_secs(120)));
+    let b = body.unwrap_or("");
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: token {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        b.len()
+    );
+    c.write_all(head.as_bytes())
+        .and_then(|()| c.write_all(b.as_bytes()))
+        .map_err(|e| e.to_string())?;
+    let mut r = BufReader::new(c);
+    let mut status_line = String::new();
+    r.read_line(&mut status_line).map_err(|e| e.to_string())?;
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|x| x.parse().ok())
+        .ok_or_else(|| format!("not an HTTP answer: {status_line:?}"))?;
+    let mut length: Option<usize> = None;
+    let mut chunked = false;
+    loop {
+        let mut l = String::new();
+        if r.read_line(&mut l).map_err(|e| e.to_string())? == 0 || l == "\r\n" || l == "\n" {
+            break;
+        }
+        if let Some((k, v)) = l.split_once(':') {
+            let k = k.trim().to_ascii_lowercase();
+            if k == "content-length" {
+                length = v.trim().parse().ok();
+            } else if k == "transfer-encoding" && v.to_ascii_lowercase().contains("chunked") {
+                chunked = true;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if chunked {
+        loop {
+            let mut size = String::new();
+            r.read_line(&mut size).map_err(|e| e.to_string())?;
+            let n = usize::from_str_radix(size.trim().split(';').next().unwrap_or("0"), 16)
+                .unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            let mut chunk = vec![0u8; n];
+            r.read_exact(&mut chunk).map_err(|e| e.to_string())?;
+            out.extend_from_slice(&chunk);
+            let mut crlf = [0u8; 2];
+            let _ = r.read_exact(&mut crlf);
+        }
+    } else if let Some(n) = length {
+        out.resize(n, 0);
+        r.read_exact(&mut out).map_err(|e| e.to_string())?;
+    } else {
+        r.read_to_end(&mut out).map_err(|e| e.to_string())?;
+    }
+    Ok((status, String::from_utf8_lossy(&out).into_owned()))
+}
+
+/// The kernel spec for `language`, chosen as execd chooses it (by the spec's language, `python3`
+/// passed over when another Python kernel is there).
+fn kernel_for(srv: &Server, s: &Sbx, language: &str) -> Result<String, String> {
+    let (st, body) = jupyter_http(srv, s, "GET", "/api/kernelspecs", None)?;
+    if st != 200 {
+        return Err(format!("kernel specs: HTTP {st}"));
+    }
+    let v = json::parse(body.trim()).map_err(|e| e.to_string())?;
+    let specs = v
+        .get("kernelspecs")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "no kernel specs found".to_string())?;
+    let mut fallback = None;
+    let mut found = None;
+    for (name, spec) in specs {
+        let lang = spec
+            .get("spec")
+            .and_then(|x| x.get("language"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if lang.eq_ignore_ascii_case(language) {
+            if name == "python3" {
+                fallback = Some(name.clone());
+            } else {
+                found = Some(name.clone());
+            }
+        }
+    }
+    found
+        .or(fallback)
+        .ok_or_else(|| format!("unsupported language: no kernel spec for {language:?}"))
+}
+
+/// Create a context (a Jupyter session) for `language`, retrying while the server starts.
+fn create_context(
+    srv: &Server,
+    s: &Sbx,
+    language: &str,
+    cwd: &str,
+) -> Result<Arc<Ctx>, (u16, String)> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        match try_create_context(srv, s, language, cwd) {
+            Ok(c) => return Ok(c),
+            Err((fatal, e)) => {
+                if fatal {
+                    return Err((400, e));
+                }
+                last = e;
+                // The server may not have written its runtime file yet.
+                if let Some(m) = lock(&JUPYTER).as_mut() {
+                    m.remove(&s.id);
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+    Err((500, last))
+}
+
+fn try_create_context(
+    srv: &Server,
+    s: &Sbx,
+    language: &str,
+    cwd: &str,
+) -> Result<Arc<Ctx>, (bool, String)> {
+    let kernel = kernel_for(srv, s, language).map_err(|e| (e.starts_with("unsupported"), e))?;
+    let sid = super::uuid4();
+    let path = if cwd.is_empty() {
+        format!("{sid}.ipynb")
+    } else {
+        format!("{}/{sid}.ipynb", cwd.trim_end_matches('/'))
+    };
+    let body = format!(
+        "{{\"path\":{},\"name\":{},\"type\":\"notebook\",\"kernel\":{{\"name\":{}}}}}",
+        json_str(&path),
+        json_str(&format!("{sid}.ipynb")),
+        json_str(&kernel)
+    );
+    let (st, text) =
+        jupyter_http(srv, s, "POST", "/api/sessions", Some(&body)).map_err(|e| (false, e))?;
+    if st != 201 && st != 200 {
+        return Err((false, format!("create session: HTTP {st}: {}", text.trim())));
+    }
+    let v = json::parse(text.trim()).map_err(|e| (false, e.to_string()))?;
+    let id = v
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let kid = v
+        .get("kernel")
+        .and_then(|k| k.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if id.is_empty() || kid.is_empty() {
+        return Err((
+            false,
+            "the Jupyter server answered without a session or kernel id".into(),
+        ));
+    }
+    let c = Arc::new(Ctx {
+        sandbox: s.id.clone(),
+        language: language.to_string(),
+        id: id.clone(),
+        kernel: kid,
+        busy: AtomicBool::new(false),
+    });
+    ctxs()
+        .get_or_insert_with(HashMap::new)
+        .insert(id, Arc::clone(&c));
+    Ok(c)
+}
+
+fn delete_context(srv: &Server, s: &Sbx, id: &str) {
+    let _ = jupyter_http(srv, s, "DELETE", &format!("/api/sessions/{id}"), None);
+    if let Some(m) = ctxs().as_mut() {
+        m.remove(id);
+    }
+    if let Some(m) = lock(&DEFAULTS).as_mut() {
+        m.retain(|_, v| v != id);
+    }
+}
+
+fn ctx_json(c: &Ctx) -> String {
+    format!(
+        "{{\"id\":{},\"language\":{}}}",
+        json_str(&c.id),
+        json_str(&c.language)
+    )
+}
+
+fn contexts_of(sandbox: &str, language: &str) -> Vec<Arc<Ctx>> {
+    let mut v: Vec<Arc<Ctx>> = ctxs()
+        .as_ref()
+        .map(|m| {
+            m.values()
+                .filter(|c| c.sandbox == sandbox && c.language == language)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| a.id.cmp(&b.id));
+    v
+}
+
+// ---------------------------------------------------------------------------------------------
+// A minimal WebSocket client (RFC 6455): text frames, masked as a client must, pings answered.
+
+struct Ws {
+    s: TcpStream,
+    r: BufReader<TcpStream>,
+}
+
+impl Ws {
+    fn connect(srv: &Server, s: &Sbx, kernel: &str) -> Result<Ws, String> {
+        let (port, token) = jupyter_of(srv, s)?;
+        let c = super::proxy::connect(srv, s, port)
+            .map_err(|e| format!("cannot reach the sandbox's Jupyter server: {e}"))?;
+        let mut w = c.try_clone().map_err(|e| e.to_string())?;
+        let key = {
+            let mut b = [0u8; 16];
+            for (i, x) in super::random_hex(16)
+                .as_bytes()
+                .chunks(2)
+                .enumerate()
+                .take(16)
+            {
+                b[i] = u8::from_str_radix(std::str::from_utf8(x).unwrap_or("00"), 16).unwrap_or(0);
+            }
+            super::egress::base64(&b)
+        };
+        let head = format!(
+            "GET /api/kernels/{kernel}/channels?token={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nAuthorization: token {token}\r\n\r\n"
+        );
+        w.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
+        let mut r = BufReader::new(c);
+        let mut status = String::new();
+        r.read_line(&mut status).map_err(|e| e.to_string())?;
+        if !status.contains(" 101") {
+            return Err(format!("the kernel's channel answered {}", status.trim()));
+        }
+        loop {
+            let mut l = String::new();
+            if r.read_line(&mut l).map_err(|e| e.to_string())? == 0 || l == "\r\n" {
+                break;
+            }
+        }
+        Ok(Ws { s: w, r })
+    }
+
+    fn send(&mut self, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
+        let mut f = vec![0x80 | opcode];
+        let n = payload.len();
+        if n < 126 {
+            f.push(0x80 | n as u8);
+        } else if n <= 0xffff {
+            f.push(0x80 | 126);
+            f.extend_from_slice(&(n as u16).to_be_bytes());
+        } else {
+            f.push(0x80 | 127);
+            f.extend_from_slice(&(n as u64).to_be_bytes());
+        }
+        let mut mask = [0u8; 4];
+        let h = super::random_hex(4);
+        for (i, x) in h.as_bytes().chunks(2).enumerate().take(4) {
+            mask[i] = u8::from_str_radix(std::str::from_utf8(x).unwrap_or("00"), 16).unwrap_or(0);
+        }
+        f.extend_from_slice(&mask);
+        f.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+        self.s.write_all(&f)
+    }
+
+    /// The next text message, pings answered and continuations joined. `None` at close.
+    fn recv(&mut self) -> Option<String> {
+        let mut msg = Vec::new();
+        loop {
+            let mut h = [0u8; 2];
+            self.r.read_exact(&mut h).ok()?;
+            let fin = h[0] & 0x80 != 0;
+            let op = h[0] & 0x0f;
+            let masked = h[1] & 0x80 != 0;
+            let mut len = u64::from(h[1] & 0x7f);
+            if len == 126 {
+                let mut b = [0u8; 2];
+                self.r.read_exact(&mut b).ok()?;
+                len = u64::from(u16::from_be_bytes(b));
+            } else if len == 127 {
+                let mut b = [0u8; 8];
+                self.r.read_exact(&mut b).ok()?;
+                len = u64::from_be_bytes(b);
+            }
+            if len > 256 << 20 {
+                return None;
+            }
+            let mut mask = [0u8; 4];
+            if masked {
+                self.r.read_exact(&mut mask).ok()?;
+            }
+            let mut data = vec![0u8; usize::try_from(len).ok()?];
+            self.r.read_exact(&mut data).ok()?;
+            if masked {
+                for (i, b) in data.iter_mut().enumerate() {
+                    *b ^= mask[i % 4];
+                }
+            }
+            match op {
+                0x8 => return None,
+                0x9 => {
+                    let _ = self.send(0xA, &data);
+                    continue;
+                }
+                0xA => continue,
+                _ => msg.extend_from_slice(&data),
+            }
+            if fin {
+                return Some(String::from_utf8_lossy(&msg).into_owned());
+            }
+        }
+    }
+}
+
+/// Run `code` in context `c`, streaming execd's events to `out`.
+fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Chunked<'_>) {
+    let started = Instant::now();
+    let mut ws = match Ws::connect(srv, s, &c.kernel) {
+        Ok(w) => w,
+        Err(e) => {
+            out.send(&error_event("KernelConnectionLost", &e, &e, None));
+            return;
+        }
+    };
+    let _ = ws.s.set_read_timeout(Some(Duration::from_secs(3)));
+    let msg_id = super::uuid4();
+    let session = super::uuid4();
+    let req = format!(
+        "{{\"header\":{{\"msg_id\":{},\"username\":\"kern\",\"session\":{},\"date\":{},\"msg_type\":\"execute_request\",\"version\":\"5.3\"}},\"parent_header\":{{}},\"metadata\":{{}},\"content\":{{\"code\":{},\"silent\":false,\"store_history\":true,\"user_expressions\":{{}},\"allow_stdin\":false,\"stop_on_error\":true}},\"channel\":\"shell\",\"buffers\":[]}}",
+        json_str(&msg_id),
+        json_str(&session),
+        json_str(&super::rfc3339_ms(now_ms())),
+        json_str(code)
+    );
+    if ws.send(0x1, req.as_bytes()).is_err() {
+        out.send(&error_event(
+            "KernelConnectionLost",
+            "send failed",
+            "send failed",
+            None,
+        ));
+        return;
+    }
+    let mut count: i64 = 0;
+    let mut error: Option<String> = None;
+    let mut reply = false;
+    let mut idle = false;
+    let mut last_ping = Instant::now();
+    while !(reply && idle) {
+        if last_ping.elapsed() >= Duration::from_secs(3) {
+            last_ping = Instant::now();
+            if !out.send(&text_event("ping", "pong")) {
+                let _ = jupyter_http(
+                    srv,
+                    s,
+                    "POST",
+                    &format!("/api/kernels/{}/interrupt", c.kernel),
+                    None,
+                );
+                return;
+            }
+        }
+        let Some(text) = ws.recv() else {
+            // A read timeout lands here too: keep waiting while the socket is alive.
+            if ws.s.peer_addr().is_ok() && !(reply && idle) {
+                let _ = ws.s.set_read_timeout(Some(Duration::from_secs(3)));
+                continue;
+            }
+            break;
+        };
+        let Ok(m) = json::parse(&text) else {
+            continue;
+        };
+        let parent = m
+            .get("parent_header")
+            .and_then(|p| p.get("msg_id"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if parent != msg_id {
+            continue;
+        }
+        let kind = m
+            .get("header")
+            .and_then(|h| h.get("msg_type"))
+            .and_then(Value::as_str)
+            .or_else(|| m.get("msg_type").and_then(Value::as_str))
+            .unwrap_or("");
+        let content = m.get("content").cloned().unwrap_or(Value::Null);
+        match kind {
+            "stream" => {
+                let name = content
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("stdout");
+                let t = content.get("text").and_then(Value::as_str).unwrap_or("");
+                if !t.is_empty() {
+                    out.send(&text_event(
+                        if name == "stderr" { "stderr" } else { "stdout" },
+                        t,
+                    ));
+                }
+            }
+            "execute_result" => {
+                let n = content
+                    .get("execution_count")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if n > 0 {
+                    count = n;
+                    out.send(&event(
+                        "execution_count",
+                        &format!("\"execution_count\":{n}"),
+                    ));
+                }
+                if let Some(data) = content.get("data").and_then(Value::as_object) {
+                    let members: Vec<String> = data
+                        .iter()
+                        .map(|(k, v)| {
+                            let k = if k == "text/plain" {
+                                "text"
+                            } else {
+                                k.as_str()
+                            };
+                            format!("{}:{}", json_str(k), super::store::to_json(v))
+                        })
+                        .collect();
+                    if !members.is_empty() {
+                        out.send(&event(
+                            "result",
+                            &format!("\"results\":{{{}}}", members.join(",")),
+                        ));
+                    }
+                }
+            }
+            "error" => {
+                let tb: Vec<String> = content
+                    .get("traceback")
+                    .and_then(Value::as_array)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(json_str)
+                    .collect();
+                error = Some(format!(
+                    "\"error\":{{\"ename\":{},\"evalue\":{},\"traceback\":[{}]}}",
+                    json_str(content.get("ename").and_then(Value::as_str).unwrap_or("")),
+                    json_str(content.get("evalue").and_then(Value::as_str).unwrap_or("")),
+                    tb.join(",")
+                ));
+            }
+            "execute_reply" => {
+                reply = true;
+                if let Some(n) = content.get("execution_count").and_then(Value::as_i64) {
+                    count = n;
+                }
+                let st = content
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("ok");
+                if st != "ok" && error.is_none() {
+                    let ename = content
+                        .get("ename")
+                        .and_then(Value::as_str)
+                        .unwrap_or("ExecutionError");
+                    let evalue = content
+                        .get("evalue")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("kernel execution returned status: {st}"));
+                    error = Some(format!(
+                        "\"error\":{{\"ename\":{},\"evalue\":{},\"traceback\":[]}}",
+                        json_str(ename),
+                        json_str(&evalue)
+                    ));
+                }
+            }
+            "status" => match content.get("execution_state").and_then(Value::as_str) {
+                Some("idle") => idle = true,
+                Some("restarting" | "dead") => {
+                    error = Some("\"error\":{\"ename\":\"KernelDied\",\"evalue\":\"the kernel restarted or died\",\"traceback\":[]}".into());
+                    reply = true;
+                    idle = true;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    let _ = ws.send(0x8, &[]);
+    if count > 0 {
+        out.send(&event(
+            "execution_count",
+            &format!("\"execution_count\":{count}"),
+        ));
+    }
+    out.send(&text_event("status", "ok"));
+    match error {
+        Some(e) => {
+            out.send(&event("error", &e));
+        }
+        None => {
+            let ms = u64::try_from(started.elapsed().as_millis())
+                .unwrap_or(0)
+                .max(1);
+            out.send(&event(
+                "execution_complete",
+                &format!("\"execution_time\":{ms}"),
+            ));
+        }
+    }
+}
+
+/// `/code...` (the part after `code`).
+pub(crate) fn code_route(
+    srv: &Arc<Server>,
+    s: &Sbx,
+    req: &Req,
+    body: &mut Body<'_>,
+    w: &mut TcpStream,
+    rest: &[&str],
+) -> Done {
+    let m = req.method.as_str();
+    match (m, rest) {
+        ("POST", ["context"]) => {
+            let v = match json_body(body) {
+                Ok(v) => v,
+                Err(d) => return d,
+            };
+            let language = v
+                .get("language")
+                .and_then(Value::as_str)
+                .unwrap_or("python")
+                .to_string();
+            let cwd = v
+                .get("cwd")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            match create_context(srv, s, &language, &cwd) {
+                Ok(c) => Done::Resp(Resp::json(200, ctx_json(&c))),
+                Err((st, e)) => err(
+                    st,
+                    "RUNTIME_ERROR",
+                    &format!("error creating code context. {e}"),
+                ),
+            }
+        }
+        ("GET", ["contexts"]) => {
+            let Some(language) = req.param("language").filter(|l| !l.is_empty()) else {
+                return err(400, "MISSING_QUERY", "missing query parameter 'language'");
+            };
+            let list: Vec<String> = contexts_of(&s.id, language)
+                .iter()
+                .map(|c| ctx_json(c))
+                .collect();
+            Done::Resp(Resp::json(200, format!("[{}]", list.join(","))))
+        }
+        ("DELETE", ["contexts"]) => {
+            let Some(language) = req.param("language").filter(|l| !l.is_empty()) else {
+                return err(400, "MISSING_QUERY", "missing query parameter 'language'");
+            };
+            for c in contexts_of(&s.id, language) {
+                delete_context(srv, s, &c.id);
+            }
+            Done::Resp(Resp::empty(200))
+        }
+        ("GET", ["contexts", id]) => match ctxs()
+            .as_ref()
+            .and_then(|m| m.get(*id).filter(|c| c.sandbox == s.id).cloned())
+        {
+            Some(c) => Done::Resp(Resp::json(200, ctx_json(&c))),
+            None => err(404, "CONTEXT_NOT_FOUND", &format!("context {id} not found")),
+        },
+        ("DELETE", ["contexts", id]) => {
+            let found = ctxs()
+                .as_ref()
+                .and_then(|m| m.get(*id).filter(|c| c.sandbox == s.id).cloned());
+            match found {
+                Some(c) => {
+                    delete_context(srv, s, &c.id);
+                    Done::Resp(Resp::empty(200))
+                }
+                None => err(404, "CONTEXT_NOT_FOUND", &format!("context {id} not found")),
+            }
+        }
+        ("DELETE", []) => {
+            let Some(id) = req.param("id").filter(|x| !x.is_empty()) else {
+                return err(400, "MISSING_QUERY", "missing query parameter 'id'");
+            };
+            if let Some(c) = ctxs().as_ref().and_then(|m| m.get(id).cloned()) {
+                let _ = jupyter_http(
+                    srv,
+                    s,
+                    "POST",
+                    &format!("/api/kernels/{}/interrupt", c.kernel),
+                    None,
+                );
+            } else if let Some(sess) = lock(&SESSIONS).as_ref().and_then(|m| m.get(id).cloned()) {
+                let _ = sess;
+                kill_marker(srv, s, &format!("sess-{id}"), libc::SIGKILL);
+            }
+            Done::Resp(Resp::empty(200))
+        }
+        ("POST", []) => {
+            let v = match json_body(body) {
+                Ok(v) => v,
+                Err(d) => return d,
+            };
+            let code = v
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if code.is_empty() {
+                return err(
+                    400,
+                    "INVALID_REQUEST",
+                    "invalid request, validation error code is required",
+                );
+            }
+            let cv = v.get("context").cloned().unwrap_or(Value::Null);
+            let id = cv
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let language = cv
+                .get("language")
+                .and_then(Value::as_str)
+                .unwrap_or("python")
+                .to_string();
+            let c = if id.is_empty() {
+                let key = (s.id.clone(), language.clone());
+                let existing = lock(&DEFAULTS)
+                    .as_ref()
+                    .and_then(|m| m.get(&key).cloned())
+                    .and_then(|cid| ctxs().as_ref().and_then(|m| m.get(&cid).cloned()));
+                match existing {
+                    Some(c) => c,
+                    None => match create_context(srv, s, &language, "") {
+                        Ok(c) => {
+                            lock(&DEFAULTS)
+                                .get_or_insert_with(HashMap::new)
+                                .insert(key, c.id.clone());
+                            c
+                        }
+                        Err((st, e)) => {
+                            return err(st, "RUNTIME_ERROR", &format!("error running codes {e}"))
+                        }
+                    },
+                }
+            } else {
+                match ctxs()
+                    .as_ref()
+                    .and_then(|m| m.get(&id).filter(|c| c.sandbox == s.id).cloned())
+                {
+                    Some(c) => c,
+                    None => {
+                        return err(404, "CONTEXT_NOT_FOUND", &format!("context {id} not found"))
+                    }
+                }
+            };
+            if c.busy.swap(true, Ordering::AcqRel) {
+                return err(500, "RUNTIME_ERROR", "error running codes session is busy");
+            }
+            let mut out = start_stream(w);
+            out.send(&text_event("init", &c.id));
+            out.send(&text_event("ping", "pong"));
+            run_in_context(srv, s, &c, &code, &mut out);
+            c.busy.store(false, Ordering::Release);
+            Done::Streamed(out.finish())
+        }
+        _ => err(
+            404,
+            "INVALID_REQUEST",
+            &format!("no route for {} {}", req.method, req.path),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bash sessions.
+
+const ENV_START: &str = "__ENV_DUMP_START__";
+const ENV_END: &str = "__ENV_DUMP_END__";
+const PWD_MARK: &str = "__PWD__:";
+const EXIT_MARK: &str = "__EXIT_CODE__:";
+
+/// `'…'` with every `'` closed, escaped and reopened.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn valid_env_key(k: &str) -> bool {
+    let b = k.as_bytes();
+    !b.is_empty()
+        && (b[0].is_ascii_alphabetic() || b[0] == b'_')
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+}
+
+/// execd's wrapped script: the session's exports, `cd`, the command, then the state markers.
+fn wrapped(command: &str, env: &[(String, String)], cwd: &str) -> String {
+    let mut b = String::new();
+    let mut keys: Vec<&(String, String)> = env
+        .iter()
+        .filter(|(k, v)| {
+            valid_env_key(k)
+                && !matches!(k.as_str(), "PS1" | "PS2" | "PS3" | "PS4" | "PROMPT_COMMAND")
+                && v.len() <= 8192
+        })
+        .collect();
+    keys.sort();
+    for (k, v) in keys {
+        b.push_str(&format!("export {k}={}\n", sh_quote(v)));
+    }
+    if !cwd.is_empty() {
+        b.push_str(&format!("cd {}\n", sh_quote(cwd)));
+    }
+    b.push_str(command);
+    if !command.ends_with('\n') {
+        b.push('\n');
+    }
+    b.push_str("__USER_EXIT_CODE__=$?\n");
+    b.push_str(&format!("printf \"%s\\n\" \"{ENV_START}\"\n"));
+    b.push_str("export -p\n");
+    b.push_str(&format!("printf \"%s\\n\" \"{ENV_END}\"\n"));
+    b.push_str(&format!("printf \"{PWD_MARK}%s\\n\" \"$(pwd)\"\n"));
+    b.push_str(&format!(
+        "printf \"{EXIT_MARK}%s\\n\" \"$__USER_EXIT_CODE__\"\n"
+    ));
+    b.push_str("exit \"$__USER_EXIT_CODE__\"\n");
+    b
+}
+
+/// One line of `export -p`: bash writes `declare -x K="v"`, ash and dash `export K='v'`.
+fn parse_export(line: &str) -> Option<(String, String)> {
+    let rest = line
+        .strip_prefix("declare -x ")
+        .or_else(|| line.strip_prefix("export "))?;
+    let (k, v) = rest.split_once('=')?;
+    if !valid_env_key(k) {
+        return None;
+    }
+    let v = if let Some(inner) = v.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
+        let mut out = String::new();
+        let mut esc = false;
+        for ch in inner.chars() {
+            if esc {
+                out.push(ch);
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    } else if v.starts_with('\'') {
+        // `'a'\''b'` is `a'b`.
+        let mut out = String::new();
+        let mut in_q = false;
+        let mut chars = v.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\'' => in_q = !in_q,
+                '\\' if !in_q => {
+                    if let Some(n) = chars.next() {
+                        out.push(n);
+                    }
+                }
+                c => out.push(c),
+            }
+        }
+        out
+    } else {
+        v.to_string()
+    };
+    Some((k.to_string(), v))
+}
+
+pub(crate) fn session_route(
+    srv: &Arc<Server>,
+    s: &Sbx,
+    req: &Req,
+    body: &mut Body<'_>,
+    w: &mut TcpStream,
+    rest: &[&str],
+) -> Done {
+    let m = req.method.as_str();
+    match (m, rest) {
+        ("POST", []) => {
+            let v = match json_body(body) {
+                Ok(v) => v,
+                Err(d) => return d,
+            };
+            // The session's environment is the env file's; its cwd expands `$NAME` against the
+            // sandbox's environment and that file (execd's `ExpandPathWithEnv`).
+            let fenv = super::execd::file_env(srv, s);
+            let mut all = s.env.clone();
+            all.extend(fenv.iter().cloned());
+            let cwd =
+                super::envfile::expand(v.get("cwd").and_then(Value::as_str).unwrap_or(""), &all);
+            if !cwd.is_empty() {
+                let mk = super::execd::fs_call(
+                    srv,
+                    s,
+                    "mkdir",
+                    &format!("{{\"perms\":{{{}:{{\"mode\":0}}}}}}", json_str(&cwd)),
+                    None,
+                );
+                if let Err(e) = mk {
+                    return err(
+                        500,
+                        "RUNTIME_ERROR",
+                        &format!("error creating session. {}", e.message),
+                    );
+                }
+            }
+            let id = super::uuid4();
+            lock(&SESSIONS).get_or_insert_with(HashMap::new).insert(
+                id.clone(),
+                Arc::new(BashSession {
+                    sandbox: s.id.clone(),
+                    state: Mutex::new((fenv, cwd)),
+                    busy: AtomicBool::new(false),
+                }),
+            );
+            Done::Resp(Resp::json(
+                200,
+                format!("{{\"session_id\":{}}}", json_str(&id)),
+            ))
+        }
+        ("DELETE", [id]) => {
+            let removed = lock(&SESSIONS).as_mut().and_then(|m| m.remove(*id));
+            match removed {
+                Some(_) => {
+                    kill_marker(srv, s, &format!("sess-{id}"), libc::SIGKILL);
+                    Done::Resp(Resp::empty(200))
+                }
+                None => err(404, "SESSION_NOT_FOUND", &format!("session {id} not found")),
+            }
+        }
+        ("POST", [id, "run"]) => {
+            let Some(sess) = lock(&SESSIONS)
+                .as_ref()
+                .and_then(|m| m.get(*id).filter(|x| x.sandbox == s.id).cloned())
+            else {
+                return err(404, "SESSION_NOT_FOUND", &format!("session {id} not found"));
+            };
+            let v = match json_body(body) {
+                Ok(v) => v,
+                Err(d) => return d,
+            };
+            let Some(command) = v
+                .get("command")
+                .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
+            else {
+                return err(
+                    400,
+                    "INVALID_REQUEST",
+                    "invalid request, validation error command is required",
+                );
+            };
+            if sess.busy.swap(true, Ordering::AcqRel) {
+                return err(500, "RUNTIME_ERROR", "session is busy");
+            }
+            let timeout = v
+                .get("timeout")
+                .and_then(Value::as_i64)
+                .filter(|t| *t > 0)
+                .map(|t| Duration::from_millis(u64::try_from(t).unwrap_or(0)));
+            let done = run_session(
+                srv,
+                s,
+                id,
+                &sess,
+                command,
+                v.get("cwd").and_then(Value::as_str),
+                timeout,
+                w,
+            );
+            sess.busy.store(false, Ordering::Release);
+            Done::Streamed(done)
+        }
+        _ => err(
+            404,
+            "INVALID_REQUEST",
+            &format!("no route for {} {}", req.method, req.path),
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_session(
+    srv: &Arc<Server>,
+    s: &Sbx,
+    id: &str,
+    sess: &BashSession,
+    command: &str,
+    cwd_override: Option<&str>,
+    timeout: Option<Duration>,
+    w: &mut TcpStream,
+) -> bool {
+    let started = Instant::now();
+    let (env, cwd) = {
+        let st = lock(&sess.state);
+        let mut all = s.env.clone();
+        all.extend(st.0.iter().cloned());
+        let cwd = cwd_override
+            .filter(|c| !c.is_empty())
+            .map_or_else(|| st.1.clone(), |c| super::envfile::expand(c, &all));
+        (st.0.clone(), cwd)
+    };
+    let script = wrapped(command, &env, &cwd);
+    let mut argv = shell_of(srv, s);
+    argv.push("-c".into());
+    argv.push(script);
+    let spec = CmdSpec {
+        argv,
+        content: command.to_string(),
+        cwd: None,
+        env: Vec::new(),
+        user: None,
+        timeout,
+        background: false,
+        interactive: false,
+        isolate: None,
+    };
+    let marker = format!("sess-{id}");
+    let mut cmd = exec_command(srv, s, &spec, &marker);
+    // One pipe for both streams, as execd gives the session's script one.
+    let mut fds = [0i32; 2];
+    // SAFETY: a valid two-element array for the kernel to fill.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return {
+            let mut out = start_stream(w);
+            out.send(&error_event("RuntimeError", "pipe", "pipe", None));
+            out.finish()
+        };
+    }
+    use std::os::fd::FromRawFd;
+    // SAFETY: both descriptors were just made and are owned once each.
+    let (rd, wr) = unsafe {
+        (
+            std::fs::File::from_raw_fd(fds[0]),
+            std::os::fd::OwnedFd::from_raw_fd(fds[1]),
+        )
+    };
+    let Ok(wr2) = wr.try_clone() else {
+        return false;
+    };
+    cmd.stdout(Stdio::from(wr)).stderr(Stdio::from(wr2));
+    let mut out = start_stream(w);
+    out.send(&text_event("init", id));
+    out.send(&text_event("ping", "pong"));
+    let child = cmd.spawn();
+    drop(cmd);
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            let m = format!("start: {e}");
+            out.send(&error_event("RuntimeError", &m, &m, None));
+            return out.finish();
+        }
+    };
+    // Cut as execd cuts a session's output: after each `\n` and `\r`, the terminator kept.
+    let (tx, rx) = std::sync::mpsc::channel::<(u8, Vec<u8>)>();
+    let reader = std::thread::spawn(move || super::execd::pump_lines(rd, 1, tx));
+    let deadline = timeout.map(|t| started + t);
+    let mut new_env: Vec<(String, String)> = Vec::new();
+    let mut in_env = false;
+    let mut pwd = None;
+    let mut code: Option<i32> = None;
+    let mut timed_out = false;
+    let mut last_ping = Instant::now();
+    loop {
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok((_, frag)) => {
+                let text = String::from_utf8_lossy(&frag).into_owned();
+                let content = text.trim_end_matches(['\n', '\r']);
+                if content == ENV_START {
+                    in_env = true;
+                } else if let Some(prefix) = content.strip_suffix(ENV_START) {
+                    in_env = true;
+                    if !prefix.is_empty() {
+                        out.send(&text_event("stdout", prefix));
+                    }
+                } else if content == ENV_END {
+                    in_env = false;
+                } else if let Some(c) = content.strip_prefix(EXIT_MARK) {
+                    code = c.trim().parse().ok();
+                } else if let Some(p) = content.strip_prefix(PWD_MARK) {
+                    pwd = Some(p.to_string());
+                } else if in_env {
+                    if let Some(kv) = parse_export(content) {
+                        new_env.push(kv);
+                    }
+                } else {
+                    out.send(&text_event("stdout", &text));
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if deadline.is_some_and(|d| Instant::now() >= d) && !timed_out {
+            timed_out = true;
+            kill_marker(srv, s, &marker, libc::SIGKILL);
+        }
+        if last_ping.elapsed() >= Duration::from_secs(3) {
+            last_ping = Instant::now();
+            out.send(&text_event("ping", "pong"));
+        }
+    }
+    let _ = reader.join();
+    let status = child.wait();
+    if timed_out {
+        let m = format!("timeout after {}ms", timeout.map_or(0, |t| t.as_millis()));
+        out.send(&error_event("RuntimeError", &m, &m, None));
+        return out.finish();
+    }
+    {
+        let mut st = lock(&sess.state);
+        if !new_env.is_empty() {
+            st.0 = new_env;
+        }
+        if let Some(p) = pwd {
+            st.1 = p;
+        }
+    }
+    let code = code
+        .or_else(|| status.ok().and_then(|x| x.code()))
+        .unwrap_or(0);
+    if code != 0 {
+        let m = format!("exit status {code}");
+        out.send(&error_event(
+            "CommandExecError",
+            &code.to_string(),
+            &m,
+            Some(code),
+        ));
+    } else {
+        let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+        let extra = if ms > 0 {
+            format!("\"execution_time\":{ms}")
+        } else {
+            String::new()
+        };
+        out.send(&event("execution_complete", &extra));
+    }
+    out.finish()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Isolated sessions.
+
+pub(crate) fn isolated_route(
+    srv: &Arc<Server>,
+    s: &Sbx,
+    req: &Req,
+    body: &mut Body<'_>,
+    w: &mut TcpStream,
+    rest: &[&str],
+) -> Done {
+    super::isolated::route(srv, s, req, body, w, rest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_lines_of_bash_and_ash_read_back() {
+        assert_eq!(
+            parse_export("declare -x A=\"x \\\"y\\\"\""),
+            Some(("A".into(), "x \"y\"".into()))
+        );
+        assert_eq!(
+            parse_export("export B='it'\\''s'"),
+            Some(("B".into(), "it's".into()))
+        );
+        assert_eq!(parse_export("export 9X='a'"), None);
+        assert_eq!(parse_export("declare -x C"), None);
+    }
+
+    #[test]
+    fn a_wrapped_script_restores_then_reports() {
+        let w = wrapped("echo hi", &[("K".into(), "v'q".into())], "/tmp");
+        assert!(
+            w.starts_with("export K='v'\\''q'\ncd '/tmp'\necho hi\n"),
+            "{w}"
+        );
+        assert!(w.contains(EXIT_MARK) && w.contains(PWD_MARK) && w.contains("export -p"));
+    }
+}

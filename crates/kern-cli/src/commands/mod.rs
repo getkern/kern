@@ -2208,6 +2208,10 @@ pub(crate) fn resolve_volume(
         // grants nothing new and refusing `../shared:/x` would only break a legitimate call.
         // `volume::classify` owns the name-or-path decision so this site cannot disagree with it.
         let source = match crate::volume::classify(source) {
+            // `<name>/<sub>`: a directory inside the named volume (`--mount volume-subpath=`).
+            crate::volume::SourceKind::Named if source.contains('/') => {
+                crate::volume::resolve_named_subpath(source)?
+            }
             crate::volume::SourceKind::Named => crate::volume::resolve_named(source)?,
             crate::volume::SourceKind::Path => {
                 // BEFORE THE CREATION BELOW: on a Mac it would make the VM's empty directory where

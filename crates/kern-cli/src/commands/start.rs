@@ -5022,6 +5022,15 @@ pub fn exec(
     let name = BoxName::parse(name).map_err(Error::InvalidBox)?;
     let env = parse_envs(env)?;
     let cmd = default_if_empty(command);
+    // An isolated session's nested namespaces (`kern compat opensandbox`): prepared here, before
+    // anything forks, and run by the exec child. Read from kern's own environment and never passed
+    // to the command (the box's environment replaces this one).
+    if let Some(spec) = crate::global_env("KERN_EXEC_ISOLATE") {
+        let plan = crate::nestedplan::plan_of(&spec.to_string_lossy())
+            .map_err(|e| Error::Cli(format!("exec: isolated session: {e}")))?;
+        kern_isolation::nested::set_exec_isolation(plan)
+            .map_err(|e| Error::Cli(format!("exec: isolated session: {e}")))?;
+    }
     let inst = registry::find_ref(name.as_str())
         .ok_or_else(|| Error::NotRunning(format!("no running box named '{}'", name.as_str())))?;
     // A PAUSED box runs no task, so the exec'd process is placed in a frozen cgroup and never

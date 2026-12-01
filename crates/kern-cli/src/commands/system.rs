@@ -309,7 +309,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
     --volumes-from BOX[:ro|:rw]  Every mount of another box, running, kept, or ended detached
                         within the hour (repeatable); :ro makes them all read-only, and the box's
                         own -v, --mount or --tmpfs on the same path wins
-    --mount type=…,src=…,dst=…  The same mount, written with named fields (repeatable).
+    --mount type=…,src=…,dst=…  The same mount, written with named fields (repeatable); type=volume takes volume-subpath=<dir> for a directory inside the volume.
                         type=bind|volume|tmpfs, src=|source=, dst=|destination=|target=,
                         ro|readonly, tmpfs-size=<sz>. A type= that disagrees with its src is
                         refused rather than reinterpreted

@@ -289,6 +289,36 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Vec<SecretRule>> {
     rest.is_empty().then_some(rules)
 }
 
+/// A rule built from its parts (`kern __egress-set`, which `kern compat opensandbox` feeds from a
+/// credential vault), refused on the same checks the launch pipe's decoder makes: a header name that
+/// is a token, a value without control bytes, a host that is a domain.
+pub(crate) fn rule_from_parts(
+    host: &str,
+    header: &str,
+    value: &str,
+    secret: &str,
+) -> Result<SecretRule, String> {
+    if !super::valid_allow_entry(host) || host.parse::<std::net::IpAddr>().is_ok() {
+        return Err(format!("egress secret: {host:?} is not a domain"));
+    }
+    if !is_token(header) {
+        return Err(format!("egress secret: {header:?} is not a header name"));
+    }
+    if value.is_empty() || value.bytes().any(|c| c < 0x20 || c == 0x7f) {
+        return Err("egress secret: a value must be non-empty and free of control bytes".into());
+    }
+    Ok(SecretRule {
+        host: host.trim_matches('.').to_ascii_lowercase(),
+        header: header.to_string(),
+        value: value.to_string(),
+        secret: if secret.is_empty() {
+            value.to_string()
+        } else {
+            secret.to_string()
+        },
+    })
+}
+
 /// The rule for `host`, by exact name: a subdomain of a rule's host gets no key.
 pub(crate) fn rule_for<'a>(rules: &'a [SecretRule], host: &str) -> Option<&'a SecretRule> {
     let h = super::normalized_host(host)?;

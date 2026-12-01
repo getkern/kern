@@ -161,6 +161,40 @@ pub fn resolve_named(name: &str) -> Result<String, Error> {
     Ok(real.to_string_lossy().into_owned())
 }
 
+/// `<name>/<sub>` (`--mount type=volume,src=<name>,volume-subpath=<sub>`): the directory `<sub>`
+/// inside the named volume, which must exist. Resolved with every link followed and REFUSED unless
+/// the result is still inside the volume's own directory: a box writes its volumes, and a link it
+/// planted there (`data -> /home/u/.ssh`) must not carry the bind out to the host.
+pub fn resolve_named_subpath(spec: &str) -> Result<String, Error> {
+    let Some((name, sub)) = spec.split_once('/') else {
+        return resolve_named(spec);
+    };
+    if sub.is_empty()
+        || sub
+            .split('/')
+            .any(|c| c.is_empty() || c == "." || c == "..")
+    {
+        return Err(Error::Volume(format!(
+            "volume '{name}': the sub-path {sub:?} must be a relative path without '.' or '..'"
+        )));
+    }
+    let root = resolve_named(name)?;
+    let root = std::path::PathBuf::from(root);
+    let real = std::fs::canonicalize(root.join(sub))
+        .map_err(|e| Error::Volume(format!("volume '{name}': sub-path {sub:?}: {e}")))?;
+    if !real.starts_with(&root) || real == root {
+        return Err(Error::Volume(format!(
+            "volume '{name}': sub-path {sub:?} leads outside the volume"
+        )));
+    }
+    if !real.is_dir() {
+        return Err(Error::Volume(format!(
+            "volume '{name}': sub-path {sub:?} is not a directory"
+        )));
+    }
+    Ok(real.to_string_lossy().into_owned())
+}
+
 /// The file that names where a volume's files are, for a volume made with `--path`.
 const DEVICE_FILE: &str = "device";
 
