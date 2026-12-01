@@ -337,3 +337,60 @@ fn a_paste_into_top_does_not_restart_or_pause_the_selected_box() {
     assert_eq!(top.quit(), Some(0), "`q` quits kern top with 0");
     let _ = w.out(&["rm", "-f", name]);
 }
+
+/// `kern top <box>` lists an `exec --isolate` session too, which runs in a pid namespace nested in
+/// the box's, and not a process of another box. MEASURED: the session and its `kern-exec` were
+/// missing, because only the box's own pid namespace was listed.
+#[test]
+fn top_of_a_box_lists_its_isolated_session_and_not_another_box() {
+    let w = World::new("iso");
+    let (ok, why) = w.out(&[
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        "topiso-a",
+        "alpine:latest",
+        "sleep",
+        "60",
+    ]);
+    if !ok {
+        eprintln!("skip: no box here: {why}");
+        return;
+    }
+    let (ok, why) = w.out(&["exec", "-d", "--isolate", "topiso-a", "sleep", "59"]);
+    assert!(ok, "exec --isolate: {why}");
+    let (ok, why) = w.out(&[
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        "topiso-b",
+        "alpine:latest",
+        "sleep",
+        "58",
+    ]);
+    assert!(ok, "second box: {why}");
+    let mut listing = String::new();
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        listing = w.out(&["top", "topiso-a"]).1;
+        if listing.contains("sleep 59") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = w.out(&["stop", "topiso-a", "topiso-b"]);
+    assert!(
+        listing.contains("sleep 60"),
+        "the box's own process:\n{listing}"
+    );
+    assert!(
+        listing.contains("sleep 59"),
+        "the isolated session:\n{listing}"
+    );
+    assert!(
+        !listing.contains("sleep 58"),
+        "another box's process:\n{listing}"
+    );
+}

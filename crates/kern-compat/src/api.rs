@@ -2847,6 +2847,24 @@ pub const TOP_TITLES: [&str; 8] = ["UID", "PID", "PPID", "C", "STIME", "TTY", "T
 
 /// Every process in the pid namespace `pid1` is in, in pid order, one row of [`TOP_TITLES`] each,
 /// with host pids, as Docker's daemon gives `docker top`. `None` when `pid1` is gone.
+/// The cgroup directory of the box `pid1` is the init of, when that cgroup is the box's alone: the
+/// deepest component of its path named `kern-box-...`, the per-box cgroup kern makes.
+fn box_cgroup_dir(pid1: i32) -> Option<std::path::PathBuf> {
+    let text = std::fs::read_to_string(format!("/proc/{pid1}/cgroup")).ok()?;
+    let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
+    let mut keep = 0;
+    for (i, part) in path.split('/').enumerate() {
+        if part.starts_with("kern-box-") {
+            keep = i;
+        }
+    }
+    if keep == 0 {
+        return None;
+    }
+    let sub: Vec<&str> = path.split('/').take(keep + 1).collect();
+    Some(std::path::Path::new("/sys/fs/cgroup").join(sub.join("/").trim_start_matches('/')))
+}
+
 pub fn box_processes(pid1: i32) -> Option<Vec<Vec<String>>> {
     let ns = std::fs::read_link(format!("/proc/{pid1}/ns/pid")).ok()?;
     // SAFETY: sysconf has no preconditions.
@@ -2857,15 +2875,45 @@ pub fn box_processes(pid1: i32) -> Option<Vec<Vec<String>>> {
         .find_map(|l| l.strip_prefix("btime "))
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(0);
-    let mut rows: Vec<(i32, Vec<String>)> = std::fs::read_dir("/proc")
+    let pids: Vec<(i32, Option<std::path::PathBuf>)> = std::fs::read_dir("/proc")
         .map(|d| {
             d.flatten()
                 .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
-                .filter(|p| std::fs::read_link(format!("/proc/{p}/ns/pid")).is_ok_and(|n| n == ns))
-                .filter_map(|p| Some((p, ps_row(p, hz, boot)?)))
+                .map(|p| (p, std::fs::read_link(format!("/proc/{p}/ns/pid")).ok()))
                 .collect()
         })
         .unwrap_or_default();
+    let mut members: std::collections::HashSet<i32> = pids
+        .iter()
+        .filter(|(_, n)| n.as_ref() == Some(&ns))
+        .map(|(p, _)| *p)
+        .collect();
+    // AND EVERY OTHER PROCESS OF THE BOX'S OWN CGROUP. `kern exec --isolate` runs its session in a
+    // pid namespace nested in the box's, and its `kern-exec` is not dumpable, so its namespace link
+    // cannot be read: a same-namespace filter left both out (MEASURED: `kern top <box>` showed the
+    // box's `sleep 300` and neither the session nor its `kern-exec`). `kern exec` joins the box's
+    // cgroup before it enters the box, so the cgroup has them all. Only a cgroup of this box alone
+    // (`kern-box-<name>-...`) is read: under a shared one the namespace is the whole answer.
+    if let Some(dir) = box_cgroup_dir(pid1) {
+        let mut stack = vec![dir];
+        while let Some(d) = stack.pop() {
+            if let Ok(procs) = std::fs::read_to_string(d.join("cgroup.procs")) {
+                members.extend(procs.lines().filter_map(|l| l.trim().parse::<i32>().ok()));
+            }
+            if let Ok(rd) = std::fs::read_dir(&d) {
+                stack.extend(
+                    rd.flatten()
+                        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                        .map(|e| e.path()),
+                );
+            }
+        }
+    }
+    let mut rows: Vec<(i32, Vec<String>)> = pids
+        .iter()
+        .filter(|(p, _)| members.contains(p))
+        .filter_map(|(p, _)| Some((*p, ps_row(*p, hz, boot)?)))
+        .collect();
     rows.sort_by_key(|(p, _)| *p);
     // THE HOST'S ACCOUNT NAME, as `ps -ef` prints it on the host for Docker's daemon (`root`, not
     // `0`); a uid with no line in the host's /etc/passwd stays a number, as `ps` leaves it.
