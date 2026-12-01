@@ -303,3 +303,126 @@ fn pump_both(client: &mut TcpStream, up: &TcpStream) {
     let _ = u3.shutdown(std::net::Shutdown::Write);
     let _ = t.join();
 }
+
+/// One direct listener: the host port it took, and the flag that ends it.
+struct Direct {
+    port: u16,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The direct listeners, by (sandbox id, sandbox port).
+static DIRECT: std::sync::Mutex<Option<std::collections::HashMap<(String, u16), Direct>>> =
+    std::sync::Mutex::new(None);
+
+fn direct_map(
+) -> std::sync::MutexGuard<'static, Option<std::collections::HashMap<(String, u16), Direct>>> {
+    DIRECT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// `host:port` on this machine that reaches `port` in the sandbox with no header: what OpenSandbox's
+/// Docker backend gives for its published port 8080 when the client does not ask for the server
+/// proxy (`use_server_proxy=false`, the SDK's default). Programs written for it call that address
+/// with a plain HTTP client, MEASURED: their `aio-sandbox` example polls `/v1/shell/sessions` with
+/// `requests` and no header, and never became ready behind the token-checking proxy.
+///
+/// A listener on the server's own address and a free port, made at the first request and kept for
+/// the sandbox's life; every connection is opened into the box as the proxy route opens it
+/// (`connect`), and counts as access (renew-on-access, wake-on-access).
+pub(crate) fn direct_endpoint(srv: &Arc<Server>, s: &Sbx, port: u16) -> std::io::Result<String> {
+    let host = srv
+        .authority
+        .rsplit_once(':')
+        .map_or("127.0.0.1", |(h, _)| h)
+        .to_string();
+    let key = (s.id.clone(), port);
+    if let Some(d) = direct_map().as_ref().and_then(|m| m.get(&key)) {
+        return Ok(format!("{host}:{}", d.port));
+    }
+    let bind_ip: std::net::IpAddr = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let listener = std::net::TcpListener::bind((bind_ip, 0))?;
+    let local = listener.local_addr()?.port();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let mut g = direct_map();
+        let m = g.get_or_insert_with(std::collections::HashMap::new);
+        // Another request for the same port made one meanwhile: keep that one.
+        if let Some(d) = m.get(&key) {
+            return Ok(format!("{host}:{}", d.port));
+        }
+        m.insert(
+            key.clone(),
+            Direct {
+                port: local,
+                stop: Arc::clone(&stop),
+            },
+        );
+    }
+    let srv2 = Arc::clone(srv);
+    let id = s.id.clone();
+    std::thread::Builder::new()
+        .name("osb-direct".into())
+        .spawn(move || direct_accept(&srv2, &listener, &id, port, &stop))?;
+    Ok(format!("{host}:{local}"))
+}
+
+fn direct_accept(
+    srv: &Arc<Server>,
+    listener: &std::net::TcpListener,
+    id: &str,
+    port: u16,
+    stop: &std::sync::atomic::AtomicBool,
+) {
+    use std::sync::atomic::Ordering;
+    for conn in listener.incoming() {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        let Ok(mut client) = conn else { continue };
+        let Some(s) = lookup(srv, id) else {
+            break; // the sandbox is gone: so is its address
+        };
+        super::lifehooks::touch(srv, id);
+        let srv2 = Arc::clone(srv);
+        let _ = std::thread::Builder::new()
+            .name("osb-direct-conn".into())
+            .spawn(move || {
+                if let Ok(up) = connect(&srv2, &s, port) {
+                    let _ = up.set_nodelay(true);
+                    let _ = client.set_nodelay(true);
+                    pump_both(&mut client, &up);
+                }
+            });
+    }
+    direct_map()
+        .as_mut()
+        .map(|m| m.remove(&(id.to_string(), port)));
+}
+
+/// End every direct listener of a sandbox (it is being deleted).
+pub(crate) fn close_direct(id: &str) {
+    use std::sync::atomic::Ordering;
+    let ports: Vec<(u16, Arc<std::sync::atomic::AtomicBool>)> = direct_map()
+        .as_mut()
+        .map(|m| {
+            let keys: Vec<(String, u16)> = m.keys().filter(|(i, _)| i == id).cloned().collect();
+            keys.iter()
+                .filter_map(|k| m.remove(k))
+                .map(|d| (d.port, d.stop))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (p, stop) in ports {
+        stop.store(true, Ordering::Release);
+        // Wake the blocking accept so it sees the flag.
+        let _ = TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], p)),
+            std::time::Duration::from_millis(200),
+        );
+    }
+}

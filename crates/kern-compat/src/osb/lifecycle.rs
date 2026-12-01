@@ -933,6 +933,7 @@ fn page_json(items: Vec<String>, page: u64, size: u64) -> String {
 fn remove_sandbox(srv: &Arc<Server>, s: &Sbx) {
     srv.store.update(&s.id, |r| r.deleting = true);
     super::execd::forget_sandbox(srv, &s.id);
+    super::proxy::close_direct(&s.id);
     let srv2 = Arc::clone(srv);
     let (id, boxname) = (s.id.clone(), s.boxname.clone());
     let spawned = std::thread::Builder::new()
@@ -957,6 +958,7 @@ fn delete(srv: &Arc<Server>, id: &str) -> Done {
 
 /// An expired sandbox: its box and record go, synchronously (the caller is about to answer 404).
 fn expire(srv: &Server, s: &Sbx) {
+    super::proxy::close_direct(&s.id);
     let _ = kern(srv, &["rm", "-f", &s.boxname]);
     srv.store.remove(&s.id);
 }
@@ -1150,6 +1152,24 @@ fn endpoint(srv: &Arc<Server>, req: &Req, id: &str, port: &str) -> Done {
             return bad("expires must be a decimal number of seconds since the epoch");
         }
     }
+    // The sandbox's HTTP port, asked for without the server proxy: a direct address with no
+    // header, as OpenSandbox's Docker backend publishes it (see `proxy::direct_endpoint`).
+    let server_proxy = req
+        .param("use_server_proxy")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    if p == DIRECT_PORT && !server_proxy {
+        return match super::proxy::direct_endpoint(srv, &s, p) {
+            Ok(addr) => Done::Resp(Resp::json(
+                200,
+                format!("{{\"endpoint\":{},\"headers\":{{}}}}", json_str(&addr)),
+            )),
+            Err(e) => Done::Resp(http::err(
+                500,
+                "KERN::SANDBOX_PORT_UNREACHABLE",
+                &format!("cannot open a direct address for port {p}: {e}"),
+            )),
+        };
+    }
     Done::Resp(Resp::json(
         200,
         format!(
@@ -1159,6 +1179,9 @@ fn endpoint(srv: &Arc<Server>, req: &Req, id: &str, port: &str) -> Done {
         ),
     ))
 }
+
+/// The one sandbox port OpenSandbox's Docker backend publishes directly (its HTTP port).
+const DIRECT_PORT: u16 = 8080;
 
 // ---------------------------------------------------------------------------------------------
 // Diagnostics.

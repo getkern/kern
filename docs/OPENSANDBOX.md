@@ -53,7 +53,7 @@ image already pulled.
 | Egress | the network policy, read and changed while the sandbox runs, and the credential vault for inline credentials |
 | Lifecycle policies | renew on access, pause on idle, preStart and periodic hooks |
 | Hardening | the isolation file's floor (below) |
-| Ports | `/sandboxes/<id>/proxy/<port>/...`, WebSocket included |
+| Ports | `/sandboxes/<id>/proxy/<port>/...`, WebSocket included; port 8080 asked for without the server proxy (the SDKs' default) gets a direct loopback address with no header, as OpenSandbox's Docker backend publishes it |
 
 Each sandbox is a kern box named `osb-<id>`, with the label `opensandbox.id`; `kern ps` and
 `kern top` list it with the other boxes.
