@@ -2626,24 +2626,39 @@ fn run_init(
     // THE APPLICATION SIGNALS TOO, not only TERM and INT: an entrypoint that reloads on HUP, rotates
     // on USR1/USR2 or resizes on WINCH gets them whether they come from `kern stop`/`kern kill` or
     // from a process of the box (`kill -HUP 1`, which the kernel delivers to PID 1 only because a
-    // handler is installed; SIGKILL from inside stays ignored). The job-control and synchronous
-    // signals are not forwarded.
+    // handler is installed; SIGKILL from inside stays ignored).
+    //
+    // EVERY SIGNAL A PROCESS CAN BE SENT, as Docker's `--init` (tini) forwards them: CONT and TSTP,
+    // PWR, URG, the real-time ones, all of them. MEASURED: `kern kill -s CONT` answered 0 and never
+    // reached the entrypoint's `trap ... CONT`, which fired under `docker run --init`. Left out, as
+    // tini leaves them: CHLD (this init's own reaping), the synchronous faults (FPE, ILL, SEGV, BUS,
+    // ABRT, TRAP, SYS: they are about this process, not a request to pass on), TTIN and TTOU, and
+    // KILL and STOP, which no handler can catch. Signals 32 and 33 belong to the C library.
     CHILD.store(child, std::sync::atomic::Ordering::SeqCst);
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
         sa.sa_sigaction = forward as extern "C" fn(libc::c_int) as usize;
         sa.sa_flags = 0; // no SA_RESTART
         libc::sigemptyset(&mut sa.sa_mask);
-        for sig in [
-            libc::SIGTERM,
-            libc::SIGINT,
-            libc::SIGHUP,
-            libc::SIGQUIT,
-            libc::SIGUSR1,
-            libc::SIGUSR2,
-            libc::SIGALRM,
-            libc::SIGWINCH,
-        ] {
+        for sig in 1..libc::SIGRTMAX() + 1 {
+            if matches!(
+                sig,
+                libc::SIGCHLD
+                    | libc::SIGKILL
+                    | libc::SIGSTOP
+                    | libc::SIGFPE
+                    | libc::SIGILL
+                    | libc::SIGSEGV
+                    | libc::SIGBUS
+                    | libc::SIGABRT
+                    | libc::SIGTRAP
+                    | libc::SIGSYS
+                    | libc::SIGTTIN
+                    | libc::SIGTTOU
+            ) || (32..=33).contains(&sig)
+            {
+                continue;
+            }
             libc::sigaction(sig, &sa, std::ptr::null_mut());
         }
     }
