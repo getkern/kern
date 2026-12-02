@@ -101,7 +101,9 @@ root, every capability dropped, no new privileges, a denied syscall kills, 512 M
 64 MiB `/tmp`, 30 s), prints what it printed and exits with its code; `-l node|sh`, `--image`,
 `--memory`, `--timeout`, and `-` reads the code from stdin. `kern sandbox create dev` keeps one up for
 `kern sandbox exec dev '...'` until `kern sandbox rm dev`; `--gpus` grants NVIDIA cards, as for a box. They are listed by `kern sandbox ls`,
-`history`, `stats` and `show` as kind `sandbox-cli`. Bare `kern` lists five runnable commands for
+`history`, `stats` and `show` as kind `sandbox-cli`; `kern sandbox exec` and `rm` also take any other
+sandbox by the name `kern sandbox ls` prints (an SDK's, a kept one, an OpenSandbox one), never a plain
+box. Bare `kern` lists five runnable commands for
 containers and five for sandboxes, and a build's hint is `kern run <tag>`. In `kern top` the
 Sandboxes tab acts on a live sandbox as the Boxes tab does on a box (Enter its live log, `s` stop, `p`/`u`,
 `S` stop them all, each stop asked first), and Enter on a finished one shows its recorded code and output. A FROM column says who started each

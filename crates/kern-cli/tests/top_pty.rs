@@ -448,3 +448,47 @@ fn top_json_says_which_running_box_is_a_sandbox() {
         "the counts split the two the same way: {frame}"
     );
 }
+
+/// `kern sandbox rm` takes every sandbox `kern sandbox ls` lists, by the name it prints there, and
+/// never a plain box. MEASURED: `ls` listed an OpenSandbox sandbox and `rm` of that name answered "no
+/// sandbox named ... (`kern sandbox ls` lists them)".
+#[test]
+fn sandbox_rm_takes_what_sandbox_ls_lists_and_not_a_plain_box() {
+    let w = World::new("sbxrm");
+    // `kern box`, as the SDKs start theirs: `kern run` refuses a sandbox's name for a container.
+    let (ok, why) = w.out(&[
+        "box",
+        "pysbx-rmtest",
+        "--image",
+        "alpine:latest",
+        "-d",
+        "--",
+        "sleep",
+        "60",
+    ]);
+    if !ok {
+        eprintln!("skip: no box here: {why}");
+        return;
+    }
+    let (ok, why) = w.out(&[
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        "plain-rmtest",
+        "alpine:latest",
+        "sleep",
+        "60",
+    ]);
+    assert!(ok, "plain box: {why}");
+    let (_, ls) = w.out(&["sandbox", "ls"]);
+    let (rm_ok, rm) = w.out(&["sandbox", "rm", "pysbx-rmtest"]);
+    let (plain_ok, plain) = w.out(&["sandbox", "rm", "plain-rmtest"]);
+    let (_, ps) = w.out(&["ps"]);
+    let _ = w.out(&["stop", "plain-rmtest", "pysbx-rmtest"]);
+    assert!(ls.contains("pysbx-rmtest"), "ls lists it: {ls}");
+    assert!(rm_ok, "rm of a listed sandbox: {rm}");
+    assert!(!ps.contains("pysbx-rmtest"), "it is gone: {ps}");
+    assert!(!plain_ok, "a plain box is not a sandbox: {plain}");
+    assert!(ps.contains("plain-rmtest"), "and it is left running: {ps}");
+}

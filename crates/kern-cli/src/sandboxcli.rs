@@ -511,7 +511,7 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
         }
         Verb::Exec { name, lang, code } => {
             let code = &code_of(code)?;
-            let full = format!("{PREFIX}{name}");
+            let full = resolve(name);
             // In this verb's words: `kern exec`'s own refusal names `clisbx-<name>`.
             if crate::registry::find(&full).is_none() {
                 return Err(Error::NotRunning(if stopped(&full) {
@@ -529,7 +529,7 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
             Ok(finish(&full, *lang, code, out))
         }
         Verb::Rm { name } => {
-            let full = format!("{PREFIX}{name}");
+            let full = resolve(name);
             // `kern rm -f` succeeds on a name that is not there, so "removed" was said of nothing.
             // A STOPPED ONE IS STILL THERE: its exited row waits in `kern ps -a` until it is
             // removed. MEASURED: the check read only the running boxes, and `rm` of a stopped
@@ -539,14 +539,41 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
                     "no sandbox named '{name}' (`kern sandbox ls` lists them)"
                 )));
             }
+            let osb = crate::history::kind_of(&full) == "sandbox-osb";
             let (code, _, stderr) = kern_captured(&["rm".to_string(), "-f".to_string(), full])?;
             if code != 0 {
                 let _ = std::io::Write::write_all(&mut std::io::stderr(), &stderr);
             } else {
                 println!("sandbox '{name}' removed");
+                if osb {
+                    eprintln!(
+                        "kern: the OpenSandbox server that made it reports it as exited until its \
+                         API deletes it (the SDK's `kill()`)"
+                    );
+                }
             }
             Ok(code)
         }
+    }
+}
+
+/// The box a name given to `kern sandbox exec`/`rm` means: this verb's own sandbox (`clisbx-<name>`)
+/// first, as before; else the name exactly as `kern sandbox ls` prints it, when that is a sandbox
+/// of another kind (an SDK's, a kept one, an OpenSandbox one) that is running or stopped. MEASURED:
+/// `kern sandbox ls` listed `osb-...` and `kern sandbox rm osb-...` answered "no sandbox named
+/// 'osb-...' (`kern sandbox ls` lists them)", the list it pointed to contradicting it. A plain box
+/// is never taken: these verbs are for sandboxes.
+fn resolve(name: &str) -> String {
+    let own = format!("{PREFIX}{name}");
+    if crate::registry::find_ref(&own).is_some() || stopped(&own) {
+        return own;
+    }
+    let other = crate::history::kind_of(name) != "box"
+        && (crate::registry::find_ref(name).is_some() || stopped(name));
+    if other {
+        name.to_string()
+    } else {
+        own
     }
 }
 
