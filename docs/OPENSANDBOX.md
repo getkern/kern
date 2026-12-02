@@ -67,9 +67,13 @@ from the process list.
 waits for the image's Jupyter server and its first kernel to start: 3.6 s on the development machine
 with one CPU, 12.5 s with `cpu: "0.25"`. `serve --warm python` (several: `--warm python,java`) starts
 that context in the background as soon as each sandbox is created; the extension
-`kern.interpreter.warm` does it for one sandbox (`""` turns the server's `--warm` off for it). A
-client that does something else first then finds the kernel ready: with one CPU and the first run 5 s
-after the create, it answered in 8 ms instead of 536 ms. The cost is a running kernel per language
+`kern.interpreter.warm` does it for one sandbox (`""` turns the server's `--warm` off for it). The
+languages are the code interpreter's: `python`, `java`, `go`, `typescript`, `javascript`, `bash`. It
+cannot make the image start faster: a first run still waits for whatever is left of that start, and
+finds the kernel ready only once the start is over. With one CPU and the first run 5 s after the
+create, it answered in 8 ms instead of 536 ms on the development machine; on a slower WSL2 machine,
+whose image took longer than 5 s to start, the same run waited 5.9 to 11 s, and 17 to 69 ms when it
+came 25 s after the create. The cost is a running kernel per language
 for a sandbox that may never run code: 59 MB for Python (the sandbox at 164 MB instead of 105 MB,
 20 s after the create, three times), so it is off unless asked for.
 
