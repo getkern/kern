@@ -337,14 +337,19 @@ fn acquire(busy: &AtomicBool) -> bool {
     }
 }
 
+/// The languages OpenSandbox's code interpreter names (its SDK's `SupportedLanguage`).
+const LANGUAGES: [&str; 6] = ["python", "java", "go", "typescript", "javascript", "bash"];
+
 /// The code-interpreter languages of `serve --warm` or of a sandbox's `kern.interpreter.warm`
-/// extension: `python` or `python,java`, each a lowercase language name, none twice.
+/// extension: `python` or `python,java`, each one the interpreter names, none twice. MEASURED: a
+/// name that only had to be lowercase (`sbagliato`) was accepted, and its warm-up failed unseen.
 pub(crate) fn warm_languages(v: &str) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     for l in v.split(',').map(str::trim) {
-        if l.is_empty() || !l.bytes().all(|b| b.is_ascii_lowercase()) {
+        if !LANGUAGES.contains(&l) {
             return Err(format!(
-                "{l:?} is not a language name (python, java, go, typescript, ...)"
+                "{l:?} is not a language of the code interpreter ({})",
+                LANGUAGES.join(", ")
             ));
         }
         if !out.iter().any(|x| x == l) {
@@ -429,7 +434,9 @@ fn create_context(
     language: &str,
     cwd: &str,
 ) -> Result<Arc<Ctx>, (u16, String)> {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    // The image's Jupyter server can take minutes to come up on a slow host (see
+    // `KERNEL_READY_WAIT`); a server that never comes is reported once this is over.
+    let deadline = Instant::now() + Duration::from_secs(180);
     let mut last = String::new();
     while Instant::now() < deadline {
         match try_create_context(srv, s, language, cwd) {
@@ -697,8 +704,12 @@ impl Ws {
     }
 }
 
-/// The longest wait for a kernel connection that answers.
-const KERNEL_READY_WAIT: Duration = Duration::from_secs(60);
+/// The longest wait for a kernel connection that answers. Long, because the wait ends earlier on
+/// its own: a client that gave up is seen within a second (`open_ready`'s `still_wanted`), and a
+/// warm-up ends with its sandbox. MEASURED at 60 s: a sandbox with cpu 0.25 on WSL2 took over 71 s
+/// to install and start its kernels, and the call waiting for it, with its client still there, got
+/// an error instead of its result.
+const KERNEL_READY_WAIT: Duration = Duration::from_secs(300);
 /// How long one fresh connection is given to answer its `kernel_info_request`.
 const KERNEL_INFO_WAIT: Duration = Duration::from_secs(5);
 /// The pause between opening a connection and the first message on it.
@@ -1658,9 +1669,14 @@ mod warm_tests {
             warm_languages("python, java,python").unwrap(),
             ["python", "java"]
         );
+        assert_eq!(
+            warm_languages("go,typescript,javascript,bash").unwrap(),
+            ["go", "typescript", "javascript", "bash"]
+        );
         assert!(warm_languages("").is_err());
         assert!(warm_languages("py,").is_err());
         assert!(warm_languages("Python").is_err());
         assert!(warm_languages("py thon").is_err());
+        assert!(warm_languages("sbagliato").is_err());
     }
 }
