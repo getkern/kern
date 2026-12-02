@@ -1978,11 +1978,11 @@ pub fn inspect_formatted(name: &str, json: bool, format: Option<&str>) -> Result
             "HostConfig.Init" => b.as_ref().map(|i| box_runs_init(i).to_string()),
             // Docker prints `null` for a container started with none.
             "HostConfig.SecurityOpt" => b.as_ref().map(|i| {
-                let j = security_opt_json(i);
-                if j == "[]" {
+                let opts = security_opts(i);
+                if opts.is_empty() {
                     "null".to_string()
                 } else {
-                    j
+                    kern_common::json_array(&opts, |o| json_str(o))
                 }
             }),
             // Every label as a JSON object, which is the shape `{{json .Config.Labels}}` asks for
@@ -2100,14 +2100,6 @@ pub fn inspect_formatted(name: &str, json: bool, format: Option<&str>) -> Result
     Ok(())
 }
 
-/// `Mounts` as `docker inspect` prints it, from a box's mount record (see `mount_record_of`): one
-/// object per mount, `Type` `volume` (with `Name` and `Driver`) or `bind`, `Source`, `Destination` and
-/// `RW`. `None` when the record could not be kept (`!`, a box with more mounts than its line holds) or
-/// read: refused, never an empty list that reads as "no mounts".
-///
-/// WHY: a harness asks `docker inspect -f '{{json .Mounts}}'` where a container's data lives, and kern
-/// refused the template and printed no mounts in its own JSON (an external run on WSL2 against Docker
-/// 29.2.1, 3/3); `--volumes-from` already reads this same record.
 /// Does this running box run kern's init as PID 1 (`--init`)? Read from the process, which names
 /// itself `kern-init` before the workload starts; `false` when it cannot be read.
 fn box_runs_init(b: &registry::Instance) -> bool {
@@ -2119,7 +2111,7 @@ fn box_runs_init(b: &registry::Instance) -> bool {
 /// The box's security options as `--security-opt` spells them, from its record: `no-new-privileges`,
 /// `seccomp-deny=kill`, `seccomp-deny-extra=NAME,...` and `apparmor=PROFILE`, each only when it is in
 /// force; `[]` for none.
-fn security_opt_json(b: &registry::Instance) -> String {
+fn security_opts(b: &registry::Instance) -> Vec<String> {
     let mut opts: Vec<String> = Vec::new();
     if b.no_new_privs {
         opts.push("no-new-privileges".into());
@@ -2134,10 +2126,22 @@ fn security_opt_json(b: &registry::Instance) -> String {
     if !b.apparmor.is_empty() {
         opts.push(format!("apparmor={}", b.apparmor));
     }
-    let items: Vec<String> = opts.iter().map(|o| json_str(o)).collect();
-    format!("[{}]", items.join(","))
+    opts
 }
 
+/// [`security_opts`] as a JSON array, `[]` for none.
+fn security_opt_json(b: &registry::Instance) -> String {
+    kern_common::json_array(&security_opts(b), |o| json_str(o))
+}
+
+/// `Mounts` as `docker inspect` prints it, from a box's mount record (see `mount_record_of`): one
+/// object per mount, `Type` `volume` (with `Name` and `Driver`) or `bind`, `Source`, `Destination` and
+/// `RW`. `None` when the record could not be kept (`!`, a box with more mounts than its line holds) or
+/// read: refused, never an empty list that reads as "no mounts".
+///
+/// WHY: a harness asks `docker inspect -f '{{json .Mounts}}'` where a container's data lives, and kern
+/// refused the template and printed no mounts in its own JSON (an external run on WSL2 against Docker
+/// 29.2.1, 3/3); `--volumes-from` already reads this same record.
 pub(crate) fn mounts_json(record: &str) -> Option<String> {
     if record.trim() == "!" {
         return None;
@@ -2152,6 +2156,28 @@ pub(crate) fn mounts_json(record: &str) -> Option<String> {
             json_str(dst)
         )
     };
+    // A NAMED VOLUME, and one mounted with a subpath (`--mount ...,volume-subpath=SUB`, recorded as
+    // `NAME/SUB`): still that volume, as Docker shows it, `Name` and the volume's own `Source`, the
+    // subpath in `VolumeOptions.Subpath` (Docker keeps it in `HostConfig.Mounts`). MEASURED: it read
+    // as a `bind` of the source `NAME/SUB`. `None` for a source that is not a named volume.
+    let volume = |src: &str, dst: &str, rw: bool| -> Option<String> {
+        let (vol, sub) = src.split_once('/').unwrap_or((src, ""));
+        if !crate::volume::is_named(vol) {
+            return None;
+        }
+        let source = crate::volume::volumes_dir().join(vol).join("data");
+        let opts = if sub.is_empty() {
+            String::new()
+        } else {
+            format!(",\"VolumeOptions\":{{\"Subpath\":{}}}", json_str(sub))
+        };
+        Some(format!(
+            "{{\"Type\":\"volume\",\"Name\":{},\"Source\":{},\"Destination\":{},\"Driver\":\"local\",\"Mode\":\"\",\"RW\":{rw},\"Propagation\":\"\"{opts}}}",
+            json_str(vol),
+            json_str(&source.to_string_lossy()),
+            json_str(dst)
+        ))
+    };
     let mut items: Vec<String> = Vec::with_capacity(volumes.len() + mounts.len());
     for spec in &volumes {
         if crate::volume::is_network(spec) {
@@ -2162,47 +2188,12 @@ pub(crate) fn mounts_json(record: &str) -> Option<String> {
             continue;
         };
         let rw = !fields.next().unwrap_or("").split(',').any(|o| o == "ro");
-        // A NAMED VOLUME WITH A SUBPATH (`--mount ...,volume-subpath=SUB`) is recorded as
-        // `NAME/SUB`. It is still that volume, as Docker shows it: `Name` and the volume's own
-        // `Source`, the subpath in `VolumeOptions.Subpath` (Docker keeps it in
-        // `HostConfig.Mounts`). MEASURED: it read as a `bind` of the source `NAME/SUB`.
-        let (vol, sub) = src.split_once('/').unwrap_or((src, ""));
-        if crate::volume::is_named(vol) && !vol.is_empty() {
-            let source = crate::volume::volumes_dir().join(vol).join("data");
-            let opts = if sub.is_empty() {
-                String::new()
-            } else {
-                format!(",\"VolumeOptions\":{{\"Subpath\":{}}}", json_str(sub))
-            };
-            items.push(format!(
-                "{{\"Type\":\"volume\",\"Name\":{},\"Source\":{},\"Destination\":{},\"Driver\":\"local\",\"Mode\":\"\",\"RW\":{rw},\"Propagation\":\"\"{opts}}}",
-                json_str(vol),
-                json_str(&source.to_string_lossy()),
-                json_str(dst)
-            ));
-        } else {
-            items.push(bind(src, dst, rw));
-        }
+        items.push(volume(src, dst, rw).unwrap_or_else(|| bind(src, dst, rw)));
     }
     for (src, dst, ro) in &mounts {
-        // `--mount type=volume,...,volume-subpath=SUB` lands in this list, as `NAME/SUB`.
-        let named_sub = src
-            .split_once('/')
-            .filter(|(v, sub)| !v.is_empty() && !sub.is_empty() && crate::volume::is_named(v));
-        match named_sub {
-            Some((vol, sub)) => {
-                let source = crate::volume::volumes_dir().join(vol).join("data");
-                items.push(format!(
-                    "{{\"Type\":\"volume\",\"Name\":{},\"Source\":{},\"Destination\":{},\"Driver\":\"local\",\"Mode\":\"\",\"RW\":{},\"Propagation\":\"\",\"VolumeOptions\":{{\"Subpath\":{}}}}}",
-                    json_str(vol),
-                    json_str(&source.to_string_lossy()),
-                    json_str(dst),
-                    !ro,
-                    json_str(sub)
-                ));
-            }
-            None => items.push(bind(src, dst, !ro)),
-        }
+        // A `--mount` source is a volume only with a subpath (`NAME/SUB`); a bare name is a bind.
+        let as_volume = src.contains('/').then(|| volume(src, dst, !ro)).flatten();
+        items.push(as_volume.unwrap_or_else(|| bind(src, dst, !ro)));
     }
     Some(format!("[{}]", items.join(",")))
 }

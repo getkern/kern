@@ -2847,8 +2847,6 @@ fn local_hh_mm(t: u64) -> String {
 /// The column names of [`box_processes`], `ps -ef`'s.
 pub const TOP_TITLES: [&str; 8] = ["UID", "PID", "PPID", "C", "STIME", "TTY", "TIME", "CMD"];
 
-/// Every process in the pid namespace `pid1` is in, in pid order, one row of [`TOP_TITLES`] each,
-/// with host pids, as Docker's daemon gives `docker top`. `None` when `pid1` is gone.
 /// `(device, inode)` of a namespace file: what identifies the namespace.
 fn ns_identity(path: &str) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
@@ -2887,24 +2885,8 @@ fn pid_ns_nested_in(path: &str, target: (u64, u64)) -> bool {
     false
 }
 
-/// The cgroup directory of the box `pid1` is the init of, when that cgroup is the box's alone: the
-/// deepest component of its path named `kern-box-...`, the per-box cgroup kern makes.
-fn box_cgroup_dir(pid1: i32) -> Option<std::path::PathBuf> {
-    let text = std::fs::read_to_string(format!("/proc/{pid1}/cgroup")).ok()?;
-    let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
-    let mut keep = 0;
-    for (i, part) in path.split('/').enumerate() {
-        if part.starts_with("kern-box-") {
-            keep = i;
-        }
-    }
-    if keep == 0 {
-        return None;
-    }
-    let sub: Vec<&str> = path.split('/').take(keep + 1).collect();
-    Some(std::path::Path::new("/sys/fs/cgroup").join(sub.join("/").trim_start_matches('/')))
-}
-
+/// Every process in the pid namespace `pid1` is in, in pid order, one row of [`TOP_TITLES`] each,
+/// with host pids, as Docker's daemon gives `docker top`. `None` when `pid1` is gone.
 pub fn box_processes(pid1: i32) -> Option<Vec<Vec<String>>> {
     let ns = std::fs::read_link(format!("/proc/{pid1}/ns/pid")).ok()?;
     // SAFETY: sysconf has no preconditions.
@@ -2934,20 +2916,8 @@ pub fn box_processes(pid1: i32) -> Option<Vec<Vec<String>>> {
     // box's `sleep 300` and neither the session nor its `kern-exec`). `kern exec` joins the box's
     // cgroup before it enters the box, so the cgroup has them all. Only a cgroup of this box alone
     // (`kern-box-<name>-...`) is read: under a shared one the namespace is the whole answer.
-    if let Some(dir) = box_cgroup_dir(pid1) {
-        let mut stack = vec![dir];
-        while let Some(d) = stack.pop() {
-            if let Ok(procs) = std::fs::read_to_string(d.join("cgroup.procs")) {
-                members.extend(procs.lines().filter_map(|l| l.trim().parse::<i32>().ok()));
-            }
-            if let Ok(rd) = std::fs::read_dir(&d) {
-                stack.extend(
-                    rd.flatten()
-                        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                        .map(|e| e.path()),
-                );
-            }
-        }
+    if let Some(dir) = kern_isolation::box_cgroup_dir(pid1) {
+        members.extend(kern_isolation::box_tree_pids(&dir));
     }
     // AND A PID NAMESPACE NESTED IN THE BOX'S, where no per-box cgroup says so (a host without a
     // user manager puts every box under one cgroup): the kernel names each namespace's parent, so
@@ -2956,11 +2926,18 @@ pub fn box_processes(pid1: i32) -> Option<Vec<Vec<String>>> {
     // namespaces of processes that are neither the box's nor this one's are asked about.
     if let Some(boxns) = ns_identity(&format!("/proc/{pid1}/ns/pid")) {
         let own_ns = std::fs::read_link("/proc/self/ns/pid").ok();
+        // One climb per namespace, not per process: every process of one container shares it.
+        let mut verdict: std::collections::HashMap<&std::path::PathBuf, bool> =
+            std::collections::HashMap::new();
         for (p, n) in &pids {
-            if members.contains(p) || n.is_none() || n.as_ref() == Some(&ns) || *n == own_ns {
+            let Some(n) = n.as_ref() else { continue };
+            if members.contains(p) || Some(n) == own_ns.as_ref() {
                 continue;
             }
-            if pid_ns_nested_in(&format!("/proc/{p}/ns/pid"), boxns) {
+            let nested = *verdict
+                .entry(n)
+                .or_insert_with(|| pid_ns_nested_in(&format!("/proc/{p}/ns/pid"), boxns));
+            if nested {
                 members.insert(*p);
             }
         }

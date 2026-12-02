@@ -564,13 +564,11 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
 /// 'osb-...' (`kern sandbox ls` lists them)", the list it pointed to contradicting it. A plain box
 /// is never taken: these verbs are for sandboxes.
 fn resolve(name: &str) -> String {
+    // `find`, the exact name: a sandbox's box is never a compose service or a pid, which is what
+    // `find_ref` goes on to try over every registered box.
+    let exists = |n: &str| crate::registry::find(n).is_some() || stopped(n);
     let own = format!("{PREFIX}{name}");
-    if crate::registry::find_ref(&own).is_some() || stopped(&own) {
-        return own;
-    }
-    let other = crate::history::kind_of(name) != "box"
-        && (crate::registry::find_ref(name).is_some() || stopped(name));
-    if other {
+    if !exists(&own) && crate::history::kind_of(name) != "box" && exists(name) {
         name.to_string()
     } else {
         own

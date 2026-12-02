@@ -318,7 +318,6 @@ fn kernel_for(srv: &Server, s: &Sbx, language: &str) -> Result<String, String> {
         .ok_or_else(|| format!("unsupported language: no kernel spec for {language:?}"))
 }
 
-/// Create a context (a Jupyter session) for `language`, retrying while the server starts.
 /// Take a context for one run, waiting up to three seconds for the run before it to let go. A
 /// client that gave up on a run is noticed within a second and the kernel is then interrupted,
 /// so a call right after an abandoned one waited out here instead of answering "session is busy"
@@ -367,29 +366,26 @@ pub(crate) fn warm_languages(v: &str) -> Result<Vec<String>, String> {
 /// sandbox at 164 MB instead of 105 MB), hence not the default (execd does
 /// not do it either). A failure here leaves nothing: the first call then makes the context itself.
 pub(crate) fn warm(srv: Arc<Server>, s: Sbx, languages: Vec<String>) {
-    let keys: Vec<(String, String)> = languages.into_iter().map(|l| (s.id.clone(), l)).collect();
-    {
-        let mut w = lock(&WARMING);
-        let set = w.get_or_insert_with(HashSet::new);
-        for k in &keys {
-            set.insert(k.clone());
-        }
-    }
-    let spawned = std::thread::Builder::new().name("osb-warm".into()).spawn({
-        let keys = keys.clone();
-        move || {
-            for key in keys {
-                warm_one(&srv, &s, &key.1);
+    let s = Arc::new(s);
+    // One thread a language, each its own: with `--warm python,java` the first java run waits for
+    // java's kernel and not for python's to finish first.
+    for language in languages {
+        let key = (s.id.clone(), language);
+        lock(&WARMING)
+            .get_or_insert_with(HashSet::new)
+            .insert(key.clone());
+        let (srv, s, k) = (Arc::clone(&srv), Arc::clone(&s), key.clone());
+        let spawned = std::thread::Builder::new()
+            .name("osb-warm".into())
+            .spawn(move || {
+                warm_one(&srv, &s, &k.1);
                 if let Some(set) = lock(&WARMING).as_mut() {
-                    set.remove(&key);
+                    set.remove(&k);
                 }
-            }
-        }
-    });
-    if spawned.is_err() {
-        if let Some(set) = lock(&WARMING).as_mut() {
-            for k in &keys {
-                set.remove(k);
+            });
+        if spawned.is_err() {
+            if let Some(set) = lock(&WARMING).as_mut() {
+                set.remove(&key);
             }
         }
     }
@@ -408,9 +404,7 @@ fn warm_one(srv: &Server, s: &Sbx, language: &str) {
         }
         return;
     };
-    *c.ws
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ws);
+    *lock(&c.ws) = Some(ws);
     if still_there() {
         lock(&DEFAULTS)
             .get_or_insert_with(HashMap::new)
@@ -428,6 +422,7 @@ fn wait_for_warm_up(key: &(String, String)) {
     }
 }
 
+/// Create a context (a Jupyter session) for `language`, retrying while the server starts.
 fn create_context(
     srv: &Server,
     s: &Sbx,

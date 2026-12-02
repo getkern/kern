@@ -88,6 +88,24 @@ pub(crate) struct Server {
     live: AtomicUsize,
 }
 
+/// The kern box of an OpenSandbox sandbox: `osb-` and the first 20 hex digits of its id. THE ONE
+/// statement of that name, and [`is_box_name`] the one test of it: `kern sandbox ls`, `kern top` and
+/// the sandbox history tell an OpenSandbox sandbox by it.
+pub fn box_name(id: &str) -> String {
+    format!("osb-{}", id.replace('-', "").get(0..20).unwrap_or(id))
+}
+
+/// Is `name` a box [`box_name`] made? Exactly `osb-` and 20 lowercase hex digits, so a box someone
+/// names `osb-test` by hand is not taken for one.
+pub fn is_box_name(name: &str) -> bool {
+    name.strip_prefix("osb-").is_some_and(|rest| {
+        rest.len() == 20
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
 /// Bind and serve until killed.
 /// Apply an OpenSandbox server file (`~/.sandbox.toml`) to `cfg`; the notes name what kern reads
 /// but does not apply. See `hardening::load_server_file`.
@@ -551,6 +569,15 @@ fn fill_random(buf: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sandbox_box_name_is_recognised_and_a_lookalike_is_not() {
+        let n = super::box_name("8afb4bdd-e942-48e1-904b-79a96a459e7a");
+        assert_eq!(n, "osb-8afb4bdde94248e1904b");
+        assert!(super::is_box_name(&n));
+        assert!(!super::is_box_name("osb-test"));
+        assert!(!super::is_box_name("osb-8AFB4BDDE94248E1904B"));
+    }
+
     #[test]
     fn a_transcript_holds_one_byte_past_the_record_bound_and_no_more() {
         let mut t = super::Transcript::new("osb-0123456789abcdef0123", "python", "print(1)");

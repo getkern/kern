@@ -510,7 +510,7 @@ fn create(srv: &Arc<Server>, body: &mut Body<'_>) -> Done {
         None => srv.cfg.warm.clone(),
     };
     let id = super::uuid4();
-    let boxname = format!("osb-{}", id.replace('-', "").get(0..20).unwrap_or(&id));
+    let boxname = super::box_name(&id);
     let token = super::random_hex(24);
     let mut argv: Vec<String> = vec![
         "box".into(),
@@ -1028,8 +1028,12 @@ pub(crate) fn start_reaper(srv: Arc<Server>) {
             // A deletion this server started and did not see end (it was stopped meanwhile, see
             // `remove_sandbox`): once the box is gone the record goes. One `kern ps`, and only
             // while a deletion is pending.
-            if recs.iter().any(|s| s.deleting) {
-                if let Some(alive) = boxes_read(&srv) {
+            // ONE `kern ps` a round, read only when a deletion or an idle timeout needs it.
+            let deleting = recs.iter().any(|s| s.deleting);
+            let idle = recs.iter().any(|s| s.idle_timeout_s.is_some());
+            let read = (deleting || idle).then(|| boxes_read(&srv)).flatten();
+            if deleting {
+                if let Some(alive) = &read {
                     for s in recs.iter().filter(|s| s.deleting) {
                         if !alive.contains_key(&s.boxname) {
                             srv.store.remove(&s.id);
@@ -1039,8 +1043,9 @@ pub(crate) fn start_reaper(srv: Arc<Server>) {
             }
             super::execd::sweep(&srv);
             super::isolated::idle_round(&srv);
-            if recs.iter().any(|s| s.idle_timeout_s.is_some()) {
-                let states: std::collections::HashMap<String, String> = boxes(&srv)
+            if idle {
+                let states: std::collections::HashMap<String, String> = read
+                    .unwrap_or_default()
                     .into_iter()
                     .map(|(k, b)| (k, b.status))
                     .collect();

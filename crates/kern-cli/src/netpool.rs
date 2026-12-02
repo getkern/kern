@@ -500,7 +500,7 @@ pub(crate) fn fill_verb(kind: &str) -> i32 {
 /// with one thread, which is what `kern __netpool-fill` is; with more, one at a time as before.
 fn build_together(root: &Path, kind: Kind, n: usize) -> Result<(), String> {
     let mut children: Vec<libc::pid_t> = Vec::new();
-    if n > 1 && single_threaded() {
+    if n > 1 && kern_isolation::single_threaded() {
         for _ in 1..n {
             // SAFETY: this process has one thread (checked above), so the child is a full copy
             // that may run any code; it leaves by `_exit`, never through this process's return path.
@@ -516,23 +516,11 @@ fn build_together(root: &Path, kind: Kind, n: usize) -> Result<(), String> {
             }
         }
     }
-    let mut result = build(root, kind);
-    let mut more = n.saturating_sub(1).saturating_sub(children.len());
-    while result.is_ok() && more > 0 {
-        result = build(root, kind);
-        more -= 1;
-    }
+    // This one, and the rest one at a time if a fork was refused.
+    let mut result = (0..n.saturating_sub(children.len())).try_for_each(|_| build(root, kind));
     for pid in children {
         let mut status = 0;
-        // SAFETY: waiting for a child this function forked.
-        let waited = loop {
-            let r = unsafe { libc::waitpid(pid, &mut status, 0) };
-            if r == -1 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-            {
-                continue;
-            }
-            break r;
-        };
+        let waited = crate::eintr::waitpid(pid, &mut status, 0);
         let ok = waited == pid && libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0;
         if !ok && result.is_ok() {
             result = Err(format!(
@@ -542,19 +530,6 @@ fn build_together(root: &Path, kind: Kind, n: usize) -> Result<(), String> {
         }
     }
     result
-}
-
-/// Does this process run one thread (`Threads:` of its status)? A fork from more than one copies
-/// a single thread with every lock the others held, so only a one-thread process forks to build.
-fn single_threaded() -> bool {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find_map(|l| l.strip_prefix("Threads:"))
-                .and_then(|v| v.trim().parse::<u32>().ok())
-        })
-        == Some(1)
 }
 
 /// Remove what nobody will use: a slot whose holder is gone, a claimed slot whose claimer is gone,

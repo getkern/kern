@@ -624,7 +624,7 @@ fn run_foreground(srv: &Arc<Server>, s: &Sbx, spec: &CmdSpec, w: &mut TcpStream)
     let code = child.wait().map(exit_of).unwrap_or(-1);
     let elapsed = u64::try_from(t0.elapsed().as_millis()).unwrap_or(0);
     let interrupted = lock(&run.state).exit_code == Some(-1);
-    if timed_out || interrupted {
+    let exit = if timed_out || interrupted {
         let what = if timed_out {
             format!(
                 "command timed out after {}: signal: killed",
@@ -641,7 +641,7 @@ fn run_foreground(srv: &Arc<Server>, s: &Sbx, spec: &CmdSpec, w: &mut TcpStream)
         out.send(&error_event(ename, "-1", &what, Some(-1)));
         finish(&run, -1, &what);
         transcript.push(true, what.as_bytes());
-        transcript.keep(srv, -1);
+        -1
     } else if code == 0 {
         let extra = if elapsed > 0 {
             format!("\"execution_time\":{elapsed},\"exit_code\":0")
@@ -650,7 +650,7 @@ fn run_foreground(srv: &Arc<Server>, s: &Sbx, spec: &CmdSpec, w: &mut TcpStream)
         };
         out.send(&event("execution_complete", &extra));
         finish(&run, 0, "");
-        transcript.keep(srv, 0);
+        0
     } else {
         let msg = format!("exit status {code}");
         out.send(&error_event(
@@ -660,8 +660,9 @@ fn run_foreground(srv: &Arc<Server>, s: &Sbx, spec: &CmdSpec, w: &mut TcpStream)
             Some(code),
         ));
         finish(&run, code, &msg);
-        transcript.keep(srv, code);
-    }
+        code
+    };
+    transcript.keep(srv, exit);
     out.finish() && !client_gone
 }
 
