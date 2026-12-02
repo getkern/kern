@@ -2749,6 +2749,12 @@ fn frame_json(s: &Snapshot, tabs: &[usize], ts_ms: u64) -> String {
             r.restarts
         );
         put_str(o, r.net);
+        // WHICH OF THEM IS A SANDBOX, as `kern sandbox ls --json` says it: the screen lists a live
+        // sandbox in the Sandboxes tab and not in the Boxes tab, and `counts` says how many, but no
+        // entry said which (MEASURED: an OpenSandbox sandbox among four `boxes`, nothing to tell it
+        // from the three containers but its name). Additive, as `--json` promises.
+        o.push_str(",\"kind\":");
+        put_str(o, crate::history::kind_of(&r.name));
         o.push('}');
     });
     let _ = write!(

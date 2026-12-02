@@ -394,3 +394,57 @@ fn top_of_a_box_lists_its_isolated_session_and_not_another_box() {
         "another box's process:\n{listing}"
     );
 }
+
+/// `kern top --json` says which running box is a sandbox, as the screen does by listing it in the
+/// Sandboxes tab and not in the Boxes tab. MEASURED: a sandbox among `boxes` with nothing to tell it
+/// from the containers but its name.
+#[test]
+fn top_json_says_which_running_box_is_a_sandbox() {
+    let w = World::new("kind");
+    let (ok, why) = w.out(&[
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        "topkind-box",
+        "alpine:latest",
+        "sleep",
+        "60",
+    ]);
+    if !ok {
+        eprintln!("skip: no box here: {why}");
+        return;
+    }
+    let (ok, why) = w.out(&[
+        "sandbox",
+        "create",
+        "topkind-sbx",
+        "--image",
+        "alpine:latest",
+    ]);
+    if !ok {
+        let _ = w.out(&["stop", "topkind-box"]);
+        eprintln!("skip: no sandbox here: {why}");
+        return;
+    }
+    let (_, frame) = w.out(&["top", "--json"]);
+    let _ = w.out(&["sandbox", "rm", "topkind-sbx"]);
+    let _ = w.out(&["stop", "topkind-box"]);
+    let kind_of = |name: &str| -> Option<String> {
+        let at = frame.find(&format!("\"name\":\"{name}"))?;
+        let rest = &frame[at..];
+        let end = rest.find('}')?;
+        let k = rest[..end].split("\"kind\":\"").nth(1)?;
+        Some(k.split('"').next()?.to_string())
+    };
+    assert_eq!(kind_of("topkind-box").as_deref(), Some("box"), "{frame}");
+    assert_eq!(
+        kind_of("clisbx-topkind-sbx").as_deref(),
+        Some("sandbox-cli"),
+        "{frame}"
+    );
+    assert!(
+        frame.contains("\"containers\":1,\"sandboxes_live\":1"),
+        "the counts split the two the same way: {frame}"
+    );
+}
