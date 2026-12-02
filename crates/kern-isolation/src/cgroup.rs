@@ -3408,8 +3408,20 @@ fn user_unit_and_holder(anchor: &Path) -> Option<(String, String)> {
     ))
 }
 
+/// Run `f`, and under `KERN_TIMING` print how long it took as `kern-timing: <label>: N us`: the
+/// steps of the cgroup decision a box start pays for, which no phase of `PhaseTimer` separates.
+pub fn timed<T>(label: &str, f: impl FnOnce() -> T) -> T {
+    if !env_flag("KERN_TIMING") {
+        return f();
+    }
+    let t = std::time::Instant::now();
+    let out = f();
+    eprintln!("kern-timing: {label}: {} us", t.elapsed().as_micros());
+    out
+}
+
 fn ensure_kern_slice_uncached() -> Option<PathBuf> {
-    let slice = locate_or_create_kern_slice()?;
+    let slice = timed("cgroup:locate-kern-slice", locate_or_create_kern_slice)?;
     // THE LAST QUESTION, AND THE ONE THAT WAS NEVER ASKED: can a process actually be PUT in there?
     //
     // Everything above establishes that the directory exists and that its controllers are delegated,
@@ -3433,8 +3445,11 @@ fn ensure_kern_slice_uncached() -> Option<PathBuf> {
     }
     // A BOX START FROM OUTSIDE THE MANAGER'S TREE moves kern itself in, rather than paying a
     // transient scope per box (see `join_anchor_from_outside`).
-    (MAY_JOIN_ANCHOR.load(std::sync::atomic::Ordering::Acquire) && join_anchor_from_outside(&slice))
-        .then_some(slice)
+    (MAY_JOIN_ANCHOR.load(std::sync::atomic::Ordering::Acquire)
+        && timed("cgroup:join-anchor-over-dbus", || {
+            join_anchor_from_outside(&slice)
+        }))
+    .then_some(slice)
 }
 
 /// Is the caller allowed to move a process into a child of `target`?

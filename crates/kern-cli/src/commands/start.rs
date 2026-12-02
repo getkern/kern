@@ -7038,7 +7038,9 @@ fn scope_natively(unit: &str, props: &[String]) -> bool {
         .map(std::path::Path::to_path_buf)
         .or_else(|| crate::global_env("XDG_RUNTIME_DIR").map(std::path::PathBuf::from));
     let system = kern_isolation::systemd_scope_mode() == "--system";
-    match kern_isolation::sdbus::start_scope_for_self(system, runtime.as_deref(), unit, &typed) {
+    match kern_isolation::timed("cgroup:scope-over-dbus", || {
+        kern_isolation::sdbus::start_scope_for_self(system, runtime.as_deref(), unit, &typed)
+    }) {
         Ok(()) => {
             crate::set_global_env("KERN_SCOPE", "1");
             kern_isolation::prepare_delegated_scope();
