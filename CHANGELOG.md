@@ -1178,6 +1178,12 @@ with v0.56.0 a descriptor 1500 of the caller was open in both services of such a
   a multi-layer one.
 
 
+## kern sandbox 0.4.3 - 2026-12-02
+Carries kern 0.62.0. In a sandbox kept between calls (`persist=True`, `kern sandbox create`), PID 1 is
+kern's own and never execs, and it still held the environment kern was started with: code in the
+sandbox could read the caller's environment from `/proc/1/environ`, and every exec into it got it too.
+kern 0.62.0 clears it; the sandbox's own environment is unchanged. No API changes.
+
 ## kern sandbox 0.4.2 - 2026-11-30
 
 The package pages catch up with the documentation: the npm README is the current one, and the PyPI
