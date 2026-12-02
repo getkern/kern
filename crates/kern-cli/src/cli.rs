@@ -6243,7 +6243,7 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                 || a.starts_with("--network=")
                 || a.starts_with("--egress-")
         });
-        if !net_asked && crate::history::kind_of(&box_name) != "box" {
+        if !net_asked && crate::history::offline_by_default(&box_name) {
             net_none = true;
             share_net = false;
         }

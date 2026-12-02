@@ -144,6 +144,19 @@ pub fn kind_of(name: &str) -> &'static str {
     }
 }
 
+/// Does a box of this name start with NO network unless it asks for one? The SDKs' and `kern
+/// sandbox`'s own names do (their contract: a sandbox is offline by default). An OpenSandbox sandbox
+/// does NOT: OpenSandbox gives a sandbox the default network and its server passes a network flag
+/// only for a `networkPolicy`. Its own predicate, not `kind_of != "box"`: listing a kind with the
+/// sandboxes must not change how it starts. MEASURED: when `osb-` names joined `kind_of`, an
+/// OpenSandbox sandbox without a policy started with only `lo`.
+pub fn offline_by_default(name: &str) -> bool {
+    matches!(
+        kind_of(name),
+        "sandbox-py" | "sandbox-js" | "sandbox-resident" | "sandbox-cli"
+    )
+}
+
 /// A sandbox `kern compat opensandbox` made: `osb-` and 20 lowercase hex digits, the name its
 /// `create` gives the box (`lifecycle.rs`). Exactly that, so a box someone names `osb-test` by hand
 /// stays a box. Listed with the sandboxes (`kern sandbox ls`, `kern top`'s Sandboxes tab) and not
@@ -1220,6 +1233,9 @@ mod tests {
         assert_eq!(super::kind_of("osb-8afb4bdde94248e1904"), "box");
         assert_eq!(super::kind_of("osb-8AFB4BDDE94248E1904B"), "box");
         assert_eq!(super::kind_of("osb-8afb4bdde94248e1904bz"), "box");
+        assert!(!super::offline_by_default("osb-8afb4bdde94248e1904b"));
+        assert!(super::offline_by_default("pysbx-abc"));
+        assert!(!super::offline_by_default("web"));
     }
 
     use super::*;
