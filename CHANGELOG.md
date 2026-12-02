@@ -60,18 +60,21 @@ compose `stop_signal` and an image's `STOPSIGNAL` (with or without `SIG`). An im
 `SIGWINCH` (httpd, nextcloud: Apache's graceful stop) now gets it on `kern stop`, where kern sent
 `SIGTERM`.
 
-**`kern compat opensandbox`: the OpenSandbox API, answered by kern.** `kern compat opensandbox serve`
-answers OpenSandbox 1.3.0 (lifecycle, execd, egress) on `127.0.0.1:8080`, so OpenSandbox's SDKs and CLI
-create, run and file-transfer in kern boxes: commands and sessions, the code interpreter, isolated
-sessions with diff and commit, network policies changed while the sandbox runs, renew-on-access and
-pause-on-idle, lifecycle hooks, diagnostics and port proxying. `enable` installs a socket unit that
-starts it on demand; `kern info` shows it, and `kern sandbox ls` and the Sandboxes tab of `kern top`
-list its sandboxes, and `kern sandbox show` the commands and code they ran. `--warm python` (or the sandbox extension
-`kern.interpreter.warm`) starts the code interpreter's kernel as each sandbox is created, so a first
-run 5 s after the create answers in 8 ms instead of 536 ms. `--config` reads an OpenSandbox server file, and a sandbox
-whose isolation file asks for the hardening floor gets it: capabilities dropped, no new privileges,
-extra denied syscalls, Landlock. OpenSandbox's own Python end-to-end suites pass against it but for
-the tests that read execd's internals; [docs/OPENSANDBOX.md](docs/OPENSANDBOX.md) lists them and why.
+**`kern compat opensandbox`: an HTTP API for sandboxes, off unless started.** `kern compat
+opensandbox serve` answers on `127.0.0.1:8080`, and each sandbox it makes is a kern box: create,
+list, pause, resume, renew and delete; commands in the foreground and the background, and bash
+sessions; files uploaded, downloaded and edited; code run on a Jupyter code interpreter; isolated
+sessions with diff and commit; a network policy changed while the sandbox runs; renew on access,
+pause when idle, lifecycle hooks, diagnostics, and a proxy to a sandbox's ports, WebSocket included.
+`enable` installs a socket unit that starts it on demand, and `kern info` shows it. Its sandboxes are
+listed by `kern sandbox ls` and the Sandboxes tab of `kern top`, and `kern sandbox show` prints the
+commands and code they ran. `--warm python` starts the code interpreter's kernel as each sandbox is
+created, so a first run 5 s after the create answers in 8 ms instead of 536 ms. A sandbox whose
+isolation file asks for the hardening floor gets it: capabilities dropped, no new privileges, extra
+denied syscalls, Landlock. [Its page](docs/OPENSANDBOX.md) has the details.
+
+**`kern sandbox exec` and `rm` take every sandbox `kern sandbox ls` lists**, by the name it prints
+there (an SDK's, a kept one, one made through the HTTP API), and never a plain box.
 
 **`kern port-forward <box> [LOCAL:]PORT...`: a running box's port on this machine, no restart.**
 `kern port-forward web 8080` prints `Forwarding http://127.0.0.1:<free port> -> web:8080` and serves it
@@ -104,9 +107,7 @@ root, every capability dropped, no new privileges, a denied syscall kills, 512 M
 64 MiB `/tmp`, 30 s), prints what it printed and exits with its code; `-l node|sh`, `--image`,
 `--memory`, `--timeout`, and `-` reads the code from stdin. `kern sandbox create dev` keeps one up for
 `kern sandbox exec dev '...'` until `kern sandbox rm dev`; `--gpus` grants NVIDIA cards, as for a box. They are listed by `kern sandbox ls`,
-`history`, `stats` and `show` as kind `sandbox-cli`; `kern sandbox exec` and `rm` also take any other
-sandbox by the name `kern sandbox ls` prints (an SDK's, a kept one, an OpenSandbox one), never a plain
-box. Bare `kern` lists five runnable commands for
+`history`, `stats` and `show` as kind `sandbox-cli`. Bare `kern` lists five runnable commands for
 containers and five for sandboxes, and a build's hint is `kern run <tag>`. In `kern top` the
 Sandboxes tab acts on a live sandbox as the Boxes tab does on a box (Enter its live log, `s` stop, `p`/`u`,
 `S` stop them all, each stop asked first), and Enter on a finished one shows its recorded code and output. A FROM column says who started each
