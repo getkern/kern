@@ -1972,6 +1972,19 @@ pub fn inspect_formatted(name: &str, json: bool, format: Option<&str>) -> Result
                 .filter(|id| !id.is_empty())
                 .or_else(|| image_ref.as_deref().and_then(image_id)),
             "HostConfig.RestartPolicy.Name" => policy.clone(),
+            // `--init` and `--security-opt`, as `inspect --json` reports them (`init`,
+            // `security_opt`). Only while it runs: neither is in the exit record, so an exited box
+            // is refused rather than answered `false`/`[]`, which would read as "it had none".
+            "HostConfig.Init" => b.as_ref().map(|i| box_runs_init(i).to_string()),
+            // Docker prints `null` for a container started with none.
+            "HostConfig.SecurityOpt" => b.as_ref().map(|i| {
+                let j = security_opt_json(i);
+                if j == "[]" {
+                    "null".to_string()
+                } else {
+                    j
+                }
+            }),
             // Every label as a JSON object, which is the shape `{{json .Config.Labels}}` asks for
             // and the only shape a caller can feed to a parser. A box past its exit has none: the
             // instance record that held them is pruned, so `{}` here is the honest empty and not a
@@ -2056,7 +2069,10 @@ pub fn inspect_formatted(name: &str, json: bool, format: Option<&str>) -> Result
         // `/web`. An earlier comment here dismissed that as a shape nobody asks for, which is
         // wrong twice: `{{json .State.Status}}` is a common one, and a value that should be JSON
         // and is not breaks the parser on the other end of the pipe rather than the eye.
-        let already_json = matches!(key, "Config.Labels" | "NetworkSettings.Ports" | "Mounts");
+        let already_json = matches!(
+            key,
+            "Config.Labels" | "NetworkSettings.Ports" | "Mounts" | "HostConfig.SecurityOpt"
+        );
         let quoted = |v: String| {
             if jsonified && !already_json {
                 json_str(&v)
@@ -2092,6 +2108,36 @@ pub fn inspect_formatted(name: &str, json: bool, format: Option<&str>) -> Result
 /// WHY: a harness asks `docker inspect -f '{{json .Mounts}}'` where a container's data lives, and kern
 /// refused the template and printed no mounts in its own JSON (an external run on WSL2 against Docker
 /// 29.2.1, 3/3); `--volumes-from` already reads this same record.
+/// Does this running box run kern's init as PID 1 (`--init`)? Read from the process, which names
+/// itself `kern-init` before the workload starts; `false` when it cannot be read.
+fn box_runs_init(b: &registry::Instance) -> bool {
+    b.live_pid1().is_some_and(|p| {
+        std::fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.trim() == "kern-init")
+    })
+}
+
+/// The box's security options as `--security-opt` spells them, from its record: `no-new-privileges`,
+/// `seccomp-deny=kill`, `seccomp-deny-extra=NAME,...` and `apparmor=PROFILE`, each only when it is in
+/// force; `[]` for none.
+fn security_opt_json(b: &registry::Instance) -> String {
+    let mut opts: Vec<String> = Vec::new();
+    if b.no_new_privs {
+        opts.push("no-new-privileges".into());
+    }
+    if registry::box_seccomp_kills(&b.name, b.pid) {
+        opts.push("seccomp-deny=kill".into());
+    }
+    let extra = registry::box_seccomp_extra(&b.name, b.pid);
+    if !extra.is_empty() {
+        opts.push(format!("seccomp-deny-extra={}", extra.join(",")));
+    }
+    if !b.apparmor.is_empty() {
+        opts.push(format!("apparmor={}", b.apparmor));
+    }
+    let items: Vec<String> = opts.iter().map(|o| json_str(o)).collect();
+    format!("[{}]", items.join(","))
+}
+
 pub(crate) fn mounts_json(record: &str) -> Option<String> {
     if record.trim() == "!" {
         return None;
@@ -2116,11 +2162,21 @@ pub(crate) fn mounts_json(record: &str) -> Option<String> {
             continue;
         };
         let rw = !fields.next().unwrap_or("").split(',').any(|o| o == "ro");
-        if crate::volume::is_named(src) {
-            let source = crate::volume::volumes_dir().join(src).join("data");
+        // A NAMED VOLUME WITH A SUBPATH (`--mount ...,volume-subpath=SUB`) is recorded as
+        // `NAME/SUB`. It is still that volume, as Docker shows it: `Name` and the volume's own
+        // `Source`, the subpath in `VolumeOptions.Subpath` (Docker keeps it in
+        // `HostConfig.Mounts`). MEASURED: it read as a `bind` of the source `NAME/SUB`.
+        let (vol, sub) = src.split_once('/').unwrap_or((src, ""));
+        if crate::volume::is_named(vol) && !vol.is_empty() {
+            let source = crate::volume::volumes_dir().join(vol).join("data");
+            let opts = if sub.is_empty() {
+                String::new()
+            } else {
+                format!(",\"VolumeOptions\":{{\"Subpath\":{}}}", json_str(sub))
+            };
             items.push(format!(
-                "{{\"Type\":\"volume\",\"Name\":{},\"Source\":{},\"Destination\":{},\"Driver\":\"local\",\"Mode\":\"\",\"RW\":{rw},\"Propagation\":\"\"}}",
-                json_str(src),
+                "{{\"Type\":\"volume\",\"Name\":{},\"Source\":{},\"Destination\":{},\"Driver\":\"local\",\"Mode\":\"\",\"RW\":{rw},\"Propagation\":\"\"{opts}}}",
+                json_str(vol),
                 json_str(&source.to_string_lossy()),
                 json_str(dst)
             ));
@@ -2129,7 +2185,24 @@ pub(crate) fn mounts_json(record: &str) -> Option<String> {
         }
     }
     for (src, dst, ro) in &mounts {
-        items.push(bind(src, dst, !ro));
+        // `--mount type=volume,...,volume-subpath=SUB` lands in this list, as `NAME/SUB`.
+        let named_sub = src
+            .split_once('/')
+            .filter(|(v, sub)| !v.is_empty() && !sub.is_empty() && crate::volume::is_named(v));
+        match named_sub {
+            Some((vol, sub)) => {
+                let source = crate::volume::volumes_dir().join(vol).join("data");
+                items.push(format!(
+                    "{{\"Type\":\"volume\",\"Name\":{},\"Source\":{},\"Destination\":{},\"Driver\":\"local\",\"Mode\":\"\",\"RW\":{},\"Propagation\":\"\",\"VolumeOptions\":{{\"Subpath\":{}}}}}",
+                    json_str(vol),
+                    json_str(&source.to_string_lossy()),
+                    json_str(dst),
+                    !ro,
+                    json_str(sub)
+                ));
+            }
+            None => items.push(bind(src, dst, !ro)),
+        }
     }
     Some(format!("[{}]", items.join(",")))
 }
@@ -2220,7 +2293,7 @@ pub fn inspect(name: &str, json: bool) -> Result<(), Error> {
             json_str(&gpu)
         };
         println!(
-            "{{\"name\":{},\"status\":{},\"pid\":{},\"pid1\":{},\"rootfs\":{},\"image\":{},\"image_id\":{},\"command\":{},\"created\":{},\"started\":{},\"uptime\":{},\"ports\":{},\"url\":{},\"labels\":{},\"health\":{},\"mem_bytes\":{},\"cpu_usec\":{},\"tasks\":{},\"pod\":{},\"egress\":{},\"landlock_rw\":{},\"gpu\":{},\"memory_max\":{},\"memory_max_enforced\":{},\"memory_high_outer\":{},\"memory_high_outer_cgroup\":{},\"pids_max\":{},\"ends_at\":{},\"restart_count\":{},\"oom_killed\":{},\"mounts\":{},\"attach\":{},\"tty\":{}}}",
+            "{{\"name\":{},\"status\":{},\"pid\":{},\"pid1\":{},\"rootfs\":{},\"image\":{},\"image_id\":{},\"command\":{},\"created\":{},\"started\":{},\"uptime\":{},\"ports\":{},\"url\":{},\"labels\":{},\"health\":{},\"mem_bytes\":{},\"cpu_usec\":{},\"tasks\":{},\"pod\":{},\"egress\":{},\"landlock_rw\":{},\"gpu\":{},\"memory_max\":{},\"memory_max_enforced\":{},\"memory_high_outer\":{},\"memory_high_outer_cgroup\":{},\"pids_max\":{},\"ends_at\":{},\"restart_count\":{},\"oom_killed\":{},\"mounts\":{},\"attach\":{},\"tty\":{},\"init\":{},\"security_opt\":{}}}",
             json_str(&b.name),
             json_str(status),
             b.pid,
@@ -2285,7 +2358,14 @@ pub fn inspect(name: &str, json: bool) -> Result<(), Error> {
             // and whether it has a terminal: kern's Docker API reads both for `attach` and
             // `inspect`'s `OpenStdin`/`Tty`, so the path is decided in `crate::attach` alone.
             attach_sock.as_deref().map_or_else(|| "null".to_string(), json_str),
-            attach_tty
+            attach_tty,
+            // Docker's `HostConfig.Init`: a box started with `--init` runs kern's init as PID 1,
+            // which names itself `kern-init` before the workload starts.
+            box_runs_init(&b),
+            // Docker's `HostConfig.SecurityOpt`, in the words `--security-opt` takes, from the
+            // box's own record. MEASURED: `--init` and `seccomp-deny-extra` were not in this JSON at
+            // all, where `docker inspect` shows both.
+            security_opt_json(&b)
         );
     } else {
         let p = crate::ui::Palette::detect();
@@ -4929,5 +5009,24 @@ mod driver_row_tests {
             super::driver_version_in_mountinfo(&line("/usr/lib/libfoo.so.1.0.0")),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod mounts_subpath_tests {
+    #[test]
+    fn a_volume_with_a_subpath_is_that_volume_and_a_bind_stays_a_bind() {
+        // `volumes_dir` reads the environment.
+        let _g = crate::env_guard();
+        let rec = crate::registry::encode_labels(&[
+            "m\tsp-vol/sub\t/mnt\t0".to_string(),
+            "m\t/tmp\t/h\t1".to_string(),
+            "v\tsp-vol:/whole".to_string(),
+        ]);
+        let j = super::mounts_json(&rec).unwrap();
+        assert!(j.contains("\"Type\":\"volume\",\"Name\":\"sp-vol\""), "{j}");
+        assert!(j.contains("\"VolumeOptions\":{\"Subpath\":\"sub\"}"), "{j}");
+        assert!(j.contains("\"Type\":\"bind\",\"Source\":\"/tmp\""), "{j}");
+        assert!(j.contains("\"Destination\":\"/whole\""), "{j}");
     }
 }

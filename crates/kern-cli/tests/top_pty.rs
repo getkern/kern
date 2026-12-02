@@ -492,3 +492,48 @@ fn sandbox_rm_takes_what_sandbox_ls_lists_and_not_a_plain_box() {
     assert!(!plain_ok, "a plain box is not a sandbox: {plain}");
     assert!(ps.contains("plain-rmtest"), "and it is left running: {ps}");
 }
+
+/// `kern inspect --json` says a box runs `--init` and with which `--security-opt`, as `docker
+/// inspect` does. MEASURED: neither was in the JSON at all.
+#[test]
+fn inspect_says_init_and_security_opt() {
+    let w = World::new("insp");
+    let (ok, why) = w.out(&[
+        "run",
+        "-d",
+        "--rm",
+        "--init",
+        "--security-opt",
+        "seccomp-deny-extra=chmod",
+        "--name",
+        "insp-a",
+        "alpine:latest",
+        "sleep",
+        "60",
+    ]);
+    if !ok {
+        eprintln!("skip: no box here: {why}");
+        return;
+    }
+    let (ok, why) = w.out(&[
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        "insp-b",
+        "alpine:latest",
+        "sleep",
+        "60",
+    ]);
+    assert!(ok, "second box: {why}");
+    let (_, a) = w.out(&["inspect", "insp-a", "--json"]);
+    let (_, b) = w.out(&["inspect", "insp-b", "--json"]);
+    let _ = w.out(&["stop", "insp-a", "insp-b"]);
+    assert!(a.contains("\"init\":true"), "{a}");
+    assert!(
+        a.contains("\"security_opt\":[\"seccomp-deny-extra=chmod\"]"),
+        "{a}"
+    );
+    assert!(b.contains("\"init\":false"), "{b}");
+    assert!(b.contains("\"security_opt\":[]"), "{b}");
+}

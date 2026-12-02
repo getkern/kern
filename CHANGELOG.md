@@ -88,10 +88,13 @@ box read-only, `/w:overlay` copy-on-write (its writes are thrown away when it en
 Works with `-d` too.
 
 **`--security-opt seccomp-deny-extra=NAME,...`** refuses those syscalls with `EPERM` in a box, on top
-of its filter, for PID 1 and for every `kern exec`. A name kern does not know is refused.
+of its filter, for PID 1 and for every `kern exec`. A name kern does not know is refused. `kern inspect
+--json` lists a box's security options as `security_opt`, and says whether it runs `--init` as `init`
+(Docker's `HostConfig.SecurityOpt` and `HostConfig.Init`, which `inspect --format` now answers too).
 
 **`--mount type=volume,src=V,dst=D,volume-subpath=P`** mounts a directory inside a named volume,
-which must stay inside it.
+which must stay inside it. `kern inspect` shows that mount as the volume, with the directory in
+`VolumeOptions.Subpath`.
 
 ## v0.61.0 - 2026-11-30
 
