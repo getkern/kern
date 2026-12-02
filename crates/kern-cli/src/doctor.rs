@@ -179,13 +179,48 @@ fn check_scope_toll() -> R {
         // describes a refusal the reader will not get is worse than no row: it sends them to
         // `KERN_ALLOW_UNCAPPED` to buy their way out of a problem they do not have, and that
         // variable drops the caps.
-        "every box pays a few ms of extra startup here. Pay it once instead: \
+        "every box pays extra startup here, a few ms and up to tens on a machine at rest. Pay it once \
+         instead: \
          `systemd-run --user --scope bash`, then run kern in that shell. Caps are enforced either \
          way, and `kern exec` takes a scope itself, one per command, so it works here rather \
          than refusing - the shell above removes that per-command cost too. KERN_ALLOW_UNCAPPED=1 \
          runs it uncapped instead, and a `--health-cmd` probe is never refused but runs outside \
          the box's caps."
-            .into(),
+            .to_string()
+            + &favordynmods_hint(),
+    )
+}
+
+/// The second way through for the toll above, for every shell at once and as root: the move kern
+/// asks systemd for waits for an RCU grace period, which a machine at rest stretches. MEASURED on
+/// WSL2 as a user whose shell sits in `/init.scope`: the move cost 5-33 ms per box after half a
+/// second of rest and about 1 ms back to back; with cgroup2 mounted `favordynmods`, 0.9-1.1 ms
+/// either way, and a fork plus exit unchanged (about 660 us both ways). Named only where the kernel
+/// offers the option and it is off; on WSL with how to keep it across restarts, also measured there.
+fn favordynmods_hint() -> String {
+    let offered = std::fs::read_to_string("/sys/kernel/cgroup/features")
+        .is_ok_and(|f| f.lines().any(|l| l.trim() == "favordynmods"));
+    let on = std::fs::read_to_string("/proc/self/mounts").is_ok_and(|m| {
+        m.lines().any(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            f.get(1) == Some(&"/sys/fs/cgroup")
+                && f.get(2) == Some(&"cgroup2")
+                && f.get(3)
+                    .is_some_and(|o| o.split(',').any(|x| x == "favordynmods"))
+        })
+    });
+    if !offered || on {
+        return String::new();
+    }
+    let keep = if crate::commands::in_wsl() {
+        " (to keep it, add `command=\"mount -o remount,favordynmods /sys/fs/cgroup\"` under \
+         `[boot]` in /etc/wsl.conf)"
+    } else {
+        ""
+    };
+    format!(
+        " Or, as root, make that move cheap for every shell: \
+         `mount -o remount,favordynmods /sys/fs/cgroup`{keep}."
     )
 }
 
