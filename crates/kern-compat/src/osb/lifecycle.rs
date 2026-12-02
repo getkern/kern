@@ -126,14 +126,18 @@ pub(crate) struct BoxState {
 
 /// Every box this user has, running or recently exited, by name. One `kern ps` (1 ms measured).
 pub(crate) fn boxes(srv: &Server) -> std::collections::HashMap<String, BoxState> {
+    boxes_read(srv).unwrap_or_default()
+}
+
+/// [`boxes`], with `None` when `kern ps` could not be read: for a caller that acts on a box being
+/// ABSENT, to whom "no answer" must not read as "no box".
+pub(crate) fn boxes_read(srv: &Server) -> Option<std::collections::HashMap<String, BoxState>> {
     let (code, out, _) = kern(srv, &["ps", "-a", "--json"]);
     let mut m = std::collections::HashMap::new();
     if code != 0 {
-        return m;
+        return None;
     }
-    let Ok(v) = json::parse(out.trim()) else {
-        return m;
-    };
+    let v = json::parse(out.trim()).ok()?;
     for b in v.as_array().unwrap_or_default() {
         let Some(name) = b.get("name").and_then(Value::as_str) else {
             continue;
@@ -151,7 +155,7 @@ pub(crate) fn boxes(srv: &Server) -> std::collections::HashMap<String, BoxState>
             },
         );
     }
-    m
+    Some(m)
 }
 
 /// The protocol's state of a sandbox whose box is `b` (`None`: no box at all), as OpenSandbox's
@@ -950,22 +954,43 @@ fn page_json(items: Vec<String>, page: u64, size: u64) -> String {
 
 /// Remove the sandbox's box and record, in the background: `DELETE` answers 204 at once ("deletion
 /// accepted"), as OpenSandbox's does.
+///
+/// THE REMOVAL IS STARTED BEFORE THE ANSWER, as a process of its own group, so it outlives this
+/// server: started from a thread after the answer, a server stopped right after a `DELETE` (Ctrl-C,
+/// a `kill`) ended before the removal began or took it down with the terminal's signal, and the box
+/// stayed running (MEASURED, intermittent, on WSL2). A thread only waits for it to drop the record;
+/// if the server is gone by then, the record of a box that no longer exists is dropped by the reaper
+/// at the next start.
 fn remove_sandbox(srv: &Arc<Server>, s: &Sbx) {
+    use std::os::unix::process::CommandExt;
     srv.store.update(&s.id, |r| r.deleting = true);
     super::execd::forget_sandbox(srv, &s.id);
     super::proxy::close_direct(&s.id);
+    let child = std::process::Command::new(&srv.cfg.kern)
+        .args(["rm", "-f", &s.boxname])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(_) => {
+            let _ = kern(srv, &["rm", "-f", &s.boxname]);
+            srv.store.remove(&s.id);
+            return;
+        }
+    };
     let srv2 = Arc::clone(srv);
-    let (id, boxname) = (s.id.clone(), s.boxname.clone());
-    let spawned = std::thread::Builder::new()
+    let id = s.id.clone();
+    // Without a thread to wait in, the removal still runs, and the reaper drops the record once
+    // the box is gone.
+    let _ = std::thread::Builder::new()
         .name("osb-delete".into())
         .spawn(move || {
-            let _ = kern(&srv2, &["rm", "-f", &boxname]);
+            let _ = child.wait();
             srv2.store.remove(&id);
         });
-    if spawned.is_err() {
-        let _ = kern(srv, &["rm", "-f", &s.boxname]);
-        srv.store.remove(&s.id);
-    }
 }
 
 fn delete(srv: &Arc<Server>, id: &str) -> Done {
@@ -998,6 +1023,18 @@ pub(crate) fn start_reaper(srv: Arc<Server>) {
             for s in &recs {
                 if !s.deleting && s.expires_ms.is_some_and(|e| now >= e) {
                     expire(&srv, s);
+                }
+            }
+            // A deletion this server started and did not see end (it was stopped meanwhile, see
+            // `remove_sandbox`): once the box is gone the record goes. One `kern ps`, and only
+            // while a deletion is pending.
+            if recs.iter().any(|s| s.deleting) {
+                if let Some(alive) = boxes_read(&srv) {
+                    for s in recs.iter().filter(|s| s.deleting) {
+                        if !alive.contains_key(&s.boxname) {
+                            srv.store.remove(&s.id);
+                        }
+                    }
                 }
             }
             super::execd::sweep(&srv);
