@@ -101,8 +101,6 @@ agent's code runs in, called from Python, Node or any MCP client. kern calls a c
   you hand them over, with no network unless you ask.
 - **Your `docker-compose.yml`, unchanged**, and the `docker` CLI, Testcontainers and VS Code
   through `kern compat docker`, beside Docker or without it.
-- **OpenSandbox's SDKs and CLI, unchanged**, through `kern compat opensandbox`: their sandboxes
-  are kern boxes ([docs/OPENSANDBOX.md](docs/OPENSANDBOX.md)).
 - **Every service by name**: `compose up` prints `http://<service>.<project>.localhost`.
 - **No daemon, and root is never required.** Six namespaces, a read-only or overlay root, a seccomp
   allowlist by default, cgroup v2 limits.
@@ -242,6 +240,7 @@ for computer use, kern in a Kubernetes pod, snapshots. Details: [ROADMAP.md](doc
 | [docs/INSTALL.md](docs/INSTALL.md) · [docs/FAQ.md](docs/FAQ.md) | installing, and the questions people ask |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) · [docs/CVE-POSTURE.md](docs/CVE-POSTURE.md) | the threat model, and every published container-runtime escape reproduced against this tree |
 | [docs/CONFIG.md](docs/CONFIG.md) · [docs/EGRESS.md](docs/EGRESS.md) | the `kern.toml` schema, and egress |
+| [docs/OPENSANDBOX.md](docs/OPENSANDBOX.md) | `kern compat opensandbox`: OpenSandbox's SDKs and CLI on kern boxes |
 | [CHANGELOG.md](CHANGELOG.md) | what changed in each release |
 
 ## Contributing
