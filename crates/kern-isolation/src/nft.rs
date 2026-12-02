@@ -1463,8 +1463,10 @@ mod against_a_stand_in {
     /// second, one SYN to the silent port in 2.3 s, and no RST.
     #[test]
     fn the_rules_refuse_and_hold_back_over_ipv4_and_ipv6() {
-        // The control and the case run at once, each in namespaces of its own.
-        let with = std::thread::spawn(|| in_child(true));
+        // The control, then the case, each in namespaces of its own. ONE AFTER THE OTHER, not on two
+        // threads at once: each `fork`s, and a fork from a process whose other thread holds a lock
+        // (the allocator's) gives a child that waits on it forever. MEASURED: the child stuck in
+        // `futex_do_wait` for 35 minutes under `cargo test --all`, when the two forks met.
         let before = match in_child(false) {
             Ok(s) => s,
             Err(e) if e.starts_with("skip") => {
@@ -1473,11 +1475,7 @@ mod against_a_stand_in {
             }
             Err(e) => panic!("{e}"),
         };
-        let after = with
-            .join()
-            .map_err(|_| "the thread panicked".to_string())
-            .and_then(|r| r)
-            .expect("with the rules");
+        let after = in_child(true).expect("with the rules");
         eprintln!("without: {before:?}\nwith:    {after:?}");
         let (b, a) = (&before, &after);
         for (fam, (wo, w)) in ["ipv4", "ipv6"].iter().zip(b.iter().zip(a.iter())) {
