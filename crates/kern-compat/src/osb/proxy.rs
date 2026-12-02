@@ -342,10 +342,20 @@ fn direct_map(
 /// the sandbox's life; every connection is opened into the box as the proxy route opens it
 /// (`connect`), and counts as access (renew-on-access, wake-on-access).
 pub(crate) fn direct_endpoint(srv: &Arc<Server>, s: &Sbx, port: u16) -> std::io::Result<String> {
+    // ON LOOPBACK, whatever the server's own address: a direct listener lets in only this user's
+    // processes, and on another of the host's addresses every box of the user reaches it through
+    // its NAT as the user (see `loopback_peer_uid`). A remote client was refused there anyway.
     let host = srv
         .authority
         .rsplit_once(':')
-        .map_or("127.0.0.1", |(h, _)| h)
+        .map(|(h, _)| h)
+        .filter(|h| {
+            h.trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(kern_isolation::is_loopback_ip)
+        })
+        .unwrap_or("127.0.0.1")
         .to_string();
     let key = (s.id.clone(), port);
     if let Some(d) = direct_map().as_ref().and_then(|m| m.get(&key)) {

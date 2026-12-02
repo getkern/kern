@@ -2338,10 +2338,30 @@ pub(crate) fn proc_tcp_addr(a: std::net::SocketAddr) -> Option<String> {
     }
 }
 
+/// Is `ip` a loopback address, an IPv4 one written as IPv6 (`::ffff:127.0.0.1`) included?
+pub fn is_loopback(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v) => v.is_loopback(),
+        std::net::IpAddr::V6(v) => v
+            .to_ipv4_mapped()
+            .map_or(v.is_loopback(), |m| m.is_loopback()),
+    }
+}
+
 /// The uid owning the client end of an accepted loopback connection (`None` when the socket is not
 /// found in this network namespace's table): the socket whose local
 /// address is our `peer` and whose remote address is our `local`.
+///
+/// LOOPBACK ON BOTH ENDS, or `None`. A box's NAT (pasta) reaches the host at the host's own
+/// addresses and runs as the user, so on a listener bound to such an address a connection from ANY
+/// box of that user is owned by the user in this table. MEASURED: `kern port-forward --address
+/// 0.0.0.0 victim 18299:8000`, then another box fetched `http://<host LAN IP>:18299/` and got
+/// victim's page. A box cannot reach the host's loopback (`--no-map-gw`), so there the owner read
+/// here is a process of this machine.
 pub fn loopback_peer_uid(peer: std::net::SocketAddr, local: std::net::SocketAddr) -> Option<u32> {
+    if !is_loopback(peer.ip()) || !is_loopback(local.ip()) {
+        return None;
+    }
     let (want_l, want_r) = (proc_tcp_addr(peer)?, proc_tcp_addr(local)?);
     let file = if peer.is_ipv4() {
         "/proc/net/tcp"
@@ -2360,6 +2380,18 @@ pub fn loopback_peer_uid(peer: std::net::SocketAddr, local: std::net::SocketAddr
 #[cfg(test)]
 mod loopback_owner_tests {
     use super::*;
+
+    #[test]
+    fn a_connection_that_is_not_loopback_on_both_ends_has_no_owner() {
+        let lo: std::net::SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        let lan: std::net::SocketAddr = "192.168.1.10:40000".parse().unwrap();
+        assert_eq!(loopback_peer_uid(lan, lo), None);
+        assert_eq!(loopback_peer_uid(lo, lan), None);
+        assert!(is_loopback("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(is_loopback("::1".parse().unwrap()));
+        assert!(!is_loopback("::ffff:192.168.1.10".parse().unwrap()));
+        assert!(!is_loopback("0.0.0.0".parse().unwrap()));
+    }
 
     #[test]
     fn a_loopback_connection_is_owned_by_this_user() {

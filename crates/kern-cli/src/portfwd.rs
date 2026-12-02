@@ -156,6 +156,17 @@ pub(crate) fn port_forward(name: &str, address: &str, specs: &[String]) -> Resul
             "port-forward: --address {address:?} is not an IP address"
         ))
     })?;
+    // LOOPBACK ONLY. The forward lets in this user's processes alone, told by the owner of the
+    // connecting socket; on another of the host's addresses every box of the user reaches the
+    // listener through its NAT as the user, and a remote machine is refused anyway. MEASURED with
+    // `--address 0.0.0.0`: another box read the forwarded box's page.
+    if !kern_isolation::is_loopback_ip(ip) {
+        return Err(Error::Cli(format!(
+            "port-forward: --address {address} is not a loopback address; the forward is for this \
+             user's programs on this machine, so it listens on 127.0.0.1 or ::1 (`kern run -p` \
+             publishes a port on another address)"
+        )));
+    }
     // The box must be there now; each connection looks it up again, so a restart is followed.
     box_pids(name)?;
     let helper =

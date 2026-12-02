@@ -74,9 +74,9 @@ extra denied syscalls, Landlock. OpenSandbox's own Python end-to-end suites pass
 the tests that read execd's internals; [docs/OPENSANDBOX.md](docs/OPENSANDBOX.md) lists them and why.
 
 **`kern port-forward <box> [LOCAL:]PORT...`: a running box's port on this machine, no restart.**
-`kern port-forward web 8080` prints `Forwarding from 127.0.0.1:<free port> -> web:8080` and serves it
+`kern port-forward web 8080` prints `Forwarding http://127.0.0.1:<free port> -> web:8080` and serves it
 until Ctrl-C or until the box ends; `9000:8080` picks the local port, several specs forward several
-ports, `--address` changes the address. Each connection is opened into the box's own network, so
+ports, `--address ::1` listens on IPv6 loopback (only a loopback address is taken). Each connection is opened into the box's own network, so
 nothing was published when the box started. Only your own user's programs (and root's) are let
 through: the owner of a connecting socket is read from the kernel. A connection costs 2.2 ms (p50,
 release build, n=50).
