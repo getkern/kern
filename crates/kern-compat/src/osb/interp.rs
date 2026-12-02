@@ -847,6 +847,7 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
             }
         },
     };
+    let mut transcript = super::Transcript::new(&s.boxname, &c.language, code);
     let msg_id = super::uuid4();
     let session = c.session.clone();
     let req = format!(
@@ -939,6 +940,7 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
                     .unwrap_or("stdout");
                 let t = content.get("text").and_then(Value::as_str).unwrap_or("");
                 if !t.is_empty() {
+                    transcript.push(name == "stderr", t.as_bytes());
                     out.send(&text_event(
                         if name == "stderr" { "stderr" } else { "stdout" },
                         t,
@@ -956,6 +958,14 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
                         "execution_count",
                         &format!("\"execution_count\":{n}"),
                     ));
+                }
+                if let Some(t) = content
+                    .get("data")
+                    .and_then(|d| d.get("text/plain"))
+                    .and_then(Value::as_str)
+                {
+                    transcript.push(false, t.as_bytes());
+                    transcript.push(false, b"\n");
                 }
                 if let Some(data) = content.get("data").and_then(Value::as_object) {
                     let members: Vec<String> = data
@@ -986,10 +996,15 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
                     .filter_map(Value::as_str)
                     .map(json_str)
                     .collect();
+                let (ename, evalue) = (
+                    content.get("ename").and_then(Value::as_str).unwrap_or(""),
+                    content.get("evalue").and_then(Value::as_str).unwrap_or(""),
+                );
+                transcript.push(true, format!("{ename}: {evalue}\n").as_bytes());
                 error = Some(format!(
                     "\"error\":{{\"ename\":{},\"evalue\":{},\"traceback\":[{}]}}",
-                    json_str(content.get("ename").and_then(Value::as_str).unwrap_or("")),
-                    json_str(content.get("evalue").and_then(Value::as_str).unwrap_or("")),
+                    json_str(ename),
+                    json_str(evalue),
                     tb.join(",")
                 ));
             }
@@ -1057,6 +1072,7 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
         ));
     }
     out.send(&text_event("status", "ok"));
+    let failed = error.is_some();
     match error {
         Some(e) => {
             out.send(&event("error", &e));
@@ -1071,6 +1087,7 @@ fn run_in_context(srv: &Server, s: &Sbx, c: &Ctx, code: &str, out: &mut http::Ch
             ));
         }
     }
+    transcript.keep(srv, i32::from(failed));
 }
 
 /// `/code...` (the part after `code`).
@@ -1538,6 +1555,7 @@ fn run_session(
     let mut code: Option<i32> = None;
     let mut timed_out = false;
     let mut last_ping = Instant::now();
+    let mut transcript = super::Transcript::new(&s.boxname, "bash", command);
     loop {
         match rx.recv_timeout(Duration::from_millis(500)) {
             Ok((_, frag)) => {
@@ -1548,6 +1566,7 @@ fn run_session(
                 } else if let Some(prefix) = content.strip_suffix(ENV_START) {
                     in_env = true;
                     if !prefix.is_empty() {
+                        transcript.push(false, prefix.as_bytes());
                         out.send(&text_event("stdout", prefix));
                     }
                 } else if content == ENV_END {
@@ -1561,6 +1580,7 @@ fn run_session(
                         new_env.push(kv);
                     }
                 } else {
+                    transcript.push(false, text.as_bytes());
                     out.send(&text_event("stdout", &text));
                 }
             }
@@ -1581,6 +1601,8 @@ fn run_session(
     if timed_out {
         let m = format!("timeout after {}ms", timeout.map_or(0, |t| t.as_millis()));
         out.send(&error_event("RuntimeError", &m, &m, None));
+        transcript.push(true, m.as_bytes());
+        transcript.keep(srv, -1);
         return out.finish();
     }
     {
@@ -1612,6 +1634,7 @@ fn run_session(
         };
         out.send(&event("execution_complete", &extra));
     }
+    transcript.keep(srv, code);
     out.finish()
 }
 

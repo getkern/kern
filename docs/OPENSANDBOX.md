@@ -87,7 +87,10 @@ sandbox = SandboxSync.create(
 
 Each sandbox is a kern box named `osb-<id>`, with the label `opensandbox.id`. `kern sandbox ls`
 and the Sandboxes tab of `kern top` list it with kern's own sandboxes, from `OpenSandbox`, and keep
-it in the sandbox history once it ends; `kern ps` lists it with every box.
+it in the sandbox history once it ends; `kern ps` lists it with every box. Its commands, bash session
+runs and code runs are kept for `kern sandbox show`, as the SDKs' calls are: the code, what it
+printed and how it ended, in the same place and with the same limits (`kern sandbox keep`, `kern
+sandbox clear`).
 
 ## The hardening floor
 

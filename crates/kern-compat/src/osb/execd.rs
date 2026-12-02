@@ -569,6 +569,7 @@ fn run_foreground(srv: &Arc<Server>, s: &Sbx, spec: &CmdSpec, w: &mut TcpStream)
         }
     };
     out.send(&text_event("ping", "pong"));
+    let mut transcript = super::Transcript::new(&s.boxname, "sh", &spec.content);
     let (tx, rx) = mpsc::channel::<(u8, Vec<u8>)>();
     let mut readers = Vec::new();
     if let Some(o) = child.stdout.take() {
@@ -594,6 +595,7 @@ fn run_foreground(srv: &Arc<Server>, s: &Sbx, spec: &CmdSpec, w: &mut TcpStream)
         match rx.recv_timeout(wait.max(Duration::from_millis(1))) {
             Ok((kind, line)) => {
                 let k = if kind == 1 { "stdout" } else { "stderr" };
+                transcript.push(kind != 1, &line);
                 if !out.send(&text_event(k, &String::from_utf8_lossy(&line))) && !client_gone {
                     // The client is gone: execd's request context ends and the command is killed.
                     client_gone = true;
@@ -638,6 +640,8 @@ fn run_foreground(srv: &Arc<Server>, s: &Sbx, spec: &CmdSpec, w: &mut TcpStream)
         };
         out.send(&error_event(ename, "-1", &what, Some(-1)));
         finish(&run, -1, &what);
+        transcript.push(true, what.as_bytes());
+        transcript.keep(srv, -1);
     } else if code == 0 {
         let extra = if elapsed > 0 {
             format!("\"execution_time\":{elapsed},\"exit_code\":0")
@@ -646,6 +650,7 @@ fn run_foreground(srv: &Arc<Server>, s: &Sbx, spec: &CmdSpec, w: &mut TcpStream)
         };
         out.send(&event("execution_complete", &extra));
         finish(&run, 0, "");
+        transcript.keep(srv, 0);
     } else {
         let msg = format!("exit status {code}");
         out.send(&error_event(
@@ -655,6 +660,7 @@ fn run_foreground(srv: &Arc<Server>, s: &Sbx, spec: &CmdSpec, w: &mut TcpStream)
             Some(code),
         ));
         finish(&run, code, &msg);
+        transcript.keep(srv, code);
     }
     out.finish() && !client_gone
 }

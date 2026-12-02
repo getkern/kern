@@ -346,6 +346,87 @@ pub(crate) fn kern(srv: &Server, args: &[&str]) -> (i32, String, String) {
     }
 }
 
+/// What one call ran and printed, kept for `kern sandbox show` as the SDKs keep theirs: the code, its
+/// output and how it ended, handed to `kern sandbox record` (the same limits, file modes, place and
+/// `[kern] sandbox_transcripts` switch as every transcript). In a thread of its own, AFTER the
+/// answer: a call does not wait for its record. MEASURED before: `kern sandbox show` of an
+/// OpenSandbox sandbox said "no transcript recorded" while the SDKs' sandboxes showed every call.
+pub(crate) struct Transcript {
+    pub(crate) boxname: String,
+    pub(crate) language: String,
+    pub(crate) code: String,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+}
+
+/// The most of one stream a transcript is fed: one byte past `kern sandbox record`'s own bound, so
+/// that it still marks the record as cut, and no more held in this server for a long output.
+pub(crate) const TRANSCRIPT_STREAM_MAX: usize = 256 * 1024 + 1;
+
+impl Transcript {
+    pub(crate) fn new(boxname: &str, language: &str, code: &str) -> Self {
+        Self {
+            boxname: boxname.to_string(),
+            language: language.to_string(),
+            code: code.to_string(),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        }
+    }
+
+    /// Add output to stdout (`err` false) or stderr, up to [`TRANSCRIPT_STREAM_MAX`].
+    pub(crate) fn push(&mut self, err: bool, bytes: &[u8]) {
+        let v = if err {
+            &mut self.stderr
+        } else {
+            &mut self.stdout
+        };
+        let room = TRANSCRIPT_STREAM_MAX.saturating_sub(v.len());
+        v.extend_from_slice(&bytes[..bytes.len().min(room)]);
+    }
+
+    /// Hand the record to `kern sandbox record`, in the background.
+    pub(crate) fn keep(self, srv: &Server, exit: i32) {
+        let kern = srv.cfg.kern.clone();
+        let _ = std::thread::Builder::new()
+            .name("osb-transcript".into())
+            .spawn(move || {
+                use std::io::Write;
+                let child = std::process::Command::new(&kern)
+                    .args([
+                        "sandbox",
+                        "record",
+                        &self.boxname,
+                        "--exit",
+                        &exit.to_string(),
+                        "--language",
+                        &self.language,
+                    ])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+                let Ok(mut child) = child else {
+                    return;
+                };
+                if let Some(mut stdin) = child.stdin.take() {
+                    let head = format!(
+                        "v1 {} {} {}\n",
+                        self.code.len(),
+                        self.stdout.len(),
+                        self.stderr.len()
+                    );
+                    let _ = stdin
+                        .write_all(head.as_bytes())
+                        .and_then(|()| stdin.write_all(self.code.as_bytes()))
+                        .and_then(|()| stdin.write_all(&self.stdout))
+                        .and_then(|()| stdin.write_all(&self.stderr));
+                }
+                let _ = child.wait();
+            });
+    }
+}
+
 /// The text kern printed for a failure, without its `error:` prefix and hint lines.
 pub(crate) fn kern_error(stderr: &str) -> String {
     let mut lines = stderr
@@ -470,6 +551,16 @@ fn fill_random(buf: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_transcript_holds_one_byte_past_the_record_bound_and_no_more() {
+        let mut t = super::Transcript::new("osb-0123456789abcdef0123", "python", "print(1)");
+        t.push(false, &vec![b'x'; super::TRANSCRIPT_STREAM_MAX + 100]);
+        t.push(false, b"more");
+        t.push(true, b"err");
+        assert_eq!(t.stdout.len(), super::TRANSCRIPT_STREAM_MAX);
+        assert_eq!(t.stderr, b"err");
+    }
+
     use super::*;
 
     #[test]
