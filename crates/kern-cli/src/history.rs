@@ -137,9 +137,24 @@ pub fn kind_of(name: &str) -> &'static str {
         "sandbox-resident"
     } else if name.starts_with(crate::sandboxcli::PREFIX) {
         "sandbox-cli"
+    } else if is_opensandbox_box(name) {
+        "sandbox-osb"
     } else {
         "box"
     }
+}
+
+/// A sandbox `kern compat opensandbox` made: `osb-` and 20 lowercase hex digits, the name its
+/// `create` gives the box (`lifecycle.rs`). Exactly that, so a box someone names `osb-test` by hand
+/// stays a box. Listed with the sandboxes (`kern sandbox ls`, `kern top`'s Sandboxes tab) and not
+/// with the boxes: it was a box among the containers, and absent from every sandbox list (MEASURED).
+fn is_opensandbox_box(name: &str) -> bool {
+    name.strip_prefix("osb-").is_some_and(|rest| {
+        rest.len() == 20
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 /// Who started a box, for a person: `kind_of`'s word written as the surface it names. The `kind`
@@ -151,6 +166,7 @@ pub fn origin(name: &str) -> &'static str {
         "sandbox-py" => "Python SDK/MCP",
         "sandbox-js" => "Node SDK",
         "sandbox-resident" => "SDK, kept",
+        "sandbox-osb" => "OpenSandbox",
         _ => "box",
     }
 }
@@ -1196,6 +1212,16 @@ fn sandbox_stats(json: bool, all: bool) -> Result<(), crate::error::Error> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_opensandbox_box_is_a_sandbox_and_a_lookalike_is_not() {
+        assert_eq!(super::kind_of("osb-8afb4bdde94248e1904b"), "sandbox-osb");
+        assert_eq!(super::origin("osb-8afb4bdde94248e1904b"), "OpenSandbox");
+        assert_eq!(super::kind_of("osb-test"), "box");
+        assert_eq!(super::kind_of("osb-8afb4bdde94248e1904"), "box");
+        assert_eq!(super::kind_of("osb-8AFB4BDDE94248E1904B"), "box");
+        assert_eq!(super::kind_of("osb-8afb4bdde94248e1904bz"), "box");
+    }
+
     use super::*;
 
     /// `v2` carries the MCP client; a `v1` line (every history written before it) still reads, as

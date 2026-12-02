@@ -65,7 +65,8 @@ answers OpenSandbox 1.3.0 (lifecycle, execd, egress) on `127.0.0.1:8080`, so Ope
 create, run and file-transfer in kern boxes: commands and sessions, the code interpreter, isolated
 sessions with diff and commit, network policies changed while the sandbox runs, renew-on-access and
 pause-on-idle, lifecycle hooks, diagnostics and port proxying. `enable` installs a socket unit that
-starts it on demand; `kern info` shows it. `--warm python` (or the sandbox extension
+starts it on demand; `kern info` shows it, and `kern sandbox ls` and the Sandboxes tab of `kern top`
+list its sandboxes. `--warm python` (or the sandbox extension
 `kern.interpreter.warm`) starts the code interpreter's kernel as each sandbox is created, so a first
 run 5 s after the create answers in 8 ms instead of 536 ms. `--config` reads an OpenSandbox server file, and a sandbox
 whose isolation file asks for the hardening floor gets it: capabilities dropped, no new privileges,

@@ -85,8 +85,9 @@ sandbox = SandboxSync.create(
 )
 ```
 
-Each sandbox is a kern box named `osb-<id>`, with the label `opensandbox.id`; `kern ps` and
-`kern top` list it with the other boxes.
+Each sandbox is a kern box named `osb-<id>`, with the label `opensandbox.id`. `kern sandbox ls`
+and the Sandboxes tab of `kern top` list it with kern's own sandboxes, from `OpenSandbox`, and keep
+it in the sandbox history once it ends; `kern ps` lists it with every box.
 
 ## The hardening floor
 
