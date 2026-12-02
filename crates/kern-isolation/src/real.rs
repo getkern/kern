@@ -2442,7 +2442,14 @@ fn child_setup_and_exec(
         // command line. Any process of the box reads them from `/proc/1/environ` and
         // `/proc/1/cmdline` (MEASURED: `SECRET_PROBE=x kern run --init alpine cat /proc/1/environ`
         // printed it). Overwritten here, before the workload exists.
-        scrub_own_cmdline_and_environ(b"kern-init\0");
+        // `kern-idle` for a PID 1 that runs nothing, `kern-init` for `--init`'s: the name is
+        // how `kern inspect` tells a box started with `--init` (MEASURED: an idle SDK sandbox read
+        // as `init: true` when both were called `kern-init`).
+        scrub_own_cmdline_and_environ(if spec.idle {
+            b"kern-idle\0"
+        } else {
+            b"kern-init\0"
+        });
     }
     if spec.idle {
         // An idle PID 1 (`SandboxSpec::idle`): nothing is executed. Never returns.

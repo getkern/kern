@@ -26,9 +26,9 @@ which never execs, and until now its environment block was still the one kern wa
 in the box could read the caller's environment from `/proc/1/environ`, and `kern exec`, which takes
 the box's environment from that file, passed it to every command. The SDKs' kept sandboxes,
 `kern sandbox create` and compose's `init: true` start their boxes this way. PID 1 now clears that
-block before the workload starts and shows as `kern-init`; a box's own environment (`-e`, the image's
-`ENV`) is unchanged, and `kern exec` still gets it from kern's record. Upgrade the SDKs (kern sandbox
-0.4.3) to get this binary.
+block before the workload starts and shows as `kern-init` (`kern-idle` in a box that runs nothing);
+a box's own environment (`-e`, the image's `ENV`) is unchanged, and `kern exec` still gets it from
+kern's record. Upgrade the SDKs (kern sandbox 0.4.3) to get this binary.
 
 **`--init` forwards every signal a workload can catch** (HUP, QUIT, USR1, USR2, ALRM, WINCH, CONT
 and the rest), besides TERM and INT,
