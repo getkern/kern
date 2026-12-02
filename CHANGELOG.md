@@ -19,7 +19,7 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
-## v0.62.0 - 2026-12-01
+## v0.62.0 - 2026-12-02
 
 **A box started with `--init` keeps the caller's environment to itself.** Its PID 1 is kern's init,
 which never execs, and until now its environment block was still the one kern was started with: code
