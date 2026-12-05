@@ -75,8 +75,8 @@ RAM-constrained boards, no daemon means 0 resident memory.
 
 **Windows and macOS** run kern in a Linux VM the installer sets up: WSL2 on Windows, a small Lima VM
 on a Mac. The caps (`--memory`, `--cpus`) are real there, since it is a real Linux kernel; the win is
-"no Docker Desktop", not "no VM". On a Mac the Python and Node packages and `kern-mcp` run on the Mac
-itself.
+"no Docker Desktop", not "no VM". On a Mac the Python package and `kern-mcp` run on the Mac itself;
+the Node package installs on Linux only for now.
 
 ## Where the boundary is
 

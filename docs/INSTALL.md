@@ -143,9 +143,9 @@ That `kern` starts the VM when needed and runs kern in it:
 
 To remove it: `rm ~/.local/bin/kern && ~/.kern/lima/bin/limactl delete --force kern && rm -r ~/.kern`.
 
-**Kern Sandbox runs on the Mac itself.** `pip install kern-sandbox` (or `npm install kern-sandbox`)
-finds the `kern` above, also from an app with no shell PATH such as an MCP client; the workspace is
-under `~/.cache/kern-sandbox`, which the VM shares. A Python `run_code` took about 70-110 ms on Apple
+**Kern Sandbox for Python runs on the Mac itself.** `pip install kern-sandbox` finds the `kern`
+above, also from an app with no shell PATH such as an MCP client; the workspace is under
+`~/.cache/kern-sandbox`, which the VM shares. A Python `run_code` took about 70-110 ms on Apple
 Silicon. More in the [FAQ](FAQ.md#does-it-run-on-macos).
 
 ## Update

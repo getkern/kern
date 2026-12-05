@@ -41,10 +41,9 @@ over the bundled copy. Linux needs unprivileged user namespaces and cgroup v2; W
 WSL2. Node 18+.
 
 On a Mac, install kern first with the line in
-[docs/INSTALL.md](https://github.com/getkern/kern/blob/main/docs/INSTALL.md#macos) (it sets kern up in a
-small Linux VM); then this package runs on the Mac itself and finds `kern` in `~/.local/bin`, even
-from an app started from the Dock. Workspace files there are read and written by a helper box, so a call
-costs more than on Linux.
+[docs/INSTALL.md](https://github.com/getkern/kern/blob/main/docs/INSTALL.md#macos) (it sets kern up in a small
+Linux VM); then the Python package and `kern-mcp` run on the Mac itself. The Node package installs on
+Linux only for now: on a Mac, `npm install` refuses it (`"os": ["linux"]`).
 
 ```js
 const kern = require("kern-sandbox");

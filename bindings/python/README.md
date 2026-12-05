@@ -35,7 +35,8 @@ pip install -U kern-sandbox   # on Linux x86_64 and aarch64, this brings kern wi
 On a Mac, install kern first with the line in
 [docs/INSTALL.md](https://github.com/getkern/kern/blob/main/docs/INSTALL.md#macos) (it sets kern up in a small
 Linux VM); then this package runs on the Mac itself and finds `kern` in `~/.local/bin`, even from an app
-started from the Dock.
+started from the Dock. The Node package installs on Linux only for now: on a Mac, `npm install`
+refuses it.
 
 ```python
 import kern_sandbox as kern

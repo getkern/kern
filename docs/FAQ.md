@@ -44,9 +44,10 @@ in it and puts a small `kern.exe` on your PATH ([INSTALL.md](INSTALL.md#windows)
 Yes, in a Linux VM: macOS has no namespaces and no cgroups to build a box from. The Linux install line
 sets it up on a Mac: a Lima VM (Ubuntu 24.04 LTS minimal, no Docker inside) with kern in it, and a
 `kern` command on the Mac that runs it there ([INSTALL.md](INSTALL.md#macos)). Containers, compose,
-caps and the default network work as on Linux. Kern Sandbox (pip, npm) and `kern-mcp` run on the Mac
-itself and drive kern in the VM. A box reaches the Mac at `host.kern.internal`, a model server on
-macOS included, which is how a box uses the Mac's GPU: no GPU is passed into the VM itself.
+caps and the default network work as on Linux. Kern Sandbox for Python and `kern-mcp` run on the Mac
+itself and drive kern in the VM; the Node package installs on Linux only for now. A box reaches the
+Mac at `host.kern.internal`, a model server on macOS included, which is how a box uses the Mac's GPU:
+no GPU is passed into the VM itself.
 
 Other Linux guests work too, with differences:
 

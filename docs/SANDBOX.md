@@ -18,7 +18,8 @@ python3 -m venv .venv && . .venv/bin/activate
 pip install -U kern-sandbox
 ```
 
-On a Mac, install kern first ([macOS](INSTALL.md#macos)); the package then runs on the Mac itself.
+On a Mac, install kern first ([macOS](INSTALL.md#macos)); the Python package then runs on the Mac
+itself. The Node package installs on Linux only for now.
 
 ```python
 import kern_sandbox as kern

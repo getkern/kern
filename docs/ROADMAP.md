@@ -10,7 +10,7 @@ Nothing here is a commitment or a date. Shipped work is in [CHANGELOG.md](../CHA
   docker context, changing nothing of Docker's; its answers carry Docker's fields.
 - **`kern sandbox run`**: a sandbox from the shell, with the SDKs' posture.
 - **`kern attach`**, **`kern build --build-context`**, and **HTTPS for the `.localhost` names**.
-- **A Mac in full**: Kern Sandbox and `kern-mcp` run on the Mac, the Mac's environment and file
+- **A Mac in full**: Kern Sandbox for Python and `kern-mcp` run on the Mac, the Mac's environment and file
   changes reach the boxes, and amd64 images run on Apple silicon with Rosetta. A page on
   [running a coding agent in a box](CLAUDE-CODE.md).
 

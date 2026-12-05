@@ -106,9 +106,10 @@ agent's code runs in, called from Python, Node or any MCP client. kern calls a c
   allowlist by default, cgroup v2 limits.
 - **Full NVIDIA GPU support**: `--gpus all`, `--gpus 2`, `--gpus device=0,1`,
   and compose's `deploy.resources.reservations.devices`, on Linux and WSL2.
-- **Full macOS support**: containers, compose, sandboxes, the Python and Node SDKs and `kern-mcp` run
-  on a Mac, in a small Linux VM the installer sets up. A box reaches the Mac at `host.kern.internal`,
-  and through it the Mac's own GPU: a model server on macOS (MLX, Ollama) that a sandbox calls.
+- **macOS**: containers, compose, sandboxes, the Python SDK and `kern-mcp` run on a Mac, in a small
+  Linux VM the installer sets up; the Node SDK is Linux-only for now. A box reaches the Mac at
+  `host.kern.internal`, so a sandbox can call a model server running on macOS, which uses the Mac's
+  GPU; no GPU is passed into the VM itself.
 - **The tools you expect**: `ps`, `logs`, `exec`, `stats`, `inspect`, `top`, `doctor`.
 
 ## Kern Sandbox: run an agent's code from Python or Node
