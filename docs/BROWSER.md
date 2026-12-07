@@ -13,7 +13,7 @@ kern browser 'web' is up in 151 ms
   DevTools   http://127.0.0.1:38437
   WebSocket  ws://127.0.0.1:38437/devtools/browser/7f06581e-...
   Playwright chromium.connectOverCDP("http://127.0.0.1:38437")
-  Stop       kern rm -f web
+  Stop       kern browser rm web
 ```
 
 `kern browser ls` says it again for every browser running (`--json` for a program), the desktop's
@@ -48,10 +48,11 @@ const puppeteer = require("puppeteer-core");
 ```
 
 `browser()` (Python and Node, kern sandbox 0.5.0) takes `url`, `desktop`, `image`, `memory_mb`,
-`network`, `egress_allow` and `size`, and returns the DevTools URL, its WebSocket and, with the
-desktop, the desktop's page. `close()` removes the box, and a browser the program did not
-close is removed when it exits (an exception or `process.exit()` included); a browser meant to stay
-is `kern browser` from a shell. Both examples above were run as written
+`network`, `egress_allow`, `size`, `profile`, `profile_readonly`, `ca` and `desktop_ttl_s` (Node:
+the same in camelCase), and returns the DevTools URL, its WebSocket and, with the desktop, the
+desktop's pages (the full one and the view-only one) and when they expire. `close()` is `kern browser
+rm`, and a browser the program did not close is removed when it exits (an exception or
+`process.exit()` included); a browser meant to stay is `kern browser` from a shell. Both examples above were run as written
 here, with Playwright 1.65.3 and puppeteer-core 26.0.0; a page, its title and a screenshot took
 420-513 ms.
 
@@ -91,6 +92,17 @@ Measured with Playwright, headless and with `--desktop`, on public test sites:
 - **What a site can tell:** headless, the user agent says `HeadlessChrome`, which some sites refuse;
   with `--desktop` it says `Chrome`. `navigator.webdriver` is `false` in both.
 
+## Ending a browser: `kern browser rm`
+
+```sh
+kern browser rm web
+```
+
+One verb, whatever the browser was started with: one that writes a kept profile is stopped first, so
+Chromium writes its cookies, then removed (measured: a cookie set a moment before was in the profile
+afterwards, 196 ms in all), and one without a profile is removed at once. Several names end in one
+command. A box that is not a browser is refused and left running; `kern rm` is for those.
+
 ## A profile that stays: `--profile`
 
 ```sh
@@ -103,16 +115,26 @@ with `--profile work` finds them: measured, a login made on a test site, then `k
 a browser on another profile was not. Chromium keeps it as "Continue where you left off" does, so a
 site's session cookies are kept too.
 
-- **Stop it, do not only kill it.** Chromium writes its cookies when it closes and about every 30
-  seconds before that. `kern stop` lets it close (the box asks Chromium to, over DevTools); `kern rm
-  -f` kills it, and what it had not written is lost. `kern browser` prints `kern stop NAME && kern rm
-  NAME` for a profile, and the SDKs' `close()` stops first.
-- **One browser per profile at a time:** a second one is refused by name while the first runs. Ten
-  started at once on one profile: one ran, nine were refused by name.
+- **End it with `kern browser rm`, do not only kill it.** Chromium writes its cookies when it closes
+  and about every 30 seconds before that. `kern browser rm` (and `kern stop`) lets it close: the box
+  asks Chromium to, over DevTools. `kern rm -f` kills it, and what it had not written is lost.
+- **One browser writes a profile at a time:** a second one is refused by name while the first runs.
+  Ten started at once on one profile: one ran, nine were refused by name.
+- **Many can read it: `--profile-readonly`.** The browser starts from a copy of the profile in its own
+  `/tmp` (caches left out) and writes nothing back, so any number of them can run on one profile,
+  each with its own copy of the cookies and logins. Measured: two readers started with the cookie a
+  writer had set, a file one of them made was not in the profile afterwards, and a writer could start
+  while they ran. A reader is refused while a browser writes the profile, since the copy would be of
+  files being written, and on a profile that does not exist yet.
 - **It is a secret.** The volume holds the sessions of every site logged into with it; any box you
-  start with `-v kern-browser-profile-work:/x` can read it. `kern volume rm kern-browser-profile-work`
-  forgets it. A box that writes into it as root leaves files the browser (uid 1000) cannot
-  replace; the next start says so and names them.
+  start with `-v kern-browser-profile-work:/x` can read it. A box that writes into it as root leaves
+  files the browser (uid 1000) cannot replace; the next start says so and names them.
+
+```sh
+kern browser profile ls              # every kept profile, the browser writing it and those reading it
+kern browser profile copy work test  # a new profile holding what `work` holds (refused while written)
+kern browser profile rm test         # forget it, cookies and logins included (refused while in use)
+```
 
 ## Your certificate authority: `--ca`
 
@@ -143,6 +165,16 @@ whole password: the VNC protocol itself reads just its first 8 characters, so th
 24 before a connection reaches it (measured: cut to 8, the connection ends there). The password is
 in the URL, as a token is in other browser services' URLs, so it is in your terminal's scrollback
 and in `kern browser ls`, and whoever reads those can open the desktop.
+
+**To watch only.** With the desktop comes a second page, `View only` in what `kern browser` prints
+(`desktop_view` in its JSON), behind a password of its own: it shows the same screen and takes no
+input, refused by the box's VNC server rather than by the page. Measured with Playwright: keys typed
+through it did not reach the browser, and through the full page they did.
+
+**Links that expire: `--desktop-ttl 30m`** (or `2h`, `90s`, seconds). After that, the desktop's
+pages open nothing and one already open is closed; the browser keeps running and the agent keeps
+driving it. Measured: with 45 s, a new connection was refused and one held open was closed at the
+mark, and `kern browser ls` says the desktop expired instead of printing its links.
 
 A part of the browser that ends, Chromium or the display, the VNC server or a relay, ends the box
 and says which (measured: under a second), so `kern browser ls` never lists a browser that no

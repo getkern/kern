@@ -44,19 +44,25 @@ caller's own, which a box does not hold (the option is refused beside `--cap-add
 `ALL`). `pentest/pentest-nested-userns.sh`: 27/27 rootless and as root. On Ubuntu 23.10 and later
 the kern binary needs the profile `kern doctor --apparmor-profile` prints, as root too.
 
-`--profile NAME` keeps cookies and logins in a volume across browsers (one browser per profile at a
-time, refused by name; `kern stop` lets Chromium write them). `--ca FILE` trusts a certificate
+`kern browser rm NAME...` ends a browser in one verb: one that writes a kept profile is stopped first,
+so Chromium writes its cookies, then removed; a box that is not a browser is refused. `--profile NAME`
+keeps cookies and logins in a volume across browsers (one browser writes a profile at a time, refused
+by name); `--profile-readonly` starts from a copy of it and writes nothing back, so many browsers can
+read one profile; `kern browser profile ls|copy|rm` lists, copies and forgets them. `--ca FILE` trusts a certificate
 authority of yours, a system's whole bundle included (a file with a private key, a device or a FIFO
 is refused before anything starts). The desktop's page relays its WebSocket only for the whole
 password (the VNC protocol itself reads 8 characters of it), and has an HTTPS name after `kern proxy
-trust`. A part of the browser that ends (Chromium, the display, the VNC server, the relays) ends the
+trust`; a second page shows the desktop to watch only (input refused by the box's VNC server), and
+`--desktop-ttl 30m` ends both pages' links after that long, closing an open one, while the browser
+keeps running. A part of the browser that ends (Chromium, the display, the VNC server, the relays) ends the
 box, so no surface lists a browser that no longer answers, and so does reaching the box's task cap
 (8192, threads included: about 11 a tab, so memory is met first), named in its log. WebGL and video
 work, in software.
 
 **kern sandbox 0.5.0** (Python and Node): `browser()` starts one and returns its DevTools URL, its
-WebSocket URL and, with `desktop=True`, its desktop's; `close()` removes it, and a browser the program
-did not close is removed when it exits.
+WebSocket URL and, with `desktop=True`, its desktop's (full and view-only) and when they expire; it
+takes `profile`, `profile_readonly`, `ca` and `desktop_ttl_s`. `close()` is `kern browser rm`, and a
+browser the program did not close is removed when it exits.
 
 **`--egress-allow` that names no host is refused.** `--egress-allow ""` (or `" "`, or `","`) left the
 allow list empty, and an empty list is no restriction: the box reached the whole network, the
