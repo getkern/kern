@@ -205,9 +205,15 @@ needs `CAP_SYS_ADMIN` in the caller's user namespace, and a box has none in its 
 refused beside `--cap-add SYS_ADMIN`). So the box makes one only inside a user namespace it made
 first, which owns it; the capabilities it holds there act on those namespaces, and on files whose
 owner and group that namespace maps, which are only the box's own ids. What the option opens is
-kernel code reachable from a user namespace, the reason it is not a default. Measured rootless:
-`unshare -U -r` works, `unshare -m` alone is refused by the kernel, a `mount` inside the new
-namespace is refused by the filter, and Chromium starts with its own sandbox on.
+kernel code reachable from a user namespace, the reason it is not a default. As real root the box's
+root is the host's, with Docker's default capabilities (`CAP_DAC_OVERRIDE` among them), so a nested
+namespace adds no reach over files the box did not have. `pentest/pentest-nested-userns.sh` checks
+it in 27 cases, rootless and as root, and Chromium starts with its own sandbox on.
+
+**On Ubuntu 23.10 and later**, `kernel.apparmor_restrict_unprivileged_userns=1` makes such a nested
+namespace with no capabilities, as root too: the box's processes hold no `CAP_SYS_ADMIN`, which is
+what the restriction looks at. The kern binary then needs the profile `kern doctor
+--apparmor-profile` prints (one permission, `userns`), which its boxes inherit.
 
 ### Pods share three namespaces, and one of them is the identity domain
 Read from `/proc/self/ns` in four boxes alive at the same time:
