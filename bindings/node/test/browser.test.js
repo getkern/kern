@@ -84,8 +84,8 @@ test(
     await b.close();
     await b.close();
     assert.deepStrictEqual(
-      calls().filter((c) => c[0] === "rm"),
-      [["rm", "-f", "web2"]],
+      calls().filter((c) => c[0] === "browser" && c[1] === "rm"),
+      [["browser", "rm", "web2"]],
     );
   }),
 );
@@ -122,11 +122,24 @@ test(
     const argv = calls().find((c) => c[0] === "browser");
     assert.strictEqual(argv[argv.indexOf("--profile") + 1], "work");
     assert.strictEqual(argv[argv.indexOf("--ca") + 1], "/tmp/ca.pem");
-    b.profile = "work";
     await b.close();
+    // One verb: `kern browser rm` stops a browser that writes a profile before removing it.
     assert.deepStrictEqual(
-      calls().filter((c) => c[0] === "stop" || c[0] === "rm"),
-      [["stop", "prof"], ["rm", "-f", "prof"]],
+      calls().filter((c) => c[0] === "browser" && c[1] === "rm"),
+      [["browser", "rm", "prof"]],
     );
+  }),
+);
+
+test(
+  "a read-only profile and a desktop ttl reach kern",
+  withKern(async (kern, calls) => {
+    const b = await kern.browser({ name: "ro", profile: "work", profileReadonly: true, desktop: true, desktopTtlS: 1800 });
+    const argv = calls().find((c) => c[0] === "browser");
+    assert.ok(argv.includes("--profile-readonly"));
+    assert.strictEqual(argv[argv.indexOf("--desktop-ttl") + 1], "1800");
+    assert.strictEqual(b.desktopViewUrl, null);
+    assert.strictEqual(b.profileReadonly, false);
+    await b.close();
   }),
 );

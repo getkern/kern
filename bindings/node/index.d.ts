@@ -420,14 +420,22 @@ export class Browser {
   readonly desktopUrl: string | null;
   /** The desktop at https://6080.NAME.kern.localhost, once `kern proxy trust` turned that on. */
   readonly desktopHttpsUrl: string | null;
+  /** The desktop to watch only (it cannot type or click), and its https name; null without one. */
+  readonly desktopViewUrl: string | null;
+  readonly desktopViewHttpsUrl: string | null;
+  /** When the desktop's links stop working (`desktopTtlS`), in seconds since the epoch, or null. */
+  readonly desktopExpires: number | null;
   /** The kept profile (cookies, logins) it runs with, or null. */
   readonly profile: string | null;
+  /** Whether it started from a copy of the profile and writes nothing back (`profileReadonly`). */
+  readonly profileReadonly: boolean;
   /** How long the start took, in milliseconds. */
   readonly readyMs: number;
   /** Copy `path` out of the browser's box to `dest` on this host (`kern cp`): a download's
    * `download.path()` from Playwright, or /tmp/Downloads/NAME for one made on the desktop. */
   copyOut(path: string, dest: string): Promise<void>;
-  /** Remove the browser's box. Idempotent. */
+  /** End and remove the browser (`kern browser rm`), which stops it first when it writes a profile,
+   * so Chromium writes its cookies. Idempotent. */
   close(): Promise<void>;
 }
 
@@ -450,6 +458,10 @@ export interface BrowserOptions {
   /** Keep cookies and logins across browsers (the volume kern-browser-profile-NAME); close() stops
    * the browser first so they are written. */
   profile?: string;
+  /** Start from a copy of `profile` and write nothing back; several browsers may read one profile. */
+  profileReadonly?: boolean;
+  /** The desktop's links stop working after this many seconds (the browser keeps running). */
+  desktopTtlS?: number;
   /** PEM files of certificate authorities to trust besides Chromium's own (certificates only). */
   ca?: string[];
   /** Bound on the start, an image pull included. Default 300. */

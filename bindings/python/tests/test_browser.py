@@ -64,8 +64,8 @@ def test_close_removes_the_box_once_and_with_closes_it(fake_kern):
     with k.browser("web2") as b:
         assert b.desktop_url is None
     b.close()
-    rms = [c for c in fake_kern() if c[:1] == ["rm"]]
-    assert rms == [["rm", "-f", "web2"]]
+    rms = [c for c in fake_kern() if c[:2] == ["browser", "rm"]]
+    assert rms == [["browser", "rm", "web2"]]
 
 
 def test_an_unnamed_browser_gets_a_name_and_a_failure_is_raised(fake_kern):
@@ -93,7 +93,15 @@ def test_a_profile_and_a_ca_reach_kern_and_close_stops_first(fake_kern, tmp_path
     argv = [c for c in fake_kern() if c[:1] == ["browser"]][0]
     assert argv[argv.index("--profile") + 1] == "work"
     assert argv[argv.index("--ca") + 1] == str(ca)
-    b.profile = "work"
     b.close()
-    tail = [c for c in fake_kern() if c[:1] in (["stop"], ["rm"])]
-    assert tail == [["stop", "prof"], ["rm", "-f", "prof"]]
+    # One verb: `kern browser rm` stops a browser that writes a profile before removing it.
+    assert [c for c in fake_kern() if c[:2] == ["browser", "rm"]] == [["browser", "rm", "prof"]]
+
+
+def test_a_read_only_profile_and_a_desktop_ttl_reach_kern(fake_kern):
+    b = k.browser("ro", profile="work", profile_readonly=True, desktop=True, desktop_ttl_s=1800)
+    argv = [c for c in fake_kern() if c[:1] == ["browser"]][0]
+    assert "--profile-readonly" in argv
+    assert argv[argv.index("--desktop-ttl") + 1] == "1800"
+    assert b.desktop_view_url is None and b.desktop_expires is None
+    b.close()

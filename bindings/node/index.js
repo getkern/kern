@@ -9096,71 +9096,66 @@ async function runCode(code, opts = {}) {
 // are. MEASURED before: `process.exit()` before `close()` left the browser running, and nothing would
 // ever remove it. A browser meant to stay is `kern browser` from a shell. Synchronous, as an "exit"
 // handler must be; best-effort, as any: a SIGKILL runs nothing.
+// One `kern browser rm` for all of them, per kern binary (it stops first those that write a profile,
+// so Chromium writes its cookies): one process, not one per browser.
 const LIVE_BROWSERS = new Set();
-let browserExitHooked = false;
 
-function hookBrowserExit() {
-  if (browserExitHooked) return;
-  browserExitHooked = true;
-  process.on("exit", () => {
-    for (const b of [...LIVE_BROWSERS]) {
-      try {
-        if (b.profile) spawnSync(b._kern, ["stop", b.name], { stdio: "ignore", timeout: 60_000 });
-        spawnSync(b._kern, ["rm", "-f", b.name], { stdio: "ignore", timeout: 60_000 });
-      } catch {
-        /* an exit handler must never throw */
-      }
+process.on("exit", () => {
+  const byKern = new Map();
+  for (const b of LIVE_BROWSERS) {
+    if (!byKern.has(b._kern)) byKern.set(b._kern, []);
+    byKern.get(b._kern).push(b.name);
+  }
+  for (const [kern, names] of byKern) {
+    try {
+      spawnSync(kern, ["browser", "rm", ...names], { stdio: "ignore", timeout: 120_000 });
+    } catch {
+      /* an exit handler must never throw */
     }
-  });
-}
+  }
+});
 
 class Browser {
-  constructor(name, cdpUrl, wsUrl, desktopUrl, readyMs, kern, desktopHttpsUrl = null, profile = null) {
+  constructor(name, cdpUrl, wsUrl, desktopUrl, readyMs, kern, desktopHttpsUrl = null, profile = null, extra = {}) {
     this.name = name;
     this.cdpUrl = cdpUrl;
     this.wsUrl = wsUrl;
     this.desktopUrl = desktopUrl;
     /** The desktop at https://6080.NAME.kern.localhost, once `kern proxy trust` turned that on. */
     this.desktopHttpsUrl = desktopHttpsUrl;
-    /** The kept profile (cookies, logins) it runs with, or null. */
+    /** The desktop to watch only (it cannot type or click), and its https name. */
+    this.desktopViewUrl = extra.desktopViewUrl ?? null;
+    this.desktopViewHttpsUrl = extra.desktopViewHttpsUrl ?? null;
+    /** When the desktop's links stop working (`desktopTtlS`), in seconds since the epoch, or null. */
+    this.desktopExpires = extra.desktopExpires ?? null;
+    /** The kept profile (cookies, logins) it runs with, or null, and whether it only reads a copy. */
     this.profile = profile;
+    this.profileReadonly = Boolean(extra.profileReadonly);
     this.readyMs = readyMs;
     this._kern = kern;
     this._closed = false;
     LIVE_BROWSERS.add(this);
-    hookBrowserExit();
   }
 
   /** Copy `path` from the browser's box to `dest` on this host (`kern cp`), as a file of this user's.
    * For a download: Playwright's `download.path()` names a path inside the box, where the browser
    * wrote it; a download made by hand on the desktop lands in /tmp/Downloads. */
   async copyOut(path, dest) {
-    const { code, err } = await new Promise((resolve) => {
-      const c = spawn(this._kern, ["cp", `${this.name}:${path}`, dest], { stdio: ["ignore", "ignore", "pipe"] });
-      const e = [];
-      c.stderr.on("data", (b) => e.push(b));
-      c.on("error", (x) => resolve({ code: 127, err: String(x) }));
-      c.on("close", (status) => resolve({ code: status, err: Buffer.concat(e).toString() }));
+    const { code, stderr } = await runBuffered([this._kern, "cp", `${this.name}:${path}`, dest], {
+      timeoutMs: 120_000,
     });
     if (code !== 0) {
-      throw new SandboxError(`copying '${path}' out of browser '${this.name}' failed: ${err.trim().slice(0, 1000)}`);
+      throw new SandboxError(`copying '${path}' out of browser '${this.name}' failed: ${stderr.trim().slice(0, 1000)}`);
     }
   }
 
-  /** Remove the browser's box. Idempotent. */
+  /** End and remove the browser (`kern browser rm`), which stops it first when it writes a profile,
+   * so Chromium writes its cookies. Idempotent. */
   async close() {
     if (this._closed) return;
     this._closed = true;
     LIVE_BROWSERS.delete(this);
-    const run = (args) =>
-      new Promise((resolve) => {
-        const c = spawn(this._kern, args, { stdio: "ignore" });
-        c.on("close", () => resolve());
-        c.on("error", () => resolve());
-      });
-    // A stop first with a kept profile, so Chromium writes its cookies before the box goes.
-    if (this.profile) await run(["stop", this.name]);
-    await run(["rm", "-f", this.name]);
+    await runBuffered([this._kern, "browser", "rm", this.name], { timeoutMs: 120_000 });
   }
 }
 
@@ -9179,11 +9174,13 @@ async function browser(opts = {}) {
     egressAllow = [],
     size,
     profile,
+    profileReadonly = false,
     ca = [],
+    desktopTtlS,
     timeoutS = 300,
   } = opts;
   const kern = findKern();
-  const box = name || "kbrowser-" + require("crypto").randomBytes(6).toString("hex");
+  const box = name || "kbrowser-" + crypto.randomBytes(6).toString("hex");
   const argv = ["browser", box, "--json"];
   if (url) argv.push(url);
   if (desktop) argv.push("--desktop");
@@ -9193,27 +9190,16 @@ async function browser(opts = {}) {
   for (const h of egressAllow) argv.push("--egress-allow", h);
   if (size) argv.push("--size", size);
   if (profile) argv.push("--profile", profile);
+  if (profileReadonly) argv.push("--profile-readonly");
+  if (desktopTtlS !== undefined && desktopTtlS !== null) argv.push("--desktop-ttl", String(Math.trunc(desktopTtlS)));
   for (const f of ca) argv.push("--ca", path.resolve(f));
-  const { code, out, err, timedOut } = await new Promise((resolve) => {
-    const c = spawn(kern, argv, { stdio: ["ignore", "pipe", "pipe"] });
-    const o = [];
-    const e = [];
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      c.kill("SIGKILL");
-    }, timeoutS * 1000);
-    c.stdout.on("data", (b) => o.push(b));
-    c.stderr.on("data", (b) => e.push(b));
-    c.on("error", (x) => {
-      clearTimeout(timer);
-      resolve({ code: 127, out: "", err: String(x), timedOut });
-    });
-    c.on("close", (status) => {
-      clearTimeout(timer);
-      resolve({ code: status, out: Buffer.concat(o).toString(), err: Buffer.concat(e).toString(), timedOut });
-    });
-  });
+  const t0 = Date.now();
+  const r = await runBuffered([kern, ...argv], { timeoutMs: timeoutS * 1000 });
+  const { code } = r;
+  const out = r.stdout.toString();
+  const err = r.stderr;
+  // runBuffered says -1 for a timeout and for a spawn that failed: the clock tells which.
+  const timedOut = code === -1 && Date.now() - t0 >= timeoutS * 1000;
   if (timedOut) {
     spawnSync(kern, ["rm", "-f", box], { stdio: "ignore", timeout: 60000 });
     throw new SandboxError(`kern browser '${box}' did not start within ${timeoutS} s`);
@@ -9222,7 +9208,7 @@ async function browser(opts = {}) {
   if (code !== 0 || lines.length === 0) {
     if (err.includes("unknown command 'browser'")) {
       // A kern from before `kern browser` (0.63.0): said as what to do, not as kern's words.
-      const ver = (spawnSync(kern, ["--version"], { encoding: "utf8", timeout: 10000 }).stdout || "").trim();
+      const ver = verifyIsKern(kern).trim();
       throw new SandboxError(
         `browser() needs kern 0.63.0 or later, and ${kern} is ${ver || "older"}: ` +
           "update it with `kern self-update` (or the install line)",
@@ -9245,6 +9231,12 @@ async function browser(opts = {}) {
     kern,
     d.desktop_https ?? null,
     d.profile ?? null,
+    {
+      desktopViewUrl: d.desktop_view ?? null,
+      desktopViewHttpsUrl: d.desktop_view_https ?? null,
+      desktopExpires: d.desktop_expires ?? null,
+      profileReadonly: d.profile_readonly ?? false,
+    },
   );
 }
 

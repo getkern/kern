@@ -10369,11 +10369,19 @@ _LIVE_BROWSERS_LOCK = threading.Lock()
 
 
 def _close_live_browsers() -> None:
+    """One ``kern browser rm`` for all of them, per kern binary (it stops first those that write a
+    profile, so Chromium writes its cookies): one process, not one per browser."""
     with _LIVE_BROWSERS_LOCK:
         live = list(_LIVE_BROWSERS)
+        _LIVE_BROWSERS.clear()
+    by_kern: "dict[str, list[str]]" = {}
     for b in live:
+        b._closed = True
+        by_kern.setdefault(b._kern, []).append(b.name)
+    for kern, names in by_kern.items():
         try:
-            b.close()
+            subprocess.run([kern, "browser", "rm", *names],  # noqa: S603 - argv list, no shell
+                           capture_output=True, timeout=120, check=False)
         except Exception:
             pass
 
@@ -10392,15 +10400,23 @@ class Browser:
 
     def __init__(self, name: str, cdp_url: str, ws_url: str, desktop_url: "str | None",
                  ready_ms: int, kern: str, desktop_https_url: "str | None" = None,
-                 profile: "str | None" = None) -> None:
+                 profile: "str | None" = None, desktop_view_url: "str | None" = None,
+                 desktop_view_https_url: "str | None" = None,
+                 desktop_expires: "int | None" = None, profile_readonly: bool = False) -> None:
         self.name = name
         self.cdp_url = cdp_url
         self.ws_url = ws_url
         self.desktop_url = desktop_url
         #: The desktop at https://6080.NAME.kern.localhost, once `kern proxy trust` turned that on.
         self.desktop_https_url = desktop_https_url
-        #: The kept profile (cookies, logins) it runs with, if any.
+        #: The desktop to watch only (it cannot type or click), and its https name.
+        self.desktop_view_url = desktop_view_url
+        self.desktop_view_https_url = desktop_view_https_url
+        #: When the desktop's links stop working (``desktop_ttl_s``), in seconds since the epoch.
+        self.desktop_expires = desktop_expires
+        #: The kept profile (cookies, logins) it runs with, if any, and whether it only reads a copy.
         self.profile = profile
+        self.profile_readonly = profile_readonly
         self.ready_ms = ready_ms
         self._kern = kern
         self._closed = False
@@ -10422,20 +10438,15 @@ class Browser:
             )
 
     def close(self) -> None:
-        """Remove the browser's box. Idempotent."""
+        """End and remove the browser (``kern browser rm``), which stops it first when it writes a
+        profile, so Chromium writes its cookies. Idempotent."""
         if self._closed:
             return
         self._closed = True
         with _LIVE_BROWSERS_LOCK:
             _LIVE_BROWSERS.discard(self)
-        if self.profile:
-            # A STOP FIRST, so Chromium writes the profile's cookies before the box goes (a kill loses
-            # what it had not written, about the last 30 s).
-            subprocess.run(  # noqa: S603 - argv list, no shell
-                [self._kern, "stop", self.name], capture_output=True, timeout=60, check=False
-            )
         subprocess.run(  # noqa: S603 - argv list, no shell
-            [self._kern, "rm", "-f", self.name], capture_output=True, timeout=60, check=False
+            [self._kern, "browser", "rm", self.name], capture_output=True, timeout=120, check=False
         )
 
     def __enter__(self) -> "Browser":
@@ -10459,7 +10470,9 @@ def browser(
     egress_allow: "tuple[str, ...] | list[str]" = (),
     size: "str | None" = None,
     profile: "str | None" = None,
+    profile_readonly: bool = False,
     ca: "tuple[str, ...] | list[str]" = (),
+    desktop_ttl_s: "int | None" = None,
     timeout_s: int = 300,
 ) -> Browser:
     """Start a browser for an AI agent: Chromium in a kern container, with its own sandbox on, driven
@@ -10468,7 +10481,10 @@ def browser(
     ``desktop=True`` adds a visible browser on a virtual display, shown at ``desktop_url`` behind a
     password made for the box. ``network=False`` gives it no network; ``egress_allow`` limits it to
     those hosts. ``profile`` keeps cookies and logins across browsers (the volume
-    ``kern-browser-profile-NAME``; ``close()`` stops the browser first so they are written). ``ca``
+    ``kern-browser-profile-NAME``; ``close()`` stops the browser first so they are written);
+    ``profile_readonly=True`` starts from a copy of it instead, several at once, nothing written back.
+    ``desktop_ttl_s`` ends the desktop's links after that many seconds (the browser keeps running);
+    ``desktop_view_url`` is the desktop to watch only. ``ca``
     names PEM files of certificate authorities to trust besides Chromium's own (certificates only).
     ``timeout_s`` bounds the start, an image pull included.
 
@@ -10494,6 +10510,10 @@ def browser(
         argv += ["--size", size]
     if profile:
         argv += ["--profile", profile]
+    if profile_readonly:
+        argv.append("--profile-readonly")
+    if desktop_ttl_s is not None:
+        argv += ["--desktop-ttl", str(int(desktop_ttl_s))]
     for f in ca:
         argv += ["--ca", os.path.abspath(f)]
     try:
@@ -10508,9 +10528,7 @@ def browser(
         err = r.stderr.decode("utf-8", "replace").strip()
         if "unknown command 'browser'" in err:
             # A kern from before `kern browser` (0.63.0): said as what to do, not as kern's words.
-            ver = subprocess.run(  # noqa: S603 - argv list, no shell
-                [kern, "--version"], capture_output=True, text=True, timeout=10, check=False
-            ).stdout.strip()
+            ver = _verify_is_kern(kern).strip()
             raise SandboxError(
                 f"browser() needs kern 0.63.0 or later, and {kern} is {ver or 'older'}: "
                 "update it with `kern self-update` (or the install line)"
@@ -10521,4 +10539,6 @@ def browser(
     except ValueError as e:
         raise SandboxError(f"kern browser {box!r}: unexpected answer {out[-1][:200]!r}") from e
     return Browser(d["name"], d["cdp"], d["ws"], d.get("desktop"), int(d.get("ready_ms", 0)), kern,
-                   d.get("desktop_https"), d.get("profile"))
+                   d.get("desktop_https"), d.get("profile"), d.get("desktop_view"),
+                   d.get("desktop_view_https"), d.get("desktop_expires"),
+                   bool(d.get("profile_readonly", False)))
