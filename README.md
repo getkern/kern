@@ -104,6 +104,9 @@ agent's code runs in, called from Python, Node or any MCP client. kern calls a c
 - **Every service by name**: `compose up` prints `http://<service>.<project>.localhost`.
 - **No daemon, and root is never required.** Six namespaces, a read-only or overlay root, a seccomp
   allowlist by default, cgroup v2 limits.
+- **A browser for AI agents**: `kern browser web` starts Chromium in a box with its own sandbox on,
+  driven over CDP from Playwright or Puppeteer on this host's loopback; `--desktop` shows it in a
+  web page ([docs/BROWSER.md](docs/BROWSER.md)).
 - **Full NVIDIA GPU support**: `--gpus all`, `--gpus 2`, `--gpus device=0,1`,
   and compose's `deploy.resources.reservations.devices`, on Linux and WSL2.
 - **macOS**: containers, compose, sandboxes, the Python SDK and `kern-mcp` run on a Mac, in a small

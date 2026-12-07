@@ -178,6 +178,19 @@ about it, `fault` included. Three things raise instead, each a `SandboxError`, b
 kern refusing an image or a GPU before any box exists comes back as `startup_failed` in `fault`,
 with kern's reason in `stderr`.
 
+## A browser for the agent
+
+`browser()` starts Chromium in a kern container, with its own sandbox on, and returns its DevTools
+URL on this host's loopback; `desktop=True` adds a visible one behind a password
+([docs/BROWSER.md](https://github.com/getkern/kern/blob/main/docs/BROWSER.md)).
+
+```python
+import kern_sandbox
+
+with kern_sandbox.browser(url="https://example.com") as b:
+    print(b.cdp_url)  # playwright: p.chromium.connect_over_cdp(b.cdp_url)
+```
+
 ## Works with
 
 - **Any MCP client**: Claude Code, Cursor, Claude Desktop, LM Studio, Zed. The package ships

@@ -1,0 +1,91 @@
+# kern browser: a browser for AI agents, in a kern container
+
+`kern browser NAME` starts Chromium in a box of its own and prints where to drive it from: the
+DevTools protocol (CDP) on a port of this host's loopback, which Playwright, Puppeteer and any CDP
+client connect to. With `--desktop` it is also a visible browser, shown in a web page.
+
+```sh
+kern browser web https://example.com
+```
+
+```text
+kern browser 'web' is up in 151 ms
+  DevTools   http://127.0.0.1:38437
+  WebSocket  ws://127.0.0.1:38437/devtools/browser/7f06581e-...
+  Playwright chromium.connectOverCDP("http://127.0.0.1:38437")
+  Stop       kern rm -f web
+```
+
+## From Playwright, Puppeteer or the SDKs
+
+```python
+from playwright.sync_api import sync_playwright
+import kern_sandbox
+
+with kern_sandbox.browser(url="https://example.com") as b, sync_playwright() as p:
+    page = p.chromium.connect_over_cdp(b.cdp_url).contexts[0].pages[0]
+    print(page.title())
+```
+
+```js
+const kern = require("kern-sandbox");
+const puppeteer = require("puppeteer-core");
+
+(async () => {
+  const b = await kern.browser();
+  const browser = await puppeteer.connect({ browserURL: b.cdpUrl });
+  const page = await browser.newPage();
+  await page.goto("https://example.com");
+  console.log(await page.title());
+  await browser.disconnect();
+  await b.close();
+})();
+```
+
+`browser()` (Python and Node, kern sandbox 0.5.0) takes `url`, `desktop`, `image`, `memory_mb`,
+`network`, `egress_allow` and `size`, and returns the DevTools URL, its WebSocket and, with the
+desktop, the desktop's page. `close()` removes the box. Both examples above were run as written
+here, with Playwright 1.65.3 and puppeteer-core 26.0.0; a page, its title and a screenshot took
+420-513 ms.
+
+## The desktop
+
+```sh
+kern browser web --desktop
+```
+
+The desktop line is a page on this host's loopback with the password in it, made from
+`/dev/urandom` for this box. It shows the same browser the agent drives, so a person can watch, or
+take over a step a model cannot do. Nothing of it listens on another interface: the VNC server
+listens on the box's loopback and asks for the password, and the page relays to it.
+
+## What it is made of
+
+- **Chromium's own sandbox is on.** Each renderer runs in a user, pid and network namespace of its
+  own under Chromium's seccomp filter, inside the box: a page has two boundaries to cross. A default
+  box refuses those namespaces; `kern browser` runs with `--security-opt nested-userns`, which allows
+  them and still refuses `mount`, `setns` and `pivot_root` (see [SECURITY.md](../SECURITY.md)).
+- **The box**: no new privileges, every capability dropped, a read-only root with a 512 MiB `/tmp`
+  for the profile, 2 GiB of memory unless `--memory`, 1024 processes. The network is on, as a
+  browser's is; `--network none` turns it off and `--egress-allow HOST` keeps it to those hosts.
+- **The ports** are on 127.0.0.1 only. Whoever reaches the DevTools port drives the browser, as with
+  Chrome's own `--remote-debugging-port`; the WebSocket accepts the published port's own origins and
+  no other, so a page open in another browser cannot connect to it.
+- **The image** is kern's, built from `images/browser`: Chromium, Xvfb, x11vnc and noVNC from
+  Debian's archive (Chromium, not Google Chrome). `--image` or `KERN_BROWSER_IMAGE` runs another.
+
+## Measured
+
+Rootless on Linux 7.0 (i7-14700KF): ready in 149-173 ms, 224-231 ms with the desktop, 1.3 s for
+the first start after the image is pulled or built. One page with the desktop: 240 MB of memory and
+183 tasks. A page, a DOM read and a PNG screenshot over CDP from the host: 328 ms.
+
+## Ubuntu 23.10 and later
+
+`kernel.apparmor_restrict_unprivileged_userns=1` makes the browser's namespaces with no
+capabilities, and Chromium's sandbox cannot start. The kern binary needs its AppArmor profile, as
+root too; the box says so and stops rather than falling back to `--no-sandbox`:
+
+```sh
+kern doctor --apparmor-profile | sudo tee /etc/apparmor.d/kern >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/kern
+```

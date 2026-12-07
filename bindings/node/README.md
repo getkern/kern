@@ -271,6 +271,18 @@ bare expression, every `display(obj)`, and every matplotlib figure open when the
 `snapshot(dest)` and `restore(src)` write and read a `.tar.gz` of the **workspace**, not of memory or
 `/tmp`. In this binding they are opt-in with `KERN_SANDBOX_SNAPSHOT=1` and not available on macOS.
 
+## A browser for the agent
+
+`browser()` starts Chromium in a kern container, with its own sandbox on, and returns its DevTools
+URL on this host's loopback; `desktop: true` adds a visible one behind a password
+([docs/BROWSER.md](https://github.com/getkern/kern/blob/main/docs/BROWSER.md)).
+
+```js
+const b = await kern.browser({ url: "https://example.com" });
+console.log(b.cdpUrl); // puppeteer.connect({ browserURL: b.cdpUrl })
+await b.close();
+```
+
 ## Works with
 
 The MCP server, `kern-mcp`, ships in the Python package
