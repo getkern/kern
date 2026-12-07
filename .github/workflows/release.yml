@@ -310,6 +310,96 @@ jobs:
             kern-wsl-rootfs.tar.gz.sha256
           if-no-files-found: error
 
+  browser-image:
+    # THE IMAGE `kern browser` PULLS, published by the release that names it. A released kern starts
+    # `ghcr.io/getkern/kern-browser:<its version>`, and nothing else published that tag: MEASURED
+    # 07/12, before this job a release's `kern browser` would have failed at the pull.
+    #
+    # BUILT BY THE RELEASED KERN, the x86_64 tarball `build` made, so the image is what that binary
+    # builds and pushes: `kern build --platform` for both architectures (arm64 under qemu, whose binfmt
+    # entry must carry the F flag) and `kern push`, which publishes a manifest list. Then it is pulled
+    # back WITHOUT credentials into a world of its own and a browser is started from it, so a tag that
+    # cannot be pulled or does not start fails here and not on a user's machine.
+    #
+    # The token is the workflow's own (`packages: write` on this job only). The package must give this
+    # repository write access (package settings, "Manage Actions access"), once.
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    name: kern-browser image (ghcr.io, amd64 + arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # THE TAG, for the reason the build job states.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+      - name: The released x86_64 tarball
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-x86_64-unknown-linux-musl
+          path: linux
+      - name: Unpack the released kern
+        run: |
+          set -eu
+          cd linux
+          sha256sum -c kern-x86_64-unknown-linux-musl.tar.gz.sha256
+          tar -xzf kern-x86_64-unknown-linux-musl.tar.gz kern
+          ./kern --version
+      - name: What this runner needs (user namespaces, uidmap, passt, arm64 emulation)
+        run: |
+          set -eu
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq uidmap passt qemu-user-static
+          # `kern build` runs an arm64 RUN only through a handler opened when it was registered.
+          grep -q '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64 || {
+            echo "::error::qemu-aarch64 is not registered with the F flag"
+            cat /proc/sys/fs/binfmt_misc/qemu-aarch64 || true
+            exit 1
+          }
+      - name: Build the image for amd64 and arm64
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -eu
+          IMG="ghcr.io/getkern/kern-browser:${TAG#v}"
+          echo "IMG=$IMG" >> "$GITHUB_ENV"
+          ./linux/kern build --platform linux/amd64,linux/arm64 -t "$IMG" images/browser
+          # Each variant is its architecture and carries this tag's entry script.
+          for a in amd64 arm64; do
+            v="${IMG}__linux_$a"
+            ./linux/kern run --rm --network none --platform "linux/$a" --entrypoint cat "$v" \
+              /usr/local/bin/kern-browser-entry | cmp - images/browser/entry.sh
+            ./linux/kern run --rm --network none --platform "linux/$a" --entrypoint chromium "$v" --version
+          done
+      - name: Push the version and latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -eu
+          printf '%s\n' "$GH_TOKEN" | ./linux/kern login ghcr.io --username "$ACTOR" --password-stdin
+          ./linux/kern push "$IMG"
+          ./linux/kern push "$IMG" as ghcr.io/getkern/kern-browser:latest
+          ./linux/kern logout ghcr.io
+      - name: Pulled back with no credentials, a browser starts from it
+        run: |
+          set -eu
+          W="$RUNNER_TEMP/kern-pull-check"
+          mkdir -p "$W/run" "$W/cfg" "$W/cache" "$W/data"
+          chmod 700 "$W/run"
+          export XDG_RUNTIME_DIR="$W/run" XDG_CONFIG_HOME="$W/cfg" XDG_CACHE_HOME="$W/cache" XDG_DATA_HOME="$W/data"
+          ./linux/kern pull "$IMG"
+          # The image's own user keeps its home through push and pull.
+          owner=$(./linux/kern run --rm --network none --entrypoint stat "$IMG" -c %U /home/browser)
+          [ "$owner" = browser ] || { echo "::error::/home/browser is owned by '$owner'"; exit 1; }
+          # The released kern's default image is the one just pushed.
+          ./linux/kern browser release-check --network none --json
+          ./linux/kern browser rm release-check
+
   publish:
     # ONE STEP PUTS EVERY ASSET ON THE RELEASE, AND A NEW RELEASE IS A DRAFT. The owner signs the
     # draft (`sh scripts/sign-release.sh vX.Y.Z`, the key never leaves their machine) and the script
