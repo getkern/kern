@@ -119,7 +119,8 @@ kern browser web --ca company-ca.pem
 Chromium trusts the certificates in the file besides its own, for a company network or a test
 authority: measured, a site signed by a test authority loaded with `--ca` and was refused without it
 (`ERR_CERT_AUTHORITY_INVALID`). Certificates only: a file that holds a private key is refused before
-anything starts. They are imported at every start and never kept in a profile.
+anything starts. They are imported at every start and never kept in a profile. On a Mac the file must be
+under your home, the folder kern's VM shares with the Mac; one elsewhere is refused by name.
 
 ## The desktop
 
