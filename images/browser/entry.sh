@@ -40,6 +40,16 @@ MSG
     exit 70
 fi
 
+# OUT OF MEMORY, SAID BY NAME. MEASURED: under `--memory 48m` the kernel killed Chromium's processes
+# one by one (a box's OOM takes the process it picks, as Docker's does), Chromium exited, and the
+# only words left were Chromium's own last log line. The box's cgroup counts each kill.
+oom_note() {
+    n=$(sed -n 's/^oom_kill //p' /sys/fs/cgroup/memory.events 2>/dev/null)
+    if [ -n "$n" ] && [ "$n" -gt 0 ]; then
+        echo "kern-browser: out of memory: the kernel killed $n of Chromium's processes; give the box more (kern browser --memory 2g)" >&2
+    fi
+}
+
 PIDS=""
 stop() {
     for p in $PIDS; do kill "$p" 2>/dev/null || true; done
@@ -97,6 +107,7 @@ until python3 -c 'import urllib.request as u; u.urlopen("http://127.0.0.1:9223/j
     if ! kill -0 "$BROWSER" 2>/dev/null; then
         echo "kern-browser: Chromium exited before its DevTools port opened; its log:" >&2
         tail -n 20 "$PROFILE/chromium.log" >&2 || true
+        oom_note
         exit 72
     fi
     i=$((i + 1))
@@ -109,4 +120,5 @@ set +e
 wait "$BROWSER"
 code=$?
 set -e
+oom_note
 exit "$code"

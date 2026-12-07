@@ -70,9 +70,15 @@ listens on the box's loopback and asks for the password, and the page relays to 
   browser's is; `--network none` turns it off and `--egress-allow HOST` keeps it to those hosts.
 - **The ports** are on 127.0.0.1 only. Whoever reaches the DevTools port drives the browser, as with
   Chrome's own `--remote-debugging-port`; the WebSocket accepts the published port's own origins and
-  no other, so a page open in another browser cannot connect to it.
+  no other, so a page open in another browser cannot connect to it, and a `Host` header that is not
+  an address or `localhost` is refused. Measured: another box with kern's default network does not
+  reach the port (through its gateway or the host's LAN address), and neither does another machine
+  on the LAN; a box with `--network host`, which shares this host's loopback by definition, does.
 - **The image** is kern's, built from `images/browser`: Chromium, Xvfb, x11vnc and noVNC from
   Debian's archive (Chromium, not Google Chrome). `--image` or `KERN_BROWSER_IMAGE` runs another.
+
+A browser that runs out of memory says so: the entry point reads the box's `oom_kill` count and
+names `--memory`, rather than leaving Chromium's last log line as the only words.
 
 ## Measured
 
