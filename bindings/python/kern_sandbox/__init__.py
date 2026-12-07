@@ -10379,6 +10379,20 @@ class Browser:
         self._kern = kern
         self._closed = False
 
+    def copy_out(self, path: str, dest: str) -> None:
+        """Copy ``path`` from the browser's box to ``dest`` on this host (``kern cp``), as a file of
+        this user's. For a download: Playwright's ``download.path()`` names a path inside the box,
+        where the browser wrote it, so ``b.copy_out(download.path(), "report.csv")``; a download
+        made by hand on the desktop lands in ``/tmp/Downloads``. Raises :class:`SandboxError`."""
+        r = subprocess.run(  # noqa: S603 - argv list, no shell
+            [self._kern, "cp", f"{self.name}:{path}", dest], capture_output=True, timeout=120, check=False
+        )
+        if r.returncode != 0:
+            raise SandboxError(
+                f"copying {path!r} out of browser {self.name!r} failed: "
+                + r.stderr.decode("utf-8", "replace").strip()[:1000]
+            )
+
     def close(self) -> None:
         """Remove the browser's box. Idempotent."""
         if self._closed:

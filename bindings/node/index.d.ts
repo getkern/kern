@@ -420,6 +420,9 @@ export class Browser {
   readonly desktopUrl: string | null;
   /** How long the start took, in milliseconds. */
   readonly readyMs: number;
+  /** Copy `path` out of the browser's box to `dest` on this host (`kern cp`): a download's
+   * `download.path()` from Playwright, or /tmp/Downloads/NAME for one made on the desktop. */
+  copyOut(path: string, dest: string): Promise<void>;
   /** Remove the browser's box. Idempotent. */
   close(): Promise<void>;
 }

@@ -105,3 +105,12 @@ test(
     await assert.rejects(kern.browser({ name: "old-kern" }), /needs kern 0\.63\.0 or later.*kern 0\.62\.0.*self-update/);
   }),
 );
+
+test(
+  "copyOut is kern cp from the box",
+  withKern(async (kern, calls) => {
+    const b = await kern.browser({ name: "web3" });
+    await b.copyOut("/tmp/playwright-artifacts-x/1", "/tmp/out.csv");
+    assert.ok(calls().some((c) => JSON.stringify(c) === JSON.stringify(["cp", "web3:/tmp/playwright-artifacts-x/1", "/tmp/out.csv"])));
+  }),
+);

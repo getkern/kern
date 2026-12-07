@@ -51,6 +51,22 @@ desktop, the desktop's page. `close()` removes the box. Both examples above were
 here, with Playwright 1.65.3 and puppeteer-core 26.0.0; a page, its title and a screenshot took
 420-513 ms.
 
+## Files
+
+An upload works as with a local browser: Playwright's `set_input_files` hands the page a file of
+this host (measured: name and content arrived). A download is written inside the box, where the
+browser is: Playwright's `download.path()` names that path, and `save_as` cannot reach it (it looks
+for the path on this host). Copy it out instead; the copy is a file of yours:
+
+```python
+with page.expect_download() as d:
+    page.click("#export")
+b.copy_out(d.value.path(), "report.csv")   # kern cp NAME:PATH report.csv
+```
+
+A download made by hand on the desktop lands in `/tmp/Downloads` in the box, and `kern cp
+NAME:/tmp/Downloads/FILE .` copies it out. Everything under `/tmp` goes with the box.
+
 ## The desktop
 
 ```sh

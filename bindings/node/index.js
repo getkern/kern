@@ -9103,6 +9103,22 @@ class Browser {
     this._closed = false;
   }
 
+  /** Copy `path` from the browser's box to `dest` on this host (`kern cp`), as a file of this user's.
+   * For a download: Playwright's `download.path()` names a path inside the box, where the browser
+   * wrote it; a download made by hand on the desktop lands in /tmp/Downloads. */
+  async copyOut(path, dest) {
+    const { code, err } = await new Promise((resolve) => {
+      const c = spawn(this._kern, ["cp", `${this.name}:${path}`, dest], { stdio: ["ignore", "ignore", "pipe"] });
+      const e = [];
+      c.stderr.on("data", (b) => e.push(b));
+      c.on("error", (x) => resolve({ code: 127, err: String(x) }));
+      c.on("close", (status) => resolve({ code: status, err: Buffer.concat(e).toString() }));
+    });
+    if (code !== 0) {
+      throw new SandboxError(`copying '${path}' out of browser '${this.name}' failed: ${err.trim().slice(0, 1000)}`);
+    }
+  }
+
   /** Remove the browser's box. Idempotent. */
   async close() {
     if (this._closed) return;

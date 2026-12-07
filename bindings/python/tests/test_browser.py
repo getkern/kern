@@ -78,3 +78,9 @@ def test_an_unnamed_browser_gets_a_name_and_a_failure_is_raised(fake_kern):
 def test_a_kern_without_the_verb_is_named_with_what_to_do(fake_kern):
     with pytest.raises(k.SandboxError, match="needs kern 0.63.0 or later.*kern 0.62.0.*self-update"):
         k.browser("old-kern")
+
+
+def test_copy_out_is_kern_cp_from_the_box(fake_kern):
+    b = k.browser("web3")
+    b.copy_out("/tmp/playwright-artifacts-x/1", "/tmp/out.csv")
+    assert ["cp", "web3:/tmp/playwright-artifacts-x/1", "/tmp/out.csv"] in fake_kern()
