@@ -106,6 +106,9 @@ and in `kern browser ls`, and whoever reads those can open the desktop.
 A browser that runs out of memory says so: the entry point reads the box's `oom_kill` count and
 names `--memory`, rather than leaving Chromium's last log line as the only words.
 
+**No GPU.** `kern browser` gives the box no card, so Chromium renders in software. Pages and
+screenshots are what was measured here; WebGL and video were not.
+
 ## Measured
 
 Each host opened a real page (`https://example.com`) over CDP, every renderer ran in a user
