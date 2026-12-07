@@ -76,9 +76,24 @@ listens on the box's loopback and asks for the password, and the page relays to 
 
 ## Measured
 
-Rootless on Linux 7.0 (i7-14700KF): ready in 149-173 ms, 224-231 ms with the desktop, 1.3 s for
-the first start after the image is pulled or built. One page with the desktop: 240 MB of memory and
-183 tasks. A page, a DOM read and a PNG screenshot over CDP from the host: 328 ms.
+Each host opened a real page (`https://example.com`) over CDP, every renderer ran in a user
+namespace of its own under seccomp, and the desktop's page answered. Ready is the time
+`kern browser` took to print its URLs, warm, five starts.
+
+| host | ready | with `--desktop` |
+|---|---|---|
+| Linux 7.0, i7-14700KF, rootless | 149-173 ms | 224-231 ms |
+| WSL2, kernel 6.18, i7-9700, root | 219-226 ms | 405 ms |
+| WSL2, same, rootless | 240-247 ms | 391 ms |
+| Mac mini (Apple silicon), Lima VM of the installer, rootless | 110-166 ms | 185 ms |
+| Jetson Orin Nano, kernel 5.15, rootless and root | 468-533 ms | 699-703 ms |
+| VPS, 4 vCPU, Ubuntu 24.04, root | 638-763 ms | 887 ms |
+
+The first start after the image is pulled or built takes longer (1.3 s here). One page with the
+desktop: 214-240 MB of memory. A page, a DOM read and a PNG screenshot over CDP from the host:
+328 ms. On the Mac the DevTools port and the desktop are reached from macOS itself, and the Python
+SDK's `browser()` runs there. A host whose boxes have no network (no `passt`) gets the browser
+without one, and `kern browser` repeats kern's warning.
 
 ## Ubuntu 23.10 and later
 
