@@ -26,6 +26,7 @@ const VERBS: &[&str] = &[
     "top",
     "stats",
     "sandbox",
+    "browser",
     "inspect",
     "pause",
     "unpause",

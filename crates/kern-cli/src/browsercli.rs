@@ -35,9 +35,6 @@ const DEFAULT_MEMORY: &str = "2g";
 /// How long the browser has to answer on its DevTools port once the box is up.
 const READY_WITHIN: Duration = Duration::from_secs(60);
 
-/// What the entry point prints once DevTools answers (`images/browser/entry.sh`).
-const READY_LINE: &str = "kern-browser: ready";
-
 /// The posture every browser box gets, before the caller's own flags.
 const POSTURE: &[&str] = &[
     "--security-opt",
@@ -62,6 +59,24 @@ const POSTURE: &[&str] = &[
     "HOME=/tmp",
 ];
 
+/// What `kern browser` was asked to do.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub enum Action {
+    /// `kern browser NAME [URL]`: start one.
+    #[default]
+    Start,
+    /// `kern browser ls`: the running browsers and their URLs.
+    List,
+    /// `kern browser rm NAME...`: end and remove, a profile written first.
+    Rm(Vec<String>),
+    /// `kern browser profile ls`: the kept profiles and who uses them.
+    ProfileLs,
+    /// `kern browser profile copy SRC DST`: a new profile from an existing one.
+    ProfileCopy(String, String),
+    /// `kern browser profile rm NAME...`: delete kept profiles.
+    ProfileRm(Vec<String>),
+}
+
 /// `kern browser NAME [URL] [flags]`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Verb {
@@ -79,10 +94,13 @@ pub struct Verb {
     pub desktop_port: Option<u16>,
     pub size: Option<String>,
     pub json: bool,
-    /// `kern browser ls`: the running browsers and their URLs, instead of starting one.
-    pub list: bool,
+    pub action: Action,
     /// `--profile NAME`: cookies and logins kept in the volume `kern-browser-profile-NAME`.
     pub profile: Option<String>,
+    /// `--profile-readonly`: start from a copy of the profile; nothing is written back.
+    pub profile_readonly: bool,
+    /// `--desktop-ttl DURATION`: the desktop's links stop working after this many seconds.
+    pub desktop_ttl: Option<u64>,
     /// `--ca FILE` (repeatable): certificate authorities Chromium trusts besides its own.
     pub ca: Vec<String>,
 }
@@ -132,7 +150,6 @@ const CA_MAX_BYTES: usize = 1 << 20;
 /// A REGULAR FILE, READ TO A BOUND. MEASURED before: `--ca /dev/zero` (length 0 to `stat`) read until
 /// the host ran out of memory, and `--ca` on a FIFO waited forever.
 fn read_ca(files: &[String]) -> Result<Option<String>, Error> {
-    use std::io::Read;
     if files.is_empty() {
         return Ok(None);
     }
@@ -195,12 +212,88 @@ fn ca_env(b64: &str) -> Vec<String> {
 }
 
 const USAGE: &str =
-    "browser ls [--json] | browser NAME [URL] [--desktop] [--profile P] [--ca FILE]... [--image I] \
-     [--memory M] [--cpus N] [--network MODE] [--egress-allow HOST]... [-e K=V]... [-v SRC:DST]... \
-     [--port P] [--desktop-port P] [--size WxH] [--json]";
+    "browser ls [--json] | browser rm NAME... | browser profile ls [--json] | browser profile copy SRC \
+     DST | browser profile rm NAME... | browser NAME [URL] [--desktop] [--desktop-ttl DURATION] \
+     [--profile P [--profile-readonly]] [--ca FILE]... [--image I] [--memory M] [--cpus N] \
+     [--network MODE] [--egress-allow HOST]... [-e K=V]... [-v SRC:DST]... [--port P] \
+     [--desktop-port P] [--size WxH] [--json]";
+
+/// `NAME...` after `browser rm` or `browser profile rm`: names, no flags, at least one.
+fn names_after(rest: &[&str], what: &str, profiles: bool) -> Result<Vec<String>, Error> {
+    if rest.is_empty() {
+        return Err(Error::Cli(format!(
+            "{what} needs a name; usage: kern {USAGE}"
+        )));
+    }
+    rest.iter()
+        .map(|n| {
+            if n.starts_with('-') {
+                Err(Error::Cli(format!(
+                    "{what}: unknown flag {n:?}; usage: kern {USAGE}"
+                )))
+            } else if profiles && !profile_name_ok(n) {
+                Err(Error::Cli(format!("{what}: {n:?} is not a profile's name")))
+            } else {
+                Ok((*n).to_string())
+            }
+        })
+        .collect()
+}
+
+/// `browser rm ...` and `browser profile ...`; `None` for a start or `ls`.
+fn parse_verb_words(rest: &[&str]) -> Option<Result<Verb, Error>> {
+    let tail = |from: usize| rest.get(from..).unwrap_or_default();
+    let action = match (rest.first().copied(), rest.get(1).copied()) {
+        (Some("rm"), _) => names_after(tail(1), "browser rm", false).map(Action::Rm),
+        (Some("profile"), Some("ls")) => {
+            let json = match tail(2) {
+                [] => false,
+                ["--json"] => true,
+                _ => {
+                    return Some(Err(Error::Cli(format!(
+                        "browser profile ls takes --json only; usage: kern {USAGE}"
+                    ))))
+                }
+            };
+            return Some(Ok(Verb {
+                action: Action::ProfileLs,
+                json,
+                ..Verb::default()
+            }));
+        }
+        (Some("profile"), Some("copy")) => match names_after(tail(2), "browser profile copy", true)
+        {
+            Ok(n) => match n.as_slice() {
+                [a, b] if a != b => Ok(Action::ProfileCopy(a.clone(), b.clone())),
+                [_, _] => Err(Error::Cli(
+                    "browser profile copy: SRC and DST are the same".into(),
+                )),
+                _ => Err(Error::Cli(format!(
+                    "browser profile copy takes SRC and DST; usage: kern {USAGE}"
+                ))),
+            },
+            Err(e) => Err(e),
+        },
+        (Some("profile"), Some("rm")) => {
+            names_after(tail(2), "browser profile rm", true).map(Action::ProfileRm)
+        }
+        (Some("profile"), _) => Err(Error::Cli(format!(
+            "browser profile ls | copy SRC DST | rm NAME...; usage: kern {USAGE}"
+        ))),
+        _ => return None,
+    };
+    Some(action.map(|action| Verb {
+        action,
+        ..Verb::default()
+    }))
+}
 
 /// Parse `rest` (what follows `browser`).
 pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
+    // `rm` and `profile` are verbs, as `ls` is: a browser cannot be named after one.
+    if let Some(v) = parse_verb_words(rest) {
+        return v;
+    }
     let mut v = Verb::default();
     let mut i = 0usize;
     let value = |i: &mut usize, flag: &str| -> Result<String, Error> {
@@ -226,12 +319,8 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
             "--network" | "--net" => v.network = Some(value(&mut i, a)?),
             "--egress-allow" => {
                 let h = value(&mut i, a)?;
-                // Refused here as `kern run` refuses it: an empty list is no restriction at all.
-                if h.split(',').all(|x| x.trim().is_empty()) {
-                    return Err(Error::Cli(format!(
-                        "browser: --egress-allow {h:?} names no host; give one, or use --network none"
-                    )));
-                }
+                // Refused here, by `kern run`'s own rule, before anything starts.
+                crate::cli::egress_allow_hosts(&h)?;
                 v.egress_allow.push(h);
             }
             "-e" | "--env" => v.env.push(value(&mut i, a)?),
@@ -249,6 +338,19 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
                 v.profile = Some(p);
             }
             "--ca" => v.ca.push(value(&mut i, a)?),
+            "--profile-readonly" => v.profile_readonly = true,
+            "--desktop-ttl" => {
+                let d = value(&mut i, a)?;
+                v.desktop_ttl = Some(
+                    crate::cli::secs_or_duration(&d)
+                        .filter(|s| *s > 0)
+                        .ok_or_else(|| {
+                            Error::Cli(format!(
+                                "browser: --desktop-ttl {d:?} is not a duration (30m, 2h, 90s, or seconds)"
+                            ))
+                        })?,
+                );
+            }
             "--size" => {
                 let s = value(&mut i, a)?;
                 let ok = s
@@ -282,12 +384,17 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
     }
     // `ls` lists; a browser cannot be named `ls`, as a sandbox cannot.
     if v.name == "ls" {
-        if v.url.is_some() || v.desktop || v.image.is_some() || v.port.is_some() {
+        let only_json = Verb {
+            name: v.name.clone(),
+            json: v.json,
+            ..Verb::default()
+        };
+        if v != only_json {
             return Err(Error::Cli(format!(
                 "browser ls takes --json only; usage: kern {USAGE}"
             )));
         }
-        v.list = true;
+        v.action = Action::List;
         return Ok(v);
     }
     if v.name.is_empty() {
@@ -296,6 +403,16 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
     if v.desktop_port.is_some() && !v.desktop {
         return Err(Error::Cli(
             "browser: --desktop-port without --desktop: there is no desktop to publish".into(),
+        ));
+    }
+    if v.desktop_ttl.is_some() && !v.desktop {
+        return Err(Error::Cli(
+            "browser: --desktop-ttl without --desktop: there is no desktop to expire".into(),
+        ));
+    }
+    if v.profile_readonly && v.profile.is_none() {
+        return Err(Error::Cli(
+            "browser: --profile-readonly without --profile: name the profile to start from".into(),
         ));
     }
     Ok(v)
@@ -364,11 +481,22 @@ fn password() -> Result<String, Error> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
+/// The desktop a browser was started with: its port and its two passwords.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Desktop {
+    port: u16,
+    /// Watches, types and clicks.
+    pw: String,
+    /// Watches only (the box's second x11vnc, `-viewonly`). `None` in a record of a kern from before
+    /// the view-only desktop.
+    view_pw: Option<String>,
+}
+
 /// The `kern run` argv of a browser box.
 fn run_argv(
     v: &Verb,
     port: u16,
-    desktop: Option<(u16, &str)>,
+    desktop: Option<&Desktop>,
     v6: bool,
     ca: Option<&str>,
 ) -> Vec<String> {
@@ -393,37 +521,52 @@ fn run_argv(
         a.extend(["--egress-allow".into(), h.clone()]);
     }
     let mut origins = format!("http://127.0.0.1:{port},http://localhost:{port}");
-    a.extend(["-p".into(), format!("127.0.0.1:{port}:9222")]);
+    publish(&mut a, port, 9222, v6);
     if v6 {
-        a.extend(["-p".into(), format!("[::1]:{port}:9222")]);
         origins.push_str(&format!(",http://[::1]:{port}"));
     }
     a.extend(["-e".into(), format!("KERN_BROWSER_ALLOW_ORIGINS={origins}")]);
-    if let Some((dport, pw)) = desktop {
-        if v6 {
-            a.extend(["-p".into(), format!("[::1]:{dport}:6080")]);
-        }
+    if let Some(d) = desktop {
+        publish(&mut a, d.port, 6080, v6);
         a.extend([
-            "-p".into(),
-            format!("127.0.0.1:{dport}:6080"),
             "-e".into(),
             "KERN_BROWSER_DESKTOP=1".into(),
             "-e".into(),
-            format!("KERN_BROWSER_VNC_PASSWORD={pw}"),
+            format!("KERN_BROWSER_VNC_PASSWORD={}", d.pw),
         ]);
+        if let Some(vpw) = &d.view_pw {
+            a.extend(["-e".into(), format!("KERN_BROWSER_VNC_VIEW_PASSWORD={vpw}")]);
+        }
+        if let Some(ttl) = v.desktop_ttl {
+            a.extend(["-e".into(), format!("KERN_BROWSER_DESKTOP_TTL={ttl}")]);
+        }
     }
     if let Some(s) = &v.size {
         a.extend(["-e".into(), format!("KERN_BROWSER_SIZE={s}")]);
     }
     if let Some(p) = &v.profile {
-        a.extend([
-            "-v".into(),
-            format!("{}:/profile", profile_volume(p)),
-            "-e".into(),
-            "KERN_BROWSER_PROFILE=/profile".into(),
-            "--label".into(),
-            format!("kern.browser.profile={p}"),
-        ]);
+        if v.profile_readonly {
+            // READ, NOT WRITTEN: mounted read-only and copied into the box's /tmp by the entry point.
+            a.extend([
+                "-v".into(),
+                format!("{}:/profile-src:ro", profile_volume(p)),
+                "-e".into(),
+                "KERN_BROWSER_PROFILE_FROM=/profile-src".into(),
+                "--label".into(),
+                format!("kern.browser.profile={p}"),
+                "--label".into(),
+                format!("{READONLY_LABEL}=1"),
+            ]);
+        } else {
+            a.extend([
+                "-v".into(),
+                format!("{}:/profile", profile_volume(p)),
+                "-e".into(),
+                "KERN_BROWSER_PROFILE=/profile".into(),
+                "--label".into(),
+                format!("kern.browser.profile={p}"),
+            ]);
+        }
     }
     if let Some(c) = ca {
         for e in ca_env(c) {
@@ -441,6 +584,14 @@ fn run_argv(
         a.push(u.clone());
     }
     a
+}
+
+/// `-p` for `inner` on this host's loopback at `host`: 127.0.0.1, and ::1 too when it has one.
+fn publish(a: &mut Vec<String>, host: u16, inner: u16, v6: bool) {
+    a.extend(["-p".into(), format!("127.0.0.1:{host}:{inner}")]);
+    if v6 {
+        a.extend(["-p".into(), format!("[::1]:{host}:{inner}")]);
+    }
 }
 
 /// Run this binary with `argv`; `(exit code, stdout, stderr)`. The `kern run -d` it is used for
@@ -509,21 +660,27 @@ fn complete_body(got: &[u8]) -> Option<Option<String>> {
     Some(ok.then(|| String::from_utf8_lossy(body.get(..len).unwrap_or(body)).into_owned()))
 }
 
-/// The string value of `"key": "..."` in a flat JSON object (DevTools' `/json/version`).
-fn json_field(json: &str, key: &str) -> Option<String> {
-    let at = json.find(&format!("\"{key}\""))?;
-    let rest = json.get(at + key.len() + 2..)?;
-    let rest = rest
-        .trim_start()
-        .strip_prefix(':')?
-        .trim_start()
-        .strip_prefix('"')?;
-    Some(rest.get(..rest.find('"')?)?.to_string())
+/// The browser's DevTools WebSocket in its `/json/version` answer; empty when it does not say.
+fn ws_of(version: &str) -> String {
+    kern_common::json::parse(version)
+        .ok()
+        .and_then(|j| j.get("webSocketDebuggerUrl")?.as_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 /// The lines of a box's log that are kern's own warnings about it.
 fn warnings(log: &str) -> impl Iterator<Item = &str> {
     log.lines().filter(|l| l.starts_with("kern: warning:"))
+}
+
+/// The label a browser started with `--profile-readonly` carries besides `kern.browser.profile`.
+const READONLY_LABEL: &str = "kern.browser.profile-readonly";
+
+/// Seconds since the epoch, for a desktop's expiry.
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// What a running browser is reached by.
@@ -533,16 +690,75 @@ struct Up {
     desktop: Option<String>,
     /// The desktop at its `.localhost` name over HTTPS, when `kern proxy trust` turned that on.
     desktop_https: Option<String>,
-    /// The kept profile it runs with (`--profile`), if any.
+    /// The desktop to watch only (`-viewonly` on the box's side), and its HTTPS name.
+    desktop_view: Option<String>,
+    desktop_view_https: Option<String>,
+    /// When the desktop's links stop working (`--desktop-ttl`), in seconds since the epoch.
+    desktop_expires: Option<u64>,
+    /// The kept profile it runs with (`--profile`), if any, and whether it only reads it.
     profile: Option<String>,
-    ms: u128,
+    profile_readonly: bool,
 }
 
-/// The desktop at `https://6080.NAME.kern.localhost[:PORT]/`, through kern's local router, when it
+impl Up {
+    /// What the browser `name`, started as `r` says, is reached by; `version` is its DevTools
+    /// `/json/version` answer, `tls` the local router's HTTPS port (`localrouter::running_tls_port`).
+    /// AN EXPIRED DESKTOP HAS NO LINKS: they no longer open anything (the box emptied its tokens).
+    fn of(name: &str, r: &Record, version: &str, tls: Option<u16>) -> Up {
+        let live = r
+            .desktop
+            .as_ref()
+            .filter(|_| r.expires.is_none_or(|e| now_unix() < e));
+        let page = |pw: &str, view: bool| desktop_page(pw, view);
+        let https = |pw: &str, view: bool| desktop_https_url(name, &page(pw, view), tls);
+        let http = |d: &Desktop, pw: &str, view: bool| {
+            format!("http://127.0.0.1:{}/{}", d.port, page(pw, view))
+        };
+        Up {
+            cdp: format!("http://127.0.0.1:{}", r.port),
+            ws: ws_of(version),
+            desktop: live.map(|d| http(d, &d.pw, false)),
+            desktop_https: live.and_then(|d| https(&d.pw, false)),
+            desktop_view: live.and_then(|d| d.view_pw.as_deref().map(|v| http(d, v, true))),
+            desktop_view_https: live
+                .and_then(|d| d.view_pw.as_deref().and_then(|v| https(v, true))),
+            desktop_expires: r.desktop.as_ref().and(r.expires),
+            profile: r.profile.clone(),
+            profile_readonly: r.profile_readonly,
+        }
+    }
+
+    /// The JSON object the SDKs read, for `ls --json` and a start's `--json` (with `ready_ms`).
+    fn json(&self, name: &str, ready_ms: Option<u128>) -> String {
+        let opt = |o: &Option<String>| {
+            o.as_deref()
+                .map_or_else(|| "null".to_string(), kern_common::json_str)
+        };
+        format!(
+            "{{\"name\":{},\"cdp\":{},\"ws\":{},\"desktop\":{},\"desktop_https\":{},\
+             \"desktop_view\":{},\"desktop_view_https\":{},\"desktop_expires\":{},\"profile\":{},\
+             \"profile_readonly\":{}{}}}",
+            kern_common::json_str(name),
+            kern_common::json_str(&self.cdp),
+            kern_common::json_str(&self.ws),
+            opt(&self.desktop),
+            opt(&self.desktop_https),
+            opt(&self.desktop_view),
+            opt(&self.desktop_view_https),
+            self.desktop_expires
+                .map_or_else(|| "null".to_string(), |e| e.to_string()),
+            opt(&self.profile),
+            self.profile_readonly,
+            ready_ms.map_or_else(String::new, |ms| format!(",\"ready_ms\":{ms}"))
+        )
+    }
+}
+
+/// The desktop at `https://6080.NAME.kern.localhost[:PORT]/PAGE`, through kern's local router, when it
 /// answers HTTPS (`kern proxy trust`, which made a certificate authority that signs names under
 /// `localhost` only and put it in this user's browsers). `None` when it does not, or when the name is
 /// not one the router takes.
-fn desktop_https_url(name: &str, pw: &str, tls_port: Option<u16>) -> Option<String> {
+fn desktop_https_url(name: &str, page: &str, tls_port: Option<u16>) -> Option<String> {
     let port = tls_port?;
     if !crate::localrouter::label_ok(name) {
         return None;
@@ -552,30 +768,39 @@ fn desktop_https_url(name: &str, pw: &str, tls_port: Option<u16>) -> Option<Stri
     } else {
         format!(":{port}")
     };
-    Some(format!(
-        "https://6080.{name}.kern.localhost{at}/{}",
-        desktop_page(pw)
-    ))
+    Some(format!("https://6080.{name}.kern.localhost{at}/{page}"))
 }
 
 /// What a browser was started with, kept so `kern browser ls` can say it again: the desktop's
-/// password exists nowhere else kern can read back. One file per browser, mode 0600, in the
+/// passwords exist nowhere else kern can read back. One file per browser, mode 0600, in the
 /// runtime directory's `browsers/` (authoritative: no box mounts it).
 #[derive(Debug, PartialEq, Eq)]
 struct Record {
     port: u16,
-    desktop: Option<(u16, String)>,
+    desktop: Option<Desktop>,
+    /// When the desktop's links stop working, in seconds since the epoch (`--desktop-ttl`).
+    expires: Option<u64>,
     profile: Option<String>,
+    profile_readonly: bool,
 }
 
 impl Record {
     fn render(&self) -> String {
         let mut s = format!("port={}\n", self.port);
-        if let Some((p, pw)) = &self.desktop {
-            s.push_str(&format!("desktop_port={p}\npassword={pw}\n"));
+        if let Some(d) = &self.desktop {
+            s.push_str(&format!("desktop_port={}\npassword={}\n", d.port, d.pw));
+            if let Some(v) = &d.view_pw {
+                s.push_str(&format!("view_password={v}\n"));
+            }
+        }
+        if let Some(e) = self.expires {
+            s.push_str(&format!("expires={e}\n"));
         }
         if let Some(p) = &self.profile {
             s.push_str(&format!("profile={p}\n"));
+        }
+        if self.profile_readonly {
+            s.push_str("profile_readonly=1\n");
         }
         s
     }
@@ -587,29 +812,61 @@ impl Record {
         };
         let port = field("port")?.parse().ok()?;
         let desktop = match (field("desktop_port"), field("password")) {
-            (Some(p), Some(pw)) => Some((p.parse().ok()?, pw.to_string())),
+            (Some(p), Some(pw)) => Some(Desktop {
+                port: p.parse().ok()?,
+                pw: pw.to_string(),
+                view_pw: field("view_password").map(str::to_string),
+            }),
             _ => None,
         };
-        let profile = field("profile").map(str::to_string);
         Some(Record {
             port,
             desktop,
-            profile,
+            expires: field("expires").and_then(|e| e.parse().ok()),
+            profile: field("profile").map(str::to_string),
+            profile_readonly: field("profile_readonly") == Some("1"),
         })
     }
 }
 
-/// The running browser that uses profile `p`, if one does: its box carries the profile's label.
-fn profile_in_use(p: &str) -> Option<String> {
-    let label = format!("kern.browser.profile={p}");
-    crate::registry::list()
-        .into_iter()
-        .find(|b| b.labels.split(',').any(|l| l == label))
-        .map(|b| b.name)
+/// Whether a box's labels (the registry's encoded field) mark it a `kern browser` box.
+pub(crate) fn is_browser(labels: &str) -> bool {
+    crate::commands::inspect::label_value(labels, "kern.browser").as_deref() == Some("1")
+}
+
+/// The profile a browser box uses and whether it writes it, from its labels: `(name, writes)`.
+fn profile_of(labels: &str) -> Option<(String, bool)> {
+    let p = crate::commands::inspect::label_value(labels, "kern.browser.profile")?;
+    let reads_only = crate::commands::inspect::label_value(labels, READONLY_LABEL).is_some();
+    Some((p, !reads_only))
+}
+
+/// The running browsers on profile `p`: the one that writes it (at most one), and those that only
+/// read a copy of it (`--profile-readonly`).
+fn profile_users(p: &str) -> (Option<String>, Vec<String>) {
+    let mut writer = None;
+    let mut readers = Vec::new();
+    for b in crate::registry::list() {
+        match profile_of(&b.labels) {
+            Some((q, true)) if q == p => writer = Some(b.name),
+            Some((q, false)) if q == p => readers.push(b.name),
+            _ => {}
+        }
+    }
+    readers.sort();
+    (writer, readers)
+}
+
+/// Whether profile `p` has been kept (its volume exists).
+fn profile_exists(p: &str) -> bool {
+    let vol = profile_volume(p);
+    crate::volume::entries_with(crate::volume::Sizes::Skip)
+        .iter()
+        .any(|e| e.raw == vol)
 }
 
 /// An exclusive lock on profile `p` among this user's `kern browser` commands, released when the file
-/// is dropped (or the process ends). Blocks while another start on the same profile holds it.
+/// is dropped (or the process ends). Blocks while another command on the same profile holds it.
 fn profile_lock(p: &str) -> Result<std::fs::File, Error> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
@@ -637,18 +894,22 @@ fn records_dir() -> Option<std::path::PathBuf> {
     crate::registry::runtime_subdir_public("browsers").ok()
 }
 
+/// Written whole or not at all: a temporary file beside it, renamed over it. A `kern browser ls`
+/// meanwhile reads the old record or the new one, never half of one (which it would drop as broken,
+/// with the desktop's password). The temporary's name starts with `.`, which `ls` skips.
 fn save_record(name: &str, r: &Record) {
     use std::os::unix::fs::OpenOptionsExt;
     let Some(dir) = records_dir() else { return };
-    let path = dir.join(name);
-    let _ = std::fs::remove_file(&path);
-    if let Ok(mut f) = std::fs::OpenOptions::new()
+    let tmp = dir.join(format!(".{name}.tmp.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let written = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&path)
-    {
-        let _ = f.write_all(r.render().as_bytes());
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(r.render().as_bytes()));
+    if written.is_err() || std::fs::rename(&tmp, dir.join(name)).is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -661,17 +922,18 @@ fn list(json: bool) -> Result<i32, Error> {
             .map(|d| {
                 d.filter_map(|e| e.ok())
                     .filter_map(|e| e.file_name().into_string().ok())
-                    // `.profile-NAME.lock` is a lock (see `profile_lock`), not a record: removing it
-                    // while held would let the next start lock a new file beside the held one.
+                    // `.profile-NAME.lock` is a lock (see `profile_lock`) and `.NAME.tmp.PID` a record
+                    // being written (see `save_record`), not records: removing a held lock would let the
+                    // next start lock a new file beside it.
                     .filter(|n| !n.starts_with('.'))
                     .collect()
             })
             .unwrap_or_default();
         names.sort();
+        let tls = crate::localrouter::running_tls_port();
         for name in names {
             let path = dir.join(&name);
-            let live =
-                crate::registry::find(&name).is_some_and(|i| i.labels.contains("kern.browser"));
+            let live = crate::registry::find(&name).is_some_and(|i| is_browser(&i.labels));
             let rec = std::fs::read_to_string(&path)
                 .ok()
                 .as_deref()
@@ -679,22 +941,8 @@ fn list(json: bool) -> Result<i32, Error> {
             match (live, rec) {
                 (true, Some(r)) => {
                     let version = http_get(r.port, "/json/version").unwrap_or_default();
-                    let tls = crate::localrouter::running_tls_port();
-                    let desktop_https = r
-                        .desktop
-                        .as_ref()
-                        .and_then(|(_, pw)| desktop_https_url(&name, pw, tls));
-                    rows.push((
-                        name,
-                        Up {
-                            cdp: format!("http://127.0.0.1:{}", r.port),
-                            ws: json_field(&version, "webSocketDebuggerUrl").unwrap_or_default(),
-                            desktop: r.desktop.map(|(p, pw)| desktop_url(p, &pw)),
-                            desktop_https,
-                            profile: r.profile,
-                            ms: 0,
-                        },
-                    ));
+                    let up = Up::of(&name, &r, &version, tls);
+                    rows.push((name, up));
                 }
                 _ => {
                     let _ = std::fs::remove_file(&path);
@@ -703,27 +951,10 @@ fn list(json: bool) -> Result<i32, Error> {
         }
     }
     if json {
-        let items: Vec<String> = rows
-            .iter()
-            .map(|(n, u)| {
-                format!(
-                    "{{\"name\":{},\"cdp\":{},\"ws\":{},\"desktop\":{},\"desktop_https\":{},\"profile\":{}}}",
-                    kern_common::json_str(n),
-                    kern_common::json_str(&u.cdp),
-                    kern_common::json_str(&u.ws),
-                    u.desktop
-                        .as_deref()
-                        .map_or_else(|| "null".to_string(), kern_common::json_str),
-                    u.desktop_https
-                        .as_deref()
-                        .map_or_else(|| "null".to_string(), kern_common::json_str),
-                    u.profile
-                        .as_deref()
-                        .map_or_else(|| "null".to_string(), kern_common::json_str)
-                )
-            })
-            .collect();
-        println!("[{}]", items.join(","));
+        println!(
+            "{}",
+            kern_common::json_array(&rows, |(n, u)| u.json(n, None))
+        );
         return Ok(0);
     }
     if rows.is_empty() {
@@ -737,82 +968,368 @@ fn list(json: bool) -> Result<i32, Error> {
             println!("  WebSocket  {}", u.ws);
         }
         if let Some(p) = &u.profile {
-            println!("  Profile    {p}");
-        }
-        if let Some(d) = &u.desktop_https {
-            println!("  Desktop    {d}");
-        }
-        if let Some(d) = &u.desktop {
             println!(
-                "  {}{d}",
-                if u.desktop_https.is_some() {
-                    "           "
+                "  Profile    {p}{}",
+                if u.profile_readonly {
+                    " (read-only)"
                 } else {
-                    "Desktop    "
+                    ""
                 }
             );
         }
+        print_desktop(u, false);
     }
     Ok(0)
 }
 
-fn desktop_url(port: u16, pw: &str) -> String {
-    format!("http://127.0.0.1:{port}/{}", desktop_page(pw))
+/// The desktop's lines of `ls` and of a start: its links, the view-only ones, and when they expire.
+/// `hint`: say under the links how to get an HTTPS name, when there is none (a start's, not `ls`'s).
+fn print_desktop(u: &Up, hint: bool) {
+    let mut label = "Desktop    ";
+    for d in [&u.desktop_https, &u.desktop].into_iter().flatten() {
+        println!("  {label}{d}");
+        label = "           ";
+    }
+    if hint && u.desktop.is_some() && u.desktop_https.is_none() {
+        println!("             (`kern proxy trust` once gives it an https://NAME.kern.localhost address)");
+    }
+    let mut label = "View only  ";
+    for d in [&u.desktop_view_https, &u.desktop_view]
+        .into_iter()
+        .flatten()
+    {
+        println!("  {label}{d}");
+        label = "           ";
+    }
+    if let Some(e) = u.desktop_expires {
+        let now = now_unix();
+        if now < e {
+            println!(
+                "  Expires    in {} s (the desktop's links; the browser keeps running)",
+                e - now
+            );
+        } else {
+            println!(
+                "  Desktop    expired {} s ago (--desktop-ttl); the browser keeps running",
+                now - e
+            );
+        }
+    }
 }
 
 /// The desktop's page with its secret twice: as the WebSocket's token (`path`), which the box's
 /// websockify checks whole before it relays anything, and as the VNC password, of which the VNC
-/// protocol reads only the first 8 characters (see the image's entry point).
-fn desktop_page(pw: &str) -> String {
-    format!("vnc.html?autoconnect=1&resize=scale&path=websockify%3Ftoken%3D{pw}&password={pw}")
+/// protocol reads only the first 8 characters (see the image's entry point). `view`: the view-only
+/// desktop's page, which also tells noVNC to send no input (the box's x11vnc drops it anyway).
+fn desktop_page(pw: &str, view: bool) -> String {
+    format!(
+        "vnc.html?autoconnect=1&resize=scale&path=websockify%3Ftoken%3D{pw}&password={pw}{}",
+        if view { "&view_only=1" } else { "" }
+    )
 }
 
-/// Start the browser `v` names and wait for it; the exit code to end with.
+/// `kern browser rm NAME...`: each browser ended and removed. ONE VERB, as a stop and a remove are one
+/// thing to whoever is done with a browser: one that writes a kept profile is STOPPED FIRST, so
+/// Chromium writes its cookies (a kill loses what it had not written, about the last 30 s), and every
+/// one is removed with its record. A name that is a box but not a browser is refused, not removed.
+fn rm(names: &[String]) -> Result<i32, Error> {
+    let mut code = 0;
+    let mut stop: Vec<String> = Vec::new();
+    let mut remove: Vec<String> = Vec::new();
+    let mut gone: Vec<String> = Vec::new();
+    let dir = records_dir();
+    for n in names {
+        match crate::registry::find(n) {
+            Some(i) if is_browser(&i.labels) => {
+                if profile_of(&i.labels).is_some_and(|(_, writes)| writes) {
+                    stop.push(n.clone());
+                }
+                remove.push(n.clone());
+            }
+            Some(_) => {
+                eprintln!(
+                    "kern browser rm: '{n}' is not a kern browser; `kern rm` removes other boxes"
+                );
+                code = 1;
+            }
+            // A browser that ended by itself (its box stopped) still has its record, and its box.
+            None if dir.as_ref().is_some_and(|d| d.join(n).is_file()) => gone.push(n.clone()),
+            None => {
+                eprintln!("kern browser rm: no browser named '{n}'");
+                code = 1;
+            }
+        }
+    }
+    if !stop.is_empty() {
+        let argv: Vec<String> = std::iter::once("stop".to_string()).chain(stop).collect();
+        let (c, _, err) = kern(&argv)?;
+        if c != 0 {
+            eprint!("{err}");
+        }
+    }
+    if !remove.is_empty() {
+        let argv: Vec<String> = ["rm", "-f"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .chain(remove.iter().cloned())
+            .collect();
+        let (c, _, err) = kern(&argv)?;
+        if c != 0 {
+            eprint!("{err}");
+            code = c;
+        }
+    }
+    if !gone.is_empty() {
+        // Its box may be gone too (removed by hand): nothing to report then, the record goes.
+        let argv: Vec<String> = ["rm", "-f"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .chain(gone.iter().cloned())
+            .collect();
+        let _ = kern(&argv)?;
+    }
+    for n in remove.iter().chain(gone.iter()) {
+        if let Some(d) = &dir {
+            let _ = std::fs::remove_file(d.join(n));
+        }
+        println!("{n}");
+    }
+    Ok(code)
+}
+
+/// `kern browser profile ls`: every kept profile, the browser writing it and those reading a copy.
+fn profile_ls(json: bool) -> Result<i32, Error> {
+    let prefix = profile_volume("");
+    let mut rows: Vec<(String, Option<String>, Vec<String>)> = Vec::new();
+    let boxes = crate::registry::list();
+    for e in crate::volume::entries_with(crate::volume::Sizes::Skip) {
+        let Some(p) = e.raw.strip_prefix(&prefix) else {
+            continue;
+        };
+        if !profile_name_ok(p) {
+            continue;
+        }
+        let mut writer = None;
+        let mut readers = Vec::new();
+        for b in &boxes {
+            match profile_of(&b.labels) {
+                Some((q, true)) if q == p => writer = Some(b.name.clone()),
+                Some((q, false)) if q == p => readers.push(b.name.clone()),
+                _ => {}
+            }
+        }
+        readers.sort();
+        rows.push((p.to_string(), writer, readers));
+    }
+    if json {
+        println!(
+            "{}",
+            kern_common::json_array(&rows, |(p, w, r)| format!(
+                "{{\"name\":{},\"volume\":{},\"writer\":{},\"readers\":{}}}",
+                kern_common::json_str(p),
+                kern_common::json_str(&profile_volume(p)),
+                w.as_deref()
+                    .map_or_else(|| "null".to_string(), kern_common::json_str),
+                kern_common::json_array(r, |n| kern_common::json_str(n))
+            ))
+        );
+        return Ok(0);
+    }
+    if rows.is_empty() {
+        println!("no kept profiles (keep one: kern browser NAME --profile P)");
+        return Ok(0);
+    }
+    println!("{:<24} {:<20} READ BY", "PROFILE", "WRITTEN BY");
+    for (p, w, r) in &rows {
+        println!(
+            "{:<24} {:<20} {}",
+            p,
+            w.as_deref().unwrap_or("-"),
+            if r.is_empty() {
+                "-".to_string()
+            } else {
+                r.join(", ")
+            }
+        );
+    }
+    Ok(0)
+}
+
+/// `kern browser profile copy SRC DST`: a new kept profile holding what SRC holds, cookies and logins
+/// included (caches left out, as a read-only start leaves them), made in a box of the browser's own
+/// image by its entry point, so the copy is the one a `--profile-readonly` start makes. Refused while
+/// a browser writes SRC (the copy would be of files being written) and when DST already exists.
+fn profile_copy(src: &str, dst: &str) -> Result<i32, Error> {
+    // Both locks, in one order whoever takes them, so two copies cannot wait on each other.
+    let (first, second) = if src < dst { (src, dst) } else { (dst, src) };
+    let _a = profile_lock(first)?;
+    let _b = profile_lock(second)?;
+    if !profile_exists(src) {
+        return Err(Error::Cli(format!(
+            "browser profile copy: no profile {src:?}"
+        )));
+    }
+    if profile_exists(dst) {
+        return Err(Error::Cli(format!(
+            "browser profile copy: profile {dst:?} exists already; name another, or remove it first \
+             (kern browser profile rm {dst})"
+        )));
+    }
+    if let (Some(w), _) = profile_users(src) {
+        return Err(Error::Cli(format!(
+            "browser profile copy: profile {src:?} is being written by the running browser '{w}'; \
+             remove it first (kern browser rm {w}), which writes its cookies"
+        )));
+    }
+    let argv: Vec<String> = [
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--security-opt",
+        "no-new-privileges",
+        "--cap-drop",
+        "ALL",
+        "-v",
+        &format!("{}:/profile-src:ro", profile_volume(src)),
+        "-v",
+        &format!("{}:/profile", profile_volume(dst)),
+        "-e",
+        "KERN_BROWSER_PROFILE_FROM=/profile-src",
+        "-e",
+        "KERN_BROWSER_PROFILE=/profile",
+        "-e",
+        "KERN_BROWSER_COPY_ONLY=1",
+        &image(&Verb::default()),
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    let (code, out, err) = kern(&argv)?;
+    if code != 0 || !out.contains("kern-browser: profile copied") {
+        eprint!("{out}{err}");
+        // What was made of DST goes: a profile half copied is not one to start from.
+        let _ = kern(&["volume".to_string(), "rm".to_string(), profile_volume(dst)]);
+        return Ok(if code != 0 { code } else { 1 });
+    }
+    println!("copied profile {src} to {dst}");
+    Ok(0)
+}
+
+/// `kern browser profile rm NAME...`: kept profiles deleted, cookies and logins with them. Refused for
+/// one a running browser uses, writing or reading.
+fn profile_rm(names: &[String]) -> Result<i32, Error> {
+    let mut code = 0;
+    for p in names {
+        let _lock = profile_lock(p)?;
+        if !profile_exists(p) {
+            eprintln!("kern browser profile rm: no profile {p:?}");
+            code = 1;
+            continue;
+        }
+        let (w, r) = profile_users(p);
+        let users: Vec<String> = w.into_iter().chain(r).collect();
+        if !users.is_empty() {
+            eprintln!(
+                "kern browser profile rm: profile {p:?} is in use by {}; remove {} first (kern browser rm {})",
+                users.join(", "),
+                if users.len() == 1 { "it" } else { "them" },
+                users.join(" ")
+            );
+            code = 1;
+            continue;
+        }
+        let (c, _, err) = kern(&["volume".to_string(), "rm".to_string(), profile_volume(p)])?;
+        if c == 0 {
+            println!("{p}");
+        } else {
+            eprint!("{err}");
+            code = c;
+        }
+    }
+    Ok(code)
+}
+
+/// Run what `v` asks; for a start, start the browser and wait for it. The exit code to end with.
 pub fn run(v: &Verb) -> Result<i32, Error> {
-    if v.list {
-        return list(v.json);
+    match &v.action {
+        Action::Start => {}
+        Action::List => return list(v.json),
+        Action::Rm(names) => return rm(names),
+        Action::ProfileLs => return profile_ls(v.json),
+        Action::ProfileCopy(src, dst) => return profile_copy(src, dst),
+        Action::ProfileRm(names) => return profile_rm(names),
+    }
+    // A BROWSER OF THAT NAME RUNS ALREADY: said with the browser's own verbs (`kern run` would say
+    // `kern rm -f`, which kills a browser before it writes its profile). MEASURED: a second start of
+    // the same command got "already running" and `kern rm -f` as the way out.
+    if let Some(i) = crate::registry::find(&v.name) {
+        return Err(Error::Cli(if is_browser(&i.labels) {
+            format!(
+                "browser: a browser named '{0}' is already running; `kern browser ls` prints its \
+                 links, `kern browser rm {0}` ends it",
+                v.name
+            )
+        } else {
+            format!(
+                "browser: a box named '{0}' is already running (not a browser); name the browser \
+                 another way",
+                v.name
+            )
+        }));
     }
     let t0 = Instant::now();
     let v6 = has_ipv6_loopback();
-    let port = match v.port {
-        Some(p) => p,
-        None => free_port(v6)?,
-    };
+    let port = v.port.map_or_else(|| free_port(v6), Ok)?;
     let desktop = if v.desktop {
-        let dport = match v.desktop_port {
-            Some(p) => p,
-            None => free_port(v6)?,
-        };
-        Some((dport, password()?))
+        Some(Desktop {
+            port: v.desktop_port.map_or_else(|| free_port(v6), Ok)?,
+            pw: password()?,
+            view_pw: Some(password()?),
+        })
     } else {
         None
     };
     let ca = read_ca(&v.ca)?;
-    // ONE BROWSER PER PROFILE: Chromium keeps a profile for one process at a time, and two boxes on
-    // one volume would each take the other's lock for a dead run's (see the image's entry point).
+    // ONE BROWSER WRITES A PROFILE AT A TIME: Chromium keeps a profile for one process at a time, and
+    // two boxes on one volume would each take the other's lock for a dead run's (see the image's entry
+    // point). Readers (`--profile-readonly`) each start from a copy of their own, as many as wanted,
+    // but not while one writes it (the copy would be of files being written).
     // THE CHECK AND THE START UNDER ONE LOCK PER PROFILE, held until `kern run` has registered the box
     // (with its profile label): MEASURED, ten `kern browser --profile race` started at once all passed
     // the check, ten boxes started, and only Chromium's own lock kept one; the entry point removes a
     // dead run's lock, so with other timings two Chromiums would have shared the profile.
     let _profile_lock = match &v.profile {
-        Some(p) => Some(profile_lock(p)?),
+        Some(p) => {
+            let lock = profile_lock(p)?;
+            let (writer, _) = profile_users(p);
+            if v.profile_readonly {
+                if !profile_exists(p) {
+                    return Err(Error::Cli(format!(
+                        "browser: profile {p:?} does not exist yet, so there is nothing to read; start \
+                         a browser with --profile {p} once to make it"
+                    )));
+                }
+                if let Some(w) = writer {
+                    return Err(Error::Cli(format!(
+                        "browser: profile {p:?} is being written by the running browser '{w}'; a \
+                         read-only start would copy it mid-write. Remove that one first (kern browser \
+                         rm {w}), or name another profile"
+                    )));
+                }
+            } else if let Some(other) = writer {
+                return Err(Error::Cli(format!(
+                    "browser: profile {p:?} is in use by the running browser '{other}'; stop it first \
+                     (kern browser rm {other}), start this one with --profile-readonly, or name another \
+                     profile"
+                )));
+            }
+            Some(lock)
+        }
         None => None,
     };
-    if let Some(p) = &v.profile {
-        if let Some(other) = profile_in_use(p) {
-            return Err(Error::Cli(format!(
-                "browser: profile {p:?} is in use by the running browser '{other}'; stop it first \
-                 (kern rm -f {other}) or name another profile"
-            )));
-        }
-    }
-    let argv = run_argv(
-        v,
-        port,
-        desktop.as_ref().map(|(p, pw)| (*p, pw.as_str())),
-        v6,
-        ca.as_deref(),
-    );
+    let argv = run_argv(v, port, desktop.as_ref(), v6, ca.as_deref());
+    let expires = v.desktop_ttl.map(|t| now_unix().saturating_add(t));
     let (code, _out, err) = kern(&argv)?;
     // WHAT `kern run` SAID GOES TO THE CALLER, a success included: its warnings are about this
     // browser. MEASURED on a host without passt: the box had no outbound network, `kern run` warned
@@ -822,21 +1339,24 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
     if code != 0 {
         return Ok(code);
     }
-    // READY WHEN THE ENTRY POINT SAYS SO, which it does once DevTools answers; a box that ended
+    // READY WHEN DEVTOOLS ANSWERS ON THE PUBLISHED PORT, asked here with no process started per try
+    // (a `kern logs` every 25 ms was 20 to 40 of them per start). The entry point says it is ready only
+    // once Chromium answers inside, so an answer here comes no earlier than its line. A box that ended
     // first is reported with its log, which says why (no user namespace, Chromium's own words).
     let logs = vec!["logs".to_string(), v.name.clone()];
-    loop {
-        let (_, out, lerr) = kern(&logs)?;
-        if out.contains(READY_LINE) {
+    let version = loop {
+        if let Some(version) = http_get(port, "/json/version") {
             // A DETACHED BOX'S WARNINGS ARE IN ITS LOG, not on `kern run -d`'s stderr: MEASURED on a
             // host without passt, "no outbound" was there and nowhere the caller looked. Said here.
+            let (_, out, lerr) = kern(&logs)?;
             for line in warnings(&out).chain(warnings(&lerr)) {
                 eprintln!("{line}");
             }
-            break;
+            break version;
         }
         let running = crate::registry::find(&v.name).is_some();
         if !running || t0.elapsed() > READY_WITHIN {
+            let (_, out, lerr) = kern(&logs)?;
             eprintln!(
                 "kern browser: '{}' did not become ready{}; its log:",
                 v.name,
@@ -850,8 +1370,7 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
             return Ok(1);
         }
         std::thread::sleep(Duration::from_millis(25));
-    }
-    let version = http_get(port, "/json/version").unwrap_or_default();
+    };
     // THE DESKTOP'S .localhost NAME: kern's local router (the one `compose up` starts) forwards
     // `6080.NAME.kern.localhost` to the desktop's published port, over HTTPS once `kern proxy trust`
     // made its certificate authority. Started here as compose starts it; it leaves by itself a few
@@ -862,76 +1381,44 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
     } else {
         None
     };
-    let up = Up {
-        cdp: format!("http://127.0.0.1:{port}"),
-        ws: json_field(&version, "webSocketDebuggerUrl").unwrap_or_default(),
-        desktop: desktop.as_ref().map(|(p, pw)| desktop_url(*p, pw)),
-        desktop_https: desktop
-            .as_ref()
-            .and_then(|(_, pw)| desktop_https_url(&v.name, pw, tls)),
+    let rec = Record {
+        port,
+        desktop,
+        expires,
         profile: v.profile.clone(),
-        ms: t0.elapsed().as_millis(),
+        profile_readonly: v.profile_readonly,
     };
-    save_record(
-        &v.name,
-        &Record {
-            port,
-            desktop: desktop.clone(),
-            profile: v.profile.clone(),
-        },
-    );
-    print_up(v, &up);
+    let up = Up::of(&v.name, &rec, &version, tls);
+    save_record(&v.name, &rec);
+    print_up(v, &up, t0.elapsed().as_millis());
     Ok(0)
 }
 
-fn print_up(v: &Verb, up: &Up) {
+fn print_up(v: &Verb, up: &Up, ms: u128) {
     if v.json {
-        println!(
-            "{{\"name\":{},\"cdp\":{},\"ws\":{},\"desktop\":{},\"desktop_https\":{},\"profile\":{},\"ready_ms\":{}}}",
-            kern_common::json_str(&v.name),
-            kern_common::json_str(&up.cdp),
-            kern_common::json_str(&up.ws),
-            up.desktop
-                .as_deref()
-                .map_or_else(|| "null".to_string(), kern_common::json_str),
-            up.desktop_https
-                .as_deref()
-                .map_or_else(|| "null".to_string(), kern_common::json_str),
-            up.profile
-                .as_deref()
-                .map_or_else(|| "null".to_string(), kern_common::json_str),
-            up.ms
-        );
+        println!("{}", up.json(&v.name, Some(ms)));
         return;
     }
-    println!("kern browser '{}' is up in {} ms", v.name, up.ms);
+    println!("kern browser '{}' is up in {} ms", v.name, ms);
     println!("  DevTools   {}", up.cdp);
     println!("  WebSocket  {}", up.ws);
-    match (&up.desktop_https, &up.desktop) {
-        (Some(h), Some(d)) => {
-            println!("  Desktop    {h}");
-            println!("             {d}");
-        }
-        (None, Some(d)) => {
-            println!("  Desktop    {d}");
-            println!("             (`kern proxy trust` once gives it an https://NAME.kern.localhost address)");
-        }
-        _ => {}
-    }
+    print_desktop(up, true);
     if let Some(p) = &up.profile {
-        println!(
-            "  Profile    {p} (cookies and logins kept in the volume {})",
-            profile_volume(p)
-        );
+        if up.profile_readonly {
+            println!(
+                "  Profile    {p}, read-only (started from a copy; nothing of this run is kept)"
+            );
+        } else {
+            println!(
+                "  Profile    {p} (cookies and logins kept in the volume {})",
+                profile_volume(p)
+            );
+        }
     }
     println!("  Playwright chromium.connectOverCDP(\"{}\")", up.cdp);
-    if up.profile.is_some() {
-        // A STOP LETS CHROMIUM WRITE THE PROFILE (the image asks it to close); `rm -f` kills, and
-        // what it had not written yet (it writes cookies about every 30 s) is lost.
-        println!("  Stop       kern stop {0} && kern rm {0}", v.name);
-    } else {
-        println!("  Stop       kern rm -f {}", v.name);
-    }
+    // ONE VERB TO END IT: with a kept profile it stops the browser first, so Chromium writes its
+    // cookies; `kern rm -f` alone kills, and what it had not written yet (about the last 30 s) is lost.
+    println!("  Stop       kern browser rm {}", v.name);
 }
 
 #[cfg(test)]
@@ -976,7 +1463,12 @@ mod tests {
             "img:1",
         ])
         .expect("parses");
-        let a = run_argv(&v, 40001, Some((40002, "pw")), true, None);
+        let d = Desktop {
+            port: 40002,
+            pw: "pw".into(),
+            view_pw: Some("vw".into()),
+        };
+        let a = run_argv(&v, 40001, Some(&d), true, None);
         let s = a.join(" ");
         assert!(s.starts_with("run -d --name web "));
         assert!(s.contains("--security-opt nested-userns"));
@@ -990,6 +1482,8 @@ mod tests {
             s.contains("KERN_BROWSER_ALLOW_ORIGINS=http://127.0.0.1:40001,http://localhost:40001,http://[::1]:40001")
         );
         assert!(s.contains("KERN_BROWSER_VNC_PASSWORD=pw"));
+        assert!(s.contains("KERN_BROWSER_VNC_VIEW_PASSWORD=vw"));
+        assert!(!s.contains("KERN_BROWSER_DESKTOP_TTL"));
         assert!(s.contains("--egress-allow example.com"));
         assert!(s.ends_with("img:1 https://example.com"));
         // Every published port is on the loopback.
@@ -1004,18 +1498,54 @@ mod tests {
             .iter()
             .all(|p| p.starts_with("127.0.0.1:") || p.starts_with("[::1]:")));
         // Without IPv6, the IPv4 loopback alone.
-        let a4 = run_argv(&v, 40001, Some((40002, "pw")), false, None).join(" ");
+        let a4 = run_argv(&v, 40001, Some(&d), false, None).join(" ");
         assert!(!a4.contains("[::1]") && a4.contains("-p 127.0.0.1:40001:9222"));
     }
 
     #[test]
     fn the_websocket_url_is_read_from_devtools_answer() {
         let j = "{\n   \"Browser\": \"Chrome/156\",\n   \"webSocketDebuggerUrl\": \"ws://127.0.0.1:4/devtools/browser/ab-12\"\n}";
+        assert_eq!(ws_of(j), "ws://127.0.0.1:4/devtools/browser/ab-12");
+        // Escapes are read as JSON reads them, and an answer without the key gives nothing.
         assert_eq!(
-            json_field(j, "webSocketDebuggerUrl").as_deref(),
-            Some("ws://127.0.0.1:4/devtools/browser/ab-12")
+            ws_of(r#"{"webSocketDebuggerUrl":"ws:\/\/h\/x"}"#),
+            "ws://h/x"
         );
-        assert_eq!(json_field(j, "missing"), None);
+        assert_eq!(ws_of("{}"), "");
+        assert_eq!(ws_of(""), "");
+    }
+
+    #[test]
+    fn ls_and_start_print_one_json_shape() {
+        let r = Record {
+            port: 4,
+            desktop: Some(Desktop {
+                port: 5,
+                pw: "pw".into(),
+                view_pw: Some("vw".into()),
+            }),
+            expires: None,
+            profile: None,
+            profile_readonly: false,
+        };
+        let up = Up::of("b", &r, "", None);
+        assert_eq!(
+            up.json("b", None),
+            r#"{"name":"b","cdp":"http://127.0.0.1:4","ws":"","desktop":"http://127.0.0.1:5/vnc.html?autoconnect=1&resize=scale&path=websockify%3Ftoken%3Dpw&password=pw","desktop_https":null,"desktop_view":"http://127.0.0.1:5/vnc.html?autoconnect=1&resize=scale&path=websockify%3Ftoken%3Dvw&password=vw&view_only=1","desktop_view_https":null,"desktop_expires":null,"profile":null,"profile_readonly":false}"#
+        );
+        assert!(up
+            .json("b", Some(7))
+            .ends_with(r#""profile_readonly":false,"ready_ms":7}"#));
+    }
+
+    #[test]
+    fn a_browser_is_known_by_its_label_not_by_a_substring() {
+        assert!(is_browser("kern.browser=1"));
+        assert!(is_browser("a=b,kern.browser=1,kern.browser.profile=w"));
+        assert!(!is_browser("kern.browser.profile=w"));
+        assert!(!is_browser("note=kern.browser"));
+        assert!(!is_browser("kern.browserx=1"));
+        assert!(!is_browser(""));
     }
 
     #[test]
@@ -1068,34 +1598,49 @@ mod tests {
     fn a_record_reads_back_as_written_and_ls_parses() {
         let r = Record {
             port: 4001,
-            desktop: Some((4002, "abc".into())),
+            desktop: Some(Desktop {
+                port: 4002,
+                pw: "abc".into(),
+                view_pw: Some("def".into()),
+            }),
+            expires: Some(1_900_000_000),
             profile: Some("work".into()),
+            profile_readonly: true,
         };
         assert_eq!(Record::parse(&r.render()), Some(r));
+        // A record of a kern from before the view-only desktop still reads, with no view password.
+        let old = Record::parse("port=1\ndesktop_port=2\npassword=x\n").expect("parses");
+        assert_eq!(old.desktop.and_then(|d| d.view_pw), None);
         let plain = Record {
             port: 7,
             desktop: None,
+            expires: None,
             profile: None,
+            profile_readonly: false,
         };
         assert_eq!(Record::parse(&plain.render()), Some(plain));
         assert_eq!(Record::parse("garbage"), None);
         let v = parse(&["ls", "--json"]).expect("parses");
-        assert!(v.list && v.json);
+        assert!(v.action == Action::List && v.json);
         assert!(parse(&["ls", "--desktop"]).is_err());
+        // Anything but --json, every flag alike.
+        assert!(parse(&["ls", "--profile", "work"]).is_err());
+        assert!(parse(&["ls", "--memory", "1g"]).is_err());
+        assert!(parse(&["ls", "-e", "A=1"]).is_err());
     }
 
     #[test]
     fn the_desktops_https_name_is_the_routers() {
         assert_eq!(
-            desktop_https_url("web", "pw", Some(8443)).as_deref(),
+            desktop_https_url("web", &desktop_page("pw", false), Some(8443)).as_deref(),
             Some("https://6080.web.kern.localhost:8443/vnc.html?autoconnect=1&resize=scale&path=websockify%3Ftoken%3Dpw&password=pw")
         );
         assert_eq!(
-            desktop_https_url("web", "pw", Some(443)).as_deref(),
+            desktop_https_url("web", &desktop_page("pw", false), Some(443)).as_deref(),
             Some("https://6080.web.kern.localhost/vnc.html?autoconnect=1&resize=scale&path=websockify%3Ftoken%3Dpw&password=pw")
         );
-        assert_eq!(desktop_https_url("web", "pw", None), None);
-        assert_eq!(desktop_https_url("a.b", "pw", Some(8443)), None);
+        assert_eq!(desktop_https_url("web", "p", None), None);
+        assert_eq!(desktop_https_url("a.b", "p", Some(8443)), None);
     }
 
     #[test]
@@ -1184,5 +1729,101 @@ mod tests {
         assert_eq!(p.len(), 24);
         assert!(p.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(p, password().expect("urandom"));
+    }
+
+    #[test]
+    fn rm_and_profile_are_verbs_with_names() {
+        assert_eq!(
+            parse(&["rm", "a", "b"]).expect("parses").action,
+            Action::Rm(vec!["a".into(), "b".into()])
+        );
+        assert!(parse(&["rm"]).is_err());
+        assert!(parse(&["rm", "-f", "a"]).is_err());
+        let ls = parse(&["profile", "ls", "--json"]).expect("parses");
+        assert!(ls.action == Action::ProfileLs && ls.json);
+        assert!(parse(&["profile", "ls", "x"]).is_err());
+        assert_eq!(
+            parse(&["profile", "copy", "a", "b"])
+                .expect("parses")
+                .action,
+            Action::ProfileCopy("a".into(), "b".into())
+        );
+        assert!(parse(&["profile", "copy", "a", "a"]).is_err());
+        assert!(parse(&["profile", "copy", "a"]).is_err());
+        assert!(parse(&["profile", "copy", "a", "../b"]).is_err());
+        assert_eq!(
+            parse(&["profile", "rm", "a"]).expect("parses").action,
+            Action::ProfileRm(vec!["a".into()])
+        );
+        assert!(parse(&["profile"]).is_err());
+        assert!(parse(&["profile", "mv", "a", "b"]).is_err());
+    }
+
+    #[test]
+    fn a_read_only_profile_is_mounted_read_only_and_labelled() {
+        let v = parse(&[
+            "web",
+            "--profile",
+            "work",
+            "--profile-readonly",
+            "--image",
+            "i",
+        ])
+        .expect("parses");
+        let a = run_argv(&v, 1, None, false, None).join(" ");
+        assert!(
+            a.contains("-v kern-browser-profile-work:/profile-src:ro"),
+            "{a}"
+        );
+        assert!(a.contains("KERN_BROWSER_PROFILE_FROM=/profile-src"));
+        assert!(!a.contains("KERN_BROWSER_PROFILE=/profile"));
+        assert!(a.contains("--label kern.browser.profile=work"));
+        assert!(a.contains("--label kern.browser.profile-readonly=1"));
+        assert!(parse(&["web", "--profile-readonly"]).is_err());
+        assert_eq!(
+            profile_of("kern.browser=1,kern.browser.profile=w"),
+            Some(("w".into(), true))
+        );
+        assert_eq!(
+            profile_of("kern.browser.profile=w,kern.browser.profile-readonly=1"),
+            Some(("w".into(), false))
+        );
+        assert_eq!(profile_of("kern.browser=1"), None);
+    }
+
+    #[test]
+    fn a_desktop_ttl_is_a_duration_and_an_expired_desktop_has_no_links() {
+        let v =
+            parse(&["web", "--desktop", "--desktop-ttl", "30m", "--image", "i"]).expect("parses");
+        assert_eq!(v.desktop_ttl, Some(1800));
+        assert_eq!(
+            parse(&["web", "--desktop", "--desktop-ttl", "90"])
+                .expect("parses")
+                .desktop_ttl,
+            Some(90)
+        );
+        assert!(parse(&["web", "--desktop", "--desktop-ttl", "0"]).is_err());
+        assert!(parse(&["web", "--desktop", "--desktop-ttl", "soon"]).is_err());
+        assert!(parse(&["web", "--desktop-ttl", "30m"]).is_err());
+        let d = Desktop {
+            port: 2,
+            pw: "p".into(),
+            view_pw: Some("q".into()),
+        };
+        let a = run_argv(&v, 1, Some(&d), false, None).join(" ");
+        assert!(a.contains("KERN_BROWSER_DESKTOP_TTL=1800"), "{a}");
+        let mut r = Record {
+            port: 1,
+            desktop: Some(d),
+            expires: Some(now_unix() + 60),
+            profile: None,
+            profile_readonly: false,
+        };
+        let up = Up::of("b", &r, "", None);
+        assert!(up.desktop.is_some() && up.desktop_view.is_some());
+        r.expires = Some(now_unix().saturating_sub(1));
+        let up = Up::of("b", &r, "", None);
+        assert!(up.desktop.is_none() && up.desktop_view.is_none());
+        assert!(up.desktop_expires.is_some());
     }
 }

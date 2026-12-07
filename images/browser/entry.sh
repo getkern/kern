@@ -5,13 +5,21 @@
 #   KERN_BROWSER_DESKTOP=1           a visible browser on a virtual display, served on 6080
 #   KERN_BROWSER_SIZE=1280x800       the display's size (desktop) and the window's (both modes)
 #   KERN_BROWSER_VNC_PASSWORD=...    the desktop's password; a random one is made when unset
+#   KERN_BROWSER_VNC_VIEW_PASSWORD=. the desktop's view-only password (it watches, it cannot type or
+#                                    click); a random one is made when unset
+#   KERN_BROWSER_DESKTOP_TTL=SECONDS the desktop's links stop working after this long: new connections
+#                                    are refused and open ones are closed (the browser keeps running)
 #   KERN_BROWSER_PROFILE=DIR         the profile (cookies, logins); `kern browser --profile` mounts a
 #                                    volume at /profile and names it, else it is /tmp's, gone with the box
+#   KERN_BROWSER_PROFILE_FROM=DIR    a profile to start FROM, read-only: copied into /tmp and used there,
+#                                    so nothing of this run is written back (`--profile-readonly`); with
+#                                    KERN_BROWSER_COPY_ONLY=1 copied into KERN_BROWSER_PROFILE and no
+#                                    browser started (`kern browser profile copy`)
 #   KERN_BROWSER_CA=BASE64           PEM certificates (base64 of them) Chromium trusts besides its own:
 #                                    `kern browser --ca FILE`, for a company network's authority
 #   KERN_BROWSER_ALLOW_ORIGINS=...   origins allowed to open the DevTools WebSocket (comma-separated,
-#                                    exact): `kern browser` passes http://127.0.0.1:PORT and
-#                                    http://localhost:PORT for the port it publishes
+#                                    exact): `kern browser` passes http://127.0.0.1:PORT,
+#                                    http://localhost:PORT and, with IPv6, http://[::1]:PORT
 #   arguments                        passed to Chromium after kern-browser's own (a URL, flags)
 #
 # WHY ORIGINS AND NOT `*`. Chromium refuses a DevTools WebSocket whose Origin header it was not
@@ -29,12 +37,38 @@ case "$SIZE" in
 esac
 W="${SIZE%x*}"
 H="${SIZE#*x}"
+# At least 1x1, as `kern browser --size` checks: MEASURED, 0x0 started a browser with no window.
+[ "$W" -gt 0 ] && [ "$H" -gt 0 ] || { echo "kern-browser: KERN_BROWSER_SIZE=$SIZE is not WIDTHxHEIGHT" >&2; exit 64; }
 PROFILE="${KERN_BROWSER_PROFILE:-/tmp/kern-browser-profile}"
 mkdir -p "$PROFILE"
 # WHAT IS NOT THE PROFILE STAYS OUT OF IT: Chromium's log and the desktop's password file, so a
 # profile kept in a volume carries cookies and logins and nothing of a run.
 RUN=/tmp/kern-browser-run
 mkdir -p "$RUN"; chmod 700 "$RUN"
+
+# A PROFILE READ, NOT WRITTEN: copied from the read-only mount into this box's /tmp and used there.
+# Several browsers can start from one profile this way, each with its own copy, while one browser at
+# most writes it. Caches are left out (they are rebuilt), and so is a running browser's lock.
+if [ -n "${KERN_BROWSER_PROFILE_FROM:-}" ]; then
+    # THE DIRECTORY'S CHILDREN, NOT THE DIRECTORY: an archive of `.` carries the source's own mode,
+    # which tar then sets on the directory copied into and may not (a volume's is root's; MEASURED:
+    # "Cannot change mode to rwxrwxrwx", the copy failed).
+    (cd "$KERN_BROWSER_PROFILE_FROM" && find . -mindepth 1 -maxdepth 1 -print0 \
+        | tar --exclude='./Singleton*' --exclude='*/Cache' --exclude='*/Code Cache' \
+              --exclude='*/GPUCache' --exclude='./GrShaderCache' --exclude='./ShaderCache' \
+              --exclude='./component_crx_cache' --null -T - -cf -) 2>"$RUN/profile-copy.err" \
+        | tar -C "$PROFILE" -xf - 2>>"$RUN/profile-copy.err" || true
+    if [ -s "$RUN/profile-copy.err" ]; then
+        echo "kern-browser: could not copy the profile to start from ($(head -n 1 "$RUN/profile-copy.err")); the copy lives in /tmp, 512 MiB" >&2
+        exit 76
+    fi
+    # `kern browser profile copy`: the copy is all that was asked (into the volume at KERN_BROWSER_PROFILE).
+    if [ "${KERN_BROWSER_COPY_ONLY:-0}" = 1 ]; then
+        echo "kern-browser: profile copied"
+        exit 0
+    fi
+    echo "kern-browser: started from a copy of the profile; nothing of this run is written back"
+fi
 
 # A KEPT PROFILE'S LOCK FROM A RUN THAT ENDED HARD. Chromium marks a profile in use with Singleton*
 # links naming the host and pid; a box is a new host each time, so after a box was killed the next one
@@ -51,8 +85,10 @@ fi
 # A KEPT PROFILE KEEPS ITS SESSION, as Chrome's "Continue where you left off" does. MEASURED: a login
 # made in a kept profile was gone in the next browser, and the profile's cookie database was empty:
 # the site's login is a session cookie (no expiry), which Chromium writes only under that setting.
-# Merged into the profile's own Preferences, so nothing else of it changes.
-if [ -n "${KERN_BROWSER_PROFILE:-}" ]; then
+# Merged into the profile's own Preferences, so nothing else of it changes; python only when the
+# setting is not there yet (Chromium writes the file compact, this merge with a space after the colon).
+# A copy (KERN_BROWSER_PROFILE_FROM) carries the setting of the browser that wrote it.
+if [ -n "${KERN_BROWSER_PROFILE:-}" ] && ! grep -qE '"restore_on_startup": ?1[,}]' "$PROFILE/Default/Preferences" 2>/dev/null; then
     python3 - "$PROFILE/Default/Preferences" <<'PY' || { echo "kern-browser: could not set the profile to keep its session" >&2; exit 68; }
 import json, os, sys
 path = sys.argv[1]
@@ -122,11 +158,12 @@ oom_note() {
     fi
 }
 
-PIDS=""
-# The helpers the browser needs, as PID:NAME: one that ends takes the box with it (see the end).
+# The helpers the browser needs, as PID:NAME: one that ends takes the box with it (see the end), and
+# all are ended with the box, Chromium last.
 PARTS=""
 stop() {
-    for p in $PIDS; do kill "$p" 2>/dev/null || true; done
+    for part in $PARTS; do kill "${part%%:*}" 2>/dev/null || true; done
+    [ -z "${BROWSER:-}" ] || kill "$BROWSER" 2>/dev/null || true
 }
 # CHROMIUM RUNS IN A SESSION OF ITS OWN (`setsid` below): `kern stop` signals the box's whole process
 # group (so a shell's child wakes at once), and in that group Chromium took the SIGTERM itself and
@@ -156,8 +193,10 @@ trap 'graceful; exit 143' TERM INT
 trap 'stop' EXIT
 
 # The DevTools relay: the box's 9222 to Chromium's loopback 9223.
-socat TCP-LISTEN:9222,bind=0.0.0.0,fork,reuseaddr TCP:127.0.0.1:9223 &
-PIDS="$PIDS $!"; PARTS="$PARTS $!:socat"
+# Its words go to a file of the run's, not the box's log: a client that connects before Chromium
+# listens (`kern browser` asks until it answers) is a "Connection refused" line each time.
+socat TCP-LISTEN:9222,bind=0.0.0.0,fork,reuseaddr TCP:127.0.0.1:9223 2>"$RUN/socat.log" &
+PARTS="$PARTS $!:socat"
 
 set -- \
     --no-first-run \
@@ -176,7 +215,7 @@ set -- \
 if [ "${KERN_BROWSER_DESKTOP:-0}" = 1 ]; then
     export DISPLAY=:99
     Xvfb :99 -screen 0 "${W}x${H}x24" -nolisten tcp >/dev/null 2>&1 &
-    PIDS="$PIDS $!"; PARTS="$PARTS $!:Xvfb"
+    PARTS="$PARTS $!:Xvfb"
     i=0
     while [ ! -S /tmp/.X11-unix/X99 ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.05; done
     [ -S /tmp/.X11-unix/X99 ] || { echo "kern-browser: the virtual display did not start" >&2; exit 71; }
@@ -184,20 +223,41 @@ if [ "${KERN_BROWSER_DESKTOP:-0}" = 1 ]; then
     if [ -z "$PW" ]; then
         PW=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
     fi
+    VPW="${KERN_BROWSER_VNC_VIEW_PASSWORD:-}"
+    if [ -z "$VPW" ]; then
+        VPW=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
+    fi
     x11vnc -storepasswd "$PW" "$RUN/.vncpass" >/dev/null 2>&1
-    # x11vnc on the box's loopback only: the web page (websockify) is the one way in.
+    x11vnc -storepasswd "$VPW" "$RUN/.vncviewpass" >/dev/null 2>&1
+    # x11vnc on the box's loopback only: the web page (websockify) is the one way in. A second one,
+    # VIEW-ONLY on the server's side (`-viewonly`: the keys and clicks of its clients are dropped
+    # there, not in the page), behind a password of its own.
     x11vnc -display :99 -localhost -rfbport 5900 -rfbauth "$RUN/.vncpass" -forever -shared \
         -quiet -nopw -noxdamage >/dev/null 2>&1 &
-    PIDS="$PIDS $!"; PARTS="$PARTS $!:x11vnc"
+    PARTS="$PARTS $!:x11vnc"
+    x11vnc -display :99 -localhost -rfbport 5901 -rfbauth "$RUN/.vncviewpass" -forever -shared \
+        -viewonly -quiet -nopw -noxdamage >/dev/null 2>&1 &
+    PARTS="$PARTS $!:x11vnc-view"
     # THE VNC PASSWORD IS ONLY ITS FIRST 8 CHARACTERS: the protocol's DES key is 8 bytes. MEASURED: the
     # desktop opened with the password cut to 8 characters, and with 8 plus junk; 8 hex digits are 32
     # bits. So the page relays a WebSocket only for the WHOLE password as websockify's token, and a
     # connection without it ends there, before VNC; the VNC password stays behind it.
-    printf '%s: 127.0.0.1:5900\n' "$PW" > "$RUN/vnc-tokens"
+    # The file is read again at each connection (TokenFile), so emptying it ends the links (TTL).
+    printf '%s: 127.0.0.1:5900\n%s: 127.0.0.1:5901\n' "$PW" "$VPW" > "$RUN/vnc-tokens"
     websockify --web /usr/share/novnc --token-plugin TokenFile --token-source "$RUN/vnc-tokens" \
         0.0.0.0:6080 >/dev/null 2>&1 &
-    PIDS="$PIDS $!"; PARTS="$PARTS $!:websockify"
-    echo "kern-browser: desktop on port 6080, password $PW"
+    WEBSOCKIFY=$!
+    PARTS="$PARTS $WEBSOCKIFY:websockify"
+    echo "kern-browser: desktop on port 6080, password $PW, view-only password $VPW"
+    case "${KERN_BROWSER_DESKTOP_TTL:-}" in
+        "") ;;
+        *[!0-9]*|0) echo "kern-browser: KERN_BROWSER_DESKTOP_TTL=$KERN_BROWSER_DESKTOP_TTL is not a number of seconds" >&2; exit 64 ;;
+        *)
+            read -r up _ < /proc/uptime
+            DESKTOP_UNTIL=$(( ${up%.*} + KERN_BROWSER_DESKTOP_TTL ))
+            echo "kern-browser: the desktop's links stop working in $KERN_BROWSER_DESKTOP_TTL s"
+            ;;
+    esac
     # WEBGL ON THE DESKTOP AS HEADLESS HAS IT: SwiftShader. On Xvfb Chromium otherwise picks Mesa's
     # software OpenGL (llvmpipe), which it blocklists for WebGL. MEASURED: chrome://gpu "WebGL:
     # Disabled", getContext("webgl") null; headless, SwiftShader, both WebGL versions drew.
@@ -206,10 +266,15 @@ else
     setsid chromium --headless "$@" 2>"$RUN/chromium.log" &
 fi
 BROWSER=$!
-PIDS="$PIDS $BROWSER"
 
-# READY WHEN CDP ANSWERS, said once on stdout so a caller can wait for the line.
+# READY WHEN CDP ANSWERS, said once on stdout so a caller can wait for the line. Waited for first with
+# a TCP connect (socat, about 1 ms; a python per try was 71 ms of CPU, while Chromium starts), then
+# asked once to answer over HTTP. (Chromium 156 writes no DevToolsActivePort for a fixed port: MEASURED.)
 i=0
+until socat -u OPEN:/dev/null TCP:127.0.0.1:9223,connect-timeout=1 2>/dev/null || ! kill -0 "$BROWSER" 2>/dev/null || [ "$i" -ge 600 ]; do
+    i=$((i + 1))
+    sleep 0.05
+done
 until python3 -c 'import urllib.request as u; u.urlopen("http://127.0.0.1:9223/json/version", timeout=1)' 2>/dev/null; do
     if ! kill -0 "$BROWSER" 2>/dev/null; then
         echo "kern-browser: Chromium exited before its DevTools port opened; its log:" >&2
@@ -226,14 +291,12 @@ echo "kern-browser: ready, DevTools on port 9222"
 # CHROMIUM'S ZYGOTE IS A PART TOO: every renderer is forked from it (in its own namespaces), and
 # Chromium does not start another. MEASURED: at the box's task cap the zygote could not fork and died,
 # and Chromium stayed up, answering DevTools with pages no renderer would ever draw. The sandboxed one
-# (not --no-zygote-sandbox), found once ready.
+# (not --no-zygote-sandbox), found once ready. `zygot[e]`, so grep does not find its own command line.
 ZYGOTE=""
-for p in /proc/[0-9]*; do
-    cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null) || continue
-    case "$cmd" in
-        *--no-zygote-sandbox*) ;;
-        *--type=zygote*) ZYGOTE=${p#/proc/}; break ;;
-    esac
+for f in $(grep -la -e '--type=zygot[e]' /proc/[0-9]*/cmdline 2>/dev/null); do
+    grep -qa -e '--no-zygote-sandbox' "$f" 2>/dev/null && continue
+    ZYGOTE=${f#/proc/}; ZYGOTE=${ZYGOTE%/cmdline}
+    break
 done
 [ -n "$ZYGOTE" ] && PARTS="$PARTS $ZYGOTE:zygote"
 
@@ -244,14 +307,35 @@ done
 # ALIVE IS NOT `kill -0`: a child of this shell that ended stays a zombie until waited for, and
 # `kill -0` succeeds on a zombie. The state letter in /proc says it.
 # The task cap, named when it was hit: a thread that could not start is the usual first sign.
+# Builtins only (`read`, no `sed`): this runs twice a second for the box's whole life.
 tasks_note() {
-    max=$(sed -n 's/^max //p' /sys/fs/cgroup/pids.events 2>/dev/null)
-    if [ -n "$max" ] && [ "$max" -gt 0 ]; then
-        echo "kern-browser: the box hit its task limit ($(cat /sys/fs/cgroup/pids.max 2>/dev/null) tasks, threads included) $max times; fewer tabs at once keep under it" >&2
-    fi
+    hits=0
+    while read -r k v; do [ "$k" = max ] && hits=$v; done 2>/dev/null < /sys/fs/cgroup/pids.events
+    [ "$hits" -gt 0 ] 2>/dev/null || return 1
+    read -r cap 2>/dev/null < /sys/fs/cgroup/pids.max || cap=?
+    echo "kern-browser: the box hit its task limit ($cap tasks, threads included) $hits times; fewer tabs at once keep under it" >&2
+}
+# The desktop's links expired: no token is taken any more, and each open connection (a process of
+# websockify's per connection) is closed. Builtins only, as the rest of the loop.
+expire_desktop() {
+    : > "$RUN/vnc-tokens"
+    for f in /proc/[0-9]*/stat; do
+        st=""
+        read -r st 2>/dev/null < "$f" || [ -n "$st" ] || continue
+        st=${st##*) }
+        set -- $st
+        if [ "${2:-}" = "$WEBSOCKIFY" ]; then
+            pid=${f#/proc/}
+            kill "${pid%/stat}" 2>/dev/null || true
+        fi
+    done
+    DESKTOP_UNTIL=""
+    echo "kern-browser: the desktop's links expired (KERN_BROWSER_DESKTOP_TTL): new connections are refused and open ones were closed; the browser keeps running"
 }
 alive() {
-    st=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null) || return 1
+    st=""
+    read -r st 2>/dev/null < "/proc/$1/stat" || [ -n "$st" ] || return 1
+    st=${st##*) }
     [ -n "$st" ] && [ "${st%% *}" != Z ]
 }
 set +e
@@ -259,9 +343,11 @@ while alive "$BROWSER"; do
     # THE TASK CAP REACHED ENDS THE BOX TOO. MEASURED with a cap of 400: a tab could not get its
     # renderer ("Target crashed"), and from then on every new tab crashed though most had been closed,
     # Chromium answering DevTools all the while. A browser that may be broken is ended and the cap named.
-    hit=$(sed -n 's/^max //p' /sys/fs/cgroup/pids.events 2>/dev/null)
-    if [ -n "$hit" ] && [ "$hit" -gt 0 ]; then
-        tasks_note
+    if [ -n "${DESKTOP_UNTIL:-}" ]; then
+        read -r up _ < /proc/uptime
+        [ "${up%.*}" -lt "$DESKTOP_UNTIL" ] || expire_desktop
+    fi
+    if tasks_note; then
         echo "kern-browser: Chromium could not start what it needed, so the browser stops" >&2
         graceful
         exit 75

@@ -3450,7 +3450,7 @@ fn collect_rows(prev: &HashMap<i32, (u64, Instant)>) -> (Vec<Row>, HashMap<i32, 
             iso,
             sec,
             orphaned: b.orphaned,
-            browser: b.labels.split(',').any(|l| l == "kern.browser=1"),
+            browser: crate::browsercli::is_browser(&b.labels),
             restarting: between.is_some(),
             last_code: between,
         });

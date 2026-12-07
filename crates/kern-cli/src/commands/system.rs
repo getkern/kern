@@ -187,9 +187,12 @@ fn help_text(p: &crate::ui::Palette) -> String {
     {c}top{z} --json [--tab T,..] [--stream [--interval S]]               The same frames as JSON for a program: one, or one a line every S s (NDJSON)
     {c}top{z} <name>                                                     The processes of one box, `ps -ef`'s columns (as `docker top`)
     {c}stats{z} [--json] [--no-stream] [name...]                         Per-box memory + CPU (always a snapshot; --no-stream names that, `kern top` is the live view)
-    {c}browser ls{z} [--json]                                            The running browsers and their URLs, the desktop's password included
+    {c}browser ls{z} [--json]                                            The running browsers and their URLs, the desktop's passwords included
     {c}browser{z} <name> [url] [--desktop] [--profile P] [--ca FILE] [--network MODE] [--egress-allow H] [--json]  A browser for AI agents, in a kern container: Chromium with its own sandbox on, DevTools on this host's loopback (--desktop: a visible one, behind a password)
-                                                                     --profile P keeps cookies and logins (volume kern-browser-profile-P); --ca FILE trusts your authority; also --memory M, --cpus N, -e, -v, --port P, --desktop-port P, --size WxH, --image I (or KERN_BROWSER_IMAGE)
+                                                                     --profile P keeps cookies and logins (volume kern-browser-profile-P; one browser writes it), --profile-readonly starts from a copy and writes nothing back (as many as wanted); --ca FILE trusts your authority
+                                                                     --desktop gives a full page and a view-only one (input refused), --desktop-ttl 30m ends their links; also --memory M, --cpus N, -e, -v, --port P, --desktop-port P, --size WxH, --image I (or KERN_BROWSER_IMAGE)
+    {c}browser rm{z} <name>...                                           End browsers: one that writes a profile is stopped first, so its cookies are written
+    {c}browser profile{z} (ls [--json]|copy <src> <dst>|rm <name>...)     The kept profiles, who writes and who reads each; copy one; forget them
     {c}sandbox run{z} [-l python|node|sh] [--image I] [--net] [--memory M] [--gpus G] [--timeout S] <code|->  Run code in a one-off sandbox: no network (--net: the host's, loopback included), read-only, the SDKs' caps
     {c}sandbox create{z} <name> [--image I] [--net] [--memory M] [--gpus G] | {c}exec{z} <name> [-l L] <code|-> | {c}rm{z} <name>  A sandbox that stays up between calls
     {c}sandbox{z} ls [--json] | history [-n N] [--failed] [--all] [--json] | stats [--all] [--json]  Sandboxes (SDK, MCP, `sandbox run`, OpenSandbox): running now, finished, outcomes
