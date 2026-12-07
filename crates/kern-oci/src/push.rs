@@ -31,14 +31,16 @@ const MANIFEST_MT: &str = "application/vnd.docker.distribution.manifest.v2+json"
 const INDEX_MT: &str = "application/vnd.docker.distribution.manifest.list.v2+json";
 
 /// Publish the rootfs at `rootfs` (with runtime `config`) to `image` (`[registry/]repo[:tag]`).
-/// `work` is a scratch dir for the layer blob (caller creates + cleans it).
+/// `work` is a scratch dir for the layer blob (caller creates + cleans it); `ids` maps the tree's
+/// owners to the box's (see [`crate::ExportIds`]).
 pub fn push(
     image: &str,
     rootfs: &Path,
     config: &crate::ImageConfig,
     work: &Path,
+    ids: &crate::ExportIds,
 ) -> Result<(), OciError> {
-    push_inner(image, rootfs, config, work, false).map(|_| ())
+    push_inner(image, rootfs, config, work, ids, false).map(|_| ())
 }
 
 /// Push one image's blobs and manifest WITHOUT moving its tag: the manifest is put under its own
@@ -48,8 +50,9 @@ pub fn push_by_digest(
     rootfs: &Path,
     config: &crate::ImageConfig,
     work: &Path,
+    ids: &crate::ExportIds,
 ) -> Result<PushedManifest, OciError> {
-    push_inner(image, rootfs, config, work, true)
+    push_inner(image, rootfs, config, work, ids, true)
 }
 
 /// Put a manifest list under `image`'s tag, naming the variants already pushed by digest: what
@@ -94,6 +97,7 @@ fn push_inner(
     rootfs: &Path,
     config: &crate::ImageConfig,
     work: &Path,
+    ids: &crate::ExportIds,
     by_digest: bool,
 ) -> Result<PushedManifest, OciError> {
     let (registry, repo, reference) = parse_ref(image)?;
@@ -106,7 +110,7 @@ fn push_inner(
     let auth = discover_auth_scoped(&registry, &repo, "push,pull")?;
 
     kern_common::progress!("→ packing rootfs into a layer…");
-    let (layer_path, layer_digest, diff_id, layer_size) = pack_layer(rootfs, work)?;
+    let (layer_path, layer_digest, diff_id, layer_size) = pack_layer(rootfs, work, ids)?;
 
     // Build the config JSON and its digest.
     let config_json = build_config_json(config, &diff_id);
@@ -254,16 +258,14 @@ pub struct PushedManifest {
 fn pack_layer(
     rootfs: &Path,
     work: &Path,
+    ids: &crate::ExportIds,
 ) -> Result<(std::path::PathBuf, String, String, u64), OciError> {
     let tar_path = work.join("layer.tar");
-    // SECURITY (privilege-escalation via ownership normalization): the layer is tarred root-owned
-    // (Docker layers are root-owned), but forcing owner 0 on a NON-root-owned `-rwsr-xr-x` binary would
-    // turn it into **setuid-ROOT** in the pushed image - an escalation the original never had. So the
-    // shared packer keeps a setuid/setgid bit only where the box's root owned the file, and carries a
-    // file capability as a v2 one (see `normalize_for_export`). It also handles the tar-flavour
-    // split: GNU `--owner=0 --group=0`, or BusyBox `--numeric-owner` (which is already 0:0 for a
-    // root-run build) - the fix for `save`/`push` erroring on Alpine/WSL's BusyBox tar.
-    crate::archive::tar_rootfs_root_owned(rootfs, &tar_path)?;
+    // OWNERS AS THE BOX SEES THEM, as docker's layers record them: the shared packer writes each
+    // member's owner and group in the box's ids, keeps a setuid/setgid bit wherever that owner is one
+    // the box can name (an id outside the map would otherwise become someone it never was), and
+    // carries a file capability as a v2 one (see `normalize_for_export`).
+    crate::archive::tar_rootfs_as_the_box_sees_it(rootfs, &tar_path, ids)?;
     let diff_id = sha256_file(&tar_path)?; // uncompressed digest = diff_id
 
     // gzip the tar → layer.tar.gz.

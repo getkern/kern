@@ -3367,10 +3367,87 @@ fn rechecksum(header: &mut [u8; TAR_BLOCK]) {
     header[155] = b' ';
 }
 
+/// How the ids the archiving process sees on the tree map to the ids the box sees, for one kind
+/// (users or groups): `root` is the box's 0, `[sub, sub + count)` its `1..=count`, and anything
+/// else is an id the box cannot name, which it sees as the overflow id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdShift {
+    pub root: u64,
+    pub sub: u64,
+    pub count: u64,
+}
+
+impl IdShift {
+    /// The id the box sees for `id`, or `None` for one outside the map.
+    pub fn to_box(self, id: u64) -> Option<u64> {
+        if id == self.root {
+            return Some(0);
+        }
+        let off = id.checked_sub(self.sub)?;
+        (off < self.count).then(|| off + 1)
+    }
+}
+
+/// The ids an export writes: each member's owner and group as the BOX sees them, which is what a
+/// `docker save` or `docker push` of the same image records.
+///
+/// Built by the caller, which knows where it runs: as uid 0 of the namespace that carries kern's id
+/// range the tree is already in the box's ids ([`ExportIds::IDENTITY`]); outside it, the caller is
+/// the box's root and its subordinate range the box's other ids ([`ExportIds::shifted`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExportIds {
+    pub uid: IdShift,
+    pub gid: IdShift,
+}
+
+/// The id a box sees for a file owned by an id outside its map (`/proc/sys/kernel/overflowuid`).
+pub const OVERFLOW_ID: u64 = 65534;
+
+impl ExportIds {
+    /// The tree's ids ARE the box's: read inside the id-mapped namespace, or by root with no range.
+    pub const IDENTITY: ExportIds = ExportIds {
+        uid: IdShift {
+            root: 0,
+            sub: 1,
+            count: u64::MAX,
+        },
+        gid: IdShift {
+            root: 0,
+            sub: 1,
+            count: u64::MAX,
+        },
+    };
+
+    /// Outside the namespace: `(uid, gid)` is the box's root, and `range` (`sub_uid, uid_count,
+    /// sub_gid, gid_count`) its other ids; with no range, only the caller's own ids map.
+    pub fn shifted(uid: u64, gid: u64, range: Option<(u64, u64, u64, u64)>) -> ExportIds {
+        let (su, uc, sg, gc) = range.unwrap_or((0, 0, 0, 0));
+        ExportIds {
+            uid: IdShift {
+                root: uid,
+                sub: su,
+                count: uc,
+            },
+            gid: IdShift {
+                root: gid,
+                sub: sg,
+                count: gc,
+            },
+        }
+    }
+}
+
+/// The largest id the 7-digit octal field of a ustar header holds.
+const TAR_MAX_OCTAL_ID: u64 = 0o7_777_777;
+
 /// Re-emit a tar stream `r` for EXPORT (`save`, `push`) to `w`: every member's owner and group become
-/// 0, and a regular file keeps its setuid bit only when it already belonged to the box's root
-/// (`root_uid`, the uid the archiving process sees for it), its setgid bit only when its group was
-/// the root group (`root_gid`).
+/// the ids the box sees ([`ExportIds`]), and a regular file keeps its setuid bit when its owner is one
+/// the box can name, its setgid bit when its group is.
+///
+/// ⛔ WHY THE BOX'S IDS AND NOT 0. Export used to write every member 0:0, on the belief that docker
+/// layers are root-owned. They are not: docker records each file's owner. MEASURED 07/12: an image
+/// with a `browser` user (1000) went through `kern push` and a pull with `/home/browser` owned by root,
+/// and every other owner (`systemd-network`, the `shadow` group) was lost the same way.
 ///
 /// ⛔ WHY ON THE STREAM AND NOT ON THE TREE. The packer used to `chmod a-s` the rootfs before tarring
 /// it, and for a pulled image that rootfs IS the cache entry: MEASURED, `kern save python:3.12-slim`
@@ -3378,23 +3455,22 @@ fn rechecksum(header: &mut [u8; TAR_BLOCK]) {
 /// it. And it cleared every bit, so a saved or pushed image's `sudo` stopped working, which docker's
 /// `save` and `push` never do.
 ///
-/// ⛔ WHY NOT EVERY BIT. Export makes every file root-owned, as docker layers are; a setuid file of
-/// another owner kept as it was would come out setuid-ROOT, a privilege the image never had. Only
-/// those lose the bit. A PAX record carrying `uid`/`gid` would override the fields rewritten here, so
-/// one is refused rather than exported with an owner this pass did not set.
+/// ⛔ AN ID THE BOX CANNOT NAME is written as the overflow id ([`OVERFLOW_ID`]), what the box itself
+/// sees for that file, and loses its setuid/setgid bit: the image never ran it as anyone. A PAX
+/// record carrying `uid`/`gid` would override the fields rewritten here, so one is refused rather
+/// than exported with an owner this pass did not set.
 ///
 /// FILE CAPABILITIES, from `caps_root` (the tree being archived): a regular file carrying
 /// `security.capability` there is preceded by a PAX record with it, the form docker's layers carry,
 /// and nothing else changes. Not `tar --xattrs`, which turns the whole archive to the POSIX format
 /// with an `atime` and a `ctime` on EVERY member (MEASURED, GNU tar 1.35), so the same image would
 /// export to another digest each time it was read. The value goes out as a v2 capability, which is
-/// what the image means: a v3 one whose root is the box's (`root_uid`) is rewritten, one of another
-/// root is not the image's and is dropped.
+/// what the image means: a v3 one whose root is the box's (`ids.uid.root`) is rewritten, one of
+/// another root is not the image's and is dropped.
 pub(crate) fn normalize_for_export(
     r: &mut impl std::io::Read,
     w: &mut impl std::io::Write,
-    root_uid: u64,
-    root_gid: u64,
+    ids: &ExportIds,
     caps_root: Option<&Path>,
 ) -> Result<(), OciError> {
     let bad = |m: &str| OciError::Extract(m.to_string());
@@ -3454,21 +3530,26 @@ pub(crate) fn normalize_for_export(
                     .take()
                     .unwrap_or_else(|| tar_field(&header[0..100]).into_bytes());
                 if let (Some(root), true) = (caps_root, matches!(typeflag, b'0' | 0 | b'7')) {
-                    if let Some(cap) = member_capability(root, &name, root_uid) {
+                    if let Some(cap) = member_capability(root, &name, ids.uid.root) {
                         let (h, data) = pax_capability_record(&cap);
                         wr(w, &h)?;
                         wr(w, &data)?;
                     }
                 }
+                let to_box = |field: &[u8], shift: IdShift| {
+                    tar_num(field)
+                        .and_then(|id| shift.to_box(id))
+                        .filter(|&id| id <= TAR_MAX_OCTAL_ID)
+                };
+                let uid = to_box(&header[108..116], ids.uid);
+                let gid = to_box(&header[116..124], ids.gid);
                 if header[100] & 0x80 == 0 && matches!(typeflag, b'0' | 0 | b'7') {
                     let mode = tar_num(&header[100..108]).unwrap_or(0);
-                    let uid = tar_num(&header[108..116]);
-                    let gid = tar_num(&header[116..124]);
                     let mut kept = mode;
-                    if mode & 0o4000 != 0 && uid != Some(root_uid) {
+                    if mode & 0o4000 != 0 && uid.is_none() {
                         kept &= !0o4000;
                     }
-                    if mode & 0o2000 != 0 && gid != Some(root_gid) {
+                    if mode & 0o2000 != 0 && gid.is_none() {
                         kept &= !0o2000;
                     }
                     if kept != mode {
@@ -3477,9 +3558,11 @@ pub(crate) fn normalize_for_export(
                         header[107] = 0;
                     }
                 }
-                header[108..115].copy_from_slice(b"0000000");
+                let uid = format!("{:07o}", uid.unwrap_or(OVERFLOW_ID));
+                let gid = format!("{:07o}", gid.unwrap_or(OVERFLOW_ID));
+                header[108..115].copy_from_slice(uid.as_bytes());
                 header[115] = 0;
-                header[116..123].copy_from_slice(b"0000000");
+                header[116..123].copy_from_slice(gid.as_bytes());
                 header[123] = 0;
                 // Names of the owner, as `--numeric-owner` leaves them: empty.
                 header[265..329].fill(0);
@@ -7573,7 +7656,14 @@ mod export_tests {
             return;
         }
         let export = |out: &str| {
-            crate::archive::tar_rootfs_root_owned(&dir.join("t"), &dir.join(out)).expect("export");
+            // SAFETY: geteuid/getegid cannot fail.
+            let ids = ExportIds::shifted(
+                unsafe { libc::geteuid() } as u64,
+                unsafe { libc::getegid() } as u64,
+                None,
+            );
+            crate::archive::tar_rootfs_as_the_box_sees_it(&dir.join("t"), &dir.join(out), &ids)
+                .expect("export");
             std::fs::read(dir.join(out)).expect("read")
         };
         let a = export("a.tar");
@@ -7600,15 +7690,17 @@ mod export_tests {
         assert_eq!(a, b, "the same tree must export to the same bytes");
     }
 
-    /// ⛔ EXPORT KEEPS A ROOT-OWNED SETUID BIT AND FORGES NONE. Every member comes out 0:0, so a
-    /// setuid file of another owner would become setuid-root: that one loses the bit, as does a setgid
-    /// file of another group, while root's own `sudo` keeps it, as docker's save and push keep it.
+    /// ⛔ EXPORT WRITES THE BOX'S OWNERS AND FORGES NO SETUID. Seen from outside the namespace (the
+    /// caller 1000 is the box's root, 100000.. its other ids): the caller's file comes out 0:0, a file
+    /// of the box's user 1000 (100999 on disk) comes out 1000:1000 with its setuid bit, as docker keeps
+    /// it; an owner outside the map comes out as the overflow id and loses the bit, as does a group
+    /// outside it its setgid bit. Inside the namespace the ids are the box's already.
     #[test]
-    fn export_keeps_roots_setuid_and_clears_the_bits_ownership_would_forge() {
+    fn export_writes_the_boxs_owners_and_forges_no_setuid() {
         let dir = std::env::temp_dir().join(format!("kern-ut-export-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("t")).expect("dir");
-        for f in ["mine", "theirs", "grp"] {
+        for f in ["mine", "user", "stranger", "grp"] {
             std::fs::write(dir.join("t").join(f), b"x").expect("write");
         }
         let tar_one = |name: &str, mode: &str, owner: &str, group: &str| {
@@ -7631,44 +7723,92 @@ mod export_tests {
                 .is_ok_and(|s| s.success())
         };
         let made = tar_one("mine", "4755", "1000", "1000")
-            && tar_one("theirs", "4755", "1999", "1000")
+            && tar_one("user", "4755", "100999", "100999")
+            && tar_one("stranger", "4755", "1999", "1000")
             && tar_one("grp", "2755", "1000", "1999");
         assert!(made, "GNU tar is needed to build the fixture");
         let input = std::fs::read(dir.join("in.tar")).expect("read");
-        let mut out = Vec::new();
-        normalize_for_export(&mut &input[..], &mut out, 1000, 1000, None).expect("export");
         let _ = std::fs::remove_dir_all(&dir);
-        let mut seen = Vec::new();
-        let mut off = 0;
-        while off + TAR_BLOCK <= out.len() && out[off..off + TAR_BLOCK].iter().any(|&b| b != 0) {
-            let h = &out[off..off + TAR_BLOCK];
-            let name = tar_field(&h[0..100]);
-            let mode = tar_num(&h[100..108]).unwrap_or(0) & 0o7777;
-            let owner = (tar_num(&h[108..116]), tar_num(&h[116..124]));
-            let size = tar_num(&h[124..136]).unwrap_or(0);
-            seen.push((name, mode, owner));
-            off += TAR_BLOCK + (size.div_ceil(TAR_BLOCK as u64) * TAR_BLOCK as u64) as usize;
-        }
-        let find = |n: &str| seen.iter().find(|(name, _, _)| name == n).cloned();
+        let export = |ids: &ExportIds| {
+            let mut out = Vec::new();
+            normalize_for_export(&mut &input[..], &mut out, ids, None).expect("export");
+            let mut seen = Vec::new();
+            let mut off = 0;
+            while off + TAR_BLOCK <= out.len() && out[off..off + TAR_BLOCK].iter().any(|&b| b != 0)
+            {
+                let h = &out[off..off + TAR_BLOCK];
+                let name = tar_field(&h[0..100]);
+                let mode = tar_num(&h[100..108]).unwrap_or(0) & 0o7777;
+                let owner = (tar_num(&h[108..116]), tar_num(&h[116..124]));
+                let size = tar_num(&h[124..136]).unwrap_or(0);
+                seen.push((name, mode, owner));
+                off += TAR_BLOCK + (size.div_ceil(TAR_BLOCK as u64) * TAR_BLOCK as u64) as usize;
+            }
+            seen
+        };
+        let outside = export(&ExportIds::shifted(
+            1000,
+            1000,
+            Some((100000, 65536, 100000, 65536)),
+        ));
+        type Member = (String, u64, (Option<u64>, Option<u64>));
+        let find = |seen: &[Member], n: &str| {
+            seen.iter()
+                .find(|(name, _, _)| name == n)
+                .map(|e| (e.1, e.2))
+        };
+        let o = OVERFLOW_ID;
         assert_eq!(
-            find("mine").map(|e| e.1),
-            Some(0o4755),
-            "root's own setuid was lost: {seen:?}"
+            find(&outside, "mine"),
+            Some((0o4755, (Some(0), Some(0)))),
+            "{outside:?}"
         );
         assert_eq!(
-            find("theirs").map(|e| e.1),
-            Some(0o0755),
-            "another owner's setuid became root's: {seen:?}"
+            find(&outside, "user"),
+            Some((0o4755, (Some(1000), Some(1000)))),
+            "the box's user lost its own file or its setuid: {outside:?}"
         );
         assert_eq!(
-            find("grp").map(|e| e.1),
-            Some(0o0755),
-            "another group's setgid became root's: {seen:?}"
+            find(&outside, "stranger"),
+            Some((0o0755, (Some(o), Some(0)))),
+            "an owner outside the map kept its setuid: {outside:?}"
         );
-        assert!(
-            seen.iter().all(|(_, _, o)| *o == (Some(0), Some(0))),
-            "an owner was not normalized: {seen:?}"
+        assert_eq!(
+            find(&outside, "grp"),
+            Some((0o0755, (Some(0), Some(o)))),
+            "a group outside the map kept its setgid: {outside:?}"
         );
+        let inside = export(&ExportIds::IDENTITY);
+        assert_eq!(
+            find(&inside, "mine"),
+            Some((0o4755, (Some(1000), Some(1000)))),
+            "inside the namespace an id is the box's already: {inside:?}"
+        );
+        assert_eq!(
+            find(&inside, "user"),
+            Some((0o4755, (Some(100999), Some(100999))))
+        );
+    }
+
+    /// The map itself: root, the first and last id of the range, one past it, and none at all.
+    #[test]
+    fn an_id_shift_maps_root_and_the_range_and_nothing_else() {
+        let s = IdShift {
+            root: 1000,
+            sub: 100000,
+            count: 65536,
+        };
+        assert_eq!(s.to_box(1000), Some(0));
+        assert_eq!(s.to_box(100000), Some(1));
+        assert_eq!(s.to_box(165535), Some(65536));
+        assert_eq!(s.to_box(165536), None);
+        assert_eq!(s.to_box(0), None);
+        assert_eq!(s.to_box(99999), None);
+        let none = ExportIds::shifted(1000, 1000, None);
+        assert_eq!(none.uid.to_box(1000), Some(0));
+        assert_eq!(none.uid.to_box(1), None);
+        assert_eq!(ExportIds::IDENTITY.uid.to_box(0), Some(0));
+        assert_eq!(ExportIds::IDENTITY.uid.to_box(u64::MAX), Some(u64::MAX));
     }
 }
 

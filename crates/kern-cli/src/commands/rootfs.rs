@@ -418,8 +418,8 @@ impl<'a> Extract<'a> {
 
 /// [`merged_view_extract_once`] as this user, and, when a directory of the image could not be READ,
 /// once more as root of the subordinate uid range, where a directory a subordinate id owns is
-/// readable. `kern save` and `kern push` already retried this way (`as_user_then_mapped`); a
-/// `FROM <stage>` and a `COPY --from` did not. MEASURED on 2026-11-18: any multi-stage build on a
+/// readable. `kern save` and `kern push` reached that namespace for the same reason (they now run
+/// there first, `as_box_root_first`); a `FROM <stage>` and a `COPY --from` did not. MEASURED on 2026-11-18: any multi-stage build on a
 /// `python:*-slim` base (`/var/lib/apt/lists/partial`, `drwx------ _apt`) failed rootless, and passed
 /// as root.
 /// What a `COPY --from` extract answers when its path is not in the stage: ONE value, produced here

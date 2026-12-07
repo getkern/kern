@@ -51,13 +51,15 @@ fn jstr(s: &str) -> String {
 // ── save ────────────────────────────────────────────────────────────────────────────────────────
 
 /// Write a `docker save`-compatible archive of the single-layer image at `rootfs` (runtime `config`,
-/// tagged `repo_tags`) to `out` (a file, or stdout when `None`). `work` is a caller-owned scratch dir.
+/// tagged `repo_tags`) to `out` (a file, or stdout when `None`). `work` is a caller-owned scratch dir;
+/// `ids` maps the tree's owners to the box's (see [`crate::ExportIds`]).
 pub fn save(
     rootfs: &Path,
     config: &crate::ImageConfig,
     repo_tags: &[String],
     out: Option<&Path>,
     work: &Path,
+    ids: &crate::ExportIds,
 ) -> Result<(), OciError> {
     save_many(
         &[SaveItem {
@@ -67,6 +69,7 @@ pub fn save(
         }],
         out,
         work,
+        ids,
     )
 }
 
@@ -79,14 +82,19 @@ pub struct SaveItem<'a> {
 
 /// Several images in ONE archive, as `docker save a b` writes them: one `manifest.json` listing each
 /// with its config and layer, a layer two images share stored once (its directory is its digest).
-pub fn save_many(items: &[SaveItem<'_>], out: Option<&Path>, work: &Path) -> Result<(), OciError> {
+pub fn save_many(
+    items: &[SaveItem<'_>],
+    out: Option<&Path>,
+    work: &Path,
+    ids: &crate::ExportIds,
+) -> Result<(), OciError> {
     let layout = work.join("layout");
     let _ = std::fs::remove_dir_all(&layout);
     std::fs::create_dir_all(&layout).map_err(|e| OciError::Extract(format!("save layout: {e}")))?;
     let mut entries = Vec::with_capacity(items.len());
     for (n, item) in items.iter().enumerate() {
         let layer_tar = work.join(format!("layer-{n}.tar"));
-        tar_rootfs_root_owned(item.rootfs, &layer_tar)?;
+        tar_rootfs_as_the_box_sees_it(item.rootfs, &layer_tar, ids)?;
         let diff_id = sha256_file(&layer_tar)?;
         let layer_id = hex_of(&diff_id).to_string();
         let config_json = build_config_json(item.config, &diff_id);
@@ -136,13 +144,14 @@ pub fn save_many(items: &[SaveItem<'_>], out: Option<&Path>, work: &Path) -> Res
     Ok(())
 }
 
-pub(crate) fn tar_rootfs_root_owned(rootfs: &Path, out: &Path) -> Result<(), OciError> {
-    // THE TREE IS ONLY READ. `tar` records the real owners, and `normalize_for_export` makes them 0
-    // and decides each setuid/setgid bit on the stream (see there for why the tree is never touched).
-    // The box's root is whoever this process is: the caller outside a namespace, 0 inside the mapped
-    // one a retry runs in, and 0 for kern run as root.
-    // SAFETY: geteuid/getegid cannot fail.
-    let (root_uid, root_gid) = unsafe { (libc::geteuid() as u64, libc::getegid() as u64) };
+pub(crate) fn tar_rootfs_as_the_box_sees_it(
+    rootfs: &Path,
+    out: &Path,
+    ids: &crate::ExportIds,
+) -> Result<(), OciError> {
+    // THE TREE IS ONLY READ. `tar` records the real owners, and `normalize_for_export` turns them into
+    // the box's and decides each setuid/setgid bit on the stream (see there for why the tree is never
+    // touched).
     let mut child = Command::new("tar")
         .arg("-C")
         .arg(rootfs)
@@ -155,13 +164,9 @@ pub(crate) fn tar_rootfs_root_owned(rootfs: &Path, out: &Path) -> Result<(), Oci
     let mut file = std::fs::File::create(out)
         .map_err(|e| OciError::Extract(format!("create {}: {e}", out.display())))?;
     let filtered = match child.stdout.take() {
-        Some(mut stdout) => crate::pull::normalize_for_export(
-            &mut stdout,
-            &mut file,
-            root_uid,
-            root_gid,
-            Some(rootfs),
-        ),
+        Some(mut stdout) => {
+            crate::pull::normalize_for_export(&mut stdout, &mut file, ids, Some(rootfs))
+        }
         None => Err(OciError::Tool("tar", "no stdout".into())),
     };
     let done = child
@@ -478,6 +483,12 @@ mod tests {
             ],
             Some(&out),
             &work,
+            // SAFETY: geteuid/getegid cannot fail.
+            &crate::ExportIds::shifted(
+                unsafe { libc::geteuid() } as u64,
+                unsafe { libc::getegid() } as u64,
+                None,
+            ),
         );
         let list = Command::new("tar").arg("-tf").arg(&out).output();
         let manifest = Command::new("tar")

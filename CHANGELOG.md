@@ -64,6 +64,14 @@ WebSocket URL and, with `desktop=True`, its desktop's (full and view-only) and w
 takes `profile`, `profile_readonly`, `ca` and `desktop_ttl_s`. `close()` is `kern browser rm`, and a
 browser the program did not close is removed when it exits.
 
+**`kern push` and `kern save` keep each file's owner.** Every file of a pushed or saved image came
+out owned by root: an image with a user of its own (`USER browser`) was pulled back with
+`/home/browser` owned by root, the `shadow` group of `/etc/shadow` was lost, and so was the setgid bit
+of `chage`, `expiry` and `unix_chkpwd`. Each file now carries the owner and group the box sees, as
+docker's layers do, and a setuid or setgid bit stays wherever that owner is one the box can name.
+With a subordinate id range, the export runs in kern's id-mapped namespace first, the one place a
+built image is copied with its owners.
+
 **`--egress-allow` that names no host is refused.** `--egress-allow ""` (or `" "`, or `","`) left the
 allow list empty, and an empty list is no restriction: the box reached the whole network, the
 opposite of what was asked. `kern run` and `kern browser` now stop while reading the flags and say to

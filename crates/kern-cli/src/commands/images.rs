@@ -924,11 +924,9 @@ pub fn push(local_ref: &str, remote_ref: Option<&str>) -> Result<(), Error> {
         for (n, (p, variant)) in variants.iter().enumerate() {
             kern_common::progress!("→ {}/{}: {variant}", p.os, p.arch);
             let record = record_dir.join(format!("{n}"));
-            let r = as_user_then_mapped(
-                "push",
-                |_| true,
-                || push_once_to(variant, remote, Some(&record)),
-            );
+            let r = as_box_root_first("push", |ids| {
+                push_once_to(variant, remote, Some(&record), ids)
+            });
             match r.and_then(|()| read_pushed(&record)) {
                 Ok(m) => pushed.push(m),
                 Err(e) => {
@@ -945,7 +943,9 @@ pub fn push(local_ref: &str, remote_ref: Option<&str>) -> Result<(), Error> {
     }
     // A push that failed half way has uploaded nothing a retry would corrupt: blobs are addressed by
     // digest, so sending one twice is a no-op at the registry.
-    as_user_then_mapped("push", |_| true, || push_once(local_ref, remote_ref))
+    as_box_root_first("push", |ids| {
+        push_once_to(local_ref, remote_ref.unwrap_or(local_ref), None, ids)
+    })
 }
 
 /// What [`push_once_to`] recorded for one variant: digest, size, architecture, one per line.
@@ -966,58 +966,81 @@ fn read_pushed(record: &std::path::Path) -> Result<kern_oci::PushedManifest, Err
     }
 }
 
-/// Run one materialize-and-pack (`save` or `push`) as this user, and once more as root of the
-/// id-mapped namespace when that fails and this host has a subordinate uid range.
+/// Run one materialize-and-pack (`save` or `push`) as root of the id-mapped namespace when this host
+/// has a subordinate uid range, and as this user when it has none or that namespace cannot be made.
 ///
-/// A rootless pull on such a host extracts an image with its own ownership, so a Debian base keeps
-/// `/var/cache/apt/archives/partial` as `drwx------ _apt`, which on disk is uid `100041`. This
-/// process cannot open that directory: the squash child exited 114 (`merged_view_child` maps one uid,
-/// and root of a one-uid namespace has no rights over an id it does not map), and the flat path's
-/// `find` stopped on EACCES. MEASURED on an Ubuntu host with a subuid allocation: `kern save
-/// python:3.12-slim` failed, `alpine:3.19` saved, and a built image on the Python base could be
-/// neither saved nor pushed. Inside the mapped namespace those ids are ours, which is the retry
-/// `copy_base_rootfs` already makes for the same class.
+/// IN THE NAMESPACE FIRST, because only there does an export keep the image's owners. A layered image
+/// is squashed by a copy, and a copy made as this user cannot give a file to anyone else: MEASURED
+/// 07/12, `kern push` of an image with a `browser` user (1000) came back from the registry with
+/// `/home/browser` owned by root, and every other owner lost with it. Inside the namespace the
+/// copier keeps ownership and the packer reads the box's ids directly ([`kern_oci::ExportIds::IDENTITY`]).
 ///
-/// THE WHOLE ATTEMPT RUNS AGAIN, not just the step that failed. The squash copier keeps ownership, so
-/// in the mapped namespace its copy is again owned by subordinate ids and only a packer running in the
-/// same namespace can read it back; the cleanup of that copy needs the namespace too.
+/// And there only can it read the whole image. A rootless pull on such a host extracts an image with
+/// its own ownership, so a Debian base keeps `/var/cache/apt/archives/partial` as `drwx------ _apt`,
+/// which on disk is uid `100041`: MEASURED on an Ubuntu host with a subuid allocation, as this user
+/// `kern save python:3.12-slim` failed on EACCES, and a built image on the Python base could be neither
+/// saved nor pushed.
 ///
-/// `retryable` says whether a failure left nothing behind that a second attempt would duplicate.
-fn as_user_then_mapped(
+/// AS THIS USER, the ids on disk are translated by the same map a box is started with
+/// ([`kern_oci::ExportIds::shifted`]): this user is the box's root, the range its other ids. A failure
+/// INSIDE the namespace is the answer and is not repeated as this user, which could only lose more.
+fn as_box_root_first(
     what: &str,
-    retryable: impl Fn(&Error) -> bool,
-    attempt: impl Fn() -> Result<(), Error>,
+    attempt: impl Fn(&kern_oci::ExportIds) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let first = match attempt() {
-        Ok(()) => return Ok(()),
-        Err(e) => e,
-    };
-    if !retryable(&first) || !kern_isolation::id_range_available() {
-        return Err(first);
-    }
-    match kern_isolation::with_id_mapped_userns(|_| match attempt() {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("kern: {what} failed again as root of your subordinate uid range: {e}");
-            1
+    // SAFETY: geteuid/getegid cannot fail.
+    let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let range = kern_isolation::id_range_signature().and_then(|sig| {
+        let n: Vec<u64> = sig.split(':').filter_map(|x| x.parse().ok()).collect();
+        match n.as_slice() {
+            [su, uc, sg, gc] => Some((*su, *uc, *sg, *gc)),
+            _ => None,
         }
-    }) {
-        Ok(0) => Ok(()),
-        _ => Err(first),
+    });
+    if range.is_some() {
+        // The child is a fork: its error comes back through a file, its message whole.
+        let said = cache_dir().join(format!(".{what}-error-{}", std::process::id()));
+        let _ = std::fs::remove_file(&said);
+        let ran = kern_isolation::with_id_mapped_userns(|_| {
+            match attempt(&kern_oci::ExportIds::IDENTITY) {
+                Ok(()) => 0,
+                Err(e) => {
+                    let _ = std::fs::write(&said, e.to_string());
+                    1
+                }
+            }
+        });
+        let message = std::fs::read_to_string(&said).ok();
+        let _ = std::fs::remove_file(&said);
+        match ran {
+            Ok(0) => return Ok(()),
+            Ok(code) => {
+                return Err(Error::Oci(message.unwrap_or_else(|| {
+                    format!("{what} failed in kern's id-mapped namespace (exit {code})")
+                })))
+            }
+            // No namespace to be had here (a host that restricts user namespaces): nothing ran, so
+            // nothing was written, and the attempt is made as this user.
+            Err(_) => {}
+        }
     }
-}
-
-fn push_once(local_ref: &str, remote_ref: Option<&str>) -> Result<(), Error> {
-    push_once_to(local_ref, remote_ref.unwrap_or(local_ref), None)
+    let ids = if euid == 0 && range.is_none() {
+        // Root with no range extracts an image with its own ids: they are the box's.
+        kern_oci::ExportIds::IDENTITY
+    } else {
+        kern_oci::ExportIds::shifted(u64::from(euid), u64::from(egid), range)
+    };
+    attempt(&ids)
 }
 
 /// Push `local_ref` as `remote`: under the tag, or, with `record`, under its manifest's own digest
 /// (one variant of a manifest list), writing what was pushed into `record`. A file and not a return
-/// value because a retry runs in a forked child (see [`as_user_then_mapped`]).
+/// value because the attempt runs in a forked child (see [`as_box_root_first`]).
 fn push_once_to(
     local_ref: &str,
     remote: &str,
     record: Option<&std::path::Path>,
+    ids: &kern_oci::ExportIds,
 ) -> Result<(), Error> {
     // Materialize the image to a single rootfs directory. A flat pulled image IS a cache dir; a
     // layered/built image is squashed into a temp dir via its overlay chain so we push one layer.
@@ -1028,10 +1051,9 @@ fn push_once_to(
     std::fs::create_dir_all(&work).map_err(|e| Error::Oci(format!("push work dir: {e}")))?;
 
     let result = match record {
-        None => {
-            kern_oci::push(remote, &rootfs, &config, &work).map_err(|e| Error::Oci(e.to_string()))
-        }
-        Some(rec) => kern_oci::push_by_digest(remote, &rootfs, &config, &work)
+        None => kern_oci::push(remote, &rootfs, &config, &work, ids)
+            .map_err(|e| Error::Oci(e.to_string())),
+        Some(rec) => kern_oci::push_by_digest(remote, &rootfs, &config, &work, ids)
             .map_err(|e| Error::Oci(e.to_string()))
             .and_then(|m| {
                 std::fs::write(
@@ -1055,13 +1077,9 @@ pub fn save(images: &[String], out: Option<&str>) -> Result<(), Error> {
     if let Some(o) = out {
         crate::secret::guard_host_write_path(o, "save -o")?;
     }
-    // NOT RETRIED WHEN THE ARCHIVE WAS ALREADY STREAMING TO STDOUT. `kern_oci::save` writes stdout only
-    // in its last step, after the layer is packed, so every ownership failure happens before a byte
-    // is out; a failure IN that last step may have sent part of a tar, and a second attempt would
-    // append a whole one after it.
-    let retryable =
-        |e: &Error| out.is_some() || !e.to_string().contains("tar of the archive failed");
-    as_user_then_mapped("save", retryable, || save_once(images, out))?;
+    // ONE ATTEMPT that ran: a failure inside the namespace is not repeated (see `as_box_root_first`),
+    // so an archive already streaming to stdout never gets a second one appended after it.
+    as_box_root_first("save", |ids| save_once(images, out, ids))?;
     // On stderr so a `kern save img > img.tar` (stdout) stream stays clean.
     kern_common::progress!(
         "✓ saved '{}'{}",
@@ -1071,7 +1089,7 @@ pub fn save(images: &[String], out: Option<&str>) -> Result<(), Error> {
     Ok(())
 }
 
-fn save_once(images: &[String], out: Option<&str>) -> Result<(), Error> {
+fn save_once(images: &[String], out: Option<&str>, ids: &kern_oci::ExportIds) -> Result<(), Error> {
     // Every image materialised first, so one that does not exist fails before any archive is begun.
     let mut made = Vec::with_capacity(images.len());
     let mut failed = None;
@@ -1104,7 +1122,7 @@ fn save_once(images: &[String], out: Option<&str>) -> Result<(), Error> {
                     repo_tags: std::slice::from_ref(tag),
                 })
                 .collect();
-            let r = kern_oci::save_many(&items, out.map(std::path::Path::new), &work)
+            let r = kern_oci::save_many(&items, out.map(std::path::Path::new), &work, ids)
                 .map_err(|e| Error::Oci(e.to_string()));
             let _ = std::fs::remove_dir_all(&work);
             r
