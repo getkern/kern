@@ -322,6 +322,7 @@ fn rows() -> Vec<R> {
         // Core: can we create an unprivileged user namespace at all?
         check_userns(),
         check_apparmor_userns(),
+        check_browser(),
         // The other mandatory-access-control system, and the one this doctor had no line for. It was
         // written and never wired in, which `-D warnings` caught as dead code on main. AppArmor is
         // named in 157 places here and SELinux was named in four, while the report that prompted it
@@ -509,6 +510,19 @@ pub fn info() -> Result<(), Error> {
         };
         row("pasta tcp", &detail);
     }
+    // WHETHER `kern browser` CAN RUN HERE: Chromium's own sandbox makes user namespaces inside the
+    // box, and Ubuntu's AppArmor restriction gives those no capability unless the kern binary runs
+    // under its profile, as root too (MEASURED on the VPS). This process's own label says whether it
+    // does: its boxes inherit it.
+    let label = std::fs::read_to_string("/proc/self/attr/current").ok();
+    row(
+        "browser",
+        &browser_verdict(
+            read_int("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"),
+            label.as_deref(),
+            which("pasta"),
+        ),
+    );
     row(
         "box memory",
         "the host's RAM and swap unless --memory, as Docker's (SDK sandboxes: 512 MiB, no swap)",
@@ -1290,6 +1304,50 @@ fn check_apparmor_userns() -> R {
         read_int("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"),
         probe_userns(),
     )
+}
+
+/// Whether `kern browser` can start here, as a check with its remedy (see [`browser_verdict`]).
+fn check_browser() -> R {
+    let label = std::fs::read_to_string("/proc/self/attr/current").ok();
+    browser_check(
+        read_int("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"),
+        label.as_deref(),
+    )
+}
+
+fn browser_check(restrict: Option<i64>, label: Option<&str>) -> R {
+    let under_profile = label
+        .map(str::trim)
+        .is_some_and(|l| !l.is_empty() && !l.starts_with("unconfined"));
+    if restrict == Some(1) && !under_profile {
+        R::Warn(
+            "kern browser: Chromium's sandbox needs kern's AppArmor profile here, as root too".into(),
+            "kern doctor --apparmor-profile | sudo tee /etc/apparmor.d/kern >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/kern".into(),
+        )
+    } else {
+        R::ok("kern browser: Chromium's own sandbox can run in a box".into())
+    }
+}
+
+/// The `browser` line: whether Chromium's own sandbox can start in a box here (see `kern browser`).
+/// `restrict` is `kernel.apparmor_restrict_unprivileged_userns`, `label` this process's AppArmor
+/// label (`unconfined`, or `kern (unconfined)` under kern's profile).
+fn browser_verdict(restrict: Option<i64>, label: Option<&str>, pasta: bool) -> String {
+    let under_profile = label
+        .map(str::trim)
+        .is_some_and(|l| !l.is_empty() && !l.starts_with("unconfined"));
+    let mut s = if restrict == Some(1) && !under_profile {
+        "kern browser needs kern's AppArmor profile here (Ubuntu's user namespace restriction, as root \
+         too): kern doctor --apparmor-profile | sudo tee /etc/apparmor.d/kern >/dev/null && sudo \
+         apparmor_parser -r /etc/apparmor.d/kern"
+            .to_string()
+    } else {
+        "ready: Chromium's own sandbox can run in a box (`kern browser NAME`)".to_string()
+    };
+    if !pasta {
+        s.push_str("; no network for it: pasta (passt) is not installed");
+    }
+    s
 }
 
 fn apparmor_userns_verdict(sysctl: Option<i64>, probe: Userns) -> R {
@@ -3311,6 +3369,43 @@ pub(crate) fn which(bin: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_browser_check_warns_only_where_the_profile_is_missing() {
+        assert!(matches!(
+            super::browser_check(Some(1), Some("unconfined")),
+            super::R::Warn(..)
+        ));
+        assert!(!matches!(
+            super::browser_check(Some(1), Some("kern (unconfined)")),
+            super::R::Warn(..)
+        ));
+        assert!(!matches!(
+            super::browser_check(Some(0), None),
+            super::R::Warn(..)
+        ));
+        assert!(!matches!(
+            super::browser_check(None, None),
+            super::R::Warn(..)
+        ));
+    }
+
+    #[test]
+    fn the_browser_line_says_when_the_profile_is_needed() {
+        let need = super::browser_verdict(Some(1), Some("unconfined\n"), true);
+        assert!(
+            need.starts_with("kern browser needs kern's AppArmor profile"),
+            "{need}"
+        );
+        let none = super::browser_verdict(Some(1), None, true);
+        assert!(none.contains("AppArmor profile"), "{none}");
+        let under = super::browser_verdict(Some(1), Some("kern (unconfined)\n"), true);
+        assert!(under.starts_with("ready"), "{under}");
+        let off = super::browser_verdict(Some(0), Some("unconfined"), true);
+        assert!(off.starts_with("ready") && !off.contains("pasta"), "{off}");
+        let nonet = super::browser_verdict(None, None, false);
+        assert!(nonet.starts_with("ready") && nonet.contains("pasta (passt) is not installed"));
+    }
+
     /// The build date is read off every way a pasta says it, and a commit hash is not taken for one.
     #[test]
     fn a_pasta_build_date_is_read_off_its_version() {
