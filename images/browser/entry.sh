@@ -73,8 +73,17 @@ fi
 # CERTIFICATE AUTHORITIES OF THE CALLER'S, into the NSS database Chromium reads on Linux
 # ($HOME/.pki/nssdb; HOME is /tmp, so they are imported again each start and never saved with a
 # profile). Certificates only: `kern browser --ca` refuses a file with a private key before it gets here.
+# In parts: KERN_BROWSER_CA, then KERN_BROWSER_CA_1, _2... (one environment value is limited to 128 KiB,
+# and a system's whole bundle is more as base64).
 if [ -n "${KERN_BROWSER_CA:-}" ]; then
-    printf '%s' "$KERN_BROWSER_CA" | base64 -d > "$RUN/ca.pem" 2>/dev/null || {
+    {
+        printf '%s' "$KERN_BROWSER_CA"
+        i=1
+        while eval "[ -n \"\${KERN_BROWSER_CA_$i:-}\" ]"; do
+            eval "printf '%s' \"\$KERN_BROWSER_CA_$i\""
+            i=$((i + 1))
+        done
+    } | base64 -d > "$RUN/ca.pem" 2>/dev/null || {
         echo "kern-browser: KERN_BROWSER_CA is not base64" >&2; exit 65; }
     db="$HOME/.pki/nssdb"
     mkdir -p "$db"

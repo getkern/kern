@@ -96,12 +96,6 @@ fn profile_name_ok(name: &str) -> bool {
         && b.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
 }
 
-/// The certificates in `files`, as one base64 string for the image (`KERN_BROWSER_CA`).
-///
-/// CERTIFICATES ONLY. A file that holds a private key is refused by name before anything starts: an
-/// authority's key handed to a browser box would let whatever runs there sign for every site that
-/// authority covers. MEASURED need: a company network's authority is what a browser in a box does not
-/// trust (Chromium answered `ERR_CERT_AUTHORITY_INVALID`).
 /// Why a `--ca` file cannot be read. ON A MAC kern reads it in its VM, which sees the Mac's home and
 /// nothing else: a file outside it was "No such file or directory" with no word of why (MEASURED on a
 /// Mac mini). The check `-v` makes names the shared folders instead.
@@ -118,20 +112,44 @@ fn ca_unreadable(f: &str, e: &std::io::Error) -> Error {
     ))
 }
 
+/// What all `--ca` files together may hold: a system's whole bundle (167 KB measured on Ubuntu) and
+/// more, and still within what one `kern run` may carry in its environment.
+const CA_MAX_BYTES: usize = 1 << 20;
+
+/// The certificates in `files`, as one base64 string for the image (`KERN_BROWSER_CA`, in parts: see
+/// `ca_env`).
+///
+/// CERTIFICATES ONLY. A file that holds a private key is refused by name before anything starts: an
+/// authority's key handed to a browser box would let whatever runs there sign for every site that
+/// authority covers. MEASURED need: a company network's authority is what a browser in a box does not
+/// trust (Chromium answered `ERR_CERT_AUTHORITY_INVALID`).
+///
+/// A REGULAR FILE, READ TO A BOUND. MEASURED before: `--ca /dev/zero` (length 0 to `stat`) read until
+/// the host ran out of memory, and `--ca` on a FIFO waited forever.
 fn read_ca(files: &[String]) -> Result<Option<String>, Error> {
+    use std::io::Read;
     if files.is_empty() {
         return Ok(None);
     }
     let mut all = String::new();
     for f in files {
         let meta = std::fs::metadata(f).map_err(|e| ca_unreadable(f, &e))?;
-        if meta.len() > 1 << 20 {
+        if !meta.is_file() {
             return Err(Error::Cli(format!(
-                "browser: --ca {f}: larger than a certificate file can be (1 MiB)"
+                "browser: --ca {f} is not a regular file (a certificate file, PEM)"
             )));
         }
-        let text = std::fs::read_to_string(f)
+        let mut raw = Vec::new();
+        std::fs::File::open(f)
+            .and_then(|h| h.take(CA_MAX_BYTES as u64 + 1).read_to_end(&mut raw))
             .map_err(|e| Error::Cli(format!("browser: --ca {f}: {e}")))?;
+        if all.len() + raw.len() > CA_MAX_BYTES {
+            return Err(Error::Cli(format!(
+                "browser: --ca {f}: the certificate files together are larger than 1 MiB"
+            )));
+        }
+        let text = String::from_utf8(raw)
+            .map_err(|_| Error::Cli(format!("browser: --ca {f} is not text (PEM)")))?;
         if text.contains("PRIVATE KEY") {
             return Err(Error::Cli(format!(
                 "browser: --ca {f} holds a private key; give the authority's certificate alone"
@@ -148,6 +166,27 @@ fn read_ca(files: &[String]) -> Result<Option<String>, Error> {
         }
     }
     Ok(Some(kern_common::registry_auth::b64_encode(all.as_bytes())))
+}
+
+/// The base64 certificates as `-e` values: `KERN_BROWSER_CA`, then `KERN_BROWSER_CA_1`, `_2`... of at
+/// most `CA_PART` characters each, which the image's entry point joins. ONE VALUE IS LIMITED TO 128 KiB
+/// by the kernel (MAX_ARG_STRLEN): MEASURED, Ubuntu's own bundle (167 KB, 223 KB as base64) made
+/// `kern run` fail to start with E2BIG.
+const CA_PART: usize = 100_000;
+
+fn ca_env(b64: &str) -> Vec<String> {
+    b64.as_bytes()
+        .chunks(CA_PART)
+        .enumerate()
+        .map(|(i, part)| {
+            let part = String::from_utf8_lossy(part);
+            if i == 0 {
+                format!("KERN_BROWSER_CA={part}")
+            } else {
+                format!("KERN_BROWSER_CA_{i}={part}")
+            }
+        })
+        .collect()
 }
 
 const USAGE: &str =
@@ -369,7 +408,9 @@ fn run_argv(
         ]);
     }
     if let Some(c) = ca {
-        a.extend(["-e".into(), format!("KERN_BROWSER_CA={c}")]);
+        for e in ca_env(c) {
+            a.extend(["-e".into(), e]);
+        }
     }
     for e in &v.env {
         a.extend(["-e".into(), e.clone()]);
@@ -1094,6 +1135,26 @@ mod tests {
         );
         assert!(!linux.contains("outside"), "{linux}");
         assert!(!under_home.contains("outside"), "{under_home}");
+    }
+
+    /// A bundle larger than one environment value goes in parts, each under the kernel's 128 KiB, and
+    /// the parts join back to the whole; `/dev/zero` and a directory are refused without reading.
+    #[test]
+    fn a_large_bundle_goes_in_parts_and_a_device_is_refused() {
+        let b64 = "A".repeat(250_001);
+        let parts = ca_env(&b64);
+        assert_eq!(parts.len(), 3);
+        assert!(
+            parts[0].starts_with("KERN_BROWSER_CA=") && parts[2].starts_with("KERN_BROWSER_CA_2=")
+        );
+        assert!(parts.iter().all(|p| p.len() < 128 * 1024));
+        let joined: String = parts
+            .iter()
+            .map(|p| p.split_once('=').map(|(_, v)| v).unwrap_or(""))
+            .collect();
+        assert_eq!(joined, b64);
+        assert!(read_ca(&["/dev/zero".to_string()]).is_err());
+        assert!(read_ca(&["/".to_string()]).is_err());
     }
 
     #[test]
