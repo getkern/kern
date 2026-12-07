@@ -373,6 +373,8 @@ struct Row {
     /// pids, in the same second. A dashboard that contradicts the list is worse than either alone,
     /// because the reader has no way to tell which one is lying.
     orphaned: bool,
+    /// A `kern browser` box (its `kern.browser=1` label): shown as one, and `kind` says so in the JSON.
+    browser: bool,
     /// Processes the OOM killer ended in this box while it runs on (a child, under the per-process
     /// default), the count behind `inspect`'s `State.OOMKilled`; 0 for none.
     oom_kills: u64,
@@ -2754,7 +2756,14 @@ fn frame_json(s: &Snapshot, tabs: &[usize], ts_ms: u64) -> String {
         // entry said which (MEASURED: an OpenSandbox sandbox among four `boxes`, nothing to tell it
         // from the three containers but its name). Additive, as `--json` promises.
         o.push_str(",\"kind\":");
-        put_str(o, crate::history::kind_of(&r.name));
+        put_str(
+            o,
+            if r.browser {
+                "browser"
+            } else {
+                crate::history::kind_of(&r.name)
+            },
+        );
         o.push('}');
     });
     let _ = write!(
@@ -3394,7 +3403,16 @@ fn collect_rows(prev: &HashMap<i32, (u64, Instant)>) -> (Vec<Row>, HashMap<i32, 
         // every box. `pid1 == 0` (unrecorded / old entry) → the /proc reads fail → no flag, no false
         // positive.
         let pid1 = b.live_pid1().unwrap_or(0);
-        let iso = box_isolation(pid1, &b.pod);
+        let mut iso = box_isolation(pid1, &b.pod);
+        // `--security-opt nested-userns` (every `kern browser`) relaxes the filter: namespaces of its
+        // own are allowed. Said with the other LESS-confined flags, read from the record `kern exec`
+        // and `inspect` read, so the three cannot disagree.
+        if registry::box_seccomp_userns(&b.name, b.pid) {
+            if !iso.is_empty() {
+                iso.push(' ');
+            }
+            iso.push_str("nested-userns");
+        }
         let net = net_kind(pid1, &b.pod, &iso);
         let mut sec = String::new();
         if !b.egress.is_empty() {
@@ -3432,6 +3450,7 @@ fn collect_rows(prev: &HashMap<i32, (u64, Instant)>) -> (Vec<Row>, HashMap<i32, 
             iso,
             sec,
             orphaned: b.orphaned,
+            browser: b.labels.split(',').any(|l| l == "kern.browser=1"),
             restarting: between.is_some(),
             last_code: between,
         });
@@ -3466,6 +3485,7 @@ fn collect_rows(prev: &HashMap<i32, (u64, Instant)>) -> (Vec<Row>, HashMap<i32, 
             iso: String::new(),
             sec: String::new(),
             orphaned: false,
+            browser: false,
             oom_kills: 0,
             restarts: u.restarts,
             net: "",
@@ -4371,8 +4391,9 @@ fn help_text() -> String {
        1 Overview   host CPU / RAM / load and the box totals\n\
        2 Boxes      every box, kern run or kern box (pods grouped): MEM, CPU%, PIDS, HEALTH,\n\
      \x20                PORTS; a --restart box between two runs is listed as restarting\n\
-     \x20                (yellow net:host / root-mapped / caps:+ / gpu:N flags a box LESS\n\
-     \x20                 isolated than default; gpu:N says WHICH cards, never how busy)\n\
+     \x20                (yellow net:host / root-mapped / caps:+ / gpu:N / nested-userns flags a\n\
+     \x20                 box LESS isolated than default; gpu:N says WHICH cards, never how busy;\n\
+     \x20                 `browser` marks a kern browser, whose URLs `kern browser ls` prints)\n\
        3 Sandboxes  SDK, MCP and `kern sandbox run` sandboxes: running now, and the ones that\n\
      \x20                finished with how they ended; act on a live one as on a box\n\
        4 Images     cached OCI images: repository:tag, size, pulled age (like kern images)\n\
@@ -6455,9 +6476,16 @@ fn boxes_table(p: &Palette, rows: &[Row], max_rows: usize, sel: usize, host: &Ho
         } else {
             format!("  {c}{}{z}", r.sec)
         };
+        // WHAT IT IS, for a `kern browser`: the DevTools and desktop ports are in PORTS, and
+        // `kern browser ls` says the URLs.
+        let kind = if r.browser {
+            format!("  {c}browser{z}")
+        } else {
+            String::new()
+        };
         let (lead, name_col) = sel_marker(p, i == sel);
         s.push_str(&format!(
-            "  {lead}{name_col}{:<nw$}{z}  {:>7}  {:>8}  {:>8}  {:>4.0}%  {:>4}  {health}  {ports}  {status}{iso}{sec}\n",
+            "  {lead}{name_col}{:<nw$}{z}  {:>7}  {:>8}  {:>8}  {:>4.0}%  {:>4}  {health}  {ports}  {status}{kind}{iso}{sec}\n",
             name_cell,
             if r.restarting {
                 "-".to_string()
@@ -6860,6 +6888,7 @@ mod tests {
             iso: String::new(),
             sec: String::new(),
             orphaned: false,
+            browser: false,
             oom_kills: 0,
             restarts: 0,
             net: "",
@@ -7803,6 +7832,7 @@ mod tests {
             iso: String::new(),
             sec: String::new(),
             orphaned: false,
+            browser: false,
             oom_kills: 0,
             restarts: 0,
             net: "",
@@ -9236,6 +9266,7 @@ mod gpu_overview_tests {
             iso: iso.to_string(),
             sec: String::new(),
             orphaned: false,
+            browser: false,
             oom_kills: 0,
             restarts: 0,
             net: "",
