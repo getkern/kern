@@ -325,6 +325,11 @@ fn json_field(json: &str, key: &str) -> Option<String> {
     Some(rest.get(..rest.find('"')?)?.to_string())
 }
 
+/// The lines of a box's log that are kern's own warnings about it.
+fn warnings(log: &str) -> impl Iterator<Item = &str> {
+    log.lines().filter(|l| l.starts_with("kern: warning:"))
+}
+
 /// What a running browser is reached by.
 struct Up {
     cdp: String,
@@ -351,8 +356,12 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
     };
     let argv = run_argv(v, port, desktop.as_ref().map(|(p, pw)| (*p, pw.as_str())));
     let (code, _out, err) = kern(&argv)?;
+    // WHAT `kern run` SAID GOES TO THE CALLER, a success included: its warnings are about this
+    // browser. MEASURED on a host without passt: the box had no outbound network, `kern run` warned
+    // so, and `kern browser` printed "is up" alone, the warning dropped. stderr, so `--json` keeps
+    // stdout to the one object the SDKs read.
+    eprint!("{err}");
     if code != 0 {
-        eprint!("{err}");
         return Ok(code);
     }
     // READY WHEN THE ENTRY POINT SAYS SO, which it does once DevTools answers; a box that ended
@@ -361,6 +370,11 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
     loop {
         let (_, out, lerr) = kern(&logs)?;
         if out.contains(READY_LINE) {
+            // A DETACHED BOX'S WARNINGS ARE IN ITS LOG, not on `kern run -d`'s stderr: MEASURED on a
+            // host without passt, "no outbound" was there and nowhere the caller looked. Said here.
+            for line in warnings(&out).chain(warnings(&lerr)) {
+                eprintln!("{line}");
+            }
             break;
         }
         let running = crate::registry::find(&v.name).is_some();
@@ -524,6 +538,18 @@ mod tests {
         assert_eq!(complete_body(&a), Some(Some("{\"a\"}".to_string())));
         let nf = b"HTTP/1.1 404 Not Found\r\nContent-Length:0\r\n\r\n";
         assert_eq!(complete_body(nf), Some(None));
+    }
+
+    #[test]
+    fn kerns_warnings_are_picked_from_a_box_log() {
+        let log = "kern: warning: box 'b': no outbound - pasta (passt) is not installed\n\
+                   kern-browser: ready, DevTools on port 9222\n\
+                   a page said kern: warning: in the middle\n";
+        let w: Vec<&str> = warnings(log).collect();
+        assert_eq!(
+            w,
+            vec!["kern: warning: box 'b': no outbound - pasta (passt) is not installed"]
+        );
     }
 
     #[test]
