@@ -78,9 +78,11 @@ __all__ = [
     "WatchEvent",
     "DirWatch",
     "run_code",
+    "Browser",
+    "browser",
 ]
 
-__version__ = "0.4.3"
+__version__ = "0.5.0"
 
 # DECISION: default image is a small Python base. Criterion "import pandas with no setup" needs a
 # batteries-included image; for v1 we start from a PUBLIC image and let `setup=` bake deps, rather than
@@ -10356,3 +10358,98 @@ def run_code(
     persists. For multi-step work (write a file, then read it), use ``Sandbox`` as a context manager."""
     with Sandbox(**kwargs) as s:  # type: ignore[arg-type]
         return s.run_code(code, language=language)
+
+
+class Browser:
+    """A browser for AI agents, in a kern container: what :func:`browser` returns.
+
+    ``cdp_url`` is the DevTools endpoint on this host's loopback, for Playwright's
+    ``chromium.connect_over_cdp(b.cdp_url)``, Puppeteer's ``connect`` or any CDP client; ``ws_url`` the
+    browser's DevTools WebSocket; ``desktop_url`` the visible browser's web page (``desktop=True``),
+    its password in it, else ``None``. ``close()`` (or leaving a ``with`` block) removes the box.
+    """
+
+    def __init__(self, name: str, cdp_url: str, ws_url: str, desktop_url: "str | None",
+                 ready_ms: int, kern: str) -> None:
+        self.name = name
+        self.cdp_url = cdp_url
+        self.ws_url = ws_url
+        self.desktop_url = desktop_url
+        self.ready_ms = ready_ms
+        self._kern = kern
+        self._closed = False
+
+    def close(self) -> None:
+        """Remove the browser's box. Idempotent."""
+        if self._closed:
+            return
+        self._closed = True
+        subprocess.run(  # noqa: S603 - argv list, no shell
+            [self._kern, "rm", "-f", self.name], capture_output=True, timeout=60, check=False
+        )
+
+    def __enter__(self) -> "Browser":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def __repr__(self) -> str:
+        return f"Browser(name={self.name!r}, cdp_url={self.cdp_url!r})"
+
+
+def browser(
+    name: "str | None" = None,
+    *,
+    url: "str | None" = None,
+    desktop: bool = False,
+    image: "str | None" = None,
+    memory_mb: "int | None" = None,
+    network: bool = True,
+    egress_allow: "tuple[str, ...] | list[str]" = (),
+    size: "str | None" = None,
+    timeout_s: int = 300,
+) -> Browser:
+    """Start a browser for an AI agent: Chromium in a kern container, with its own sandbox on, driven
+    over the DevTools protocol on this host's loopback (``kern browser``).
+
+    ``desktop=True`` adds a visible browser on a virtual display, shown at ``desktop_url`` behind a
+    password made for the box. ``network=False`` gives it no network; ``egress_allow`` limits it to
+    those hosts. ``timeout_s`` bounds the start, an image pull included.
+
+    >>> with kern_sandbox.browser(url="https://example.com") as b:
+    ...     pw_browser = playwright.chromium.connect_over_cdp(b.cdp_url)
+    """
+    kern = _find_kern()
+    box = name or "kbrowser-" + os.urandom(6).hex()
+    argv = [kern, "browser", box, "--json"]
+    if url:
+        argv.append(url)
+    if desktop:
+        argv.append("--desktop")
+    if image:
+        argv += ["--image", image]
+    if memory_mb is not None:
+        argv += ["--memory", f"{int(memory_mb)}m"]
+    if not network:
+        argv += ["--network", "none"]
+    for host in egress_allow:
+        argv += ["--egress-allow", host]
+    if size:
+        argv += ["--size", size]
+    try:
+        r = subprocess.run(  # noqa: S603 - argv list, no shell
+            argv, capture_output=True, timeout=timeout_s, check=False
+        )
+    except subprocess.TimeoutExpired as e:
+        subprocess.run([kern, "rm", "-f", box], capture_output=True, timeout=60, check=False)  # noqa: S603
+        raise SandboxError(f"kern browser {box!r} did not start within {timeout_s} s") from e
+    out = r.stdout.decode("utf-8", "replace").strip().splitlines()
+    if r.returncode != 0 or not out:
+        err = r.stderr.decode("utf-8", "replace").strip()
+        raise SandboxError(f"kern browser {box!r} failed (exit {r.returncode}): {err[:2000]}")
+    try:
+        d = json.loads(out[-1])
+    except ValueError as e:
+        raise SandboxError(f"kern browser {box!r}: unexpected answer {out[-1][:200]!r}") from e
+    return Browser(d["name"], d["cdp"], d["ws"], d.get("desktop"), int(d.get("ready_ms", 0)), kern)

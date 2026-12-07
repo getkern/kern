@@ -409,6 +409,45 @@ export function withSandbox<T>(opts: SandboxOptions, fn: (sandbox: Sandbox) => P
 /** One-shot: run `code` in a throwaway session (workspace created and deleted). */
 export function runCode(code: string, opts?: SandboxOptions & { language?: Language }): Promise<ExecutionResult>;
 
+/** A browser for AI agents, in a kern container (`kern browser`): what `browser()` returns. */
+export class Browser {
+  readonly name: string;
+  /** The DevTools endpoint on this host's loopback: Playwright's `chromium.connectOverCDP(cdpUrl)`. */
+  readonly cdpUrl: string;
+  /** The browser's DevTools WebSocket. */
+  readonly wsUrl: string;
+  /** The visible browser's web page, its password in it (`desktop: true`), else null. */
+  readonly desktopUrl: string | null;
+  /** How long the start took, in milliseconds. */
+  readonly readyMs: number;
+  /** Remove the browser's box. Idempotent. */
+  close(): Promise<void>;
+}
+
+export interface BrowserOptions {
+  /** The box's name; one is made when omitted. */
+  name?: string;
+  /** The page to open first. */
+  url?: string;
+  /** A visible browser on a virtual display, shown at `desktopUrl`. */
+  desktop?: boolean;
+  /** Another image than kern's `kern-browser`. */
+  image?: string;
+  memoryMb?: number;
+  /** false: no network. Default true, as a browser's. */
+  network?: boolean;
+  /** Only these hosts are reachable. */
+  egressAllow?: string[];
+  /** "WIDTHxHEIGHT" of the window (and of the desktop). */
+  size?: string;
+  /** Bound on the start, an image pull included. Default 300. */
+  timeoutS?: number;
+}
+
+/** Start a browser for an AI agent: Chromium in a kern container, with its own sandbox on, driven over
+ * the DevTools protocol on this host's loopback. */
+export function browser(opts?: BrowserOptions): Promise<Browser>;
+
 export const version: string;
 
 /** The size, in MiB, of the tmpfs this binding mounts at `/tmp` by default.

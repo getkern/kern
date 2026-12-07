@@ -19,6 +19,34 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
+## Unreleased
+
+**`kern browser NAME`: a browser for AI agents, in a kern container.** Chromium runs in a box of its
+own with **its own sandbox on**: each renderer in a user, pid and network namespace of its own under
+Chromium's seccomp filter, inside the box, so a page has two boundaries to cross. Its DevTools
+protocol is on a port of this host's loopback for an agent to drive (Playwright's
+`connectOverCDP`, Puppeteer, any CDP client); `--desktop` adds a visible browser on a virtual display,
+shown in a web page behind a password made for the box. The WebSocket accepts the published port's
+own origins only. The box has no new privileges, no capabilities, a read-only root and a 2 GiB cap
+unless `--memory`; the network is on, as a browser's is, and `--network none` or `--egress-allow
+HOST` narrow it. `--json` prints what the SDKs read. MEASURED rootless on Linux: ready in 149-173 ms
+(1.3 s for the first start after the image is built), a page, a DOM read and a screenshot over CDP
+from the host in 328 ms, 240 MB for one page with the desktop.
+
+The image is kern's own, `images/browser` (Chromium, Xvfb, x11vnc and noVNC from Debian's archive,
+not Google Chrome), for amd64 and arm64.
+
+**`--security-opt nested-userns`**, which `kern browser` sets: a box may make namespaces of its own,
+a user namespace first (`unshare`, and `clone` with a namespace flag), and nothing else: `setns`,
+`mount`, `umount2`, `pivot_root`, the new mount API and `clone3` stay refused. The kernel holds the
+line on the rest, since a namespace other than a user namespace needs `CAP_SYS_ADMIN` in the
+caller's own, which a box does not hold (the option is refused beside `--cap-add SYS_ADMIN` or
+`ALL`). `pentest/pentest-nested-userns.sh`: 27/27 rootless and as root. On Ubuntu 23.10 and later
+the kern binary needs the profile `kern doctor --apparmor-profile` prints, as root too.
+
+**kern sandbox 0.5.0** (Python and Node): `browser()` starts one and returns its DevTools URL, its
+WebSocket URL and, with `desktop=True`, its desktop's; `close()` removes it.
+
 ## v0.62.0 - 2026-12-02
 
 **A box started with `--init` keeps the caller's environment to itself.** Its PID 1 is kern's init,

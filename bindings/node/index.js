@@ -42,7 +42,7 @@ const crypto = require("crypto");
 const zlib = require("zlib");
 const { spawn, spawnSync } = require("child_process");
 
-const VERSION = "0.4.3";
+const VERSION = "0.5.0";
 
 const DEFAULT_IMAGE = "python:3.12-slim";
 // WHAT THE DEFAULT IMAGE CONTAINS, as a fact ABOUT THE IMAGE and not about its name. It drives the
@@ -9087,6 +9087,97 @@ async function runCode(code, opts = {}) {
   return withSandbox(rest, (s) => s.runCode(code, { language }));
 }
 
+/** A browser for AI agents, in a kern container: what `browser()` returns. `cdpUrl` is the DevTools
+ * endpoint on this host's loopback (Playwright's `chromium.connectOverCDP(b.cdpUrl)`, Puppeteer's
+ * `connect({ browserURL: b.cdpUrl })`), `wsUrl` the browser's DevTools WebSocket, `desktopUrl` the
+ * visible browser's web page with its password (`desktop: true`), else null. `close()` removes the
+ * box. Mirrors the Python binding's `Browser`. */
+class Browser {
+  constructor(name, cdpUrl, wsUrl, desktopUrl, readyMs, kern) {
+    this.name = name;
+    this.cdpUrl = cdpUrl;
+    this.wsUrl = wsUrl;
+    this.desktopUrl = desktopUrl;
+    this.readyMs = readyMs;
+    this._kern = kern;
+    this._closed = false;
+  }
+
+  /** Remove the browser's box. Idempotent. */
+  async close() {
+    if (this._closed) return;
+    this._closed = true;
+    await new Promise((resolve) => {
+      const c = spawn(this._kern, ["rm", "-f", this.name], { stdio: "ignore" });
+      c.on("close", () => resolve());
+      c.on("error", () => resolve());
+    });
+  }
+}
+
+/** Start a browser for an AI agent: Chromium in a kern container, with its own sandbox on, driven
+ * over the DevTools protocol on this host's loopback (`kern browser`). Options mirror the Python
+ * binding's `browser()`: `name`, `url`, `desktop`, `image`, `memoryMb`, `network` (false: none),
+ * `egressAllow` (hosts), `size` ("WxH"), `timeoutS` (the start, an image pull included). */
+async function browser(opts = {}) {
+  const {
+    name,
+    url,
+    desktop = false,
+    image,
+    memoryMb,
+    network = true,
+    egressAllow = [],
+    size,
+    timeoutS = 300,
+  } = opts;
+  const kern = findKern();
+  const box = name || "kbrowser-" + require("crypto").randomBytes(6).toString("hex");
+  const argv = ["browser", box, "--json"];
+  if (url) argv.push(url);
+  if (desktop) argv.push("--desktop");
+  if (image) argv.push("--image", image);
+  if (memoryMb !== undefined && memoryMb !== null) argv.push("--memory", `${Math.trunc(memoryMb)}m`);
+  if (!network) argv.push("--network", "none");
+  for (const h of egressAllow) argv.push("--egress-allow", h);
+  if (size) argv.push("--size", size);
+  const { code, out, err, timedOut } = await new Promise((resolve) => {
+    const c = spawn(kern, argv, { stdio: ["ignore", "pipe", "pipe"] });
+    const o = [];
+    const e = [];
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      c.kill("SIGKILL");
+    }, timeoutS * 1000);
+    c.stdout.on("data", (b) => o.push(b));
+    c.stderr.on("data", (b) => e.push(b));
+    c.on("error", (x) => {
+      clearTimeout(timer);
+      resolve({ code: 127, out: "", err: String(x), timedOut });
+    });
+    c.on("close", (status) => {
+      clearTimeout(timer);
+      resolve({ code: status, out: Buffer.concat(o).toString(), err: Buffer.concat(e).toString(), timedOut });
+    });
+  });
+  if (timedOut) {
+    spawnSync(kern, ["rm", "-f", box], { stdio: "ignore", timeout: 60000 });
+    throw new SandboxError(`kern browser '${box}' did not start within ${timeoutS} s`);
+  }
+  const lines = out.trim().split("\n").filter(Boolean);
+  if (code !== 0 || lines.length === 0) {
+    throw new SandboxError(`kern browser '${box}' failed (exit ${code}): ${err.trim().slice(0, 2000)}`);
+  }
+  let d;
+  try {
+    d = JSON.parse(lines[lines.length - 1]);
+  } catch {
+    throw new SandboxError(`kern browser '${box}': unexpected answer ${JSON.stringify(lines[lines.length - 1].slice(0, 200))}`);
+  }
+  return new Browser(d.name, d.cdp, d.ws, d.desktop ?? null, Number(d.ready_ms || 0), kern);
+}
+
 module.exports = {
   // Exported so a consumer that wants a DIFFERENT default can express it as a multiple of this
   // one rather than declaring a second independent number that drifts from it.
@@ -9095,6 +9186,8 @@ module.exports = {
   Kernel,
   withSandbox,
   runCode,
+  Browser,
+  browser,
   ExecutionResult,
   Result,
   SandboxError,

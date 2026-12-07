@@ -1,0 +1,74 @@
+"""``kern_sandbox.browser()``: the argv it hands ``kern browser``, what it returns, and ``close()``.
+
+A fake ``kern`` records every argv and answers as ``kern browser --json`` does, so this runs without a
+browser; the real one is exercised in the field (``kern browser`` and the image), not here."""
+
+import json
+import os
+import stat
+import sys
+
+import pytest
+
+import kern_sandbox as k
+
+
+@pytest.fixture
+def fake_kern(tmp_path, monkeypatch):
+    log = tmp_path / "argv.jsonl"
+    exe = tmp_path / "kern"
+    exe.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "a = sys.argv[1:]\n"
+        "if a == ['--version']: print('kern 0.62.0'); sys.exit(0)\n"
+        "if a[:1] == ['browser']:\n"
+        "    if 'fail-me' in a: sys.stderr.write('error: no such image\\n'); sys.exit(125)\n"
+        "    d = 'http://127.0.0.1:2/vnc.html?password=x' if '--desktop' in a else None\n"
+        "    print(json.dumps({'name': a[1], 'cdp': 'http://127.0.0.1:1', "
+        "'ws': 'ws://127.0.0.1:1/devtools/browser/id', 'desktop': d, 'ready_ms': 150}))\n"
+    )
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("KERN_BIN", str(exe))
+
+    def calls():
+        return [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+
+    return calls
+
+
+def test_the_flags_reach_kern_browser_and_the_answer_comes_back(fake_kern):
+    b = k.browser(
+        "web",
+        url="https://example.com",
+        desktop=True,
+        memory_mb=512,
+        network=False,
+        egress_allow=["example.com"],
+        size="800x600",
+    )
+    argv = [c for c in fake_kern() if c[:1] == ["browser"]][0]
+    assert argv[:3] == ["browser", "web", "--json"]
+    assert "https://example.com" in argv and "--desktop" in argv
+    assert argv[argv.index("--memory") + 1] == "512m"
+    assert argv[argv.index("--network") + 1] == "none"
+    assert argv[argv.index("--egress-allow") + 1] == "example.com"
+    assert argv[argv.index("--size") + 1] == "800x600"
+    assert (b.name, b.cdp_url, b.ready_ms) == ("web", "http://127.0.0.1:1", 150)
+    assert b.ws_url.startswith("ws://127.0.0.1:1/") and b.desktop_url.startswith("http://127.0.0.1:2/")
+
+
+def test_close_removes_the_box_once_and_with_closes_it(fake_kern):
+    with k.browser("web2") as b:
+        assert b.desktop_url is None
+    b.close()
+    rms = [c for c in fake_kern() if c[:1] == ["rm"]]
+    assert rms == [["rm", "-f", "web2"]]
+
+
+def test_an_unnamed_browser_gets_a_name_and_a_failure_is_raised(fake_kern):
+    b = k.browser()
+    assert b.name.startswith("kbrowser-") and len(b.name) == len("kbrowser-") + 12
+    with pytest.raises(k.SandboxError, match="exit 125"):
+        k.browser("x", image="fail-me")
