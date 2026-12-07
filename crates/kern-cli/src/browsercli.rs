@@ -494,7 +494,8 @@ fn desktop_https_url(name: &str, pw: &str, tls_port: Option<u16>) -> Option<Stri
         format!(":{port}")
     };
     Some(format!(
-        "https://6080.{name}.kern.localhost{at}/vnc.html?autoconnect=1&resize=scale&password={pw}"
+        "https://6080.{name}.kern.localhost{at}/{}",
+        desktop_page(pw)
     ))
 }
 
@@ -548,6 +549,31 @@ fn profile_in_use(p: &str) -> Option<String> {
         .map(|b| b.name)
 }
 
+/// An exclusive lock on profile `p` among this user's `kern browser` commands, released when the file
+/// is dropped (or the process ends). Blocks while another start on the same profile holds it.
+fn profile_lock(p: &str) -> Result<std::fs::File, Error> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    let dir = records_dir()
+        .ok_or_else(|| Error::Cli("browser: kern's runtime directory is not available".into()))?;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(dir.join(format!(".profile-{p}.lock")))
+        .map_err(|e| Error::Cli(format!("browser: cannot lock profile {p:?}: {e}")))?;
+    // SAFETY: `f` is an open file this function owns for the duration of the call; flock takes a
+    // valid descriptor and an operation flag, and touches no memory of ours.
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(Error::Cli(format!(
+            "browser: cannot lock profile {p:?}: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(f)
+}
+
 fn records_dir() -> Option<std::path::PathBuf> {
     crate::registry::runtime_subdir_public("browsers").ok()
 }
@@ -576,6 +602,9 @@ fn list(json: bool) -> Result<i32, Error> {
             .map(|d| {
                 d.filter_map(|e| e.ok())
                     .filter_map(|e| e.file_name().into_string().ok())
+                    // `.profile-NAME.lock` is a lock (see `profile_lock`), not a record: removing it
+                    // while held would let the next start lock a new file beside the held one.
+                    .filter(|n| !n.starts_with('.'))
                     .collect()
             })
             .unwrap_or_default();
@@ -669,7 +698,14 @@ fn list(json: bool) -> Result<i32, Error> {
 }
 
 fn desktop_url(port: u16, pw: &str) -> String {
-    format!("http://127.0.0.1:{port}/vnc.html?autoconnect=1&resize=scale&password={pw}")
+    format!("http://127.0.0.1:{port}/{}", desktop_page(pw))
+}
+
+/// The desktop's page with its secret twice: as the WebSocket's token (`path`), which the box's
+/// websockify checks whole before it relays anything, and as the VNC password, of which the VNC
+/// protocol reads only the first 8 characters (see the image's entry point).
+fn desktop_page(pw: &str) -> String {
+    format!("vnc.html?autoconnect=1&resize=scale&path=websockify%3Ftoken%3D{pw}&password={pw}")
 }
 
 /// Start the browser `v` names and wait for it; the exit code to end with.
@@ -695,6 +731,14 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
     let ca = read_ca(&v.ca)?;
     // ONE BROWSER PER PROFILE: Chromium keeps a profile for one process at a time, and two boxes on
     // one volume would each take the other's lock for a dead run's (see the image's entry point).
+    // THE CHECK AND THE START UNDER ONE LOCK PER PROFILE, held until `kern run` has registered the box
+    // (with its profile label): MEASURED, ten `kern browser --profile race` started at once all passed
+    // the check, ten boxes started, and only Chromium's own lock kept one; the entry point removes a
+    // dead run's lock, so with other timings two Chromiums would have shared the profile.
+    let _profile_lock = match &v.profile {
+        Some(p) => Some(profile_lock(p)?),
+        None => None,
+    };
     if let Some(p) = &v.profile {
         if let Some(other) = profile_in_use(p) {
             return Err(Error::Cli(format!(
@@ -982,11 +1026,11 @@ mod tests {
     fn the_desktops_https_name_is_the_routers() {
         assert_eq!(
             desktop_https_url("web", "pw", Some(8443)).as_deref(),
-            Some("https://6080.web.kern.localhost:8443/vnc.html?autoconnect=1&resize=scale&password=pw")
+            Some("https://6080.web.kern.localhost:8443/vnc.html?autoconnect=1&resize=scale&path=websockify%3Ftoken%3Dpw&password=pw")
         );
         assert_eq!(
             desktop_https_url("web", "pw", Some(443)).as_deref(),
-            Some("https://6080.web.kern.localhost/vnc.html?autoconnect=1&resize=scale&password=pw")
+            Some("https://6080.web.kern.localhost/vnc.html?autoconnect=1&resize=scale&path=websockify%3Ftoken%3Dpw&password=pw")
         );
         assert_eq!(desktop_https_url("web", "pw", None), None);
         assert_eq!(desktop_https_url("a.b", "pw", Some(8443)), None);

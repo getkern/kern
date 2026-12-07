@@ -40,7 +40,13 @@ mkdir -p "$RUN"; chmod 700 "$RUN"
 # links naming the host and pid; a box is a new host each time, so after a box was killed the next one
 # reads "in use by another computer" and refuses. kern starts one browser per profile at a time
 # (`kern browser --profile`), so a lock found here is a dead run's.
-rm -f "$PROFILE/SingletonLock" "$PROFILE/SingletonSocket" "$PROFILE/SingletonCookie"
+# A LOCK THIS USER CANNOT REMOVE is another user's: /profile is mode 1777, sticky as /tmp, so a box that
+# wrote into the profile's volume as root left files the browser (uid 1000) may not delete. MEASURED:
+# the start failed on rm's own "Operation not permitted" and nothing said why; this says it.
+if ! rm -f "$PROFILE/SingletonLock" "$PROFILE/SingletonSocket" "$PROFILE/SingletonCookie" 2>/dev/null; then
+    echo "kern-browser: the profile holds a lock file of another user (written into its volume by another box as root?), which the browser (uid $(id -u)) cannot remove: $(ls -ln "$PROFILE" 2>/dev/null | grep Singleton | tr -s ' ' | cut -d' ' -f3,9- | tr '\n' ';'). Remove those files from the volume, as the user that wrote them, or start with another --profile" >&2
+    exit 69
+fi
 
 # A KEPT PROFILE KEEPS ITS SESSION, as Chrome's "Continue where you left off" does. MEASURED: a login
 # made in a kept profile was gone in the next browser, and the profile's cookie database was empty:
@@ -172,7 +178,13 @@ if [ "${KERN_BROWSER_DESKTOP:-0}" = 1 ]; then
     x11vnc -display :99 -localhost -rfbport 5900 -rfbauth "$RUN/.vncpass" -forever -shared \
         -quiet -nopw -noxdamage >/dev/null 2>&1 &
     PIDS="$PIDS $!"
-    websockify --web /usr/share/novnc 0.0.0.0:6080 127.0.0.1:5900 >/dev/null 2>&1 &
+    # THE VNC PASSWORD IS ONLY ITS FIRST 8 CHARACTERS: the protocol's DES key is 8 bytes. MEASURED: the
+    # desktop opened with the password cut to 8 characters, and with 8 plus junk; 8 hex digits are 32
+    # bits. So the page relays a WebSocket only for the WHOLE password as websockify's token, and a
+    # connection without it ends there, before VNC; the VNC password stays behind it.
+    printf '%s: 127.0.0.1:5900\n' "$PW" > "$RUN/vnc-tokens"
+    websockify --web /usr/share/novnc --token-plugin TokenFile --token-source "$RUN/vnc-tokens" \
+        0.0.0.0:6080 >/dev/null 2>&1 &
     PIDS="$PIDS $!"
     echo "kern-browser: desktop on port 6080, password $PW"
     # WEBGL ON THE DESKTOP AS HEADLESS HAS IT: SwiftShader. On Xvfb Chromium otherwise picks Mesa's
