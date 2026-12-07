@@ -52,16 +52,23 @@ RUN apt-get update \
         xvfb \
         x11vnc \
         python3 \
+        libnss3-tools \
  && cd /tmp \
  && apt-get download novnc python3-websockify \
  && for d in novnc_*.deb python3-websockify_*.deb; do dpkg -x "$d" /; done \
  && rm -f /tmp/*.deb \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* \
  && useradd -m -u 1000 -s /bin/sh browser \
- && chmod 755 /home/browser
+ && chmod 755 /home/browser \
+ && mkdir /profile && chown browser:browser /profile && chmod 700 /profile
 
 COPY entry.sh /usr/local/bin/kern-browser-entry
+COPY close.py /usr/local/lib/kern-browser/close.py
 
+# /profile: where `kern browser --profile NAME` mounts the volume that keeps cookies and logins. Owned
+# by the browser's user here, so a new volume starts as the browser's own (MEASURED: a new named volume
+# takes the owner of the directory it is mounted on, as Docker's does).
+#
 # 9222: the DevTools protocol. 6080: the desktop's web page (`--desktop` only).
 EXPOSE 9222 6080
 

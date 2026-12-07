@@ -73,21 +73,53 @@ NAME:/tmp/Downloads/FILE .` copies it out. Everything under `/tmp` goes with the
 
 Measured with Playwright, headless and with `--desktop`, on public test sites:
 
-- **Cookies and logins last as long as the box.** A cookie a site set was there on its next page, a
-  form login reached its secure area, and a second client that connected after the first had left
-  found the same session still logged in: so a person can log in on the desktop and the agent goes on
-  from there. After `kern restart` or `kern rm`, the profile is gone (it lives in the box's `/tmp`):
-  logged out, no cookies.
+- **Cookies and logins last as long as the box**, and with `--profile` beyond it (below). A cookie a
+  site set was there on its next page, a form login reached its secure area, and a second client that
+  connected after the first had left found the same session still logged in: so a person can log in
+  on the desktop and the agent goes on from there. Without `--profile`, `kern restart` or `kern rm`
+  ends them: the profile lives in the box's `/tmp`.
 - **Navigation works as in a browser of your own:** `location.href`, `location.replace`,
   `location.reload`, back and forward, three HTTP redirects, a meta refresh, a form `POST`, a link with
   `target=_blank`, `alert`/`confirm`/`prompt` (they reach the agent), a page's `beforeunload`, and a
   cross-site iframe the agent can read. A popup opened by a click opens and `window.close()` closes
   it; one opened with no click is blocked, as Chrome's popup blocker does.
 - **HTTPS is Chromium's:** a valid certificate loads, an expired or self-signed one is refused
-  (`ERR_CERT_DATE_INVALID`, `ERR_CERT_AUTHORITY_INVALID`). A certificate authority of your own (a
-  company network) is not trusted in the box.
+  (`ERR_CERT_DATE_INVALID`, `ERR_CERT_AUTHORITY_INVALID`). An authority of your own is trusted with
+  `--ca` (below).
 - **What a site can tell:** headless, the user agent says `HeadlessChrome`, which some sites refuse;
   with `--desktop` it says `Chrome`. `navigator.webdriver` is `false` in both.
+
+## A profile that stays: `--profile`
+
+```sh
+kern browser web --profile work
+```
+
+Cookies and logins are kept in the volume `kern-browser-profile-work`, and the next browser started
+with `--profile work` finds them: measured, a login made on a test site, then `kern stop` and
+`kern rm`, then a new browser with the same profile, was still logged in; after `kern restart` too;
+a browser on another profile was not. Chromium keeps it as "Continue where you left off" does, so a
+site's session cookies are kept too.
+
+- **Stop it, do not only kill it.** Chromium writes its cookies when it closes and about every 30
+  seconds before that. `kern stop` lets it close (the box asks Chromium to, over DevTools); `kern rm
+  -f` kills it, and what it had not written is lost. `kern browser` prints `kern stop NAME && kern rm
+  NAME` for a profile, and the SDKs' `close()` stops first.
+- **One browser per profile at a time:** a second one is refused by name while the first runs.
+- **It is a secret.** The volume holds the sessions of every site logged into with it; any box you
+  start with `-v kern-browser-profile-work:/x` can read it. `kern volume rm kern-browser-profile-work`
+  forgets it.
+
+## Your certificate authority: `--ca`
+
+```sh
+kern browser web --ca company-ca.pem
+```
+
+Chromium trusts the certificates in the file besides its own, for a company network or a test
+authority: measured, a site signed by a test authority loaded with `--ca` and was refused without it
+(`ERR_CERT_AUTHORITY_INVALID`). Certificates only: a file that holds a private key is refused before
+anything starts. They are imported at every start and never kept in a profile.
 
 ## The desktop
 
@@ -97,7 +129,10 @@ kern browser web --desktop
 
 The desktop line is a page on this host's loopback with the password in it, made from
 `/dev/urandom` for this box. It shows the same browser the agent drives, so a person can watch, or
-take over a step a model cannot do. Nothing of it listens on another interface: the VNC server
+take over a step a model cannot do. After `kern proxy trust` (once, see
+[CONFIG.md](CONFIG.md#https-for-the-local-names-kern-proxy-trust)) it also has an HTTPS name,
+`https://6080.web.kern.localhost:8443/`, through kern's local router: measured, the page and its VNC
+WebSocket over `wss://` with the certificate verified. Nothing of it listens on another interface: the VNC server
 listens on the box's loopback and asks for the password, and the page relays to it. The password is
 in the URL, as a token is in other browser services' URLs, so it is in your terminal's scrollback
 and in `kern browser ls`, and whoever reads those can open the desktop.

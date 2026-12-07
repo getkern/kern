@@ -114,3 +114,19 @@ test(
     assert.ok(calls().some((c) => JSON.stringify(c) === JSON.stringify(["cp", "web3:/tmp/playwright-artifacts-x/1", "/tmp/out.csv"])));
   }),
 );
+
+test(
+  "a profile and a ca reach kern, and close stops first",
+  withKern(async (kern, calls) => {
+    const b = await kern.browser({ name: "prof", profile: "work", ca: ["/tmp/ca.pem"] });
+    const argv = calls().find((c) => c[0] === "browser");
+    assert.strictEqual(argv[argv.indexOf("--profile") + 1], "work");
+    assert.strictEqual(argv[argv.indexOf("--ca") + 1], "/tmp/ca.pem");
+    b.profile = "work";
+    await b.close();
+    assert.deepStrictEqual(
+      calls().filter((c) => c[0] === "stop" || c[0] === "rm"),
+      [["stop", "prof"], ["rm", "-f", "prof"]],
+    );
+  }),
+);

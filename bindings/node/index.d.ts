@@ -418,6 +418,10 @@ export class Browser {
   readonly wsUrl: string;
   /** The visible browser's web page, its password in it (`desktop: true`), else null. */
   readonly desktopUrl: string | null;
+  /** The desktop at https://6080.NAME.kern.localhost, once `kern proxy trust` turned that on. */
+  readonly desktopHttpsUrl: string | null;
+  /** The kept profile (cookies, logins) it runs with, or null. */
+  readonly profile: string | null;
   /** How long the start took, in milliseconds. */
   readonly readyMs: number;
   /** Copy `path` out of the browser's box to `dest` on this host (`kern cp`): a download's
@@ -443,6 +447,11 @@ export interface BrowserOptions {
   egressAllow?: string[];
   /** "WIDTHxHEIGHT" of the window (and of the desktop). */
   size?: string;
+  /** Keep cookies and logins across browsers (the volume kern-browser-profile-NAME); close() stops
+   * the browser first so they are written. */
+  profile?: string;
+  /** PEM files of certificate authorities to trust besides Chromium's own (certificates only). */
+  ca?: string[];
   /** Bound on the start, an image pull included. Default 300. */
   timeoutS?: number;
 }

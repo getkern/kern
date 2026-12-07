@@ -9093,11 +9093,15 @@ async function runCode(code, opts = {}) {
  * visible browser's web page with its password (`desktop: true`), else null. `close()` removes the
  * box. Mirrors the Python binding's `Browser`. */
 class Browser {
-  constructor(name, cdpUrl, wsUrl, desktopUrl, readyMs, kern) {
+  constructor(name, cdpUrl, wsUrl, desktopUrl, readyMs, kern, desktopHttpsUrl = null, profile = null) {
     this.name = name;
     this.cdpUrl = cdpUrl;
     this.wsUrl = wsUrl;
     this.desktopUrl = desktopUrl;
+    /** The desktop at https://6080.NAME.kern.localhost, once `kern proxy trust` turned that on. */
+    this.desktopHttpsUrl = desktopHttpsUrl;
+    /** The kept profile (cookies, logins) it runs with, or null. */
+    this.profile = profile;
     this.readyMs = readyMs;
     this._kern = kern;
     this._closed = false;
@@ -9123,11 +9127,15 @@ class Browser {
   async close() {
     if (this._closed) return;
     this._closed = true;
-    await new Promise((resolve) => {
-      const c = spawn(this._kern, ["rm", "-f", this.name], { stdio: "ignore" });
-      c.on("close", () => resolve());
-      c.on("error", () => resolve());
-    });
+    const run = (args) =>
+      new Promise((resolve) => {
+        const c = spawn(this._kern, args, { stdio: "ignore" });
+        c.on("close", () => resolve());
+        c.on("error", () => resolve());
+      });
+    // A stop first with a kept profile, so Chromium writes its cookies before the box goes.
+    if (this.profile) await run(["stop", this.name]);
+    await run(["rm", "-f", this.name]);
   }
 }
 
@@ -9145,6 +9153,8 @@ async function browser(opts = {}) {
     network = true,
     egressAllow = [],
     size,
+    profile,
+    ca = [],
     timeoutS = 300,
   } = opts;
   const kern = findKern();
@@ -9157,6 +9167,8 @@ async function browser(opts = {}) {
   if (!network) argv.push("--network", "none");
   for (const h of egressAllow) argv.push("--egress-allow", h);
   if (size) argv.push("--size", size);
+  if (profile) argv.push("--profile", profile);
+  for (const f of ca) argv.push("--ca", path.resolve(f));
   const { code, out, err, timedOut } = await new Promise((resolve) => {
     const c = spawn(kern, argv, { stdio: ["ignore", "pipe", "pipe"] });
     const o = [];
@@ -9199,7 +9211,16 @@ async function browser(opts = {}) {
   } catch {
     throw new SandboxError(`kern browser '${box}': unexpected answer ${JSON.stringify(lines[lines.length - 1].slice(0, 200))}`);
   }
-  return new Browser(d.name, d.cdp, d.ws, d.desktop ?? null, Number(d.ready_ms || 0), kern);
+  return new Browser(
+    d.name,
+    d.cdp,
+    d.ws,
+    d.desktop ?? null,
+    Number(d.ready_ms || 0),
+    kern,
+    d.desktop_https ?? null,
+    d.profile ?? null,
+  );
 }
 
 module.exports = {

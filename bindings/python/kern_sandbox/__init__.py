@@ -10370,11 +10370,16 @@ class Browser:
     """
 
     def __init__(self, name: str, cdp_url: str, ws_url: str, desktop_url: "str | None",
-                 ready_ms: int, kern: str) -> None:
+                 ready_ms: int, kern: str, desktop_https_url: "str | None" = None,
+                 profile: "str | None" = None) -> None:
         self.name = name
         self.cdp_url = cdp_url
         self.ws_url = ws_url
         self.desktop_url = desktop_url
+        #: The desktop at https://6080.NAME.kern.localhost, once `kern proxy trust` turned that on.
+        self.desktop_https_url = desktop_https_url
+        #: The kept profile (cookies, logins) it runs with, if any.
+        self.profile = profile
         self.ready_ms = ready_ms
         self._kern = kern
         self._closed = False
@@ -10398,6 +10403,12 @@ class Browser:
         if self._closed:
             return
         self._closed = True
+        if self.profile:
+            # A STOP FIRST, so Chromium writes the profile's cookies before the box goes (a kill loses
+            # what it had not written, about the last 30 s).
+            subprocess.run(  # noqa: S603 - argv list, no shell
+                [self._kern, "stop", self.name], capture_output=True, timeout=60, check=False
+            )
         subprocess.run(  # noqa: S603 - argv list, no shell
             [self._kern, "rm", "-f", self.name], capture_output=True, timeout=60, check=False
         )
@@ -10422,6 +10433,8 @@ def browser(
     network: bool = True,
     egress_allow: "tuple[str, ...] | list[str]" = (),
     size: "str | None" = None,
+    profile: "str | None" = None,
+    ca: "tuple[str, ...] | list[str]" = (),
     timeout_s: int = 300,
 ) -> Browser:
     """Start a browser for an AI agent: Chromium in a kern container, with its own sandbox on, driven
@@ -10429,7 +10442,10 @@ def browser(
 
     ``desktop=True`` adds a visible browser on a virtual display, shown at ``desktop_url`` behind a
     password made for the box. ``network=False`` gives it no network; ``egress_allow`` limits it to
-    those hosts. ``timeout_s`` bounds the start, an image pull included.
+    those hosts. ``profile`` keeps cookies and logins across browsers (the volume
+    ``kern-browser-profile-NAME``; ``close()`` stops the browser first so they are written). ``ca``
+    names PEM files of certificate authorities to trust besides Chromium's own (certificates only).
+    ``timeout_s`` bounds the start, an image pull included.
 
     >>> with kern_sandbox.browser(url="https://example.com") as b:
     ...     pw_browser = playwright.chromium.connect_over_cdp(b.cdp_url)
@@ -10451,6 +10467,10 @@ def browser(
         argv += ["--egress-allow", host]
     if size:
         argv += ["--size", size]
+    if profile:
+        argv += ["--profile", profile]
+    for f in ca:
+        argv += ["--ca", os.path.abspath(f)]
     try:
         r = subprocess.run(  # noqa: S603 - argv list, no shell
             argv, capture_output=True, timeout=timeout_s, check=False
@@ -10475,4 +10495,5 @@ def browser(
         d = json.loads(out[-1])
     except ValueError as e:
         raise SandboxError(f"kern browser {box!r}: unexpected answer {out[-1][:200]!r}") from e
-    return Browser(d["name"], d["cdp"], d["ws"], d.get("desktop"), int(d.get("ready_ms", 0)), kern)
+    return Browser(d["name"], d["cdp"], d["ws"], d.get("desktop"), int(d.get("ready_ms", 0)), kern,
+                   d.get("desktop_https"), d.get("profile"))

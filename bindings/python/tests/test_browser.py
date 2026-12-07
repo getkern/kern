@@ -84,3 +84,16 @@ def test_copy_out_is_kern_cp_from_the_box(fake_kern):
     b = k.browser("web3")
     b.copy_out("/tmp/playwright-artifacts-x/1", "/tmp/out.csv")
     assert ["cp", "web3:/tmp/playwright-artifacts-x/1", "/tmp/out.csv"] in fake_kern()
+
+
+def test_a_profile_and_a_ca_reach_kern_and_close_stops_first(fake_kern, tmp_path):
+    ca = tmp_path / "ca.pem"
+    ca.write_text("x")
+    b = k.browser("prof", profile="work", ca=[str(ca)])
+    argv = [c for c in fake_kern() if c[:1] == ["browser"]][0]
+    assert argv[argv.index("--profile") + 1] == "work"
+    assert argv[argv.index("--ca") + 1] == str(ca)
+    b.profile = "work"
+    b.close()
+    tail = [c for c in fake_kern() if c[:1] in (["stop"], ["rm"])]
+    assert tail == [["stop", "prof"], ["rm", "-f", "prof"]]

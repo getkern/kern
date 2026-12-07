@@ -76,12 +76,69 @@ pub struct Verb {
     pub json: bool,
     /// `kern browser ls`: the running browsers and their URLs, instead of starting one.
     pub list: bool,
+    /// `--profile NAME`: cookies and logins kept in the volume `kern-browser-profile-NAME`.
+    pub profile: Option<String>,
+    /// `--ca FILE` (repeatable): certificate authorities Chromium trusts besides its own.
+    pub ca: Vec<String>,
+}
+
+/// The volume a profile is kept in.
+fn profile_volume(name: &str) -> String {
+    format!("kern-browser-profile-{name}")
+}
+
+/// A profile's name: a letter or digit, then letters, digits, `_`, `.` or `-`, at most 64. It is a
+/// volume's name and a file's, so nothing that could be a path.
+fn profile_name_ok(name: &str) -> bool {
+    let mut b = name.bytes();
+    name.len() <= 64
+        && b.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && b.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+}
+
+/// The certificates in `files`, as one base64 string for the image (`KERN_BROWSER_CA`).
+///
+/// CERTIFICATES ONLY. A file that holds a private key is refused by name before anything starts: an
+/// authority's key handed to a browser box would let whatever runs there sign for every site that
+/// authority covers. MEASURED need: a company network's authority is what a browser in a box does not
+/// trust (Chromium answered `ERR_CERT_AUTHORITY_INVALID`).
+fn read_ca(files: &[String]) -> Result<Option<String>, Error> {
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut all = String::new();
+    for f in files {
+        let meta =
+            std::fs::metadata(f).map_err(|e| Error::Cli(format!("browser: --ca {f}: {e}")))?;
+        if meta.len() > 1 << 20 {
+            return Err(Error::Cli(format!(
+                "browser: --ca {f}: larger than a certificate file can be (1 MiB)"
+            )));
+        }
+        let text = std::fs::read_to_string(f)
+            .map_err(|e| Error::Cli(format!("browser: --ca {f}: {e}")))?;
+        if text.contains("PRIVATE KEY") {
+            return Err(Error::Cli(format!(
+                "browser: --ca {f} holds a private key; give the authority's certificate alone"
+            )));
+        }
+        if !text.contains("-----BEGIN CERTIFICATE-----") {
+            return Err(Error::Cli(format!(
+                "browser: --ca {f} holds no PEM certificate (-----BEGIN CERTIFICATE-----)"
+            )));
+        }
+        all.push_str(&text);
+        if !all.ends_with('\n') {
+            all.push('\n');
+        }
+    }
+    Ok(Some(kern_common::registry_auth::b64_encode(all.as_bytes())))
 }
 
 const USAGE: &str =
-    "browser ls [--json] | browser NAME [URL] [--desktop] [--image I] [--memory M] [--cpus N] \
-     [--network MODE] [--egress-allow HOST]... [-e K=V]... [-v SRC:DST]... [--port P] \
-     [--desktop-port P] [--size WxH] [--json]";
+    "browser ls [--json] | browser NAME [URL] [--desktop] [--profile P] [--ca FILE]... [--image I] \
+     [--memory M] [--cpus N] [--network MODE] [--egress-allow HOST]... [-e K=V]... [-v SRC:DST]... \
+     [--port P] [--desktop-port P] [--size WxH] [--json]";
 
 /// Parse `rest` (what follows `browser`).
 pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
@@ -113,6 +170,17 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
             "-v" | "--volume" => v.volumes.push(value(&mut i, a)?),
             "--port" => v.port = Some(port(value(&mut i, a)?, a)?),
             "--desktop-port" => v.desktop_port = Some(port(value(&mut i, a)?, a)?),
+            "--profile" => {
+                let p = value(&mut i, a)?;
+                if !profile_name_ok(&p) {
+                    return Err(Error::Cli(format!(
+                        "browser: --profile {p:?}: a letter or digit, then letters, digits, _ . -, \
+                         at most 64"
+                    )));
+                }
+                v.profile = Some(p);
+            }
+            "--ca" => v.ca.push(value(&mut i, a)?),
             "--size" => {
                 let s = value(&mut i, a)?;
                 let ok = s
@@ -225,7 +293,13 @@ fn password() -> Result<String, Error> {
 }
 
 /// The `kern run` argv of a browser box.
-fn run_argv(v: &Verb, port: u16, desktop: Option<(u16, &str)>, v6: bool) -> Vec<String> {
+fn run_argv(
+    v: &Verb,
+    port: u16,
+    desktop: Option<(u16, &str)>,
+    v6: bool,
+    ca: Option<&str>,
+) -> Vec<String> {
     let mut a: Vec<String> = ["run", "-d", "--name", v.name.as_str()]
         .iter()
         .map(|s| (*s).to_string())
@@ -268,6 +342,19 @@ fn run_argv(v: &Verb, port: u16, desktop: Option<(u16, &str)>, v6: bool) -> Vec<
     }
     if let Some(s) = &v.size {
         a.extend(["-e".into(), format!("KERN_BROWSER_SIZE={s}")]);
+    }
+    if let Some(p) = &v.profile {
+        a.extend([
+            "-v".into(),
+            format!("{}:/profile", profile_volume(p)),
+            "-e".into(),
+            "KERN_BROWSER_PROFILE=/profile".into(),
+            "--label".into(),
+            format!("kern.browser.profile={p}"),
+        ]);
+    }
+    if let Some(c) = ca {
+        a.extend(["-e".into(), format!("KERN_BROWSER_CA={c}")]);
     }
     for e in &v.env {
         a.extend(["-e".into(), e.clone()]);
@@ -372,6 +459,8 @@ struct Up {
     desktop: Option<String>,
     /// The desktop at its `.localhost` name over HTTPS, when `kern proxy trust` turned that on.
     desktop_https: Option<String>,
+    /// The kept profile it runs with (`--profile`), if any.
+    profile: Option<String>,
     ms: u128,
 }
 
@@ -401,6 +490,7 @@ fn desktop_https_url(name: &str, pw: &str, tls_port: Option<u16>) -> Option<Stri
 struct Record {
     port: u16,
     desktop: Option<(u16, String)>,
+    profile: Option<String>,
 }
 
 impl Record {
@@ -408,6 +498,9 @@ impl Record {
         let mut s = format!("port={}\n", self.port);
         if let Some((p, pw)) = &self.desktop {
             s.push_str(&format!("desktop_port={p}\npassword={pw}\n"));
+        }
+        if let Some(p) = &self.profile {
+            s.push_str(&format!("profile={p}\n"));
         }
         s
     }
@@ -422,8 +515,22 @@ impl Record {
             (Some(p), Some(pw)) => Some((p.parse().ok()?, pw.to_string())),
             _ => None,
         };
-        Some(Record { port, desktop })
+        let profile = field("profile").map(str::to_string);
+        Some(Record {
+            port,
+            desktop,
+            profile,
+        })
     }
+}
+
+/// The running browser that uses profile `p`, if one does: its box carries the profile's label.
+fn profile_in_use(p: &str) -> Option<String> {
+    let label = format!("kern.browser.profile={p}");
+    crate::registry::list()
+        .into_iter()
+        .find(|b| b.labels.split(',').any(|l| l == label))
+        .map(|b| b.name)
 }
 
 fn records_dir() -> Option<std::path::PathBuf> {
@@ -481,6 +588,7 @@ fn list(json: bool) -> Result<i32, Error> {
                             ws: json_field(&version, "webSocketDebuggerUrl").unwrap_or_default(),
                             desktop: r.desktop.map(|(p, pw)| desktop_url(p, &pw)),
                             desktop_https,
+                            profile: r.profile,
                             ms: 0,
                         },
                     ));
@@ -496,7 +604,7 @@ fn list(json: bool) -> Result<i32, Error> {
             .iter()
             .map(|(n, u)| {
                 format!(
-                    "{{\"name\":{},\"cdp\":{},\"ws\":{},\"desktop\":{},\"desktop_https\":{}}}",
+                    "{{\"name\":{},\"cdp\":{},\"ws\":{},\"desktop\":{},\"desktop_https\":{},\"profile\":{}}}",
                     kern_common::json_str(n),
                     kern_common::json_str(&u.cdp),
                     kern_common::json_str(&u.ws),
@@ -504,6 +612,9 @@ fn list(json: bool) -> Result<i32, Error> {
                         .as_deref()
                         .map_or_else(|| "null".to_string(), kern_common::json_str),
                     u.desktop_https
+                        .as_deref()
+                        .map_or_else(|| "null".to_string(), kern_common::json_str),
+                    u.profile
                         .as_deref()
                         .map_or_else(|| "null".to_string(), kern_common::json_str)
                 )
@@ -521,6 +632,9 @@ fn list(json: bool) -> Result<i32, Error> {
         println!("  DevTools   {}", u.cdp);
         if !u.ws.is_empty() {
             println!("  WebSocket  {}", u.ws);
+        }
+        if let Some(p) = &u.profile {
+            println!("  Profile    {p}");
         }
         if let Some(d) = &u.desktop_https {
             println!("  Desktop    {d}");
@@ -563,11 +677,23 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
     } else {
         None
     };
+    let ca = read_ca(&v.ca)?;
+    // ONE BROWSER PER PROFILE: Chromium keeps a profile for one process at a time, and two boxes on
+    // one volume would each take the other's lock for a dead run's (see the image's entry point).
+    if let Some(p) = &v.profile {
+        if let Some(other) = profile_in_use(p) {
+            return Err(Error::Cli(format!(
+                "browser: profile {p:?} is in use by the running browser '{other}'; stop it first \
+                 (kern rm -f {other}) or name another profile"
+            )));
+        }
+    }
     let argv = run_argv(
         v,
         port,
         desktop.as_ref().map(|(p, pw)| (*p, pw.as_str())),
         v6,
+        ca.as_deref(),
     );
     let (code, _out, err) = kern(&argv)?;
     // WHAT `kern run` SAID GOES TO THE CALLER, a success included: its warnings are about this
@@ -625,6 +751,7 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
         desktop_https: desktop
             .as_ref()
             .and_then(|(_, pw)| desktop_https_url(&v.name, pw, tls)),
+        profile: v.profile.clone(),
         ms: t0.elapsed().as_millis(),
     };
     save_record(
@@ -632,6 +759,7 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
         &Record {
             port,
             desktop: desktop.clone(),
+            profile: v.profile.clone(),
         },
     );
     print_up(v, &up);
@@ -641,7 +769,7 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
 fn print_up(v: &Verb, up: &Up) {
     if v.json {
         println!(
-            "{{\"name\":{},\"cdp\":{},\"ws\":{},\"desktop\":{},\"desktop_https\":{},\"ready_ms\":{}}}",
+            "{{\"name\":{},\"cdp\":{},\"ws\":{},\"desktop\":{},\"desktop_https\":{},\"profile\":{},\"ready_ms\":{}}}",
             kern_common::json_str(&v.name),
             kern_common::json_str(&up.cdp),
             kern_common::json_str(&up.ws),
@@ -649,6 +777,9 @@ fn print_up(v: &Verb, up: &Up) {
                 .as_deref()
                 .map_or_else(|| "null".to_string(), kern_common::json_str),
             up.desktop_https
+                .as_deref()
+                .map_or_else(|| "null".to_string(), kern_common::json_str),
+            up.profile
                 .as_deref()
                 .map_or_else(|| "null".to_string(), kern_common::json_str),
             up.ms
@@ -669,8 +800,20 @@ fn print_up(v: &Verb, up: &Up) {
         }
         _ => {}
     }
+    if let Some(p) = &up.profile {
+        println!(
+            "  Profile    {p} (cookies and logins kept in the volume {})",
+            profile_volume(p)
+        );
+    }
     println!("  Playwright chromium.connectOverCDP(\"{}\")", up.cdp);
-    println!("  Stop       kern rm -f {}", v.name);
+    if up.profile.is_some() {
+        // A STOP LETS CHROMIUM WRITE THE PROFILE (the image asks it to close); `rm -f` kills, and
+        // what it had not written yet (it writes cookies about every 30 s) is lost.
+        println!("  Stop       kern stop {0} && kern rm {0}", v.name);
+    } else {
+        println!("  Stop       kern rm -f {}", v.name);
+    }
 }
 
 #[cfg(test)]
@@ -712,7 +855,7 @@ mod tests {
             "img:1",
         ])
         .expect("parses");
-        let a = run_argv(&v, 40001, Some((40002, "pw")), true);
+        let a = run_argv(&v, 40001, Some((40002, "pw")), true, None);
         let s = a.join(" ");
         assert!(s.starts_with("run -d --name web "));
         assert!(s.contains("--security-opt nested-userns"));
@@ -740,7 +883,7 @@ mod tests {
             .iter()
             .all(|p| p.starts_with("127.0.0.1:") || p.starts_with("[::1]:")));
         // Without IPv6, the IPv4 loopback alone.
-        let a4 = run_argv(&v, 40001, Some((40002, "pw")), false).join(" ");
+        let a4 = run_argv(&v, 40001, Some((40002, "pw")), false, None).join(" ");
         assert!(!a4.contains("[::1]") && a4.contains("-p 127.0.0.1:40001:9222"));
     }
 
@@ -805,11 +948,13 @@ mod tests {
         let r = Record {
             port: 4001,
             desktop: Some((4002, "abc".into())),
+            profile: Some("work".into()),
         };
         assert_eq!(Record::parse(&r.render()), Some(r));
         let plain = Record {
             port: 7,
             desktop: None,
+            profile: None,
         };
         assert_eq!(Record::parse(&plain.render()), Some(plain));
         assert_eq!(Record::parse("garbage"), None);
@@ -830,6 +975,41 @@ mod tests {
         );
         assert_eq!(desktop_https_url("web", "pw", None), None);
         assert_eq!(desktop_https_url("a.b", "pw", Some(8443)), None);
+    }
+
+    #[test]
+    fn a_profile_is_a_volume_and_a_ca_is_certificates_only() {
+        assert!(profile_name_ok("work") && profile_name_ok("a.b-c_1"));
+        assert!(!profile_name_ok("") && !profile_name_ok("../x") && !profile_name_ok("-x"));
+        assert!(!profile_name_ok(&"a".repeat(65)) && !profile_name_ok("a/b"));
+        assert!(parse(&["web", "--profile", "../etc"]).is_err());
+        let v = parse(&["web", "--profile", "work", "--image", "i"]).expect("parses");
+        let a = run_argv(&v, 1, None, false, Some("Q0E=")).join(" ");
+        assert!(a.contains("-v kern-browser-profile-work:/profile"), "{a}");
+        assert!(a.contains("KERN_BROWSER_PROFILE=/profile"));
+        assert!(a.contains("--label kern.browser.profile=work"));
+        assert!(a.contains("KERN_BROWSER_CA=Q0E="));
+        let dir = std::env::temp_dir().join(format!("kern-ca-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let cert = dir.join("ca.pem");
+        std::fs::write(
+            &cert,
+            "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+        )
+        .expect("write");
+        let key = dir.join("key.pem");
+        std::fs::write(&key, "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----\n").expect("write");
+        let junk = dir.join("junk.txt");
+        std::fs::write(&junk, "hello").expect("write");
+        let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        assert!(read_ca(&[path(&cert)]).expect("a certificate").is_some());
+        assert!(
+            read_ca(&[path(&key)]).is_err(),
+            "a private key must be refused"
+        );
+        assert!(read_ca(&[path(&junk)]).is_err());
+        assert!(read_ca(&[]).expect("none").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

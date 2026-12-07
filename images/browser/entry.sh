@@ -5,6 +5,10 @@
 #   KERN_BROWSER_DESKTOP=1           a visible browser on a virtual display, served on 6080
 #   KERN_BROWSER_SIZE=1280x800       the display's size (desktop) and the window's (both modes)
 #   KERN_BROWSER_VNC_PASSWORD=...    the desktop's password; a random one is made when unset
+#   KERN_BROWSER_PROFILE=DIR         the profile (cookies, logins); `kern browser --profile` mounts a
+#                                    volume at /profile and names it, else it is /tmp's, gone with the box
+#   KERN_BROWSER_CA=BASE64           PEM certificates (base64 of them) Chromium trusts besides its own:
+#                                    `kern browser --ca FILE`, for a company network's authority
 #   KERN_BROWSER_ALLOW_ORIGINS=...   origins allowed to open the DevTools WebSocket (comma-separated,
 #                                    exact): `kern browser` passes http://127.0.0.1:PORT and
 #                                    http://localhost:PORT for the port it publishes
@@ -27,6 +31,59 @@ W="${SIZE%x*}"
 H="${SIZE#*x}"
 PROFILE="${KERN_BROWSER_PROFILE:-/tmp/kern-browser-profile}"
 mkdir -p "$PROFILE"
+# WHAT IS NOT THE PROFILE STAYS OUT OF IT: Chromium's log and the desktop's password file, so a
+# profile kept in a volume carries cookies and logins and nothing of a run.
+RUN=/tmp/kern-browser-run
+mkdir -p "$RUN"; chmod 700 "$RUN"
+
+# A KEPT PROFILE'S LOCK FROM A RUN THAT ENDED HARD. Chromium marks a profile in use with Singleton*
+# links naming the host and pid; a box is a new host each time, so after a box was killed the next one
+# reads "in use by another computer" and refuses. kern starts one browser per profile at a time
+# (`kern browser --profile`), so a lock found here is a dead run's.
+rm -f "$PROFILE/SingletonLock" "$PROFILE/SingletonSocket" "$PROFILE/SingletonCookie"
+
+# A KEPT PROFILE KEEPS ITS SESSION, as Chrome's "Continue where you left off" does. MEASURED: a login
+# made in a kept profile was gone in the next browser, and the profile's cookie database was empty:
+# the site's login is a session cookie (no expiry), which Chromium writes only under that setting.
+# Merged into the profile's own Preferences, so nothing else of it changes.
+if [ -n "${KERN_BROWSER_PROFILE:-}" ]; then
+    python3 - "$PROFILE/Default/Preferences" <<'PY' || { echo "kern-browser: could not set the profile to keep its session" >&2; exit 68; }
+import json, os, sys
+path = sys.argv[1]
+os.makedirs(os.path.dirname(path), exist_ok=True)
+try:
+    with open(path) as f:
+        prefs = json.load(f)
+except (OSError, ValueError):
+    prefs = {}
+prefs.setdefault("session", {})["restore_on_startup"] = 1
+tmp = path + ".kern-tmp"
+with open(tmp, "w") as f:
+    json.dump(prefs, f)
+os.replace(tmp, path)
+PY
+fi
+
+# CERTIFICATE AUTHORITIES OF THE CALLER'S, into the NSS database Chromium reads on Linux
+# ($HOME/.pki/nssdb; HOME is /tmp, so they are imported again each start and never saved with a
+# profile). Certificates only: `kern browser --ca` refuses a file with a private key before it gets here.
+if [ -n "${KERN_BROWSER_CA:-}" ]; then
+    printf '%s' "$KERN_BROWSER_CA" | base64 -d > "$RUN/ca.pem" 2>/dev/null || {
+        echo "kern-browser: KERN_BROWSER_CA is not base64" >&2; exit 65; }
+    db="$HOME/.pki/nssdb"
+    mkdir -p "$db"
+    [ -f "$db/cert9.db" ] || certutil -N -d "sql:$db" --empty-password
+    n=0
+    awk -v dir="$RUN" '/-----BEGIN CERTIFICATE-----/{n++; f=dir"/ca-"n".pem"} f{print > f} /-----END CERTIFICATE-----/{close(f); f=""}' "$RUN/ca.pem"
+    for c in "$RUN"/ca-*.pem; do
+        [ -f "$c" ] || continue
+        n=$((n + 1))
+        certutil -A -d "sql:$db" -t "C,," -n "kern-browser-ca-$n" -i "$c" || {
+            echo "kern-browser: certutil refused certificate $n of KERN_BROWSER_CA" >&2; exit 66; }
+    done
+    [ "$n" -gt 0 ] || { echo "kern-browser: KERN_BROWSER_CA holds no certificate" >&2; exit 67; }
+    echo "kern-browser: trusting $n certificate authorit$( [ "$n" = 1 ] && echo y || echo ies) of yours"
+fi
 
 # CHROMIUM'S SANDBOX NEEDS A USER NAMESPACE, checked here so the answer is a sentence rather than
 # Chromium's own advice to pass `--no-sandbox`, which this image never does.
@@ -54,7 +111,31 @@ PIDS=""
 stop() {
     for p in $PIDS; do kill "$p" 2>/dev/null || true; done
 }
-trap 'stop; exit 143' TERM INT
+# CHROMIUM RUNS IN A SESSION OF ITS OWN (`setsid` below): `kern stop` signals the box's whole process
+# group (so a shell's child wakes at once), and in that group Chromium took the SIGTERM itself and
+# exited without writing its cookies, before this script could ask it to close (MEASURED: the
+# profile read `exit_type: SessionEnded`, its cookie database empty).
+#
+# STOPPED, CHROMIUM IS LET FINISH FIRST: it writes its cookies to the profile when it exits in order
+# (and only every so often before that). MEASURED: a login made in a kept profile was gone in the next
+# browser when this script ended at once on SIGTERM and took Chromium down with it. `kern stop`'s
+# grace is the time it gets; a kill (`kern rm -f`) still loses what was not written yet (Chromium writes
+# cookies about every 30 s on its own).
+graceful() {
+    if [ -n "${BROWSER:-}" ] && kill -0 "$BROWSER" 2>/dev/null; then
+        # Asked to close over DevTools first (cookies written); SIGTERM only if that cannot be sent.
+        if python3 /usr/local/lib/kern-browser/close.py 9223 2>/dev/null; then
+            echo "kern-browser: stopping: Chromium asked to close (cookies written)"
+        else
+            echo "kern-browser: stopping: DevTools did not take the close, Chromium sent SIGTERM"
+            kill -TERM "$BROWSER" 2>/dev/null || true
+        fi
+        i=0
+        while kill -0 "$BROWSER" 2>/dev/null && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
+    fi
+    stop
+}
+trap 'graceful; exit 143' TERM INT
 trap 'stop' EXIT
 
 # The DevTools relay: the box's 9222 to Chromium's loopback 9223.
@@ -86,17 +167,17 @@ if [ "${KERN_BROWSER_DESKTOP:-0}" = 1 ]; then
     if [ -z "$PW" ]; then
         PW=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
     fi
-    x11vnc -storepasswd "$PW" "$PROFILE/.vncpass" >/dev/null 2>&1
+    x11vnc -storepasswd "$PW" "$RUN/.vncpass" >/dev/null 2>&1
     # x11vnc on the box's loopback only: the web page (websockify) is the one way in.
-    x11vnc -display :99 -localhost -rfbport 5900 -rfbauth "$PROFILE/.vncpass" -forever -shared \
+    x11vnc -display :99 -localhost -rfbport 5900 -rfbauth "$RUN/.vncpass" -forever -shared \
         -quiet -nopw -noxdamage >/dev/null 2>&1 &
     PIDS="$PIDS $!"
     websockify --web /usr/share/novnc 0.0.0.0:6080 127.0.0.1:5900 >/dev/null 2>&1 &
     PIDS="$PIDS $!"
     echo "kern-browser: desktop on port 6080, password $PW"
-    chromium --window-position=0,0 --start-maximized "$@" 2>"$PROFILE/chromium.log" &
+    setsid chromium --window-position=0,0 --start-maximized "$@" 2>"$RUN/chromium.log" &
 else
-    chromium --headless "$@" 2>"$PROFILE/chromium.log" &
+    setsid chromium --headless "$@" 2>"$RUN/chromium.log" &
 fi
 BROWSER=$!
 PIDS="$PIDS $BROWSER"
@@ -106,7 +187,7 @@ i=0
 until python3 -c 'import urllib.request as u; u.urlopen("http://127.0.0.1:9223/json/version", timeout=1)' 2>/dev/null; do
     if ! kill -0 "$BROWSER" 2>/dev/null; then
         echo "kern-browser: Chromium exited before its DevTools port opened; its log:" >&2
-        tail -n 20 "$PROFILE/chromium.log" >&2 || true
+        tail -n 20 "$RUN/chromium.log" >&2 || true
         oom_note
         exit 72
     fi

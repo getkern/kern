@@ -35,7 +35,7 @@ COMMANDS:
     top <name>                                                     The processes of one box, `ps -ef`'s columns (as `docker top`)
     stats [--json] [--no-stream] [name...]                         Per-box memory + CPU (always a snapshot; --no-stream names that, `kern top` is the live view)
     browser ls [--json]                                            The running browsers and their URLs, the desktop's password included
-    browser <name> [url] [--desktop] [--image I] [--memory M] [--network MODE] [--egress-allow H] [--json]  A browser for AI agents, in a kern container: Chromium with its own sandbox on, DevTools on this host's loopback (--desktop: a visible one, behind a password)
+    browser <name> [url] [--desktop] [--profile P] [--ca FILE] [--network MODE] [--egress-allow H] [--json]  A browser for AI agents, in a kern container: Chromium with its own sandbox on, DevTools on this host's loopback (--desktop: a visible one, behind a password)
     sandbox run [-l python|node|sh] [--image I] [--net] [--memory M] [--gpus G] [--timeout S] <code|->  Run code in a one-off sandbox: no network (--net: the host's, loopback included), read-only, the SDKs' caps
     sandbox create <name> [--image I] [--net] [--memory M] [--gpus G] | exec <name> [-l L] <code|-> | rm <name>  A sandbox that stays up between calls
     sandbox ls [--json] | history [-n N] [--failed] [--all] [--json] | stats [--all] [--json]  Sandboxes (SDK, MCP, `sandbox run`, OpenSandbox): running now, finished, outcomes
