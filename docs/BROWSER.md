@@ -76,7 +76,9 @@ kern browser web --desktop
 The desktop line is a page on this host's loopback with the password in it, made from
 `/dev/urandom` for this box. It shows the same browser the agent drives, so a person can watch, or
 take over a step a model cannot do. Nothing of it listens on another interface: the VNC server
-listens on the box's loopback and asks for the password, and the page relays to it.
+listens on the box's loopback and asks for the password, and the page relays to it. The password is
+in the URL, as a token is in other browser services' URLs, so it is in your terminal's scrollback
+and in `kern browser ls`, and whoever reads those can open the desktop.
 
 ## What it is made of
 
@@ -94,7 +96,10 @@ listens on the box's loopback and asks for the password, and the page relays to 
   reach the port (through its gateway or the host's LAN address), and neither does another machine
   on the LAN; a box with `--network host`, which shares this host's loopback by definition, does.
 - **The image** is kern's, built from `images/browser`: Chromium, Xvfb, x11vnc and noVNC from
-  Debian's archive (Chromium, not Google Chrome). `--image` or `KERN_BROWSER_IMAGE` runs another.
+  Debian's archive (Chromium, not Google Chrome), with the fonts a screenshot of a Chinese,
+  Japanese, Korean or Thai page needs, and colour emoji (measured: without them those pages were
+  boxes). It is rebuilt at every kern release, which is how Chromium's security fixes reach it.
+  `--image` or `KERN_BROWSER_IMAGE` runs another.
 
 A browser that runs out of memory says so: the entry point reads the box's `oom_kill` count and
 names `--memory`, rather than leaving Chromium's last log line as the only words.

@@ -6,6 +6,10 @@
 # MCP tools are kern's, from outside the box: the code in the box cannot reach the thing that
 # drives it.
 #
+# REBUILT AT EVERY RELEASE: Chromium is Debian's at the time of the build, so its security fixes
+# reach the image only when it is built again. Each kern release publishes the image built that day,
+# tagged with its version.
+#
 # CHROMIUM, NOT GOOGLE CHROME: Chrome's licence limits redistributing it inside an image; Chromium is
 # Debian's, under its own licences, and the image is built here from Debian's archive.
 #
@@ -19,8 +23,14 @@
 FROM debian:trixie-slim
 
 # ONE layer, and the apt lists removed in it. `--no-install-recommends` keeps out what Chromium's
-# packaging only suggests (a desktop's worth). The fonts are the two families a page falls back to
-# for Latin text; x11vnc and the desktop's web page serve only `--desktop` and are idle otherwise.
+# packaging only suggests (a desktop's worth). x11vnc and the desktop's web page serve only
+# `--desktop` and are idle otherwise.
+#
+# THE FONTS AN AGENT'S SCREENSHOT NEEDS, the set Playwright's and Puppeteer's own images install:
+# Latin (DejaVu, Liberation, FreeFont), Chinese and Korean (WenQuanYi Zen Hei), Japanese (IPA
+# Gothic), Thai (Loma) and colour emoji. Without them a page in those scripts is boxes in a
+# screenshot. About 24 MB to download; Noto CJK (54 MB) is not taken, Zen Hei covers the same
+# characters.
 #
 # noVNC AND websockify ARE UNPACKED, NOT INSTALLED. MEASURED: as packages they pull nodejs and
 # libnode (over 53 MB, for build tools nothing here runs) and numpy (27 MB, an optional speed-up
@@ -33,6 +43,11 @@ RUN apt-get update \
         socat \
         fonts-dejavu-core \
         fonts-liberation \
+        fonts-freefont-ttf \
+        fonts-wqy-zenhei \
+        fonts-ipafont-gothic \
+        fonts-tlwg-loma-otf \
+        fonts-noto-color-emoji \
         ca-certificates \
         xvfb \
         x11vnc \
