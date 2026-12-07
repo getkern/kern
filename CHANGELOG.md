@@ -50,7 +50,9 @@ authority of yours, a system's whole bundle included (a file with a private key,
 is refused before anything starts). The desktop's page relays its WebSocket only for the whole
 password (the VNC protocol itself reads 8 characters of it), and has an HTTPS name after `kern proxy
 trust`. A part of the browser that ends (Chromium, the display, the VNC server, the relays) ends the
-box, so no surface lists a browser that no longer answers. WebGL and video work, in software.
+box, so no surface lists a browser that no longer answers, and so does reaching the box's task cap
+(8192, threads included: about 11 a tab, so memory is met first), named in its log. WebGL and video
+work, in software.
 
 **kern sandbox 0.5.0** (Python and Node): `browser()` starts one and returns its DevTools URL, its
 WebSocket URL and, with `desktop=True`, its desktop's; `close()` removes it, and a browser the program
