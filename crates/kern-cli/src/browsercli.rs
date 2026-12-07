@@ -176,11 +176,29 @@ fn default_image(ver: &str) -> String {
 
 /// A port free on this host's loopback now, for `-p 127.0.0.1:PORT:...`. Picked here, not by `-p`,
 /// because the browser has to be told its own origin before it starts (see the module doc).
-fn free_port() -> Result<u16, Error> {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
-        .map_err(|e| Error::Sandbox(format!("browser: no free port on 127.0.0.1: {e}")))
+///
+/// FREE ON ::1 TOO when this host has IPv6 (`v6`): the port is published on both loopbacks, because
+/// a client that writes `localhost` may resolve it to `::1` first (macOS, Windows), where a port
+/// published on 127.0.0.1 alone answers nothing (MEASURED: `curl http://[::1]:PORT` got no answer).
+fn free_port(v6: bool) -> Result<u16, Error> {
+    for _ in 0..32 {
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .and_then(|l| l.local_addr())
+            .map(|a| a.port())
+            .map_err(|e| Error::Sandbox(format!("browser: no free port on 127.0.0.1: {e}")))?;
+        if !v6 || std::net::TcpListener::bind(("::1", port)).is_ok() {
+            return Ok(port);
+        }
+    }
+    Err(Error::Sandbox(
+        "browser: no port free on both 127.0.0.1 and ::1 in 32 tries".into(),
+    ))
+}
+
+/// Whether this host has an IPv6 loopback to publish on. MEASURED: a VPS with `disable_ipv6=1` has
+/// none, and a `-p [::1]:...` there would make the whole start fail.
+fn has_ipv6_loopback() -> bool {
+    std::net::TcpListener::bind(("::1", 0)).is_ok()
 }
 
 /// A password for the desktop: 24 hex digits from the kernel's random source. No fallback: a
@@ -194,7 +212,7 @@ fn password() -> Result<String, Error> {
 }
 
 /// The `kern run` argv of a browser box.
-fn run_argv(v: &Verb, port: u16, desktop: Option<(u16, &str)>) -> Vec<String> {
+fn run_argv(v: &Verb, port: u16, desktop: Option<(u16, &str)>, v6: bool) -> Vec<String> {
     let mut a: Vec<String> = ["run", "-d", "--name", v.name.as_str()]
         .iter()
         .map(|s| (*s).to_string())
@@ -215,13 +233,17 @@ fn run_argv(v: &Verb, port: u16, desktop: Option<(u16, &str)>) -> Vec<String> {
     for h in &v.egress_allow {
         a.extend(["--egress-allow".into(), h.clone()]);
     }
-    a.extend([
-        "-p".into(),
-        format!("127.0.0.1:{port}:9222"),
-        "-e".into(),
-        format!("KERN_BROWSER_ALLOW_ORIGINS=http://127.0.0.1:{port},http://localhost:{port}"),
-    ]);
+    let mut origins = format!("http://127.0.0.1:{port},http://localhost:{port}");
+    a.extend(["-p".into(), format!("127.0.0.1:{port}:9222")]);
+    if v6 {
+        a.extend(["-p".into(), format!("[::1]:{port}:9222")]);
+        origins.push_str(&format!(",http://[::1]:{port}"));
+    }
+    a.extend(["-e".into(), format!("KERN_BROWSER_ALLOW_ORIGINS={origins}")]);
     if let Some((dport, pw)) = desktop {
+        if v6 {
+            a.extend(["-p".into(), format!("[::1]:{dport}:6080")]);
+        }
         a.extend([
             "-p".into(),
             format!("127.0.0.1:{dport}:6080"),
@@ -341,20 +363,26 @@ struct Up {
 /// Start the browser `v` names and wait for it; the exit code to end with.
 pub fn run(v: &Verb) -> Result<i32, Error> {
     let t0 = Instant::now();
+    let v6 = has_ipv6_loopback();
     let port = match v.port {
         Some(p) => p,
-        None => free_port()?,
+        None => free_port(v6)?,
     };
     let desktop = if v.desktop {
         let dport = match v.desktop_port {
             Some(p) => p,
-            None => free_port()?,
+            None => free_port(v6)?,
         };
         Some((dport, password()?))
     } else {
         None
     };
-    let argv = run_argv(v, port, desktop.as_ref().map(|(p, pw)| (*p, pw.as_str())));
+    let argv = run_argv(
+        v,
+        port,
+        desktop.as_ref().map(|(p, pw)| (*p, pw.as_str())),
+        v6,
+    );
     let (code, _out, err) = kern(&argv)?;
     // WHAT `kern run` SAID GOES TO THE CALLER, a success included: its warnings are about this
     // browser. MEASURED on a host without passt: the box had no outbound network, `kern run` warned
@@ -469,7 +497,7 @@ mod tests {
             "img:1",
         ])
         .expect("parses");
-        let a = run_argv(&v, 40001, Some((40002, "pw")));
+        let a = run_argv(&v, 40001, Some((40002, "pw")), true);
         let s = a.join(" ");
         assert!(s.starts_with("run -d --name web "));
         assert!(s.contains("--security-opt nested-userns"));
@@ -480,7 +508,7 @@ mod tests {
         assert!(s.contains("-p 127.0.0.1:40001:9222"));
         assert!(s.contains("-p 127.0.0.1:40002:6080"));
         assert!(
-            s.contains("KERN_BROWSER_ALLOW_ORIGINS=http://127.0.0.1:40001,http://localhost:40001")
+            s.contains("KERN_BROWSER_ALLOW_ORIGINS=http://127.0.0.1:40001,http://localhost:40001,http://[::1]:40001")
         );
         assert!(s.contains("KERN_BROWSER_VNC_PASSWORD=pw"));
         assert!(s.contains("--egress-allow example.com"));
@@ -492,8 +520,13 @@ mod tests {
             .filter(|(f, _)| *f == "-p")
             .map(|(_, p)| p)
             .collect();
-        assert_eq!(ports.len(), 2);
-        assert!(ports.iter().all(|p| p.starts_with("127.0.0.1:")));
+        assert_eq!(ports.len(), 4);
+        assert!(ports
+            .iter()
+            .all(|p| p.starts_with("127.0.0.1:") || p.starts_with("[::1]:")));
+        // Without IPv6, the IPv4 loopback alone.
+        let a4 = run_argv(&v, 40001, Some((40002, "pw")), false).join(" ");
+        assert!(!a4.contains("[::1]") && a4.contains("-p 127.0.0.1:40001:9222"));
     }
 
     #[test]
