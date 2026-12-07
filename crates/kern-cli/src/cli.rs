@@ -5660,13 +5660,23 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                 "--egress-allow" => {
                     i += 1;
                     if let Some(v) = rest.get(i) {
-                        // comma-separated and repeatable; empties filtered.
+                        // comma-separated and repeatable; empty entries between commas skipped.
+                        let before = egress_allow.len();
                         egress_allow.extend(
                             v.split(',')
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                                 .map(String::from),
                         );
+                        // A VALUE THAT NAMES NO HOST IS REFUSED, NOT DROPPED: it left the list empty,
+                        // and an empty list is no restriction. MEASURED: `--egress-allow ""` (or " ",
+                        // or ",") gave the box the whole network, the opposite of what was asked.
+                        if egress_allow.len() == before {
+                            return Err(Error::Cli(format!(
+                                "--egress-allow {v:?} names no host; give at least one \
+                                 (--egress-allow pypi.org), or turn the network off with --network none"
+                            )));
+                        }
                     }
                 }
                 // READ NOW, RESOLVED AT THE START: a mistyped rule stops the command here, and the

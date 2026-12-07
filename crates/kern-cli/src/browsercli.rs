@@ -219,7 +219,16 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
             "--memory" | "-m" => v.memory = Some(value(&mut i, a)?),
             "--cpus" => v.cpus = Some(value(&mut i, a)?),
             "--network" | "--net" => v.network = Some(value(&mut i, a)?),
-            "--egress-allow" => v.egress_allow.push(value(&mut i, a)?),
+            "--egress-allow" => {
+                let h = value(&mut i, a)?;
+                // Refused here as `kern run` refuses it: an empty list is no restriction at all.
+                if h.split(',').all(|x| x.trim().is_empty()) {
+                    return Err(Error::Cli(format!(
+                        "browser: --egress-allow {h:?} names no host; give one, or use --network none"
+                    )));
+                }
+                v.egress_allow.push(h);
+            }
             "-e" | "--env" => v.env.push(value(&mut i, a)?),
             "-v" | "--volume" => v.volumes.push(value(&mut i, a)?),
             "--port" => v.port = Some(port(value(&mut i, a)?, a)?),
@@ -239,7 +248,11 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
                 let s = value(&mut i, a)?;
                 let ok = s
                     .split_once('x')
-                    .is_some_and(|(w, h)| w.parse::<u16>().is_ok() && h.parse::<u16>().is_ok());
+                    // At least 1x1: MEASURED, 0x0 started a browser with no window to draw in.
+                    .is_some_and(|(w, h)| {
+                        w.parse::<u16>().is_ok_and(|n| n > 0)
+                            && h.parse::<u16>().is_ok_and(|n| n > 0)
+                    });
                 if !ok {
                     return Err(Error::Cli(format!(
                         "browser: --size {s:?} is not WIDTHxHEIGHT"
@@ -939,6 +952,9 @@ mod tests {
         assert!(parse(&["web", "--port", "0"]).is_err());
         assert!(parse(&["web", "--port", "70000"]).is_err());
         assert!(parse(&["web", "--size", "big"]).is_err());
+        assert!(parse(&["web", "--size", "0x0"]).is_err());
+        assert!(parse(&["web", "--egress-allow", ""]).is_err());
+        assert!(parse(&["web", "--egress-allow", " , "]).is_err());
         assert!(parse(&["web", "--desktop-port", "6080"]).is_err());
         assert!(parse(&["web", "--frobnicate"]).is_err());
         assert!(parse(&["web", "u1", "u2"]).is_err());

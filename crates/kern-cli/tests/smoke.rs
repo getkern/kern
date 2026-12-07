@@ -3278,6 +3278,22 @@ fn a_box_behind_pasta_is_refused_by_a_closed_port() {
     );
 }
 
+/// `--egress-allow` with no host in it is refused, not dropped: an empty list is no restriction.
+/// MEASURED before: `kern run --egress-allow "" alpine wget https://example.org` reached it. Refused
+/// while reading the flags, so no box and no image are needed.
+#[test]
+fn an_egress_allow_with_no_host_is_refused() {
+    for v in ["", " ", ","] {
+        let o = kern()
+            .args(["run", "--rm", "--egress-allow", v, "alpine:latest", "true"])
+            .output()
+            .expect("kern run");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success(), "{v:?} was accepted: {err}");
+        assert!(err.contains("names no host"), "{v:?}: {err}");
+    }
+}
+
 /// `-d` with `--egress-allow`: the detached box gets its filter (refused before 2026-11-20). Checked
 /// with no internet: inside the box the pump answers on the proxy port, which only happens once the
 /// filter was delivered the box's PID 1; after `stop` the box is gone with it.
