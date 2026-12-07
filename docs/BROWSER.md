@@ -182,13 +182,14 @@ namespace of its own under seccomp, and the desktop's page answered. Ready is th
 | WSL2, same, rootless | 240-247 ms | 391 ms |
 | Mac mini (Apple silicon), Lima VM of the installer, rootless | 110-166 ms | 185 ms |
 | Jetson Orin Nano, kernel 5.15, rootless and root | 468-533 ms | 699-703 ms |
-| VPS, 4 vCPU, Ubuntu 24.04, root | 638-763 ms | 887 ms |
+| VPS, 4 vCPU, Ubuntu 24.04, root (shared) | 638-945 ms | 887-1080 ms |
 | Windows 10, from PowerShell through `kern.exe` | 246 ms | |
 
-The first start after the image is pulled or built takes longer (1.3 s here). One page with the
+The VPS's range is two days' five starts each: it shares its CPUs, and one day was about 100 ms
+slower than the other. The first start after the image is pulled or built takes longer (1.3 s here). One page with the
 desktop: 214-240 MB of memory. A page, a DOM read and a PNG screenshot over CDP from the host:
 328 ms. On the Mac the DevTools port and the desktop are reached from macOS itself, and the Python
-SDK's `browser()` runs there; on Windows from Windows itself, `localhost` and `[::1]` included. The
+and Node SDKs' `browser()` run there (Node: start, DevTools, the desktop, `copyOut`, a profile, `close()`); on Windows from Windows itself, `localhost` and `[::1]` included. The
 ports are published on `127.0.0.1` and, where the host has one, on `[::1]`, so a client that writes
 `localhost` reaches them however it resolves it.
 
