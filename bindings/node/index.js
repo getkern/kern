@@ -9167,6 +9167,14 @@ async function browser(opts = {}) {
   }
   const lines = out.trim().split("\n").filter(Boolean);
   if (code !== 0 || lines.length === 0) {
+    if (err.includes("unknown command 'browser'")) {
+      // A kern from before `kern browser` (0.63.0): said as what to do, not as kern's words.
+      const ver = (spawnSync(kern, ["--version"], { encoding: "utf8", timeout: 10000 }).stdout || "").trim();
+      throw new SandboxError(
+        `browser() needs kern 0.63.0 or later, and ${kern} is ${ver || "older"}: ` +
+          "update it with `kern self-update` (or the install line)",
+      );
+    }
     throw new SandboxError(`kern browser '${box}' failed (exit ${code}): ${err.trim().slice(0, 2000)}`);
   }
   let d;

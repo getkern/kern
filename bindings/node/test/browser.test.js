@@ -19,6 +19,7 @@ const fs = require("fs");
 const a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(a) + "\\n");
 if (a.length === 1 && a[0] === "--version") { console.log("kern 0.62.0"); process.exit(0); }
+if (a[0] === "browser" && a.includes("old-kern")) { process.stderr.write("error: unknown command 'browser'\\n"); process.exit(1); }
 if (a[0] === "browser") {
   if (a.includes("fail-me")) { process.stderr.write("error: no such image\\n"); process.exit(125); }
   const d = a.includes("--desktop") ? "http://127.0.0.1:2/vnc.html?password=x" : null;
@@ -95,5 +96,12 @@ test(
     const b = await kern.browser();
     assert.match(b.name, /^kbrowser-[0-9a-f]{12}$/);
     await assert.rejects(kern.browser({ name: "x", image: "fail-me" }), /exit 125/);
+  }),
+);
+
+test(
+  "a kern without the verb is named with what to do",
+  withKern(async (kern) => {
+    await assert.rejects(kern.browser({ name: "old-kern" }), /needs kern 0\.63\.0 or later.*kern 0\.62\.0.*self-update/);
   }),
 );

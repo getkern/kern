@@ -10447,6 +10447,15 @@ def browser(
     out = r.stdout.decode("utf-8", "replace").strip().splitlines()
     if r.returncode != 0 or not out:
         err = r.stderr.decode("utf-8", "replace").strip()
+        if "unknown command 'browser'" in err:
+            # A kern from before `kern browser` (0.63.0): said as what to do, not as kern's words.
+            ver = subprocess.run(  # noqa: S603 - argv list, no shell
+                [kern, "--version"], capture_output=True, text=True, timeout=10, check=False
+            ).stdout.strip()
+            raise SandboxError(
+                f"browser() needs kern 0.63.0 or later, and {kern} is {ver or 'older'}: "
+                "update it with `kern self-update` (or the install line)"
+            )
         raise SandboxError(f"kern browser {box!r} failed (exit {r.returncode}): {err[:2000]}")
     try:
         d = json.loads(out[-1])
