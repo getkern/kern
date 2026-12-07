@@ -845,7 +845,11 @@ fn exit_dir() -> io::Result<PathBuf> {
 /// `every_registry_child_is_classified` fails the build on a registry child in neither this nor
 /// [`BOX_DATA_DIRS`] - so a dir added here is protected by construction, closing the parallel-list drift
 /// that let `waitexit/` ship mountable.
-const AUTHORITATIVE_DIRS: [&str; 23] = [
+const AUTHORITATIVE_DIRS: [&str; 24] = [
+    // `browsers/` holds what `kern browser` printed for each browser (see `browsercli`): its ports and
+    // its desktop's password. A box able to read it would open a peer browser's desktop, so no box
+    // may mount it.
+    "browsers",
     // `compat-opensandbox/` holds the records of `kern compat opensandbox`: each sandbox's execution
     // token (what lets a client run commands in it) and its credential vault's values. A box able to
     // read it would run commands in its peers and read their keys, so no box may mount it.

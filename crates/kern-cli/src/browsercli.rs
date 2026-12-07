@@ -74,9 +74,12 @@ pub struct Verb {
     pub desktop_port: Option<u16>,
     pub size: Option<String>,
     pub json: bool,
+    /// `kern browser ls`: the running browsers and their URLs, instead of starting one.
+    pub list: bool,
 }
 
-const USAGE: &str = "browser NAME [URL] [--desktop] [--image I] [--memory M] [--cpus N] \
+const USAGE: &str =
+    "browser ls [--json] | browser NAME [URL] [--desktop] [--image I] [--memory M] [--cpus N] \
      [--network MODE] [--egress-allow HOST]... [-e K=V]... [-v SRC:DST]... [--port P] \
      [--desktop-port P] [--size WxH] [--json]";
 
@@ -136,6 +139,16 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
             }
         }
         i += 1;
+    }
+    // `ls` lists; a browser cannot be named `ls`, as a sandbox cannot.
+    if v.name == "ls" {
+        if v.url.is_some() || v.desktop || v.image.is_some() || v.port.is_some() {
+            return Err(Error::Cli(format!(
+                "browser ls takes --json only; usage: kern {USAGE}"
+            )));
+        }
+        v.list = true;
+        return Ok(v);
     }
     if v.name.is_empty() {
         return Err(Error::Usage(USAGE));
@@ -360,8 +373,141 @@ struct Up {
     ms: u128,
 }
 
+/// What a browser was started with, kept so `kern browser ls` can say it again: the desktop's
+/// password exists nowhere else kern can read back. One file per browser, mode 0600, in the
+/// runtime directory's `browsers/` (authoritative: no box mounts it).
+#[derive(Debug, PartialEq, Eq)]
+struct Record {
+    port: u16,
+    desktop: Option<(u16, String)>,
+}
+
+impl Record {
+    fn render(&self) -> String {
+        let mut s = format!("port={}\n", self.port);
+        if let Some((p, pw)) = &self.desktop {
+            s.push_str(&format!("desktop_port={p}\npassword={pw}\n"));
+        }
+        s
+    }
+
+    fn parse(text: &str) -> Option<Record> {
+        let field = |k: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('=')))
+        };
+        let port = field("port")?.parse().ok()?;
+        let desktop = match (field("desktop_port"), field("password")) {
+            (Some(p), Some(pw)) => Some((p.parse().ok()?, pw.to_string())),
+            _ => None,
+        };
+        Some(Record { port, desktop })
+    }
+}
+
+fn records_dir() -> Option<std::path::PathBuf> {
+    crate::registry::runtime_subdir_public("browsers").ok()
+}
+
+fn save_record(name: &str, r: &Record) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(dir) = records_dir() else { return };
+    let path = dir.join(name);
+    let _ = std::fs::remove_file(&path);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+    {
+        let _ = f.write_all(r.render().as_bytes());
+    }
+}
+
+/// `kern browser ls`: every running browser this user started, with its URLs. A record whose box is
+/// gone (removed, or replaced by a box that is not a browser) is dropped as it is met.
+fn list(json: bool) -> Result<i32, Error> {
+    let mut rows: Vec<(String, Up)> = Vec::new();
+    if let Some(dir) = records_dir() {
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        for name in names {
+            let path = dir.join(&name);
+            let live =
+                crate::registry::find(&name).is_some_and(|i| i.labels.contains("kern.browser"));
+            let rec = std::fs::read_to_string(&path)
+                .ok()
+                .as_deref()
+                .and_then(Record::parse);
+            match (live, rec) {
+                (true, Some(r)) => {
+                    let version = http_get(r.port, "/json/version").unwrap_or_default();
+                    rows.push((
+                        name,
+                        Up {
+                            cdp: format!("http://127.0.0.1:{}", r.port),
+                            ws: json_field(&version, "webSocketDebuggerUrl").unwrap_or_default(),
+                            desktop: r.desktop.map(|(p, pw)| desktop_url(p, &pw)),
+                            ms: 0,
+                        },
+                    ));
+                }
+                _ => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+    }
+    if json {
+        let items: Vec<String> = rows
+            .iter()
+            .map(|(n, u)| {
+                format!(
+                    "{{\"name\":{},\"cdp\":{},\"ws\":{},\"desktop\":{}}}",
+                    kern_common::json_str(n),
+                    kern_common::json_str(&u.cdp),
+                    kern_common::json_str(&u.ws),
+                    u.desktop
+                        .as_deref()
+                        .map_or_else(|| "null".to_string(), kern_common::json_str)
+                )
+            })
+            .collect();
+        println!("[{}]", items.join(","));
+        return Ok(0);
+    }
+    if rows.is_empty() {
+        println!("no browsers running (start one: kern browser NAME)");
+        return Ok(0);
+    }
+    for (n, u) in &rows {
+        println!("{n}");
+        println!("  DevTools   {}", u.cdp);
+        if !u.ws.is_empty() {
+            println!("  WebSocket  {}", u.ws);
+        }
+        if let Some(d) = &u.desktop {
+            println!("  Desktop    {d}");
+        }
+    }
+    Ok(0)
+}
+
+fn desktop_url(port: u16, pw: &str) -> String {
+    format!("http://127.0.0.1:{port}/vnc.html?autoconnect=1&resize=scale&password={pw}")
+}
+
 /// Start the browser `v` names and wait for it; the exit code to end with.
 pub fn run(v: &Verb) -> Result<i32, Error> {
+    if v.list {
+        return list(v.json);
+    }
     let t0 = Instant::now();
     let v6 = has_ipv6_loopback();
     let port = match v.port {
@@ -425,11 +571,16 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
     let up = Up {
         cdp: format!("http://127.0.0.1:{port}"),
         ws: json_field(&version, "webSocketDebuggerUrl").unwrap_or_default(),
-        desktop: desktop.as_ref().map(|(p, pw)| {
-            format!("http://127.0.0.1:{p}/vnc.html?autoconnect=1&resize=scale&password={pw}")
-        }),
+        desktop: desktop.as_ref().map(|(p, pw)| desktop_url(*p, pw)),
         ms: t0.elapsed().as_millis(),
     };
+    save_record(
+        &v.name,
+        &Record {
+            port,
+            desktop: desktop.clone(),
+        },
+    );
     print_up(v, &up);
     Ok(0)
 }
@@ -583,6 +734,24 @@ mod tests {
             w,
             vec!["kern: warning: box 'b': no outbound - pasta (passt) is not installed"]
         );
+    }
+
+    #[test]
+    fn a_record_reads_back_as_written_and_ls_parses() {
+        let r = Record {
+            port: 4001,
+            desktop: Some((4002, "abc".into())),
+        };
+        assert_eq!(Record::parse(&r.render()), Some(r));
+        let plain = Record {
+            port: 7,
+            desktop: None,
+        };
+        assert_eq!(Record::parse(&plain.render()), Some(plain));
+        assert_eq!(Record::parse("garbage"), None);
+        let v = parse(&["ls", "--json"]).expect("parses");
+        assert!(v.list && v.json);
+        assert!(parse(&["ls", "--desktop"]).is_err());
     }
 
     #[test]

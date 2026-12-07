@@ -16,6 +16,9 @@ kern browser 'web' is up in 151 ms
   Stop       kern rm -f web
 ```
 
+`kern browser ls` says it again for every browser running (`--json` for a program), the desktop's
+password included, which is kept nowhere a box can read.
+
 ## From Playwright, Puppeteer or the SDKs
 
 ```python
