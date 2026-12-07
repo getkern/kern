@@ -223,21 +223,53 @@ until python3 -c 'import urllib.request as u; u.urlopen("http://127.0.0.1:9223/j
 done
 echo "kern-browser: ready, DevTools on port 9222"
 
+# CHROMIUM'S ZYGOTE IS A PART TOO: every renderer is forked from it (in its own namespaces), and
+# Chromium does not start another. MEASURED: at the box's task cap the zygote could not fork and died,
+# and Chromium stayed up, answering DevTools with pages no renderer would ever draw. The sandboxed one
+# (not --no-zygote-sandbox), found once ready.
+ZYGOTE=""
+for p in /proc/[0-9]*; do
+    cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null) || continue
+    case "$cmd" in
+        *--no-zygote-sandbox*) ;;
+        *--type=zygote*) ZYGOTE=${p#/proc/}; break ;;
+    esac
+done
+[ -n "$ZYGOTE" ] && PARTS="$PARTS $ZYGOTE:zygote"
+
 # A PART THAT ENDS ENDS THE BOX, Chromium or a helper. MEASURED before: SIGUSR1 to x11vnc killed it,
 # and the box stayed up with `kern browser ls` still printing a desktop that no longer answered; the
 # same held for the DevTools relay. Checked twice a second; `sleep & wait` so `kern stop`'s trap runs
 # at once rather than after the sleep.
 # ALIVE IS NOT `kill -0`: a child of this shell that ended stays a zombie until waited for, and
 # `kill -0` succeeds on a zombie. The state letter in /proc says it.
+# The task cap, named when it was hit: a thread that could not start is the usual first sign.
+tasks_note() {
+    max=$(sed -n 's/^max //p' /sys/fs/cgroup/pids.events 2>/dev/null)
+    if [ -n "$max" ] && [ "$max" -gt 0 ]; then
+        echo "kern-browser: the box hit its task limit ($(cat /sys/fs/cgroup/pids.max 2>/dev/null) tasks, threads included) $max times; fewer tabs at once keep under it" >&2
+    fi
+}
 alive() {
     st=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null) || return 1
     [ -n "$st" ] && [ "${st%% *}" != Z ]
 }
 set +e
 while alive "$BROWSER"; do
+    # THE TASK CAP REACHED ENDS THE BOX TOO. MEASURED with a cap of 400: a tab could not get its
+    # renderer ("Target crashed"), and from then on every new tab crashed though most had been closed,
+    # Chromium answering DevTools all the while. A browser that may be broken is ended and the cap named.
+    hit=$(sed -n 's/^max //p' /sys/fs/cgroup/pids.events 2>/dev/null)
+    if [ -n "$hit" ] && [ "$hit" -gt 0 ]; then
+        tasks_note
+        echo "kern-browser: Chromium could not start what it needed, so the browser stops" >&2
+        graceful
+        exit 75
+    fi
     for part in $PARTS; do
         if ! alive "${part%%:*}"; then
             echo "kern-browser: ${part#*:} ended, so the browser stops (a part of it no longer answers)" >&2
+            tasks_note
             graceful
             exit 74
         fi

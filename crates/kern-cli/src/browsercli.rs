@@ -49,8 +49,13 @@ const POSTURE: &[&str] = &[
     "--ro",
     "--tmpfs",
     "/tmp:512m",
+    // TASKS, NOT PROCESSES: a cgroup counts every thread. MEASURED: 152 for the browser, about 11 a
+    // tab; with 1024 a session of about 50 heavy tabs hit the cap, Chromium's zygote could not fork
+    // and died, and the browser stayed up answering DevTools with no renderer left. 8192 is about 700
+    // tabs, past what 2 GiB holds, so memory, which says so by name, is the limit met first; it still
+    // stops a fork bomb.
     "--pids-limit",
-    "1024",
+    "8192",
     "--label",
     "kern.browser=1",
     "-e",
