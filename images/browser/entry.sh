@@ -30,7 +30,7 @@ mkdir -p "$PROFILE"
 
 # CHROMIUM'S SANDBOX NEEDS A USER NAMESPACE, checked here so the answer is a sentence rather than
 # Chromium's own advice to pass `--no-sandbox`, which this image never does.
-if ! unshare -U true 2>/dev/null; then
+if ! unshare -U -r true 2>/dev/null; then
     cat >&2 <<'MSG'
 kern-browser: this box may not make a user namespace, which Chromium's own sandbox needs.
   Run it with `kern browser NAME`, or add `--security-opt nested-userns` to `kern run`.

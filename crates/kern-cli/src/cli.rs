@@ -734,6 +734,8 @@ pub enum Command {
     Sandbox(crate::history::SandboxCmd),
     /// `kern sandbox run|create|exec|rm`: a sandbox from the shell.
     SandboxCli(crate::sandboxcli::Verb),
+    /// `kern browser NAME`: a browser for AI agents, in a kern container.
+    Browser(crate::browsercli::Verb),
     /// `kern stats [--json] [name...]`: per-box memory + CPU (all boxes, or just the named ones).
     Stats {
         json: bool,
@@ -2057,6 +2059,10 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
                     ..Default::default()
                 },
             }
+        }
+        // `browser NAME`: Chromium in a box, CDP on the loopback (see `browsercli.rs`).
+        Some("browser") => {
+            Command::Browser(crate::browsercli::parse(rest.get(1..).unwrap_or_default())?)
         }
         // `sandbox ls|history|stats`: the SDK and MCP sandboxes, live and finished (see `history.rs`).
         Some("sandbox")
@@ -8246,6 +8252,13 @@ pub fn run(args: &[String]) -> Result<(), Error> {
         ),
         Command::Stats { json, names } => commands::stats(json, &names),
         Command::Sandbox(cmd) => crate::history::sandbox_cmd(&cmd),
+        Command::Browser(verb) => {
+            let code = crate::browsercli::run(&verb)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Command::SandboxCli(verb) => {
             let code = crate::sandboxcli::run(&verb)?;
             if code != 0 {

@@ -1,0 +1,536 @@
+//! `kern browser NAME`: a browser for AI agents, in a kern container.
+//!
+//! Chromium in a box of its own (the `kern-browser` image, `images/browser`), with its own sandbox
+//! on inside the box, its DevTools protocol (CDP) on a port of this host's loopback for an agent to
+//! drive (Playwright's `connectOverCDP`, Puppeteer's `connect`, any CDP client), and with `--desktop`
+//! a visible browser on a virtual display, shown in a web page behind a password made for the box.
+//!
+//! A thin layer over `kern run -d`, re-run as this same binary, as `kern sandbox` is over `kern box`:
+//! every flag below is parsed and enforced by the code that parses the command line's. What this
+//! layer adds is the posture, the ports and the wait.
+//!
+//! THE POSTURE. `--security-opt nested-userns` (Chromium's sandbox makes a user, pid and network
+//! namespace per renderer; see `kern_isolation::set_seccomp_nested_userns`), no new privileges,
+//! every capability dropped (the renderers hold theirs inside their own namespaces), a read-only
+//! root with a `/tmp` of its own for the profile, a memory cap (2 GiB unless given) and a process
+//! cap. The network is ON, as a browser's is; `--network none` or `--egress-allow HOST` narrow it.
+//!
+//! THE PORTS ARE THIS HOST'S LOOPBACK ONLY, never every interface (a box's `-p` default): whoever
+//! reaches the DevTools port drives the browser, as with Chrome's own `--remote-debugging-port`.
+//! The DevTools WebSocket accepts the published port's own origins and no other (a web page in
+//! another tab cannot open it), and the desktop asks for a password made for this box.
+
+use crate::error::Error;
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// The image, unless `--image` or `KERN_BROWSER_IMAGE` names another.
+const IMAGE_REPO: &str = "ghcr.io/getkern/kern-browser";
+
+/// The memory cap unless `--memory` is given: Chromium with a few tabs, measured at 240 MB for one
+/// page with the desktop, and room for a heavy one.
+const DEFAULT_MEMORY: &str = "2g";
+
+/// How long the browser has to answer on its DevTools port once the box is up.
+const READY_WITHIN: Duration = Duration::from_secs(60);
+
+/// What the entry point prints once DevTools answers (`images/browser/entry.sh`).
+const READY_LINE: &str = "kern-browser: ready";
+
+/// The posture every browser box gets, before the caller's own flags.
+const POSTURE: &[&str] = &[
+    "--security-opt",
+    "nested-userns",
+    "--security-opt",
+    "no-new-privileges",
+    "--cap-drop",
+    "ALL",
+    "--ro",
+    "--tmpfs",
+    "/tmp:512m",
+    "--pids-limit",
+    "1024",
+    "--label",
+    "kern.browser=1",
+    "-e",
+    "HOME=/tmp",
+];
+
+/// `kern browser NAME [URL] [flags]`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Verb {
+    pub name: String,
+    pub url: Option<String>,
+    pub desktop: bool,
+    pub image: Option<String>,
+    pub memory: Option<String>,
+    pub cpus: Option<String>,
+    pub network: Option<String>,
+    pub egress_allow: Vec<String>,
+    pub env: Vec<String>,
+    pub volumes: Vec<String>,
+    pub port: Option<u16>,
+    pub desktop_port: Option<u16>,
+    pub size: Option<String>,
+    pub json: bool,
+}
+
+const USAGE: &str = "browser NAME [URL] [--desktop] [--image I] [--memory M] [--cpus N] \
+     [--network MODE] [--egress-allow HOST]... [-e K=V]... [-v SRC:DST]... [--port P] \
+     [--desktop-port P] [--size WxH] [--json]";
+
+/// Parse `rest` (what follows `browser`).
+pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
+    let mut v = Verb::default();
+    let mut i = 0usize;
+    let value = |i: &mut usize, flag: &str| -> Result<String, Error> {
+        *i += 1;
+        rest.get(*i)
+            .map(|s| (*s).to_string())
+            .ok_or_else(|| Error::Cli(format!("browser: {flag} needs a value")))
+    };
+    let port = |s: String, flag: &str| -> Result<u16, Error> {
+        s.parse::<u16>()
+            .ok()
+            .filter(|p| *p > 0)
+            .ok_or_else(|| Error::Cli(format!("browser: {flag} {s:?} is not a port (1-65535)")))
+    };
+    while i < rest.len() {
+        let a = rest.get(i).copied().unwrap_or_default();
+        match a {
+            "--desktop" => v.desktop = true,
+            "--json" => v.json = true,
+            "--image" => v.image = Some(value(&mut i, a)?),
+            "--memory" | "-m" => v.memory = Some(value(&mut i, a)?),
+            "--cpus" => v.cpus = Some(value(&mut i, a)?),
+            "--network" | "--net" => v.network = Some(value(&mut i, a)?),
+            "--egress-allow" => v.egress_allow.push(value(&mut i, a)?),
+            "-e" | "--env" => v.env.push(value(&mut i, a)?),
+            "-v" | "--volume" => v.volumes.push(value(&mut i, a)?),
+            "--port" => v.port = Some(port(value(&mut i, a)?, a)?),
+            "--desktop-port" => v.desktop_port = Some(port(value(&mut i, a)?, a)?),
+            "--size" => {
+                let s = value(&mut i, a)?;
+                let ok = s
+                    .split_once('x')
+                    .is_some_and(|(w, h)| w.parse::<u16>().is_ok() && h.parse::<u16>().is_ok());
+                if !ok {
+                    return Err(Error::Cli(format!(
+                        "browser: --size {s:?} is not WIDTHxHEIGHT"
+                    )));
+                }
+                v.size = Some(s);
+            }
+            f if f.starts_with('-') => {
+                return Err(Error::Cli(format!(
+                    "browser: unknown flag {f:?}; usage: kern {USAGE}"
+                )))
+            }
+            w if v.name.is_empty() => v.name = w.to_string(),
+            w if v.url.is_none() => v.url = Some(w.to_string()),
+            w => {
+                return Err(Error::Cli(format!(
+                    "browser: {w:?} after the URL; usage: kern {USAGE}"
+                )))
+            }
+        }
+        i += 1;
+    }
+    if v.name.is_empty() {
+        return Err(Error::Usage(USAGE));
+    }
+    if v.desktop_port.is_some() && !v.desktop {
+        return Err(Error::Cli(
+            "browser: --desktop-port without --desktop: there is no desktop to publish".into(),
+        ));
+    }
+    Ok(v)
+}
+
+/// The image: `--image`, else `KERN_BROWSER_IMAGE`, else this release's (`latest` for a build that
+/// is not a release, whose version is a `git describe`).
+fn image(v: &Verb) -> String {
+    if let Some(i) = &v.image {
+        return i.clone();
+    }
+    if let Some(i) = crate::global_env("KERN_BROWSER_IMAGE").and_then(|s| s.into_string().ok()) {
+        if !i.is_empty() {
+            return i;
+        }
+    }
+    default_image(kern_common::VERSION)
+}
+
+/// The image a kern of version `ver` runs: its own tag for a release (`0.63.0`), `latest` for any
+/// other build (a `git describe`, `v0.62.0-5-g…`), which has no image of its own.
+fn default_image(ver: &str) -> String {
+    // `0.0.0` is a build with no git to ask (`kern-common`'s build script), not a release.
+    let release = ver != "0.0.0"
+        && ver.split('.').count() == 3
+        && ver
+            .split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    format!("{IMAGE_REPO}:{}", if release { ver } else { "latest" })
+}
+
+/// A port free on this host's loopback now, for `-p 127.0.0.1:PORT:...`. Picked here, not by `-p`,
+/// because the browser has to be told its own origin before it starts (see the module doc).
+fn free_port() -> Result<u16, Error> {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .map_err(|e| Error::Sandbox(format!("browser: no free port on 127.0.0.1: {e}")))
+}
+
+/// A password for the desktop: 24 hex digits from the kernel's random source. No fallback: a
+/// guessable password is worse than none said out loud.
+fn password() -> Result<String, Error> {
+    let mut b = [0u8; 12];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .map_err(|e| Error::Sandbox(format!("browser: reading /dev/urandom: {e}")))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// The `kern run` argv of a browser box.
+fn run_argv(v: &Verb, port: u16, desktop: Option<(u16, &str)>) -> Vec<String> {
+    let mut a: Vec<String> = ["run", "-d", "--name", v.name.as_str()]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    a.extend(POSTURE.iter().map(|s| (*s).to_string()));
+    a.extend([
+        "--memory".into(),
+        v.memory
+            .clone()
+            .unwrap_or_else(|| DEFAULT_MEMORY.to_string()),
+    ]);
+    if let Some(c) = &v.cpus {
+        a.extend(["--cpus".into(), c.clone()]);
+    }
+    if let Some(n) = &v.network {
+        a.extend(["--network".into(), n.clone()]);
+    }
+    for h in &v.egress_allow {
+        a.extend(["--egress-allow".into(), h.clone()]);
+    }
+    a.extend([
+        "-p".into(),
+        format!("127.0.0.1:{port}:9222"),
+        "-e".into(),
+        format!("KERN_BROWSER_ALLOW_ORIGINS=http://127.0.0.1:{port},http://localhost:{port}"),
+    ]);
+    if let Some((dport, pw)) = desktop {
+        a.extend([
+            "-p".into(),
+            format!("127.0.0.1:{dport}:6080"),
+            "-e".into(),
+            "KERN_BROWSER_DESKTOP=1".into(),
+            "-e".into(),
+            format!("KERN_BROWSER_VNC_PASSWORD={pw}"),
+        ]);
+    }
+    if let Some(s) = &v.size {
+        a.extend(["-e".into(), format!("KERN_BROWSER_SIZE={s}")]);
+    }
+    for e in &v.env {
+        a.extend(["-e".into(), e.clone()]);
+    }
+    for m in &v.volumes {
+        a.extend(["-v".into(), m.clone()]);
+    }
+    a.push(image(v));
+    if let Some(u) = &v.url {
+        a.push(u.clone());
+    }
+    a
+}
+
+/// Run this binary with `argv`; `(exit code, stdout, stderr)`. The `kern run -d` it is used for
+/// returns once the box is up, so its pipes close.
+fn kern(argv: &[String]) -> Result<(i32, String, String), Error> {
+    let exe = std::env::current_exe()
+        .map_err(|e| Error::Sandbox(format!("locating this kern binary: {e}")))?;
+    let out = Command::new(exe)
+        .args(argv)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Error::Sandbox(format!("browser: running kern {}: {e}", argv.join(" "))))?;
+    Ok((
+        out.status.code().unwrap_or(1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
+}
+
+/// `GET path` on 127.0.0.1:`port`, the body, within a second.
+///
+/// READ TO `Content-Length`, NOT TO THE END. MEASURED against Chromium 156's DevTools server: an
+/// HTTP/1.0 request is closed with no answer, and HTTP/1.1 with `Connection: close` is answered and
+/// then held open, so reading to EOF waited for the timeout and `read_to_string` threw the answer
+/// away with it. The answer carries `Content-Length` (written `Content-Length:444`).
+fn http_get(port: u16, path: &str) -> Option<String> {
+    let mut s = std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_secs(1),
+    )
+    .ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
+    let mut got: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        if let Some(body) = complete_body(&got) {
+            return body;
+        }
+        match s.read(&mut buf) {
+            Ok(0) | Err(_) => return complete_body(&got).flatten(),
+            Ok(n) => got.extend_from_slice(buf.get(..n)?),
+        }
+    }
+}
+
+/// The body of a 200 answer in `got` once all of it has arrived (`Some(Some(body))`), `Some(None)`
+/// for a complete answer that is not a 200, `None` while more is due.
+fn complete_body(got: &[u8]) -> Option<Option<String>> {
+    let end = got.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(got.get(..end)?);
+    let body = got.get(end + 4..)?;
+    let len = head
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse::<usize>().ok())?;
+    if body.len() < len {
+        return None;
+    }
+    let ok = head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200");
+    Some(ok.then(|| String::from_utf8_lossy(body.get(..len).unwrap_or(body)).into_owned()))
+}
+
+/// The string value of `"key": "..."` in a flat JSON object (DevTools' `/json/version`).
+fn json_field(json: &str, key: &str) -> Option<String> {
+    let at = json.find(&format!("\"{key}\""))?;
+    let rest = json.get(at + key.len() + 2..)?;
+    let rest = rest
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start()
+        .strip_prefix('"')?;
+    Some(rest.get(..rest.find('"')?)?.to_string())
+}
+
+/// What a running browser is reached by.
+struct Up {
+    cdp: String,
+    ws: String,
+    desktop: Option<String>,
+    ms: u128,
+}
+
+/// Start the browser `v` names and wait for it; the exit code to end with.
+pub fn run(v: &Verb) -> Result<i32, Error> {
+    let t0 = Instant::now();
+    let port = match v.port {
+        Some(p) => p,
+        None => free_port()?,
+    };
+    let desktop = if v.desktop {
+        let dport = match v.desktop_port {
+            Some(p) => p,
+            None => free_port()?,
+        };
+        Some((dport, password()?))
+    } else {
+        None
+    };
+    let argv = run_argv(v, port, desktop.as_ref().map(|(p, pw)| (*p, pw.as_str())));
+    let (code, _out, err) = kern(&argv)?;
+    if code != 0 {
+        eprint!("{err}");
+        return Ok(code);
+    }
+    // READY WHEN THE ENTRY POINT SAYS SO, which it does once DevTools answers; a box that ended
+    // first is reported with its log, which says why (no user namespace, Chromium's own words).
+    let logs = vec!["logs".to_string(), v.name.clone()];
+    loop {
+        let (_, out, lerr) = kern(&logs)?;
+        if out.contains(READY_LINE) {
+            break;
+        }
+        let running = crate::registry::find(&v.name).is_some();
+        if !running || t0.elapsed() > READY_WITHIN {
+            eprintln!(
+                "kern browser: '{}' did not become ready{}; its log:",
+                v.name,
+                if running {
+                    " in 60 s"
+                } else {
+                    " (the box ended)"
+                }
+            );
+            eprint!("{out}{lerr}");
+            return Ok(1);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let version = http_get(port, "/json/version").unwrap_or_default();
+    let up = Up {
+        cdp: format!("http://127.0.0.1:{port}"),
+        ws: json_field(&version, "webSocketDebuggerUrl").unwrap_or_default(),
+        desktop: desktop.as_ref().map(|(p, pw)| {
+            format!("http://127.0.0.1:{p}/vnc.html?autoconnect=1&resize=scale&password={pw}")
+        }),
+        ms: t0.elapsed().as_millis(),
+    };
+    print_up(v, &up);
+    Ok(0)
+}
+
+fn print_up(v: &Verb, up: &Up) {
+    if v.json {
+        println!(
+            "{{\"name\":{},\"cdp\":{},\"ws\":{},\"desktop\":{},\"ready_ms\":{}}}",
+            kern_common::json_str(&v.name),
+            kern_common::json_str(&up.cdp),
+            kern_common::json_str(&up.ws),
+            up.desktop
+                .as_deref()
+                .map_or_else(|| "null".to_string(), kern_common::json_str),
+            up.ms
+        );
+        return;
+    }
+    println!("kern browser '{}' is up in {} ms", v.name, up.ms);
+    println!("  DevTools   {}", up.cdp);
+    println!("  WebSocket  {}", up.ws);
+    if let Some(d) = &up.desktop {
+        println!("  Desktop    {d}");
+    }
+    println!("  Playwright chromium.connectOverCDP(\"{}\")", up.cdp);
+    println!("  Stop       kern rm -f {}", v.name);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_flags_parse_and_a_wrong_shape_is_refused() {
+        let v = parse(&[
+            "web",
+            "https://example.com",
+            "--desktop",
+            "--memory",
+            "1g",
+            "--json",
+        ])
+        .expect("parses");
+        assert_eq!(v.name, "web");
+        assert_eq!(v.url.as_deref(), Some("https://example.com"));
+        assert!(v.desktop && v.json);
+        assert_eq!(v.memory.as_deref(), Some("1g"));
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["web", "--port", "0"]).is_err());
+        assert!(parse(&["web", "--port", "70000"]).is_err());
+        assert!(parse(&["web", "--size", "big"]).is_err());
+        assert!(parse(&["web", "--desktop-port", "6080"]).is_err());
+        assert!(parse(&["web", "--frobnicate"]).is_err());
+        assert!(parse(&["web", "u1", "u2"]).is_err());
+    }
+
+    #[test]
+    fn the_box_gets_the_posture_and_loopback_ports_only() {
+        let v = parse(&[
+            "web",
+            "https://example.com",
+            "--egress-allow",
+            "example.com",
+            "--image",
+            "img:1",
+        ])
+        .expect("parses");
+        let a = run_argv(&v, 40001, Some((40002, "pw")));
+        let s = a.join(" ");
+        assert!(s.starts_with("run -d --name web "));
+        assert!(s.contains("--security-opt nested-userns"));
+        assert!(s.contains("--security-opt no-new-privileges"));
+        assert!(s.contains("--cap-drop ALL"));
+        assert!(s.contains("--ro"));
+        assert!(s.contains("--memory 2g"));
+        assert!(s.contains("-p 127.0.0.1:40001:9222"));
+        assert!(s.contains("-p 127.0.0.1:40002:6080"));
+        assert!(
+            s.contains("KERN_BROWSER_ALLOW_ORIGINS=http://127.0.0.1:40001,http://localhost:40001")
+        );
+        assert!(s.contains("KERN_BROWSER_VNC_PASSWORD=pw"));
+        assert!(s.contains("--egress-allow example.com"));
+        assert!(s.ends_with("img:1 https://example.com"));
+        // Every published port is on the loopback.
+        let ports: Vec<&String> = a
+            .iter()
+            .zip(a.iter().skip(1))
+            .filter(|(f, _)| *f == "-p")
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(ports.len(), 2);
+        assert!(ports.iter().all(|p| p.starts_with("127.0.0.1:")));
+    }
+
+    #[test]
+    fn the_websocket_url_is_read_from_devtools_answer() {
+        let j = "{\n   \"Browser\": \"Chrome/156\",\n   \"webSocketDebuggerUrl\": \"ws://127.0.0.1:4/devtools/browser/ab-12\"\n}";
+        assert_eq!(
+            json_field(j, "webSocketDebuggerUrl").as_deref(),
+            Some("ws://127.0.0.1:4/devtools/browser/ab-12")
+        );
+        assert_eq!(json_field(j, "missing"), None);
+    }
+
+    #[test]
+    fn a_release_runs_its_own_image_and_any_other_build_latest() {
+        assert_eq!(
+            default_image("0.63.0"),
+            "ghcr.io/getkern/kern-browser:0.63.0"
+        );
+        assert_eq!(
+            default_image("v0.62.0-5-ge60e2ca8"),
+            "ghcr.io/getkern/kern-browser:latest"
+        );
+        assert_eq!(
+            default_image("0.0.0-dirty"),
+            "ghcr.io/getkern/kern-browser:latest"
+        );
+        assert_eq!(default_image("1..2"), "ghcr.io/getkern/kern-browser:latest");
+        assert_eq!(
+            default_image("0.0.0"),
+            "ghcr.io/getkern/kern-browser:latest"
+        );
+    }
+
+    #[test]
+    fn an_answer_is_complete_at_its_content_length() {
+        let head = b"HTTP/1.1 200 OK\r\nContent-Type:application/json\r\nContent-Length:5\r\n\r\n";
+        let mut a = head.to_vec();
+        assert_eq!(complete_body(&a), None);
+        a.extend_from_slice(b"{\"a\"");
+        assert_eq!(complete_body(&a), None);
+        a.push(b'}');
+        assert_eq!(complete_body(&a), Some(Some("{\"a\"}".to_string())));
+        let nf = b"HTTP/1.1 404 Not Found\r\nContent-Length:0\r\n\r\n";
+        assert_eq!(complete_body(nf), Some(None));
+    }
+
+    #[test]
+    fn a_password_is_24_hex_digits() {
+        let p = password().expect("urandom");
+        assert_eq!(p.len(), 24);
+        assert!(p.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(p, password().expect("urandom"));
+    }
+}

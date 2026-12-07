@@ -187,6 +187,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
     {c}top{z} --json [--tab T,..] [--stream [--interval S]]               The same frames as JSON for a program: one, or one a line every S s (NDJSON)
     {c}top{z} <name>                                                     The processes of one box, `ps -ef`'s columns (as `docker top`)
     {c}stats{z} [--json] [--no-stream] [name...]                         Per-box memory + CPU (always a snapshot; --no-stream names that, `kern top` is the live view)
+    {c}browser{z} <name> [url] [--desktop] [--image I] [--memory M] [--network MODE] [--egress-allow H] [--json]  A browser for AI agents, in a kern container: Chromium with its own sandbox on, DevTools on 127.0.0.1 (--desktop: a visible one, behind a password)
     {c}sandbox run{z} [-l python|node|sh] [--image I] [--net] [--memory M] [--gpus G] [--timeout S] <code|->  Run code in a one-off sandbox: no network (--net: the host's, loopback included), read-only, the SDKs' caps
     {c}sandbox create{z} <name> [--image I] [--net] [--memory M] [--gpus G] | {c}exec{z} <name> [-l L] <code|-> | {c}rm{z} <name>  A sandbox that stays up between calls
     {c}sandbox{z} ls [--json] | history [-n N] [--failed] [--all] [--json] | stats [--all] [--json]  Sandboxes (SDK, MCP, `sandbox run`, OpenSandbox): running now, finished, outcomes
