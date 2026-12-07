@@ -123,6 +123,8 @@ oom_note() {
 }
 
 PIDS=""
+# The helpers the browser needs, as PID:NAME: one that ends takes the box with it (see the end).
+PARTS=""
 stop() {
     for p in $PIDS; do kill "$p" 2>/dev/null || true; done
 }
@@ -155,7 +157,7 @@ trap 'stop' EXIT
 
 # The DevTools relay: the box's 9222 to Chromium's loopback 9223.
 socat TCP-LISTEN:9222,bind=0.0.0.0,fork,reuseaddr TCP:127.0.0.1:9223 &
-PIDS="$PIDS $!"
+PIDS="$PIDS $!"; PARTS="$PARTS $!:socat"
 
 set -- \
     --no-first-run \
@@ -174,7 +176,7 @@ set -- \
 if [ "${KERN_BROWSER_DESKTOP:-0}" = 1 ]; then
     export DISPLAY=:99
     Xvfb :99 -screen 0 "${W}x${H}x24" -nolisten tcp >/dev/null 2>&1 &
-    PIDS="$PIDS $!"
+    PIDS="$PIDS $!"; PARTS="$PARTS $!:Xvfb"
     i=0
     while [ ! -S /tmp/.X11-unix/X99 ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.05; done
     [ -S /tmp/.X11-unix/X99 ] || { echo "kern-browser: the virtual display did not start" >&2; exit 71; }
@@ -186,7 +188,7 @@ if [ "${KERN_BROWSER_DESKTOP:-0}" = 1 ]; then
     # x11vnc on the box's loopback only: the web page (websockify) is the one way in.
     x11vnc -display :99 -localhost -rfbport 5900 -rfbauth "$RUN/.vncpass" -forever -shared \
         -quiet -nopw -noxdamage >/dev/null 2>&1 &
-    PIDS="$PIDS $!"
+    PIDS="$PIDS $!"; PARTS="$PARTS $!:x11vnc"
     # THE VNC PASSWORD IS ONLY ITS FIRST 8 CHARACTERS: the protocol's DES key is 8 bytes. MEASURED: the
     # desktop opened with the password cut to 8 characters, and with 8 plus junk; 8 hex digits are 32
     # bits. So the page relays a WebSocket only for the WHOLE password as websockify's token, and a
@@ -194,7 +196,7 @@ if [ "${KERN_BROWSER_DESKTOP:-0}" = 1 ]; then
     printf '%s: 127.0.0.1:5900\n' "$PW" > "$RUN/vnc-tokens"
     websockify --web /usr/share/novnc --token-plugin TokenFile --token-source "$RUN/vnc-tokens" \
         0.0.0.0:6080 >/dev/null 2>&1 &
-    PIDS="$PIDS $!"
+    PIDS="$PIDS $!"; PARTS="$PARTS $!:websockify"
     echo "kern-browser: desktop on port 6080, password $PW"
     # WEBGL ON THE DESKTOP AS HEADLESS HAS IT: SwiftShader. On Xvfb Chromium otherwise picks Mesa's
     # software OpenGL (llvmpipe), which it blocklists for WebGL. MEASURED: chrome://gpu "WebGL:
@@ -221,7 +223,28 @@ until python3 -c 'import urllib.request as u; u.urlopen("http://127.0.0.1:9223/j
 done
 echo "kern-browser: ready, DevTools on port 9222"
 
+# A PART THAT ENDS ENDS THE BOX, Chromium or a helper. MEASURED before: SIGUSR1 to x11vnc killed it,
+# and the box stayed up with `kern browser ls` still printing a desktop that no longer answered; the
+# same held for the DevTools relay. Checked twice a second; `sleep & wait` so `kern stop`'s trap runs
+# at once rather than after the sleep.
+# ALIVE IS NOT `kill -0`: a child of this shell that ended stays a zombie until waited for, and
+# `kill -0` succeeds on a zombie. The state letter in /proc says it.
+alive() {
+    st=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null) || return 1
+    [ -n "$st" ] && [ "${st%% *}" != Z ]
+}
 set +e
+while alive "$BROWSER"; do
+    for part in $PARTS; do
+        if ! alive "${part%%:*}"; then
+            echo "kern-browser: ${part#*:} ended, so the browser stops (a part of it no longer answers)" >&2
+            graceful
+            exit 74
+        fi
+    done
+    sleep 0.5 &
+    wait $!
+done
 wait "$BROWSER"
 code=$?
 set -e
