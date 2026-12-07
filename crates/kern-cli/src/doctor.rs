@@ -1315,14 +1315,28 @@ fn check_browser() -> R {
     )
 }
 
-fn browser_check(restrict: Option<i64>, label: Option<&str>) -> R {
+/// The remedy where `kern browser` needs kern's AppArmor profile.
+const BROWSER_PROFILE_REMEDY: &str =
+    "kern doctor --apparmor-profile | sudo tee /etc/apparmor.d/kern \
+     >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/kern";
+
+/// Whether Chromium's sandbox needs kern's AppArmor profile here and this process runs without it.
+/// `restrict` is `kernel.apparmor_restrict_unprivileged_userns`, `label` this process's AppArmor
+/// label (`unconfined`, or `kern (unconfined)` under kern's profile). The one place this is decided:
+/// the check and the `info` line both read it.
+fn browser_needs_profile(restrict: Option<i64>, label: Option<&str>) -> bool {
     let under_profile = label
         .map(str::trim)
         .is_some_and(|l| !l.is_empty() && !l.starts_with("unconfined"));
-    if restrict == Some(1) && !under_profile {
+    restrict == Some(1) && !under_profile
+}
+
+fn browser_check(restrict: Option<i64>, label: Option<&str>) -> R {
+    if browser_needs_profile(restrict, label) {
         R::Warn(
-            "kern browser: Chromium's sandbox needs kern's AppArmor profile here, as root too".into(),
-            "kern doctor --apparmor-profile | sudo tee /etc/apparmor.d/kern >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/kern".into(),
+            "kern browser: Chromium's sandbox needs kern's AppArmor profile here, as root too"
+                .into(),
+            BROWSER_PROFILE_REMEDY.into(),
         )
     } else {
         R::ok("kern browser: Chromium's own sandbox can run in a box".into())
@@ -1330,17 +1344,12 @@ fn browser_check(restrict: Option<i64>, label: Option<&str>) -> R {
 }
 
 /// The `browser` line: whether Chromium's own sandbox can start in a box here (see `kern browser`).
-/// `restrict` is `kernel.apparmor_restrict_unprivileged_userns`, `label` this process's AppArmor
-/// label (`unconfined`, or `kern (unconfined)` under kern's profile).
 fn browser_verdict(restrict: Option<i64>, label: Option<&str>, pasta: bool) -> String {
-    let under_profile = label
-        .map(str::trim)
-        .is_some_and(|l| !l.is_empty() && !l.starts_with("unconfined"));
-    let mut s = if restrict == Some(1) && !under_profile {
-        "kern browser needs kern's AppArmor profile here (Ubuntu's user namespace restriction, as root \
-         too): kern doctor --apparmor-profile | sudo tee /etc/apparmor.d/kern >/dev/null && sudo \
-         apparmor_parser -r /etc/apparmor.d/kern"
-            .to_string()
+    let mut s = if browser_needs_profile(restrict, label) {
+        format!(
+            "kern browser needs kern's AppArmor profile here (Ubuntu's user namespace restriction, as \
+             root too): {BROWSER_PROFILE_REMEDY}"
+        )
     } else {
         "ready: Chromium's own sandbox can run in a box (`kern browser NAME`)".to_string()
     };

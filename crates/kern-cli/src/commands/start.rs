@@ -2532,9 +2532,10 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
     // refused, by name, rather than allowed with a guarantee that no longer holds.
     if args.nested_userns
         && args.cap_add.iter().any(|c| {
-            let c = c.trim().to_ascii_uppercase();
-            let c = c.strip_prefix("CAP_").unwrap_or(&c);
-            c == "SYS_ADMIN" || c == "ALL"
+            // Names read by the one reader `caps::resolve` uses (`CAP_` or not, any case).
+            c.trim().eq_ignore_ascii_case("ALL")
+                || crate::caps::cap_num(c)
+                    .is_some_and(|n| Some(n) == crate::caps::cap_num("SYS_ADMIN"))
         })
     {
         return Err(Error::Sandbox(

@@ -499,7 +499,8 @@ fn emit_kill_prologue(allow_nesting: bool, userns: bool) -> Vec<libc::sock_filte
         prog.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
     }
     let ptrace_ok = ptrace_permitted();
-    // UNDER `nested-userns` `unshare` is judged by its FLAGS (`emit_userns_rules`), not by number.
+    // UNDER `nested-userns` `unshare` is judged by its FLAGS (the namespace flag check, see
+    // `set_seccomp_nested_userns`), not by number.
     let unshare_by_flags = !allow_nesting && userns;
     for nr in denylist(allow_nesting) {
         if ptrace_ok && nr == libc::SYS_ptrace {
@@ -607,7 +608,6 @@ fn emit_ioctl_tty_inject_rule(prog: &mut Vec<libc::sock_filter>) {
     prog.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
 }
 
-/// `TIOCSTI` and `TIOCLINUX` from `asm-generic/ioctls.h` (the same numbers on x86_64 and aarch64).
 /// The `unshare` rule of a `nested-userns` box, appended to `prog`: allowed, by number. Needed in the
 /// allowlist only, where `unshare` is outside the searched numbers (`clone` is inside them, and the
 /// flag check that would refuse it is skipped). Leaves `nr` intact for what follows.
@@ -621,6 +621,7 @@ fn emit_userns_unshare_allow(prog: &mut Vec<libc::sock_filter>) {
     prog.push(jump(BPF_JMP | BPF_JA, JA_ALLOW, 0, 0));
 }
 
+/// `TIOCSTI` and `TIOCLINUX` from `asm-generic/ioctls.h` (the same numbers on x86_64 and aarch64).
 const TIOCSTI: u32 = 0x5412;
 const TIOCLINUX: u32 = 0x541C;
 
@@ -1432,7 +1433,7 @@ pub fn set_extra_deny(names: &[String]) -> Result<(), String> {
 /// slice is read-only to the kernel, which copies the program into its own storage at `PR_SET_SECCOMP`.
 fn cached_program(mode: SeccompFilter, allow_nesting: bool) -> &'static [libc::sock_filter] {
     use std::sync::OnceLock;
-    // `nested_userns` changes the program too (`emit_userns_rules`), so it is part of the key: a
+    // `nested_userns` changes the program too (`emit_kill_prologue`, `emit_userns_unshare_allow`), so it is part of the key: a
     // process that built one variant never hands it out for the other.
     static SLOTS: [OnceLock<Vec<libc::sock_filter>>; 12] = [const { OnceLock::new() }; 12];
     let mode_idx = match mode {
@@ -2524,9 +2525,6 @@ mod tests {
         );
     }
 
-    /// The `OnceLock` cache in `install` must serve the SAME bytes a fresh build would, for every
-    /// `(mode, allow_nesting)` - a drift would install a filter different from the one every other test
-    /// in this file validates, silently.
     #[test]
     fn nested_userns_allows_namespaces_and_nothing_else() {
         use super::{build_allowlist_filter_with, build_filter_with};
@@ -2617,6 +2615,9 @@ mod tests {
         }
     }
 
+    /// The `OnceLock` cache in `install` must serve the SAME bytes a fresh build would, for every
+    /// `(mode, allow_nesting)` - a drift would install a filter different from the one every other test
+    /// in this file validates, silently.
     #[test]
     fn cached_program_is_byte_identical_to_a_fresh_build() {
         for mode in [

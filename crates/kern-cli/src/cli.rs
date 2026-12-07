@@ -3945,7 +3945,7 @@ fn millis_or_duration(v: &str) -> Option<u64> {
     Some(ns / 1_000_000)
 }
 
-fn secs_or_duration(v: &str) -> Option<u64> {
+pub(crate) fn secs_or_duration(v: &str) -> Option<u64> {
     let v = v.trim();
     if let Ok(n) = v.parse::<u64>() {
         return Some(n);
@@ -4646,6 +4646,26 @@ fn split_equals_flags<'a>(
         }
     }
     Ok(out)
+}
+
+/// The hosts one `--egress-allow` value names: comma-separated, spaces trimmed, empty entries between
+/// commas skipped. A VALUE THAT NAMES NO HOST IS REFUSED, NOT DROPPED: it left the list empty, and an
+/// empty list is no restriction. MEASURED: `--egress-allow ""` (or " ", or ",") gave the box the whole
+/// network, the opposite of what was asked. `kern browser` checks its own with this too.
+pub(crate) fn egress_allow_hosts(v: &str) -> Result<Vec<String>, Error> {
+    let hosts: Vec<String> = v
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if hosts.is_empty() {
+        return Err(Error::Cli(format!(
+            "--egress-allow {v:?} names no host; give at least one (--egress-allow pypi.org), or \
+             turn the network off with --network none"
+        )));
+    }
+    Ok(hosts)
 }
 
 fn parse_box(rest: &[&str]) -> Result<Command, Error> {
@@ -5660,23 +5680,7 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                 "--egress-allow" => {
                     i += 1;
                     if let Some(v) = rest.get(i) {
-                        // comma-separated and repeatable; empty entries between commas skipped.
-                        let before = egress_allow.len();
-                        egress_allow.extend(
-                            v.split(',')
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(String::from),
-                        );
-                        // A VALUE THAT NAMES NO HOST IS REFUSED, NOT DROPPED: it left the list empty,
-                        // and an empty list is no restriction. MEASURED: `--egress-allow ""` (or " ",
-                        // or ",") gave the box the whole network, the opposite of what was asked.
-                        if egress_allow.len() == before {
-                            return Err(Error::Cli(format!(
-                                "--egress-allow {v:?} names no host; give at least one \
-                                 (--egress-allow pypi.org), or turn the network off with --network none"
-                            )));
-                        }
+                        egress_allow.extend(egress_allow_hosts(v)?);
                     }
                 }
                 // READ NOW, RESOLVED AT THE START: a mistyped rule stops the command here, and the
