@@ -802,13 +802,25 @@ esac
 # on a stock Ubuntu 24.04.4 cloud image: install succeeds, and the first command in the README fails.
 # The installer cannot fix it (the remedies need root, and this script may be piped into a plain sh),
 # but a reader who is told before trying loses a minute instead of an evening.
+# AS ROOT THE BOXES START WITHOUT IT, and `kern browser` does not: Chromium's own sandbox makes user
+# namespaces inside the box, where the box holds no capability, so the restriction applies to them
+# too. MEASURED on the VPS (Ubuntu 24.04, root): boxes ran, `kern browser` stopped until the profile
+# was loaded. Said apart, because "no box can start" is false there.
 if [ -z "${KERN_INSTALL_FROM_MAC:-}" ] &&
   [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
-  printf "\n${DIM}    note: this host restricts unprivileged user namespaces (Ubuntu 23.10+ default),${ZZ}\n"
-  printf "${DIM}    which lets the namespace be created and refuses its uid map - no box can start yet.${ZZ}\n"
-  printf "${DIM}    install the profile kern carries, which keeps the restriction on for everything else:${ZZ}\n"
-  printf "      ${bindir}/kern doctor --apparmor-profile | sudo tee /etc/apparmor.d/kern >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/kern\n"
-  printf "${DIM}    then \`${bindir}/kern doctor\` should say ready. Full explanation: \`kern doctor\`.${ZZ}\n\n"
+  if [ "$(id -u)" = 0 ]; then
+    printf "\n${DIM}    note: this host restricts unprivileged user namespaces (Ubuntu 23.10+ default).${ZZ}\n"
+    printf "${DIM}    As root boxes start anyway; \`kern browser\` (Chromium's own sandbox, inside a box) needs${ZZ}\n"
+    printf "${DIM}    the profile kern carries, which keeps the restriction on for everything else:${ZZ}\n"
+    printf "      ${bindir}/kern doctor --apparmor-profile > /etc/apparmor.d/kern && apparmor_parser -r /etc/apparmor.d/kern\n\n"
+  else
+    printf "\n${DIM}    note: this host restricts unprivileged user namespaces (Ubuntu 23.10+ default),${ZZ}\n"
+    printf "${DIM}    which lets the namespace be created and refuses its uid map - no box can start yet.${ZZ}\n"
+    printf "${DIM}    install the profile kern carries (\`kern browser\` needs it too), which keeps the restriction${ZZ}\n"
+    printf "${DIM}    on for everything else:${ZZ}\n"
+    printf "      ${bindir}/kern doctor --apparmor-profile | sudo tee /etc/apparmor.d/kern >/dev/null && sudo apparmor_parser -r /etc/apparmor.d/kern\n"
+    printf "${DIM}    then \`${bindir}/kern doctor\` should say ready. Full explanation: \`kern doctor\`.${ZZ}\n\n"
+  fi
 fi
 # THE SELINUX POLICY THAT TAKES THE INTERNET AWAY FROM EVERY STACK, fixed here where it is MEASURED to
 # apply and nowhere else. On openSUSE Leap 16 (enforcing, passt-selinux 2025-04) pasta is refused every
