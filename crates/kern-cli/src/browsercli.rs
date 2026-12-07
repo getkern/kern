@@ -102,14 +102,29 @@ fn profile_name_ok(name: &str) -> bool {
 /// authority's key handed to a browser box would let whatever runs there sign for every site that
 /// authority covers. MEASURED need: a company network's authority is what a browser in a box does not
 /// trust (Chromium answered `ERR_CERT_AUTHORITY_INVALID`).
+/// Why a `--ca` file cannot be read. ON A MAC kern reads it in its VM, which sees the Mac's home and
+/// nothing else: a file outside it was "No such file or directory" with no word of why (MEASURED on a
+/// Mac mini). The check `-v` makes names the shared folders instead.
+fn ca_unreadable(f: &str, e: &std::io::Error) -> Error {
+    if crate::commands::mac_unshared_source(f, f).is_none() {
+        return Error::Cli(format!("browser: --ca {f}: {e}"));
+    }
+    let shared = crate::global_env("KERN_HOST_SHARED")
+        .map(|s| s.to_string_lossy().replace(':', ", "))
+        .unwrap_or_default();
+    Error::Cli(format!(
+        "browser: --ca {f}: the file is on the Mac outside what kern's VM shares with it ({shared}), \
+         so kern cannot read it. Put it under your home"
+    ))
+}
+
 fn read_ca(files: &[String]) -> Result<Option<String>, Error> {
     if files.is_empty() {
         return Ok(None);
     }
     let mut all = String::new();
     for f in files {
-        let meta =
-            std::fs::metadata(f).map_err(|e| Error::Cli(format!("browser: --ca {f}: {e}")))?;
+        let meta = std::fs::metadata(f).map_err(|e| ca_unreadable(f, &e))?;
         if meta.len() > 1 << 20 {
             return Err(Error::Cli(format!(
                 "browser: --ca {f}: larger than a certificate file can be (1 MiB)"
@@ -1010,6 +1025,31 @@ mod tests {
         assert!(read_ca(&[path(&junk)]).is_err());
         assert!(read_ca(&[]).expect("none").is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ON A MAC, A --ca FILE OUTSIDE THE SHARED HOME IS NAMED AS SUCH: MEASURED before, "No such file
+    /// or directory" for a file that was there on the Mac. A missing file off a Mac stays the OS's
+    /// own error.
+    #[test]
+    fn a_ca_outside_the_macs_shared_home_says_so() {
+        let _g = crate::env_guard();
+        let before = crate::global_env("KERN_HOST_SHARED");
+        let missing = format!("/tmp/kern-ca-missing-{}.pem", std::process::id());
+        crate::unset_global_env("KERN_HOST_SHARED");
+        let linux = format!("{:?}", read_ca(std::slice::from_ref(&missing)).err());
+        crate::set_global_env("KERN_HOST_SHARED", "/Users/u");
+        let mac = format!("{:?}", read_ca(std::slice::from_ref(&missing)).err());
+        let under_home = format!("{:?}", read_ca(&["/Users/u/missing.pem".to_string()]).err());
+        match before {
+            Some(v) => crate::set_global_env("KERN_HOST_SHARED", v),
+            None => crate::unset_global_env("KERN_HOST_SHARED"),
+        }
+        assert!(
+            mac.contains("outside what kern's VM shares with it (/Users/u)"),
+            "{mac}"
+        );
+        assert!(!linux.contains("outside"), "{linux}");
+        assert!(!under_home.contains("outside"), "{under_home}");
     }
 
     #[test]
