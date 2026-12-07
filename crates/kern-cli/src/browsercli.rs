@@ -370,7 +370,28 @@ struct Up {
     cdp: String,
     ws: String,
     desktop: Option<String>,
+    /// The desktop at its `.localhost` name over HTTPS, when `kern proxy trust` turned that on.
+    desktop_https: Option<String>,
     ms: u128,
+}
+
+/// The desktop at `https://6080.NAME.kern.localhost[:PORT]/`, through kern's local router, when it
+/// answers HTTPS (`kern proxy trust`, which made a certificate authority that signs names under
+/// `localhost` only and put it in this user's browsers). `None` when it does not, or when the name is
+/// not one the router takes.
+fn desktop_https_url(name: &str, pw: &str, tls_port: Option<u16>) -> Option<String> {
+    let port = tls_port?;
+    if !crate::localrouter::label_ok(name) {
+        return None;
+    }
+    let at = if port == 443 {
+        String::new()
+    } else {
+        format!(":{port}")
+    };
+    Some(format!(
+        "https://6080.{name}.kern.localhost{at}/vnc.html?autoconnect=1&resize=scale&password={pw}"
+    ))
 }
 
 /// What a browser was started with, kept so `kern browser ls` can say it again: the desktop's
@@ -448,12 +469,18 @@ fn list(json: bool) -> Result<i32, Error> {
             match (live, rec) {
                 (true, Some(r)) => {
                     let version = http_get(r.port, "/json/version").unwrap_or_default();
+                    let tls = crate::localrouter::running_tls_port();
+                    let desktop_https = r
+                        .desktop
+                        .as_ref()
+                        .and_then(|(_, pw)| desktop_https_url(&name, pw, tls));
                     rows.push((
                         name,
                         Up {
                             cdp: format!("http://127.0.0.1:{}", r.port),
                             ws: json_field(&version, "webSocketDebuggerUrl").unwrap_or_default(),
                             desktop: r.desktop.map(|(p, pw)| desktop_url(p, &pw)),
+                            desktop_https,
                             ms: 0,
                         },
                     ));
@@ -469,11 +496,14 @@ fn list(json: bool) -> Result<i32, Error> {
             .iter()
             .map(|(n, u)| {
                 format!(
-                    "{{\"name\":{},\"cdp\":{},\"ws\":{},\"desktop\":{}}}",
+                    "{{\"name\":{},\"cdp\":{},\"ws\":{},\"desktop\":{},\"desktop_https\":{}}}",
                     kern_common::json_str(n),
                     kern_common::json_str(&u.cdp),
                     kern_common::json_str(&u.ws),
                     u.desktop
+                        .as_deref()
+                        .map_or_else(|| "null".to_string(), kern_common::json_str),
+                    u.desktop_https
                         .as_deref()
                         .map_or_else(|| "null".to_string(), kern_common::json_str)
                 )
@@ -492,8 +522,18 @@ fn list(json: bool) -> Result<i32, Error> {
         if !u.ws.is_empty() {
             println!("  WebSocket  {}", u.ws);
         }
-        if let Some(d) = &u.desktop {
+        if let Some(d) = &u.desktop_https {
             println!("  Desktop    {d}");
+        }
+        if let Some(d) = &u.desktop {
+            println!(
+                "  {}{d}",
+                if u.desktop_https.is_some() {
+                    "           "
+                } else {
+                    "Desktop    "
+                }
+            );
         }
     }
     Ok(0)
@@ -568,10 +608,23 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
         std::thread::sleep(Duration::from_millis(25));
     }
     let version = http_get(port, "/json/version").unwrap_or_default();
+    // THE DESKTOP'S .localhost NAME: kern's local router (the one `compose up` starts) forwards
+    // `6080.NAME.kern.localhost` to the desktop's published port, over HTTPS once `kern proxy trust`
+    // made its certificate authority. Started here as compose starts it; it leaves by itself a few
+    // seconds after the last box with a published port.
+    let tls = if desktop.is_some() {
+        let _ = crate::localrouter::ensure();
+        crate::localrouter::running_tls_port()
+    } else {
+        None
+    };
     let up = Up {
         cdp: format!("http://127.0.0.1:{port}"),
         ws: json_field(&version, "webSocketDebuggerUrl").unwrap_or_default(),
         desktop: desktop.as_ref().map(|(p, pw)| desktop_url(*p, pw)),
+        desktop_https: desktop
+            .as_ref()
+            .and_then(|(_, pw)| desktop_https_url(&v.name, pw, tls)),
         ms: t0.elapsed().as_millis(),
     };
     save_record(
@@ -588,11 +641,14 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
 fn print_up(v: &Verb, up: &Up) {
     if v.json {
         println!(
-            "{{\"name\":{},\"cdp\":{},\"ws\":{},\"desktop\":{},\"ready_ms\":{}}}",
+            "{{\"name\":{},\"cdp\":{},\"ws\":{},\"desktop\":{},\"desktop_https\":{},\"ready_ms\":{}}}",
             kern_common::json_str(&v.name),
             kern_common::json_str(&up.cdp),
             kern_common::json_str(&up.ws),
             up.desktop
+                .as_deref()
+                .map_or_else(|| "null".to_string(), kern_common::json_str),
+            up.desktop_https
                 .as_deref()
                 .map_or_else(|| "null".to_string(), kern_common::json_str),
             up.ms
@@ -602,8 +658,16 @@ fn print_up(v: &Verb, up: &Up) {
     println!("kern browser '{}' is up in {} ms", v.name, up.ms);
     println!("  DevTools   {}", up.cdp);
     println!("  WebSocket  {}", up.ws);
-    if let Some(d) = &up.desktop {
-        println!("  Desktop    {d}");
+    match (&up.desktop_https, &up.desktop) {
+        (Some(h), Some(d)) => {
+            println!("  Desktop    {h}");
+            println!("             {d}");
+        }
+        (None, Some(d)) => {
+            println!("  Desktop    {d}");
+            println!("             (`kern proxy trust` once gives it an https://NAME.kern.localhost address)");
+        }
+        _ => {}
     }
     println!("  Playwright chromium.connectOverCDP(\"{}\")", up.cdp);
     println!("  Stop       kern rm -f {}", v.name);
@@ -752,6 +816,20 @@ mod tests {
         let v = parse(&["ls", "--json"]).expect("parses");
         assert!(v.list && v.json);
         assert!(parse(&["ls", "--desktop"]).is_err());
+    }
+
+    #[test]
+    fn the_desktops_https_name_is_the_routers() {
+        assert_eq!(
+            desktop_https_url("web", "pw", Some(8443)).as_deref(),
+            Some("https://6080.web.kern.localhost:8443/vnc.html?autoconnect=1&resize=scale&password=pw")
+        );
+        assert_eq!(
+            desktop_https_url("web", "pw", Some(443)).as_deref(),
+            Some("https://6080.web.kern.localhost/vnc.html?autoconnect=1&resize=scale&password=pw")
+        );
+        assert_eq!(desktop_https_url("web", "pw", None), None);
+        assert_eq!(desktop_https_url("a.b", "pw", Some(8443)), None);
     }
 
     #[test]
