@@ -69,6 +69,26 @@ b.copy_out(d.value.path(), "report.csv")   # kern cp NAME:PATH report.csv
 A download made by hand on the desktop lands in `/tmp/Downloads` in the box, and `kern cp
 NAME:/tmp/Downloads/FILE .` copies it out. Everything under `/tmp` goes with the box.
 
+## Sessions, logins and pages
+
+Measured with Playwright, headless and with `--desktop`, on public test sites:
+
+- **Cookies and logins last as long as the box.** A cookie a site set was there on its next page, a
+  form login reached its secure area, and a second client that connected after the first had left
+  found the same session still logged in: so a person can log in on the desktop and the agent goes on
+  from there. After `kern restart` or `kern rm`, the profile is gone (it lives in the box's `/tmp`):
+  logged out, no cookies.
+- **Navigation works as in a browser of your own:** `location.href`, `location.replace`,
+  `location.reload`, back and forward, three HTTP redirects, a meta refresh, a form `POST`, a link with
+  `target=_blank`, `alert`/`confirm`/`prompt` (they reach the agent), a page's `beforeunload`, and a
+  cross-site iframe the agent can read. A popup opened by a click opens and `window.close()` closes
+  it; one opened with no click is blocked, as Chrome's popup blocker does.
+- **HTTPS is Chromium's:** a valid certificate loads, an expired or self-signed one is refused
+  (`ERR_CERT_DATE_INVALID`, `ERR_CERT_AUTHORITY_INVALID`). A certificate authority of your own (a
+  company network) is not trusted in the box.
+- **What a site can tell:** headless, the user agent says `HeadlessChrome`, which some sites refuse;
+  with `--desktop` it says `Chrome`. `navigator.webdriver` is `false` in both.
+
 ## The desktop
 
 ```sh
