@@ -10360,6 +10360,27 @@ def run_code(
         return s.run_code(code, language=language)
 
 
+# EVERY BROWSER THIS PROCESS STARTED AND HAS NOT CLOSED, closed when the interpreter exits, as the
+# prewarmed boxes above are. MEASURED before: a script that ended without close() left its browser
+# running, Chromium and its port with it, and nothing would ever remove it. A browser meant to stay is
+# `kern browser` from a shell. Best-effort, as any atexit: a SIGKILL runs nothing.
+_LIVE_BROWSERS: "set[Browser]" = set()
+_LIVE_BROWSERS_LOCK = threading.Lock()
+
+
+def _close_live_browsers() -> None:
+    with _LIVE_BROWSERS_LOCK:
+        live = list(_LIVE_BROWSERS)
+    for b in live:
+        try:
+            b.close()
+        except Exception:
+            pass
+
+
+atexit.register(_close_live_browsers)
+
+
 class Browser:
     """A browser for AI agents, in a kern container: what :func:`browser` returns.
 
@@ -10383,6 +10404,8 @@ class Browser:
         self.ready_ms = ready_ms
         self._kern = kern
         self._closed = False
+        with _LIVE_BROWSERS_LOCK:
+            _LIVE_BROWSERS.add(self)
 
     def copy_out(self, path: str, dest: str) -> None:
         """Copy ``path`` from the browser's box to ``dest`` on this host (``kern cp``), as a file of
@@ -10403,6 +10426,8 @@ class Browser:
         if self._closed:
             return
         self._closed = True
+        with _LIVE_BROWSERS_LOCK:
+            _LIVE_BROWSERS.discard(self)
         if self.profile:
             # A STOP FIRST, so Chromium writes the profile's cookies before the box goes (a kill loses
             # what it had not written, about the last 30 s).

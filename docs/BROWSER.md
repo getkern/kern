@@ -49,7 +49,9 @@ const puppeteer = require("puppeteer-core");
 
 `browser()` (Python and Node, kern sandbox 0.5.0) takes `url`, `desktop`, `image`, `memory_mb`,
 `network`, `egress_allow` and `size`, and returns the DevTools URL, its WebSocket and, with the
-desktop, the desktop's page. `close()` removes the box. Both examples above were run as written
+desktop, the desktop's page. `close()` removes the box, and a browser the program did not
+close is removed when it exits (an exception or `process.exit()` included); a browser meant to stay
+is `kern browser` from a shell. Both examples above were run as written
 here, with Playwright 1.65.3 and puppeteer-core 26.0.0; a page, its title and a screenshot took
 420-513 ms.
 

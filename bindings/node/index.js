@@ -9092,6 +9092,28 @@ async function runCode(code, opts = {}) {
  * `connect({ browserURL: b.cdpUrl })`), `wsUrl` the browser's DevTools WebSocket, `desktopUrl` the
  * visible browser's web page with its password (`desktop: true`), else null. `close()` removes the
  * box. Mirrors the Python binding's `Browser`. */
+// EVERY BROWSER THIS PROCESS STARTED AND HAS NOT CLOSED, closed when it exits, as the prewarmed boxes
+// are. MEASURED before: `process.exit()` before `close()` left the browser running, and nothing would
+// ever remove it. A browser meant to stay is `kern browser` from a shell. Synchronous, as an "exit"
+// handler must be; best-effort, as any: a SIGKILL runs nothing.
+const LIVE_BROWSERS = new Set();
+let browserExitHooked = false;
+
+function hookBrowserExit() {
+  if (browserExitHooked) return;
+  browserExitHooked = true;
+  process.on("exit", () => {
+    for (const b of [...LIVE_BROWSERS]) {
+      try {
+        if (b.profile) spawnSync(b._kern, ["stop", b.name], { stdio: "ignore", timeout: 60_000 });
+        spawnSync(b._kern, ["rm", "-f", b.name], { stdio: "ignore", timeout: 60_000 });
+      } catch {
+        /* an exit handler must never throw */
+      }
+    }
+  });
+}
+
 class Browser {
   constructor(name, cdpUrl, wsUrl, desktopUrl, readyMs, kern, desktopHttpsUrl = null, profile = null) {
     this.name = name;
@@ -9105,6 +9127,8 @@ class Browser {
     this.readyMs = readyMs;
     this._kern = kern;
     this._closed = false;
+    LIVE_BROWSERS.add(this);
+    hookBrowserExit();
   }
 
   /** Copy `path` from the browser's box to `dest` on this host (`kern cp`), as a file of this user's.
@@ -9127,6 +9151,7 @@ class Browser {
   async close() {
     if (this._closed) return;
     this._closed = true;
+    LIVE_BROWSERS.delete(this);
     const run = (args) =>
       new Promise((resolve) => {
         const c = spawn(this._kern, args, { stdio: "ignore" });
