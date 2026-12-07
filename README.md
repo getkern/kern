@@ -68,7 +68,7 @@ kern ps
 
 `--security-profile untrusted` is the seccomp allowlist, `--cap-drop ALL` and `--read-only` in one
 flag; `--network none` leaves the box loopback only. Your compose file: [below](#run-a-whole-stack-your-docker-composeyml-unchanged).
-[examples/](examples/) holds 10 examples, one per thing kern does.
+[examples/](examples/) holds 11 examples, one per thing kern does.
 
 ### A sandbox
 

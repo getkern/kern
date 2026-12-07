@@ -1,6 +1,6 @@
 # Examples
 
-Ten examples, one per thing kern is for. Each runs as it is, cleans up after itself, and prints what
+Eleven examples, one per thing kern is for. Each runs as it is, cleans up after itself, and prints what
 it shows. `KERN=/path/to/kern` picks another binary.
 
 | example | what it shows |
@@ -15,6 +15,7 @@ it shows. `KERN=/path/to/kern` picks another binary.
 | [08-untrusted-code.sh](08-untrusted-code.sh) | code you did not write: read-only root, no network, a refused syscall, memory and process caps, one host allowed |
 | [09-precompiled-image/](09-precompiled-image/) | `kern build` an image whose standard library is compiled once, for faster sandbox calls |
 | [10-docker-tools.sh](10-docker-tools.sh) | the `docker` CLI running its containers on kern, through `kern compat docker` |
+| [11-browser.sh](11-browser.sh) | `kern browser`: Chromium with its own sandbox on, a page opened over CDP, its renderers checked, `browser ls` |
 
 ```sh
 sh examples/01-run-a-container.sh
