@@ -1,0 +1,54 @@
+# kern-browser: a browser for AI agents, in a kern container. `kern browser` runs it.
+#
+# WHAT IS IN IT, AND NOTHING ELSE. Chromium from Debian's own packages, the DevTools protocol (CDP)
+# on port 9222 for an agent to drive, and, for `kern browser --desktop`, a virtual display (Xvfb)
+# shown in a web page through x11vnc and noVNC on port 6080. A shell, files, limits, egress and the
+# MCP tools are kern's, from outside the box: the code in the box cannot reach the thing that
+# drives it.
+#
+# CHROMIUM, NOT GOOGLE CHROME: Chrome's licence limits redistributing it inside an image; Chromium is
+# Debian's, under its own licences, and the image is built here from Debian's archive.
+#
+# CHROMIUM'S OWN SANDBOX IS ON. Each process it does not trust runs in a user, pid and network
+# namespace of its own under its own seccomp filter, inside the box: two boundaries. That needs
+# `--security-opt nested-userns`, which `kern browser` sets; without it the entry point says so and
+# stops rather than falling back to `--no-sandbox`.
+#
+# Build it with kern itself:
+#     kern build -t kern-browser:local -f images/browser/Dockerfile images/browser
+FROM debian:trixie-slim
+
+# ONE layer, and the apt lists removed in it. `--no-install-recommends` keeps out what Chromium's
+# packaging only suggests (a desktop's worth). The fonts are the two families a page falls back to
+# for Latin text; x11vnc and the desktop's web page serve only `--desktop` and are idle otherwise.
+#
+# noVNC AND websockify ARE UNPACKED, NOT INSTALLED. MEASURED: as packages they pull nodejs and
+# libnode (over 53 MB, for build tools nothing here runs) and numpy (27 MB, an optional speed-up
+# websockify imports only if present). What the desktop uses is noVNC's HTML and JavaScript and
+# websockify's Python, both taken from Debian's own .debs with `dpkg -x`, beside an installed python3.
+# The large rest (LLVM, Mesa) is Chromium's own dependency, through libgbm.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        chromium \
+        socat \
+        fonts-dejavu-core \
+        fonts-liberation \
+        ca-certificates \
+        xvfb \
+        x11vnc \
+        python3 \
+ && cd /tmp \
+ && apt-get download novnc python3-websockify \
+ && for d in novnc_*.deb python3-websockify_*.deb; do dpkg -x "$d" /; done \
+ && rm -f /tmp/*.deb \
+ && rm -rf /var/lib/apt/lists/* /var/cache/apt/* \
+ && useradd -m -u 1000 -s /bin/sh browser
+
+COPY entry.sh /usr/local/bin/kern-browser-entry
+
+# 9222: the DevTools protocol. 6080: the desktop's web page (`--desktop` only).
+EXPOSE 9222 6080
+
+USER browser
+WORKDIR /home/browser
+ENTRYPOINT ["/bin/sh", "/usr/local/bin/kern-browser-entry"]
