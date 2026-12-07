@@ -162,8 +162,12 @@ and in `kern browser ls`, and whoever reads those can open the desktop.
 A browser that runs out of memory says so: the entry point reads the box's `oom_kill` count and
 names `--memory`, rather than leaving Chromium's last log line as the only words.
 
-**No GPU.** `kern browser` gives the box no card, so Chromium renders in software. Pages and
-screenshots are what was measured here; WebGL and video were not.
+**No GPU, and WebGL and video work.** `kern browser` gives the box no card, so Chromium renders in
+software (SwiftShader), headless and with `--desktop` alike. Measured, with no network: WebGL 1 and 2
+drew and read back the right pixel, and on the desktop the WebGL drawing showed through its page;
+`canPlayType` said "probably" for VP8, VP9, AV1, H.264, Opus and AAC; a WebM the page recorded from a
+canvas played back, 30 frames in 1.2 s. Software rendering is slower than a card: heavy 3D is not what
+it is for.
 
 ## Measured
 
