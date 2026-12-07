@@ -332,6 +332,10 @@ pub struct BoxRunArgs<'a> {
     /// `--security-opt seccomp-deny-extra=NAME,...`: syscalls answered EPERM in this box on top of
     /// its filter, by PID 1 and by every `kern exec` (recorded beside the box, as the kill verdict).
     pub seccomp_deny_extra: &'a [String],
+    /// `--security-opt nested-userns`: the box may make namespaces WITH a new user namespace (and only
+    /// so), which a browser's own sandbox needs; recorded beside the box, as the kill verdict, so every
+    /// `kern exec` gets the filter PID 1 got. `kern browser` sets it.
+    pub nested_userns: bool,
     /// `--oom-group`: an OOM kills the whole box (the SDKs' sandboxes); by default, one process.
     pub oom_group: bool,
     /// `--network-alias NAME` (repeatable): more names for the box in its pod's hosts file.

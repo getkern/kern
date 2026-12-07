@@ -510,7 +510,9 @@ fn help_text(p: &crate::ui::Palette) -> String {
                         `--security-opt apparmor=` form too), layered over seccomp; a missing/unloaded profile fails closed
     --security-opt V    no-new-privileges[:true|:false]; seccomp-deny=eperm|kill: a denied syscall
                         answers EPERM, as under Docker (default), or kill ends the caller with SIGSYS;
-                        seccomp-deny-extra=NAME,...: these syscalls also answer EPERM, in kern exec too
+                        seccomp-deny-extra=NAME,...: these syscalls also answer EPERM, in kern exec too;
+                        nested-userns: the box may make namespaces of its own, a user namespace first
+                        (a browser's own sandbox); mount, setns and pivot_root stay refused
     --plan              Preview the isolation sequence and any device grants, without running
 
 {b}OPTIONS:{z}

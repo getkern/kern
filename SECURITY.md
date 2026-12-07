@@ -192,6 +192,23 @@ has (65536 on a stock host; its default `user:100000:65536` lies past them).
 uid, and refused as real root, where a relaxed `mount` could reach the host-global `/proc/sys`.
 Rootless, those knobs stay unwritable: verified against `core_pattern`.
 
+### Boxes that run a browser's own sandbox (`--security-opt nested-userns`)
+Chromium confines each process it does not trust in a new user, pid and network namespace, under a
+seccomp filter of its own: a second boundary inside the box. In a default box it does not start (its
+namespaces are refused), and `--privileged` would re-allow `mount` and `setns` too, which it never
+calls. `--security-opt nested-userns` (set by `kern browser`) allows **`unshare`, and `clone` with a
+namespace flag**, and nothing else: `setns`, `mount`, `umount2`, `pivot_root`, the new mount API and
+`clone3` stay refused, for the box and for everything it starts.
+
+**The kernel holds the line on what those namespaces may be.** Any namespace but a user namespace
+needs `CAP_SYS_ADMIN` in the caller's user namespace, and a box has none in its own (the option is
+refused beside `--cap-add SYS_ADMIN`). So the box makes one only inside a user namespace it made
+first, which owns it; the capabilities it holds there act on those namespaces, and on files whose
+owner and group that namespace maps, which are only the box's own ids. What the option opens is
+kernel code reachable from a user namespace, the reason it is not a default. Measured rootless:
+`unshare -U -r` works, `unshare -m` alone is refused by the kernel, a `mount` inside the new
+namespace is refused by the filter, and Chromium starts with its own sandbox on.
+
 ### Pods share three namespaces, and one of them is the identity domain
 Read from `/proc/self/ns` in four boxes alive at the same time:
 

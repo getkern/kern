@@ -78,6 +78,8 @@ pub enum Command {
         seccomp_deny_kill: Option<bool>,
         /// `--security-opt seccomp-deny-extra=a,b` (see [`commands::BoxRunArgs::seccomp_deny_extra`]).
         seccomp_deny_extra: Vec<String>,
+        /// `--security-opt nested-userns` (see [`commands::BoxRunArgs::nested_userns`]).
+        nested_userns: bool,
         /// `--platform <os/arch>`: run that platform's image, through the kernel's binfmt handler
         /// when it is not this machine's (`docker run --platform`). `None`: this machine's.
         platform: Option<kern_oci::Platform>,
@@ -4676,6 +4678,7 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
     let mut copy_in: Vec<String> = Vec::new();
     let mut seccomp_deny_kill: Option<bool> = None;
     let mut seccomp_deny_extra: Vec<String> = Vec::new();
+    let mut nested_userns = false;
     let mut plan = false;
     let mut detached = false;
     let mut read_only = false;
@@ -6014,6 +6017,13 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                         i += 1;
                         continue;
                     }
+                    // kern's own: a namespace made WITH a new user namespace is allowed (a
+                    // browser's own sandbox); see `kern_isolation::set_seccomp_nested_userns`.
+                    if v == "nested-userns" {
+                        nested_userns = true;
+                        i += 1;
+                        continue;
+                    }
                     // kern's own: what a denied syscall gets. `eperm` is Docker's answer and the
                     // default; `kill` ends the caller with SIGSYS, a verdict a supervisor can read.
                     // kern's own: syscalls this box refuses with EPERM on top of its filter, by
@@ -6068,7 +6078,8 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                             "--security-opt {v:?}: kern has no such flag. The ones with an \
                              equivalent are apparmor= (`--apparmor`), seccomp= (the KERN_SECCOMP \
                              environment variable) and no-new-privileges[:true|:false]; kern's \
-                             own are seccomp-deny=kill|eperm and seccomp-deny-extra=NAME,..."
+                             own are seccomp-deny=kill|eperm, seccomp-deny-extra=NAME,... and \
+                             nested-userns"
                         ),
                     }));
                 }
@@ -6258,6 +6269,7 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
             copy_in,
             seccomp_deny_kill,
             seccomp_deny_extra,
+            nested_userns,
             command,
             entrypoint,
             detached,
@@ -7632,6 +7644,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
             copy_in,
             seccomp_deny_kill,
             seccomp_deny_extra,
+            nested_userns,
             command,
             entrypoint,
             detached,
@@ -7834,6 +7847,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
                     copy_in: &copy_in,
                     seccomp_deny_kill,
                     seccomp_deny_extra: &seccomp_deny_extra,
+                    nested_userns,
                     network_aliases: &network_aliases,
                     secret_envs: &secret_envs,
                     secret_mode,

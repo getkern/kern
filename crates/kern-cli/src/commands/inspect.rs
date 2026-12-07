@@ -2119,6 +2119,9 @@ fn security_opts(b: &registry::Instance) -> Vec<String> {
     if registry::box_seccomp_kills(&b.name, b.pid) {
         opts.push("seccomp-deny=kill".into());
     }
+    if registry::box_seccomp_userns(&b.name, b.pid) {
+        opts.push("nested-userns".into());
+    }
     let extra = registry::box_seccomp_extra(&b.name, b.pid);
     if !extra.is_empty() {
         opts.push(format!("seccomp-deny-extra={}", extra.join(",")));

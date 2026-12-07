@@ -90,6 +90,40 @@ pub fn deny_kills() -> bool {
     DENY_KILLS.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// `--security-opt nested-userns` (and every `kern browser`): a box may make namespaces of its own,
+/// a user namespace first. `unshare` passes, and `clone` with any `CLONE_NEW*` flag; `setns`,
+/// `mount`, `umount2`, `pivot_root`, the new mount API and `clone3` stay refused.
+///
+/// WHY THIS AND NOT `--privileged`. A browser's own sandbox (Chromium's) puts each process it does
+/// not trust in a new user, pid and network namespace and then installs its own seccomp filter: a
+/// second confinement inside the box. MEASURED (01/12): in a default box it does not start (the
+/// namespace syscalls are refused), and `--privileged` re-allows `mount` and `setns` too, which
+/// Chromium never calls. MEASURED (05/12): with a user namespace alone allowed, its zygote then forks
+/// every renderer with `clone(CLONE_NEWPID)` and NO `CLONE_NEWUSER` ("Zygote could not fork"), from
+/// inside the user namespace it made, so the flags alone cannot be the rule.
+///
+/// WHY EVERY FLAG IS SAFE TO PASS HERE: THE KERNEL HOLDS THE LINE. A namespace other than a user
+/// namespace needs `CAP_SYS_ADMIN` in the caller's user namespace, and a box holds none in its own
+/// (dropped, bounding set included; kern refuses this option beside `--cap-add SYS_ADMIN`). So a box
+/// process can make one only inside a user namespace it made itself, which then owns it: the
+/// capabilities it holds there act on those namespaces and on files whose owner AND group that
+/// namespace maps, only the box's own ids (a process maps only itself without `CAP_SETUID` above).
+/// `mount` stays refused by this filter, which every descendant inherits. What it opens is kernel code
+/// reachable from a user namespace (the reason Docker's default refuses it); that is the price, and
+/// the reason it is an option and not a default.
+static NESTED_USERNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Choose whether the filters this process installs from now on allow a namespace made with a new
+/// user namespace (see [`NESTED_USERNS`]). Set before any fork, as [`set_deny_kills`].
+pub fn set_nested_userns(on: bool) {
+    NESTED_USERNS.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// What [`set_nested_userns`] chose.
+pub fn nested_userns() -> bool {
+    NESTED_USERNS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// `ptrace(2)` IS PERMITTED IN A BOX, as Docker's default profile permits it (on kernels from 4.8)
 /// and Podman's does: `strace`, `gdb` and profilers work in a container without a flag. MEASURED
 /// before, Docker 29 and Podman 4.9 on one host: `strace true` ran in both and was refused in kern.
@@ -452,7 +486,7 @@ fn jump(code: u16, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
 /// these controls exist ONCE: a change to the arch token, the x32 guard, or the kill set applied to
 /// one builder and not the other would silently weaken whichever was missed, and both filters would
 /// still load and run. `denylist(allow_nesting)` drops the 5 nesting syscalls for a `--privileged` box.
-fn emit_kill_prologue(allow_nesting: bool) -> Vec<libc::sock_filter> {
+fn emit_kill_prologue(allow_nesting: bool, userns: bool) -> Vec<libc::sock_filter> {
     let mut prog: Vec<libc::sock_filter> = vec![
         stmt(BPF_LD | BPF_W | BPF_ABS, OFF_ARCH),
         jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH, 1, 0), // ==arch → skip the kill below
@@ -465,8 +499,13 @@ fn emit_kill_prologue(allow_nesting: bool) -> Vec<libc::sock_filter> {
         prog.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
     }
     let ptrace_ok = ptrace_permitted();
+    // UNDER `nested-userns` `unshare` is judged by its FLAGS (`emit_userns_rules`), not by number.
+    let unshare_by_flags = !allow_nesting && userns;
     for nr in denylist(allow_nesting) {
         if ptrace_ok && nr == libc::SYS_ptrace {
+            continue;
+        }
+        if unshare_by_flags && nr == libc::SYS_unshare {
             continue;
         }
         prog.push(jump(BPF_JMP | BPF_JEQ | BPF_K, nr as u32, 0, 1)); // ==nr → next (deny); else skip
@@ -569,12 +608,31 @@ fn emit_ioctl_tty_inject_rule(prog: &mut Vec<libc::sock_filter>) {
 }
 
 /// `TIOCSTI` and `TIOCLINUX` from `asm-generic/ioctls.h` (the same numbers on x86_64 and aarch64).
+/// The `unshare` rule of a `nested-userns` box, appended to `prog`: allowed, by number. Needed in the
+/// allowlist only, where `unshare` is outside the searched numbers (`clone` is inside them, and the
+/// flag check that would refuse it is skipped). Leaves `nr` intact for what follows.
+fn emit_userns_unshare_allow(prog: &mut Vec<libc::sock_filter>) {
+    prog.push(jump(
+        BPF_JMP | BPF_JEQ | BPF_K,
+        libc::SYS_unshare as u32,
+        0,
+        1,
+    ));
+    prog.push(jump(BPF_JMP | BPF_JA, JA_ALLOW, 0, 0));
+}
+
 const TIOCSTI: u32 = 0x5412;
 const TIOCLINUX: u32 = 0x541C;
 
 fn build_filter(allow_nesting: bool) -> Vec<libc::sock_filter> {
+    build_filter_with(allow_nesting, nested_userns())
+}
+
+/// [`build_filter`] with `nested-userns` given rather than read, so a test builds both variants
+/// without touching the process-wide setting other tests run under.
+fn build_filter_with(allow_nesting: bool, userns: bool) -> Vec<libc::sock_filter> {
     // Arch guard, load nr, x32 kill, and the hard-kill set - shared with the allowlist builder.
-    let mut prog = emit_kill_prologue(allow_nesting);
+    let mut prog = emit_kill_prologue(allow_nesting, userns);
     // 3b. Each deny-but-degrade number: ==nr → return ENOSYS instead of killing. The syscall still
     // never runs (isolation identical to a kill); the caller merely sees "not implemented" and takes
     // its fallback path, so probing software (Redis 8's io_uring, profilers, …) keeps working.
@@ -618,7 +676,9 @@ fn build_filter(allow_nesting: bool) -> Vec<libc::sock_filter> {
     // namespaces, and doing it through `clone` instead of `unshare` is an implementation detail of
     // whichever runtime is nested. Refusing it here while allowing `unshare` would make the flag
     // work for one runtime and not another.
-    if !allow_nesting {
+    // `--security-opt nested-userns`: no flag check (see `NESTED_USERNS`); `unshare` was left out of
+    // the kill prologue, so it falls to the default ALLOW like `clone`.
+    if !allow_nesting && !userns {
         // != clone → skip the three instructions below and land on the default ALLOW.
         prog.push(jump(
             BPF_JMP | BPF_JEQ | BPF_K,
@@ -716,12 +776,21 @@ fn emit_allow_ranges_into(out: &mut Vec<libc::sock_filter>, ranges: &[(u32, u32)
 /// than dying, and the whole future syscall surface is closed by default). This is the SHIPPED
 /// DEFAULT (a real-workload corpus validated it); the wider denylist is the opt-out `KERN_SECCOMP=denylist`.
 fn build_allowlist_filter(allow_nesting: bool, audit: bool) -> Vec<libc::sock_filter> {
+    build_allowlist_filter_with(allow_nesting, audit, nested_userns())
+}
+
+/// [`build_allowlist_filter`] with `nested-userns` given rather than read (see [`build_filter_with`]).
+fn build_allowlist_filter_with(
+    allow_nesting: bool,
+    audit: bool,
+    userns: bool,
+) -> Vec<libc::sock_filter> {
     let allow: &[u32] = crate::seccomp_allow::ALLOW;
     // Same security prologue as the denylist: arch guard, load nr, x32 kill, and the hard-kill set.
     // The dangerous set still HARD-KILLS (not the default ENOSYS): a box that tries `kexec`/`ptrace`/
     // the mount API is hostile, and killing it is the verdict the denylist gives too. Those numbers
     // are excluded from the allow set, so without the explicit kill they would merely ENOSYS.
-    let mut prog = emit_kill_prologue(allow_nesting);
+    let mut prog = emit_kill_prologue(allow_nesting, userns);
     // A rootless `--privileged` box runs a NESTED runtime that must create namespaces, so the five
     // nesting syscalls are re-permitted here (they are NOT in the allow numbers, which exclude all 35
     // kern-denied). Mirrors the denylist's `allow_nesting`, which lets them fall to the default ALLOW.
@@ -755,7 +824,11 @@ fn build_allowlist_filter(allow_nesting: bool, audit: bool) -> Vec<libc::sock_fi
     // `clone` with any `CLONE_NEW*` bit is a namespace-creation vector and dies; a plain `clone`
     // (fork/pthread) is allowed. Skipped under `allow_nesting`, where `clone` is allowed unconditionally
     // via the search. Placed before the search because it inspects `args[0]`, which clobbers `nr`.
-    if !allow_nesting {
+    if !allow_nesting && userns {
+        // `--security-opt nested-userns`: `unshare` allowed, `clone` with no flag check (it is in the
+        // searched numbers); see `NESTED_USERNS`.
+        emit_userns_unshare_allow(&mut prog);
+    } else if !allow_nesting {
         prog.push(jump(
             BPF_JMP | BPF_JEQ | BPF_K,
             libc::SYS_clone as u32,
@@ -1359,20 +1432,15 @@ pub fn set_extra_deny(names: &[String]) -> Result<(), String> {
 /// slice is read-only to the kernel, which copies the program into its own storage at `PR_SET_SECCOMP`.
 fn cached_program(mode: SeccompFilter, allow_nesting: bool) -> &'static [libc::sock_filter] {
     use std::sync::OnceLock;
-    static SLOTS: [OnceLock<Vec<libc::sock_filter>>; 6] = [
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-        OnceLock::new(),
-    ];
+    // `nested_userns` changes the program too (`emit_userns_rules`), so it is part of the key: a
+    // process that built one variant never hands it out for the other.
+    static SLOTS: [OnceLock<Vec<libc::sock_filter>>; 12] = [const { OnceLock::new() }; 12];
     let mode_idx = match mode {
         SeccompFilter::Denylist => 0,
         SeccompFilter::Allowlist => 1,
         SeccompFilter::AllowlistAudit => 2,
     };
-    SLOTS[mode_idx * 2 + allow_nesting as usize]
+    SLOTS[(mode_idx * 2 + allow_nesting as usize) * 2 + nested_userns() as usize]
         .get_or_init(|| match mode {
             SeccompFilter::Allowlist => build_allowlist_filter(allow_nesting, false),
             SeccompFilter::AllowlistAudit => build_allowlist_filter(allow_nesting, true),
@@ -2459,6 +2527,96 @@ mod tests {
     /// The `OnceLock` cache in `install` must serve the SAME bytes a fresh build would, for every
     /// `(mode, allow_nesting)` - a drift would install a filter different from the one every other test
     /// in this file validates, silently.
+    #[test]
+    fn nested_userns_allows_namespaces_and_nothing_else() {
+        use super::{build_allowlist_filter_with, build_filter_with};
+        let unshare = libc::SYS_unshare as u32;
+        let clone = libc::SYS_clone as u32;
+        let allow = SECCOMP_RET_ALLOW;
+        // `deny_kills` is false in this process's tests: a refusal is EPERM.
+        let deny = super::SECCOMP_RET_DENY;
+        let enosys = SECCOMP_RET_ERRNO | (libc::ENOSYS as u32 & SECCOMP_RET_DATA);
+        const NEWUSER: u64 = 0x1000_0000;
+        const NEWNS: u64 = 0x0002_0000;
+        const NEWPID: u64 = 0x2000_0000;
+        const NEWNET: u64 = 0x4000_0000;
+        // A thread's clone flags (glibc's `pthread_create`): no namespace bit.
+        let thread: u64 = 0x003d_0f00;
+        let builds: [(&str, Vec<libc::sock_filter>, Vec<libc::sock_filter>); 2] = [
+            (
+                "denylist",
+                build_filter_with(false, true),
+                build_filter_with(false, false),
+            ),
+            (
+                "allowlist",
+                build_allowlist_filter_with(false, false, true),
+                build_allowlist_filter_with(false, false, false),
+            ),
+        ];
+        for (name, on, off) in &builds {
+            let v = |nr: u32, a: u64| run_filter(on, nr, AUDIT_ARCH, a);
+            // A user namespace, alone or with the others Chromium asks for; and a pid namespace alone,
+            // which Chromium's zygote makes from inside the user namespace it made.
+            for a in [NEWUSER, NEWUSER | NEWNS | NEWPID | NEWNET, NEWPID, 0] {
+                assert_eq!(v(unshare, a), allow, "{name}: unshare({a:#x})");
+                assert_eq!(v(clone, a), allow, "{name}: clone({a:#x})");
+            }
+            assert_eq!(v(clone, thread), allow, "{name}: thread");
+            // What stays shut: setns, the classic and new mount API, pivot_root; clone3 ENOSYS.
+            for nr in [
+                libc::SYS_setns,
+                libc::SYS_mount,
+                libc::SYS_umount2,
+                libc::SYS_pivot_root,
+                libc::SYS_open_tree,
+                libc::SYS_move_mount,
+                libc::SYS_fsopen,
+                libc::SYS_mount_setattr,
+            ] {
+                assert_eq!(
+                    v(nr as u32, NEWUSER),
+                    deny,
+                    "{name}: syscall {nr} must stay refused"
+                );
+            }
+            assert_eq!(
+                v(libc::SYS_clone3 as u32, NEWUSER),
+                enosys,
+                "{name}: clone3"
+            );
+            // EVERY OTHER SYSCALL is judged exactly as without the option.
+            for nr in 0u32..600 {
+                if nr == unshare || nr == clone {
+                    continue;
+                }
+                for a in [0u64, NEWUSER, NEWNS, AF_VSOCK as u64] {
+                    let (got, want) = (v(nr, a), run_filter(off, nr, AUDIT_ARCH, a));
+                    assert_eq!(
+                        got, want,
+                        "{name}: nr={nr} arg0={a:#x} changed with nested-userns"
+                    );
+                }
+            }
+            // And without the option, a namespace is refused as before.
+            assert_eq!(
+                run_filter(off, unshare, AUDIT_ARCH, NEWUSER),
+                deny,
+                "{name}: off"
+            );
+            assert_eq!(
+                run_filter(off, clone, AUDIT_ARCH, NEWPID),
+                deny,
+                "{name}: off"
+            );
+            assert_eq!(
+                run_filter(off, clone, AUDIT_ARCH, thread),
+                allow,
+                "{name}: off thread"
+            );
+        }
+    }
+
     #[test]
     fn cached_program_is_byte_identical_to_a_fresh_build() {
         for mode in [

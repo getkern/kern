@@ -2526,6 +2526,26 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         ));
     }
 
+    // `--security-opt nested-userns` rests on the box holding NO `CAP_SYS_ADMIN` in its own user
+    // namespace, so that every namespace it makes is owned by a user namespace it made first (see
+    // `kern_isolation::set_seccomp_nested_userns`). A box given that capability breaks the premise:
+    // refused, by name, rather than allowed with a guarantee that no longer holds.
+    if args.nested_userns
+        && args.cap_add.iter().any(|c| {
+            let c = c.trim().to_ascii_uppercase();
+            let c = c.strip_prefix("CAP_").unwrap_or(&c);
+            c == "SYS_ADMIN" || c == "ALL"
+        })
+    {
+        return Err(Error::Sandbox(
+            "--security-opt nested-userns with --cap-add SYS_ADMIN (or ALL): the option lets the \
+             box make namespaces because it holds no CAP_SYS_ADMIN of its own, so each one belongs to \
+             a user namespace it made first. With the capability that no longer holds. Drop one of \
+             the two."
+                .to_string(),
+        ));
+    }
+
     // A user `--rootfs` becomes the box's ENTIRE root (overlay lower or `--bind-rootfs`): guard it
     // against the registry through the SAME chokepoint `--secret`/`--env-file` use, or `--rootfs
     // <runtime>/kern` would make the registry the box's filesystem - the most privileged exposure of
@@ -3213,6 +3233,9 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         args.security_profile,
         Some(SecurityProfile::Untrusted)
     )));
+    // A namespace WITH a new user namespace, when the box asked (`--security-opt nested-userns`):
+    // set before anything forks, like the verdict above, so PID 1 and every helper agree.
+    kern_isolation::set_seccomp_nested_userns(args.nested_userns);
     // The box's own extra denials, compiled here before anything forks, like the verdict above.
     if !args.seccomp_deny_extra.is_empty() {
         kern_isolation::set_seccomp_extra_deny(args.seccomp_deny_extra).map_err(Error::Cli)?;
@@ -3849,6 +3872,9 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         registry::set_box_env(&inst.name, inst.pid, &spec.env);
         if kern_isolation::seccomp_deny_kills() {
             registry::set_box_seccomp_kills(&inst.name, inst.pid);
+        }
+        if kern_isolation::seccomp_nested_userns() {
+            registry::set_box_seccomp_userns(&inst.name, inst.pid);
         }
         registry::set_box_seccomp_extra(
             &inst.name,
@@ -5175,6 +5201,8 @@ pub fn exec(
     }
     // The verdict of the box's denied syscalls, from its record, as its filter and caps are.
     kern_isolation::set_seccomp_deny_kills(registry::box_seccomp_kills(&inst.name, inst.pid));
+    // And whether it may make a namespace with a new user namespace, from the same record.
+    kern_isolation::set_seccomp_nested_userns(registry::box_seccomp_userns(&inst.name, inst.pid));
     // The box's extra denials, from the same record: what it runs refuses what PID 1 refuses. A
     // floor's denials are added to them, never in their place.
     let mut extra = registry::box_seccomp_extra(&inst.name, inst.pid);
@@ -6744,6 +6772,9 @@ fn run_detached(
     registry::set_box_env(&inst.name, inst.pid, &spec.env);
     if kern_isolation::seccomp_deny_kills() {
         registry::set_box_seccomp_kills(&inst.name, inst.pid);
+    }
+    if kern_isolation::seccomp_nested_userns() {
+        registry::set_box_seccomp_userns(&inst.name, inst.pid);
     }
     registry::set_box_seccomp_extra(
         &inst.name,

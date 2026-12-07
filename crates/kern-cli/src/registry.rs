@@ -488,6 +488,28 @@ pub fn box_seccomp_kills(name: &str, pid: i32) -> bool {
     seccomp_kill_marker(name, pid).is_some_and(|p| p.exists())
 }
 
+/// A box that may make a namespace WITH a new user namespace (`--security-opt nested-userns`, every
+/// `kern browser`): a marker beside the kill marker, read by `kern exec` and the health probe so what
+/// they run gets the filter PID 1 got.
+fn seccomp_userns_marker(name: &str, pid: i32) -> Option<PathBuf> {
+    // Not `with_extension`: a box name may hold a dot, which it would cut at.
+    runtime_subdir("seccomp-kill")
+        .ok()
+        .map(|d| d.join(format!("{name}-{pid}.userns")))
+}
+
+/// Record that the box may make a namespace with a new user namespace.
+pub fn set_box_seccomp_userns(name: &str, pid: i32) {
+    if let Some(p) = seccomp_userns_marker(name, pid) {
+        let _ = fs::write(p, b"");
+    }
+}
+
+/// May the box make a namespace with a new user namespace? `false` for one that never asked.
+pub fn box_seccomp_userns(name: &str, pid: i32) -> bool {
+    seccomp_userns_marker(name, pid).is_some_and(|p| p.exists())
+}
+
 /// The box's extra seccomp denials (`--security-opt seccomp-deny-extra=`), one syscall name per
 /// line, beside the kill marker in the same authoritative directory.
 fn seccomp_extra_file(name: &str, pid: i32) -> Option<PathBuf> {
@@ -531,6 +553,9 @@ pub fn clear_box_env(name: &str, pid: i32) {
         let _ = fs::remove_file(p);
     }
     if let Some(p) = seccomp_extra_file(name, pid) {
+        let _ = fs::remove_file(p);
+    }
+    if let Some(p) = seccomp_userns_marker(name, pid) {
         let _ = fs::remove_file(p);
     }
     clear_box_deadline(name, pid);
