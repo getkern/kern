@@ -42,13 +42,17 @@ RUN apt-get update \
  && for d in novnc_*.deb python3-websockify_*.deb; do dpkg -x "$d" /; done \
  && rm -f /tmp/*.deb \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* \
- && useradd -m -u 1000 -s /bin/sh browser
+ && useradd -m -u 1000 -s /bin/sh browser \
+ && chmod 755 /home/browser
 
 COPY entry.sh /usr/local/bin/kern-browser-entry
 
 # 9222: the DevTools protocol. 6080: the desktop's web page (`--desktop` only).
 EXPOSE 9222 6080
 
+# THE WORKING DIRECTORY IS /tmp, the box's own tmpfs where HOME and the profile live, not the home
+# directory. MEASURED: an image that went through `kern save` and `kern load` had /home/browser owned
+# by root, mode 0700, and `kern exec` refused to enter it ("cannot enter workdir").
 USER browser
-WORKDIR /home/browser
+WORKDIR /tmp
 ENTRYPOINT ["/bin/sh", "/usr/local/bin/kern-browser-entry"]
