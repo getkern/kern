@@ -60,14 +60,17 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* \
  && useradd -m -u 1000 -s /bin/sh browser \
  && chmod 755 /home/browser \
- && mkdir /profile && chown browser:browser /profile && chmod 700 /profile
+ && mkdir /profile && chmod 1777 /profile
 
 COPY entry.sh /usr/local/bin/kern-browser-entry
 COPY close.py /usr/local/lib/kern-browser/close.py
 
-# /profile: where `kern browser --profile NAME` mounts the volume that keeps cookies and logins. Owned
-# by the browser's user here, so a new volume starts as the browser's own (MEASURED: a new named volume
-# takes the owner of the directory it is mounted on, as Docker's does).
+# /profile: where `kern browser --profile NAME` mounts the volume that keeps cookies and logins. Mode
+# 1777, as /tmp, and NOT owned by the browser's user: a new named volume takes the owner and mode of
+# the directory it is mounted on (as Docker's does), and an image that went through `kern save` /
+# `kern load` has every owner flattened to root, so with 0700 the volume was root's and Chromium could
+# not write its profile (MEASURED: "cannot remove /profile/SingletonLock: Permission denied"). The mode
+# survives where the owner does not; Chromium makes what it keeps there with its own user and modes.
 #
 # 9222: the DevTools protocol. 6080: the desktop's web page (`--desktop` only).
 EXPOSE 9222 6080
