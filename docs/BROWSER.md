@@ -118,11 +118,17 @@ namespace of its own under seccomp, and the desktop's page answered. Ready is th
 | Mac mini (Apple silicon), Lima VM of the installer, rootless | 110-166 ms | 185 ms |
 | Jetson Orin Nano, kernel 5.15, rootless and root | 468-533 ms | 699-703 ms |
 | VPS, 4 vCPU, Ubuntu 24.04, root | 638-763 ms | 887 ms |
+| Windows 10, from PowerShell through `kern.exe` | 246 ms | |
 
 The first start after the image is pulled or built takes longer (1.3 s here). One page with the
 desktop: 214-240 MB of memory. A page, a DOM read and a PNG screenshot over CDP from the host:
 328 ms. On the Mac the DevTools port and the desktop are reached from macOS itself, and the Python
-SDK's `browser()` runs there. A host whose boxes have no network (no `passt`) gets the browser
+SDK's `browser()` runs there; on Windows from Windows itself, `localhost` and `[::1]` included. The
+ports are published on `127.0.0.1` and, where the host has one, on `[::1]`, so a client that writes
+`localhost` reaches them however it resolves it.
+
+Thirty minutes, 1191 tabs opened and closed, each building 20,000 elements: the box's memory stayed
+between 190 and 218 MiB and its tasks at 185, with no growth. A host whose boxes have no network (no `passt`) gets the browser
 without one, and `kern browser` repeats kern's warning.
 
 ## Ubuntu 23.10 and later
