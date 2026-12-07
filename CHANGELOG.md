@@ -44,8 +44,22 @@ caller's own, which a box does not hold (the option is refused beside `--cap-add
 `ALL`). `pentest/pentest-nested-userns.sh`: 27/27 rootless and as root. On Ubuntu 23.10 and later
 the kern binary needs the profile `kern doctor --apparmor-profile` prints, as root too.
 
+`--profile NAME` keeps cookies and logins in a volume across browsers (one browser per profile at a
+time, refused by name; `kern stop` lets Chromium write them). `--ca FILE` trusts a certificate
+authority of yours, a system's whole bundle included (a file with a private key, a device or a FIFO
+is refused before anything starts). The desktop's page relays its WebSocket only for the whole
+password (the VNC protocol itself reads 8 characters of it), and has an HTTPS name after `kern proxy
+trust`. A part of the browser that ends (Chromium, the display, the VNC server, the relays) ends the
+box, so no surface lists a browser that no longer answers. WebGL and video work, in software.
+
 **kern sandbox 0.5.0** (Python and Node): `browser()` starts one and returns its DevTools URL, its
-WebSocket URL and, with `desktop=True`, its desktop's; `close()` removes it.
+WebSocket URL and, with `desktop=True`, its desktop's; `close()` removes it, and a browser the program
+did not close is removed when it exits.
+
+**`--egress-allow` that names no host is refused.** `--egress-allow ""` (or `" "`, or `","`) left the
+allow list empty, and an empty list is no restriction: the box reached the whole network, the
+opposite of what was asked. `kern run` and `kern browser` now stop while reading the flags and say to
+name a host, or to use `--network none`.
 
 ## v0.62.0 - 2026-12-02
 

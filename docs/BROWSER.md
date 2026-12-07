@@ -107,10 +107,12 @@ site's session cookies are kept too.
   seconds before that. `kern stop` lets it close (the box asks Chromium to, over DevTools); `kern rm
   -f` kills it, and what it had not written is lost. `kern browser` prints `kern stop NAME && kern rm
   NAME` for a profile, and the SDKs' `close()` stops first.
-- **One browser per profile at a time:** a second one is refused by name while the first runs.
+- **One browser per profile at a time:** a second one is refused by name while the first runs. Ten
+  started at once on one profile: one ran, nine were refused by name.
 - **It is a secret.** The volume holds the sessions of every site logged into with it; any box you
   start with `-v kern-browser-profile-work:/x` can read it. `kern volume rm kern-browser-profile-work`
-  forgets it.
+  forgets it. A box that writes into it as root leaves files the browser (uid 1000) cannot
+  replace; the next start says so and names them.
 
 ## Your certificate authority: `--ca`
 
@@ -120,8 +122,8 @@ kern browser web --ca company-ca.pem
 
 Chromium trusts the certificates in the file besides its own, for a company network or a test
 authority: measured, a site signed by a test authority loaded with `--ca` and was refused without it
-(`ERR_CERT_AUTHORITY_INVALID`). Certificates only: a file that holds a private key is refused before
-anything starts. They are imported at every start and never kept in a profile. On a Mac the file must be
+(`ERR_CERT_AUTHORITY_INVALID`). Certificates only: a file that holds a private key, a device or a FIFO is refused
+before anything starts. A system's whole bundle works (Ubuntu's, 112 authorities: ready in 872 ms). They are imported at every start and never kept in a profile. On a Mac the file must be
 under your home, the folder kern's VM shares with the Mac; one elsewhere is refused by name.
 
 ## The desktop
@@ -136,9 +138,15 @@ take over a step a model cannot do. After `kern proxy trust` (once, see
 [CONFIG.md](CONFIG.md#https-for-the-local-names-kern-proxy-trust)) it also has an HTTPS name,
 `https://6080.web.kern.localhost:8443/`, through kern's local router: measured, the page and its VNC
 WebSocket over `wss://` with the certificate verified. Nothing of it listens on another interface: the VNC server
-listens on the box's loopback and asks for the password, and the page relays to it. The password is
+listens on the box's loopback and asks for the password, and the page relays to it only for the
+whole password: the VNC protocol itself reads just its first 8 characters, so the relay checks all
+24 before a connection reaches it (measured: cut to 8, the connection ends there). The password is
 in the URL, as a token is in other browser services' URLs, so it is in your terminal's scrollback
 and in `kern browser ls`, and whoever reads those can open the desktop.
+
+A part of the browser that ends, Chromium or the display, the VNC server or a relay, ends the box
+and says which (measured: under a second), so `kern browser ls` never lists a browser that no
+longer answers.
 
 ## What it is made of
 
