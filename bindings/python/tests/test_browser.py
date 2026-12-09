@@ -45,6 +45,7 @@ def test_the_flags_reach_kern_browser_and_the_answer_comes_back(fake_kern):
         url="https://example.com",
         desktop=True,
         memory_mb=512,
+        pids_limit=400,
         network=False,
         egress_allow=["example.com"],
         size="800x600",
@@ -53,6 +54,7 @@ def test_the_flags_reach_kern_browser_and_the_answer_comes_back(fake_kern):
     assert argv[:3] == ["browser", "web", "--json"]
     assert "https://example.com" in argv and "--desktop" in argv
     assert argv[argv.index("--memory") + 1] == "512m"
+    assert argv[argv.index("--pids-limit") + 1] == "400"
     assert argv[argv.index("--network") + 1] == "none"
     assert argv[argv.index("--egress-allow") + 1] == "example.com"
     assert argv[argv.index("--size") + 1] == "800x600"

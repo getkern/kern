@@ -189,8 +189,9 @@ longer answers.
   box refuses those namespaces; `kern browser` runs with `--security-opt nested-userns`, which allows
   them and still refuses `mount`, `setns` and `pivot_root` (see [SECURITY.md](../SECURITY.md)).
 - **The box**: no new privileges, every capability dropped, a read-only root with a 512 MiB `/tmp`
-  for the profile, 2 GiB of memory unless `--memory`, 8192 tasks (threads count: a
-  tab is about 11, so memory is the limit met first). The network is on, as a
+  for the profile, 2 GiB of memory unless `--memory`, 8192 tasks unless `--pids-limit` (threads
+  count: a tab is about 11, so memory is the limit met first). Reaching either ends the browser, and
+  its log names the cap. The network is on, as a
   browser's is; `--network none` turns it off and `--egress-allow HOST` keeps it to those hosts.
 - **The ports** are on 127.0.0.1 only. Whoever reaches the DevTools port drives the browser, as with
   Chrome's own `--remote-debugging-port`; the WebSocket accepts the published port's own origins and

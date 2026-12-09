@@ -449,6 +449,8 @@ export interface BrowserOptions {
   /** Another image than kern's `kern-browser`. */
   image?: string;
   memoryMb?: number;
+  /** The box's task cap (threads count); kern's default 8192. Reaching it ends the browser, by name. */
+  pidsLimit?: number;
   /** false: no network. Default true, as a browser's. */
   network?: boolean;
   /** Only these hosts are reachable. */

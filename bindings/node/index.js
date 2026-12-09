@@ -9162,7 +9162,8 @@ class Browser {
 
 /** Start a browser for an AI agent: Chromium in a kern container, with its own sandbox on, driven
  * over the DevTools protocol on this host's loopback (`kern browser`). Options mirror the Python
- * binding's `browser()`: `name`, `url`, `desktop`, `image`, `memoryMb`, `network` (false: none),
+ * binding's `browser()`: `name`, `url`, `desktop`, `image`, `memoryMb`, `pidsLimit` (the task cap,
+ * kern's default 8192), `network` (false: none),
  * `egressAllow` (hosts), `size` ("WxH"), `timeoutS` (the start, an image pull included). */
 async function browser(opts = {}) {
   const {
@@ -9171,6 +9172,7 @@ async function browser(opts = {}) {
     desktop = false,
     image,
     memoryMb,
+    pidsLimit,
     network = true,
     egressAllow = [],
     size,
@@ -9190,6 +9192,7 @@ async function browser(opts = {}) {
   if (desktop) argv.push("--desktop");
   if (image) argv.push("--image", image);
   if (memoryMb !== undefined && memoryMb !== null) argv.push("--memory", `${Math.trunc(memoryMb)}m`);
+  if (pidsLimit !== undefined && pidsLimit !== null) argv.push("--pids-limit", String(Math.trunc(pidsLimit)));
   if (!network) argv.push("--network", "none");
   for (const h of egressAllow) argv.push("--egress-allow", h);
   if (size) argv.push("--size", size);

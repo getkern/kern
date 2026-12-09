@@ -58,7 +58,9 @@ keeps running. A part of the browser that ends (Chromium, the display, the VNC s
 box, so no surface lists a browser that no longer answers, and so does reaching the box's task cap
 (8192, threads included: about 11 a tab, so memory is met first), named in its log. WebGL and video
 work, in software. `--close-with PID` removes the browser when that process ends, however it ends
-(a SIGTERM or a SIGKILL included), within a second; the SDKs pass their own.
+(a SIGTERM or a SIGKILL included), within a second; the SDKs pass their own. `--pids-limit N` sets the
+box's task cap (8192 unless given; threads count), as `--memory` sets its memory, and reaching it
+ends the browser with the cap named in its log (SDKs: `pids_limit`, `pidsLimit`).
 
 **kern sandbox 0.5.0** (Python and Node): `browser()` starts one and returns its DevTools URL, its
 WebSocket URL and, with `desktop=True`, its desktop's (full and view-only) and when they expire; it

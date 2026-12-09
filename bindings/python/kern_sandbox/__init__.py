@@ -10467,6 +10467,7 @@ def browser(
     desktop: bool = False,
     image: "str | None" = None,
     memory_mb: "int | None" = None,
+    pids_limit: "int | None" = None,
     network: bool = True,
     egress_allow: "tuple[str, ...] | list[str]" = (),
     size: "str | None" = None,
@@ -10487,7 +10488,8 @@ def browser(
     ``desktop_ttl_s`` ends the desktop's links after that many seconds (the browser keeps running);
     ``desktop_view_url`` is the desktop to watch only. ``ca``
     names PEM files of certificate authorities to trust besides Chromium's own (certificates only).
-    ``timeout_s`` bounds the start, an image pull included.
+    ``pids_limit`` caps the box's tasks (threads count; kern's default 8192), and reaching it ends the
+    browser, which says so in ``kern logs``. ``timeout_s`` bounds the start, an image pull included.
 
     >>> with kern_sandbox.browser(url="https://example.com") as b:
     ...     pw_browser = playwright.chromium.connect_over_cdp(b.cdp_url)
@@ -10506,6 +10508,8 @@ def browser(
         argv += ["--image", image]
     if memory_mb is not None:
         argv += ["--memory", f"{int(memory_mb)}m"]
+    if pids_limit is not None:
+        argv += ["--pids-limit", str(int(pids_limit))]
     if not network:
         argv += ["--network", "none"]
     for host in egress_allow:

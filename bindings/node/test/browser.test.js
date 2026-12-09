@@ -58,6 +58,7 @@ test(
       url: "https://example.com",
       desktop: true,
       memoryMb: 512,
+      pidsLimit: 400,
       network: false,
       egressAllow: ["example.com"],
       size: "800x600",
@@ -66,6 +67,7 @@ test(
     assert.deepStrictEqual(argv.slice(0, 3), ["browser", "web", "--json"]);
     assert.ok(argv.includes("https://example.com") && argv.includes("--desktop"));
     assert.strictEqual(argv[argv.indexOf("--memory") + 1], "512m");
+    assert.strictEqual(argv[argv.indexOf("--pids-limit") + 1], "400");
     assert.strictEqual(argv[argv.indexOf("--network") + 1], "none");
     assert.strictEqual(argv[argv.indexOf("--egress-allow") + 1], "example.com");
     assert.strictEqual(argv[argv.indexOf("--size") + 1], "800x600");

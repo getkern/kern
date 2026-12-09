@@ -31,6 +31,12 @@ const IMAGE_REPO: &str = "ghcr.io/getkern/kern-browser";
 /// The memory cap unless `--memory` is given: Chromium with a few tabs, measured at 240 MB for one
 /// page with the desktop, and room for a heavy one.
 const DEFAULT_MEMORY: &str = "2g";
+/// The box's task cap when `--pids-limit` is not given. TASKS, NOT PROCESSES: a cgroup counts every
+/// thread. MEASURED: 152 for the browser, about 11 a tab; with 1024 a session of about 50 heavy tabs
+/// hit the cap, Chromium's zygote could not fork and died, and the browser stayed up answering
+/// DevTools with no renderer left. 8192 is about 700 tabs, past what 2 GiB holds, so memory, which
+/// says so by name, is the limit met first; it still stops a fork bomb.
+const DEFAULT_PIDS_LIMIT: u64 = 8192;
 
 /// How long the browser has to answer on its DevTools port once the box is up.
 const READY_WITHIN: Duration = Duration::from_secs(60);
@@ -46,13 +52,6 @@ const POSTURE: &[&str] = &[
     "--ro",
     "--tmpfs",
     "/tmp:512m",
-    // TASKS, NOT PROCESSES: a cgroup counts every thread. MEASURED: 152 for the browser, about 11 a
-    // tab; with 1024 a session of about 50 heavy tabs hit the cap, Chromium's zygote could not fork
-    // and died, and the browser stayed up answering DevTools with no renderer left. 8192 is about 700
-    // tabs, past what 2 GiB holds, so memory, which says so by name, is the limit met first; it still
-    // stops a fork bomb.
-    "--pids-limit",
-    "8192",
     "--label",
     "kern.browser=1",
     "-e",
@@ -97,6 +96,8 @@ pub struct Verb {
     pub image: Option<String>,
     pub memory: Option<String>,
     pub cpus: Option<String>,
+    /// `--pids-limit N`: the box's task cap (threads count), [`DEFAULT_PIDS_LIMIT`] when not given.
+    pub pids_limit: Option<u64>,
     pub network: Option<String>,
     pub egress_allow: Vec<String>,
     pub env: Vec<String>,
@@ -227,7 +228,7 @@ fn ca_env(b64: &str) -> Vec<String> {
 const USAGE: &str =
     "browser ls [--json] | browser rm NAME... | browser profile ls [--json] | browser profile copy SRC \
      DST | browser profile rm NAME... | browser NAME [URL] [--desktop] [--desktop-ttl DURATION] \
-     [--profile P [--profile-readonly]] [--ca FILE]... [--image I] [--memory M] [--cpus N] \
+     [--profile P [--profile-readonly]] [--ca FILE]... [--image I] [--memory M] [--cpus N] [--pids-limit N] \
      [--network MODE] [--egress-allow HOST]... [-e K=V]... [-v SRC:DST]... [--port P] \
      [--desktop-port P] [--size WxH] [--close-with PID] [--json]";
 
@@ -348,6 +349,16 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
             "--image" => v.image = Some(value(&mut i, a)?),
             "--memory" | "-m" => v.memory = Some(value(&mut i, a)?),
             "--cpus" => v.cpus = Some(value(&mut i, a)?),
+            // `kern run`'s rule: at least 2. Reaching it ends the browser, which says so by name.
+            "--pids-limit" => {
+                let s = value(&mut i, a)?;
+                v.pids_limit =
+                    Some(s.parse::<u64>().ok().filter(|n| *n >= 2).ok_or_else(|| {
+                        Error::Cli(format!(
+                        "browser: --pids-limit {s:?} is not a task cap (a whole number, 2 or more)"
+                    ))
+                    })?);
+            }
             "--network" | "--net" => v.network = Some(value(&mut i, a)?),
             "--egress-allow" => {
                 let h = value(&mut i, a)?;
@@ -548,6 +559,10 @@ fn run_argv(
         v.memory
             .clone()
             .unwrap_or_else(|| DEFAULT_MEMORY.to_string()),
+    ]);
+    a.extend([
+        "--pids-limit".into(),
+        v.pids_limit.unwrap_or(DEFAULT_PIDS_LIMIT).to_string(),
     ]);
     if let Some(c) = &v.cpus {
         a.extend(["--cpus".into(), c.clone()]);
@@ -1954,6 +1969,33 @@ mod tests {
             Some(("w".into(), false))
         );
         assert_eq!(profile_of("kern.browser=1"), None);
+    }
+
+    /// The task cap is the browser's to set, as `--memory` is: 8192 when not given, `--pids-limit N`
+    /// passed to the box once, and `kern run`'s floor of 2 kept. MEASURED before: a tester's
+    /// `kern browser NAME --pids-limit 400` was refused as an unknown flag, 3 of 3.
+    #[test]
+    fn the_task_cap_is_a_flag_with_a_default() {
+        let count = |a: &str| a.matches("--pids-limit").count();
+        let a = run_argv(
+            &parse(&["web", "--image", "i"]).expect("parses"),
+            1,
+            None,
+            false,
+            None,
+        )
+        .join(" ");
+        assert!(a.contains("--pids-limit 8192"), "{a}");
+        assert_eq!(count(&a), 1, "{a}");
+        let v = parse(&["web", "--pids-limit", "400", "--image", "i"]).expect("parses");
+        assert_eq!(v.pids_limit, Some(400));
+        let a = run_argv(&v, 1, None, false, None).join(" ");
+        assert!(a.contains("--pids-limit 400"), "{a}");
+        assert_eq!(count(&a), 1, "{a}");
+        for bad in ["1", "0", "-5", "many", ""] {
+            assert!(parse(&["web", "--pids-limit", bad]).is_err(), "{bad}");
+        }
+        assert!(parse(&["web", "--pids-limit"]).is_err());
     }
 
     #[test]
