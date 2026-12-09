@@ -51,8 +51,10 @@ const puppeteer = require("puppeteer-core");
 `network`, `egress_allow`, `size`, `profile`, `profile_readonly`, `ca` and `desktop_ttl_s` (Node:
 the same in camelCase), and returns the DevTools URL, its WebSocket and, with the desktop, the
 desktop's pages (the full one and the view-only one) and when they expire. `close()` is `kern browser
-rm`, and a browser the program did not close is removed when it exits (an exception or
-`process.exit()` included); a browser meant to stay is `kern browser` from a shell. Both examples above were run as written
+rm`, and a browser the program did not close is removed when it ends, however it ends: an
+exception, `process.exit()`, a SIGTERM or a SIGKILL (the SDKs start it with `--close-with` their own
+process id, and kern removes it within a second of that process's end, measured 0.2 s); a browser
+meant to stay is `kern browser` from a shell. Both examples above were run as written
 here, with Playwright 1.65.3 and puppeteer-core 26.0.0; a page, its title and a screenshot took
 420-513 ms.
 

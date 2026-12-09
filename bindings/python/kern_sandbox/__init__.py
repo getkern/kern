@@ -10363,7 +10363,8 @@ def run_code(
 # EVERY BROWSER THIS PROCESS STARTED AND HAS NOT CLOSED, closed when the interpreter exits, as the
 # prewarmed boxes above are. MEASURED before: a script that ended without close() left its browser
 # running, Chromium and its port with it, and nothing would ever remove it. A browser meant to stay is
-# `kern browser` from a shell. Best-effort, as any atexit: a SIGKILL runs nothing.
+# `kern browser` from a shell. This is the orderly exit's, so a profile is written before the
+# interpreter is gone; any other end (SIGTERM, SIGKILL, a crash) is kern's ``--close-with`` watcher's.
 _LIVE_BROWSERS: "set[Browser]" = set()
 _LIVE_BROWSERS_LOCK = threading.Lock()
 
@@ -10493,7 +10494,10 @@ def browser(
     """
     kern = _find_kern()
     box = name or "kbrowser-" + os.urandom(6).hex()
-    argv = [kern, "browser", box, "--json"]
+    # REMOVED WHEN THIS PROCESS ENDS, however it ends: kern watches it (``--close-with``). The exit
+    # handler below runs at an orderly exit only; MEASURED, a SIGTERM (whose default action runs no
+    # Python code) left the browser running, 4 of 4.
+    argv = [kern, "browser", box, "--json", "--close-with", str(os.getpid())]
     if url:
         argv.append(url)
     if desktop:

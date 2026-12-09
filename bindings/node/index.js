@@ -9095,7 +9095,8 @@ async function runCode(code, opts = {}) {
 // EVERY BROWSER THIS PROCESS STARTED AND HAS NOT CLOSED, closed when it exits, as the prewarmed boxes
 // are. MEASURED before: `process.exit()` before `close()` left the browser running, and nothing would
 // ever remove it. A browser meant to stay is `kern browser` from a shell. Synchronous, as an "exit"
-// handler must be; best-effort, as any: a SIGKILL runs nothing.
+// handler must be. This is the orderly exit's; any other end (SIGTERM, SIGKILL, a crash) is kern's
+// `--close-with` watcher's.
 // One `kern browser rm` for all of them, per kern binary (it stops first those that write a profile,
 // so Chromium writes its cookies): one process, not one per browser.
 const LIVE_BROWSERS = new Set();
@@ -9181,7 +9182,10 @@ async function browser(opts = {}) {
   } = opts;
   const kern = findKern();
   const box = name || "kbrowser-" + crypto.randomBytes(6).toString("hex");
-  const argv = ["browser", box, "--json"];
+  // REMOVED WHEN THIS PROCESS ENDS, however it ends: kern watches it (`--close-with`). The "exit"
+  // handler runs at an orderly exit only; a SIGTERM (Node's default action runs no handler) left the
+  // browser running.
+  const argv = ["browser", box, "--json", "--close-with", String(process.pid)];
   if (url) argv.push(url);
   if (desktop) argv.push("--desktop");
   if (image) argv.push("--image", image);

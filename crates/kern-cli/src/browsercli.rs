@@ -75,6 +75,17 @@ pub enum Action {
     ProfileCopy(String, String),
     /// `kern browser profile rm NAME...`: delete kept profiles.
     ProfileRm(Vec<String>),
+    /// `kern browser __watch ...`: the process `--close-with` leaves behind (see [`watch`]).
+    Watch(Watch),
+}
+
+/// What `--close-with` hands its watcher: the browser, its box and the process it lives as long as,
+/// each by pid AND kernel start time, so a pid reused meanwhile is never taken for either.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Watch {
+    name: String,
+    owner: (i32, u64),
+    boxed: (i32, u64),
 }
 
 /// `kern browser NAME [URL] [flags]`.
@@ -103,6 +114,8 @@ pub struct Verb {
     pub desktop_ttl: Option<u64>,
     /// `--ca FILE` (repeatable): certificate authorities Chromium trusts besides its own.
     pub ca: Vec<String>,
+    /// `--close-with PID`: the browser is removed when that process ends, however it ends.
+    pub close_with: Option<i32>,
 }
 
 /// The volume a profile is kept in.
@@ -216,7 +229,7 @@ const USAGE: &str =
      DST | browser profile rm NAME... | browser NAME [URL] [--desktop] [--desktop-ttl DURATION] \
      [--profile P [--profile-readonly]] [--ca FILE]... [--image I] [--memory M] [--cpus N] \
      [--network MODE] [--egress-allow HOST]... [-e K=V]... [-v SRC:DST]... [--port P] \
-     [--desktop-port P] [--size WxH] [--json]";
+     [--desktop-port P] [--size WxH] [--close-with PID] [--json]";
 
 /// `NAME...` after `browser rm` or `browser profile rm`: names, no flags, at least one.
 fn names_after(rest: &[&str], what: &str, profiles: bool) -> Result<Vec<String>, Error> {
@@ -277,6 +290,7 @@ fn parse_verb_words(rest: &[&str]) -> Option<Result<Verb, Error>> {
         (Some("profile"), Some("rm")) => {
             names_after(tail(2), "browser profile rm", true).map(Action::ProfileRm)
         }
+        (Some(WATCH_WORD), _) => parse_watch(tail(1)).map(Action::Watch),
         (Some("profile"), _) => Err(Error::Cli(format!(
             "browser profile ls | copy SRC DST | rm NAME...; usage: kern {USAGE}"
         ))),
@@ -286,6 +300,24 @@ fn parse_verb_words(rest: &[&str]) -> Option<Result<Verb, Error>> {
         action,
         ..Verb::default()
     }))
+}
+
+/// The hidden word of the watcher `--close-with` starts: `kern browser __watch NAME OWNER_PID
+/// OWNER_START BOX_PID BOX_START`. Not a name a browser can take, as `ls` is not.
+const WATCH_WORD: &str = "__watch";
+
+fn parse_watch(rest: &[&str]) -> Result<Watch, Error> {
+    let bad = || Error::Cli("browser __watch: internal; started by --close-with".into());
+    let [name, op, os, bp, bs] = rest else {
+        return Err(bad());
+    };
+    let pid = |s: &str| s.parse::<i32>().ok().filter(|p| *p > 0).ok_or_else(bad);
+    let st = |s: &str| s.parse::<u64>().map_err(|_| bad());
+    Ok(Watch {
+        name: (*name).to_string(),
+        owner: (pid(op)?, st(os)?),
+        boxed: (pid(bp)?, st(bs)?),
+    })
 }
 
 /// Parse `rest` (what follows `browser`).
@@ -338,6 +370,12 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
                 v.profile = Some(p);
             }
             "--ca" => v.ca.push(value(&mut i, a)?),
+            "--close-with" => {
+                let s = value(&mut i, a)?;
+                v.close_with = Some(s.parse::<i32>().ok().filter(|p| *p > 0).ok_or_else(|| {
+                    Error::Cli(format!("browser: --close-with {s:?} is not a process id"))
+                })?);
+            }
             "--profile-readonly" => v.profile_readonly = true,
             "--desktop-ttl" => {
                 let d = value(&mut i, a)?;
@@ -1259,6 +1297,7 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
         Action::ProfileLs => return profile_ls(v.json),
         Action::ProfileCopy(src, dst) => return profile_copy(src, dst),
         Action::ProfileRm(names) => return profile_rm(names),
+        Action::Watch(w) => return Ok(watch(w)),
     }
     // A BROWSER OF THAT NAME RUNS ALREADY: said with the browser's own verbs (`kern run` would say
     // `kern rm -f`, which kills a browser before it writes its profile). MEASURED: a second start of
@@ -1278,6 +1317,20 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
             )
         }));
     }
+    // THE OWNER IS PINNED BEFORE ANYTHING STARTS: a process already gone would leave a browser no
+    // watcher ever removes, so it is refused here, by pid and start time both.
+    let owner = match v.close_with {
+        Some(pid) => {
+            let st = crate::registry::proc_starttime(pid);
+            if st == 0 || !crate::registry::is_alive(pid, st) {
+                return Err(Error::Cli(format!(
+                    "browser: --close-with {pid}: no such process"
+                )));
+            }
+            Some((pid, st))
+        }
+        None => None,
+    };
     let t0 = Instant::now();
     let v6 = has_ipv6_loopback();
     let port = v.port.map_or_else(|| free_port(v6), Ok)?;
@@ -1390,8 +1443,93 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
     };
     let up = Up::of(&v.name, &rec, &version, tls);
     save_record(&v.name, &rec);
+    if let Some(owner) = owner {
+        if let Err(e) = start_watch(&v.name, owner) {
+            // A browser that would outlive its owner unwatched is not left running.
+            let _ = rm(std::slice::from_ref(&v.name));
+            return Err(e);
+        }
+    }
     print_up(v, &up, t0.elapsed().as_millis());
     Ok(0)
+}
+
+/// Start the `--close-with` watcher, detached: a session of its own (a signal to the caller's process
+/// group does not reach it), no terminal, nothing inherited on its pipes (the SDKs read this command's
+/// stdout to its end, so a watcher holding it would keep them waiting).
+fn start_watch(name: &str, owner: (i32, u64)) -> Result<(), Error> {
+    use std::os::unix::process::CommandExt;
+    let b = crate::registry::find(name).ok_or_else(|| {
+        Error::Cli(format!(
+            "browser: '{name}' ended before it could be watched"
+        ))
+    })?;
+    let exe = std::env::current_exe()
+        .map_err(|e| Error::Sandbox(format!("locating this kern binary: {e}")))?;
+    let mut cmd = Command::new(exe);
+    cmd.args([
+        "browser",
+        WATCH_WORD,
+        name,
+        &owner.0.to_string(),
+        &owner.1.to_string(),
+        &b.pid.to_string(),
+        &b.starttime.to_string(),
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    // SAFETY: `setsid` is async-signal-safe and touches no memory of this process.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    cmd.spawn()
+        .map(drop)
+        .map_err(|e| Error::Sandbox(format!("browser: starting the --close-with watcher: {e}")))
+}
+
+/// How often the watcher looks whether its browser is still there (it ends when it is not): the
+/// owner's end itself is seen at once, through a pidfd, where the kernel has one.
+const WATCH_EVERY_MS: i32 = 2000;
+
+/// `--close-with`'s watcher: waits for the owner to end and then removes the browser, as `kern browser
+/// rm` does (a profile is written first). MEASURED before it: the SDKs closed their browsers at the
+/// interpreter's exit, and a SIGTERM (the default action, no exit handler runs) left the browser
+/// running, 4 of 4. Ends by itself, removing nothing, once the box is gone or is not the one it
+/// watched (a browser removed, and a new one started under the same name). SIGTERM, SIGINT and SIGHUP
+/// are ignored: a service manager stopping the owner's whole group is the case this is for, and the
+/// watcher must outlive the owner by the second it takes to remove the browser.
+fn watch(w: &Watch) -> i32 {
+    // SAFETY: setting a signal's disposition to SIG_IGN touches no memory of this process.
+    unsafe {
+        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::signal(s, libc::SIG_IGN);
+        }
+    }
+    let ours = || crate::registry::find(&w.name).is_some_and(|b| (b.pid, b.starttime) == w.boxed);
+    // Opened AFTER the pid could have been reused: the start time read once it is pinned says it is
+    // the owner still (see `pidfd::PidFd`).
+    let pidfd = crate::pidfd::PidFd::open(w.owner.0)
+        .filter(|_| crate::registry::is_alive(w.owner.0, w.owner.1));
+    loop {
+        let owner_gone = match &pidfd {
+            Some(p) => p.wait_exit(WATCH_EVERY_MS),
+            None => {
+                std::thread::sleep(Duration::from_millis(WATCH_EVERY_MS as u64));
+                !crate::registry::is_alive(w.owner.0, w.owner.1)
+            }
+        };
+        if !ours() {
+            return 0;
+        }
+        if owner_gone {
+            let _ = rm(std::slice::from_ref(&w.name));
+            return 0;
+        }
+    }
 }
 
 fn print_up(v: &Verb, up: &Up, ms: u128) {
@@ -1450,6 +1588,33 @@ mod tests {
         assert!(parse(&["web", "--desktop-port", "6080"]).is_err());
         assert!(parse(&["web", "--frobnicate"]).is_err());
         assert!(parse(&["web", "u1", "u2"]).is_err());
+        assert_eq!(
+            parse(&["web", "--close-with", "4242"])
+                .expect("parses")
+                .close_with,
+            Some(4242)
+        );
+        for bad in ["0", "-1", "pid", ""] {
+            assert!(parse(&["web", "--close-with", bad]).is_err(), "{bad:?}");
+        }
+    }
+
+    /// The watcher's hidden word carries the browser and both identities, pid AND start time, and
+    /// nothing else; a name cannot be taken for it.
+    #[test]
+    fn the_close_with_watcher_is_a_hidden_verb_with_both_identities() {
+        let v = parse(&["__watch", "web", "10", "11", "20", "21"]).expect("parses");
+        assert_eq!(
+            v.action,
+            Action::Watch(Watch {
+                name: "web".into(),
+                owner: (10, 11),
+                boxed: (20, 21),
+            })
+        );
+        assert!(parse(&["__watch", "web", "10", "11", "20"]).is_err());
+        assert!(parse(&["__watch", "web", "0", "11", "20", "21"]).is_err());
+        assert!(parse(&["__watch", "web", "10", "x", "20", "21"]).is_err());
     }
 
     #[test]

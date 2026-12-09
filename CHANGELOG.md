@@ -57,12 +57,13 @@ trust`; a second page shows the desktop to watch only (input refused by the box'
 keeps running. A part of the browser that ends (Chromium, the display, the VNC server, the relays) ends the
 box, so no surface lists a browser that no longer answers, and so does reaching the box's task cap
 (8192, threads included: about 11 a tab, so memory is met first), named in its log. WebGL and video
-work, in software.
+work, in software. `--close-with PID` removes the browser when that process ends, however it ends
+(a SIGTERM or a SIGKILL included), within a second; the SDKs pass their own.
 
 **kern sandbox 0.5.0** (Python and Node): `browser()` starts one and returns its DevTools URL, its
 WebSocket URL and, with `desktop=True`, its desktop's (full and view-only) and when they expire; it
 takes `profile`, `profile_readonly`, `ca` and `desktop_ttl_s`. `close()` is `kern browser rm`, and a
-browser the program did not close is removed when it exits.
+browser the program did not close is removed when it ends, a SIGTERM or a SIGKILL included.
 
 **`kern push` and `kern save` keep each file's owner.** Every file of a pushed or saved image came
 out owned by root: an image with a user of its own (`USER browser`) was pulled back with
