@@ -64,7 +64,7 @@ pub enum Action {
     /// `kern browser NAME [URL]`: start one.
     #[default]
     Start,
-    /// `kern browser ls`: the running browsers and their URLs.
+    /// `kern browser ls`: the running browsers and their URLs, then those that ended by themselves.
     List,
     /// `kern browser rm NAME...`: end and remove, a profile written first.
     Rm(Vec<String>),
@@ -882,6 +882,47 @@ impl Record {
     }
 }
 
+/// The browsers whose name passes `name_ok` that ended by themselves (the task cap, a part that
+/// stopped answering, Chromium closing): the box is kept, stopped, under its name, so `kern logs NAME`
+/// still says why, until `kern browser rm NAME` removes it. Each with its last exit code, sorted.
+/// MEASURED: listed nowhere but `kern ps -a`, such boxes outlived a cleanup done with `kern browser
+/// ls` and `rm`, and held their names (a new browser of the same name was refused).
+fn ended_browsers(name_ok: impl Fn(&str) -> bool) -> Vec<(String, Option<i32>)> {
+    let mut out: Vec<(String, Option<i32>)> = crate::keepbox::list_matching(name_ok)
+        .into_iter()
+        .filter(|k| k.labels.iter().any(|l| l == "kern.browser=1"))
+        .filter(|k| crate::registry::find(&k.name).is_none())
+        .map(|k| (k.name, k.meta.last_exit))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Whether an ended browser's log says the task cap was reached: by the entry point (exit 75), or by
+/// kern from outside the box, which counts the refusals in the box's cgroup whatever ended it. MEASURED:
+/// browsers refused at their cap ended by another part first (`socat ended`, exit 74) in 5 of 5 runs of
+/// one tester's campaign, and only kern's own line named the cap there. The log's last 4 KiB: both lines
+/// are written as the box ends.
+fn log_says_cap(name: &str) -> bool {
+    crate::commands::boxlog::newest_log(name)
+        .ok()
+        .flatten()
+        .and_then(|p| crate::commands::boxlog::read_log_tail(&p, 4096))
+        .is_some_and(|t| t.contains("pids cap was reached") || t.contains("hit its task limit"))
+}
+
+/// How an ended browser's exit reads: the task cap when its log says so, else the entry point's two
+/// codes by their cause.
+fn ended_how(code: Option<i32>, cap: bool) -> String {
+    match code {
+        Some(c) if cap => format!("ended at its task cap (exit {c})"),
+        Some(75) => "ended at its task cap (exit 75)".into(),
+        Some(74) => "ended when a part of it stopped answering (exit 74)".into(),
+        Some(c) => format!("ended (exit {c})"),
+        None => "ended".into(),
+    }
+}
+
 /// Whether a box's labels (the registry's encoded field) mark it a `kern browser` box.
 pub(crate) fn is_browser(labels: &str) -> bool {
     crate::commands::inspect::label_value(labels, "kern.browser").as_deref() == Some("1")
@@ -966,7 +1007,8 @@ fn save_record(name: &str, r: &Record) {
     }
 }
 
-/// `kern browser ls`: every running browser this user started, with its URLs. A record whose box is
+/// `kern browser ls`: every running browser this user started, with its URLs, then each that ended by
+/// itself ([`ended_browsers`]; text only). A record whose box is
 /// gone (removed, or replaced by a box that is not a browser) is dropped as it is met.
 fn list(json: bool) -> Result<i32, Error> {
     let mut rows: Vec<(String, Up)> = Vec::new();
@@ -1012,7 +1054,6 @@ fn list(json: bool) -> Result<i32, Error> {
     }
     if rows.is_empty() {
         println!("no browsers running (start one: kern browser NAME)");
-        return Ok(0);
     }
     for (n, u) in &rows {
         println!("{n}");
@@ -1031,6 +1072,13 @@ fn list(json: bool) -> Result<i32, Error> {
             );
         }
         print_desktop(u, false);
+    }
+    // After the running ones, in the text only: `--json` lists what is up, which callers rely on.
+    for (n, code) in ended_browsers(|_| true) {
+        println!(
+            "{n}  {}: kern logs {n} says why, kern browser rm {n} removes it",
+            ended_how(code, log_says_cap(&n))
+        );
     }
     Ok(0)
 }
@@ -1106,7 +1154,12 @@ fn rm(names: &[String]) -> Result<i32, Error> {
                 code = 1;
             }
             // A browser that ended by itself (its box stopped) still has its record, and its box.
-            None if dir.as_ref().is_some_and(|d| d.join(n).is_file()) => gone.push(n.clone()),
+            // The record may be gone (`kern browser ls` drops it) while the box is kept.
+            None if dir.as_ref().is_some_and(|d| d.join(n).is_file())
+                || !ended_browsers(|x| x == n).is_empty() =>
+            {
+                gone.push(n.clone())
+            }
             None => {
                 eprintln!("kern browser rm: no browser named '{n}'");
                 code = 1;
@@ -1331,6 +1384,14 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
                 v.name
             )
         }));
+    }
+    if let Some((_, code)) = ended_browsers(|n| n == v.name).into_iter().next() {
+        return Err(Error::Cli(format!(
+            "browser: the browser named '{0}' {1}; `kern logs {0}` says why, `kern browser rm {0}` \
+             removes it and frees the name",
+            v.name,
+            ended_how(code, log_says_cap(&v.name))
+        )));
     }
     // THE OWNER IS PINNED BEFORE ANYTHING STARTS: a process already gone would leave a browser no
     // watcher ever removes, so it is refused here, by pid and start time both.
@@ -1969,6 +2030,17 @@ mod tests {
             Some(("w".into(), false))
         );
         assert_eq!(profile_of("kern.browser=1"), None);
+    }
+
+    /// An ended browser's line names its cause by the entry point's codes, and any other code as is.
+    #[test]
+    fn an_ended_browser_says_how_it_ended() {
+        assert!(ended_how(Some(75), false).contains("task cap"));
+        assert!(ended_how(Some(74), false).contains("stopped answering"));
+        assert_eq!(ended_how(Some(137), false), "ended (exit 137)");
+        assert_eq!(ended_how(None, false), "ended");
+        // A log that names the cap wins over the code: another part may have ended first.
+        assert_eq!(ended_how(Some(74), true), "ended at its task cap (exit 74)");
     }
 
     /// The task cap is the browser's to set, as `--memory` is: 8192 when not given, `--pids-limit N`

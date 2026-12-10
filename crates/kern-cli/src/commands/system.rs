@@ -187,7 +187,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
     {c}top{z} --json [--tab T,..] [--stream [--interval S]]               The same frames as JSON for a program: one, or one a line every S s (NDJSON)
     {c}top{z} <name>                                                     The processes of one box, `ps -ef`'s columns (as `docker top`)
     {c}stats{z} [--json] [--no-stream] [name...]                         Per-box memory + CPU (always a snapshot; --no-stream names that, `kern top` is the live view)
-    {c}browser ls{z} [--json]                                            The running browsers and their URLs, the desktop's passwords included
+    {c}browser ls{z} [--json]                                            The running browsers and their URLs (desktop passwords included), then those that ended by themselves
     {c}browser{z} <name> [url] [--desktop] [--profile P] [--ca FILE] [--network MODE] [--egress-allow H] [--json]  A browser for AI agents, in a kern container: Chromium with its own sandbox on, DevTools on this host's loopback (--desktop: a visible one, behind a password)
                                                                      --profile P keeps cookies and logins (volume kern-browser-profile-P; one browser writes it), --profile-readonly starts from a copy and writes nothing back (as many as wanted); --ca FILE trusts your authority
                                                                      --desktop gives a full page and a view-only one (input refused), --desktop-ttl 30m ends their links; --close-with PID removes it when that process ends; also --memory M, --cpus N, --pids-limit N, -e, -v, --port P, --desktop-port P, --size WxH, --image I (or KERN_BROWSER_IMAGE)
