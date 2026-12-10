@@ -98,6 +98,8 @@ pub use cgroup::apply_limits as apply_cgroup_limits;
 /// alive and `rmdir` it after the SIGKILL, so the empty dir is gone at once instead of waiting for `gc`
 /// or the next box start. See [`cgroup::box_cgroup_dir`].
 pub use cgroup::box_cgroup_dir;
+/// The pids refusals the box's own cgroup counted, and its cap. See [`cgroup::box_pids_denied`].
+pub use cgroup::box_pids_denied;
 /// Did the box this process supervised die to its own memory cap? See [`cgroup::box_was_oom_killed`].
 pub use cgroup::box_was_oom_killed;
 /// The signal that terminated the box's workload, or 0 if it exited on its own. See

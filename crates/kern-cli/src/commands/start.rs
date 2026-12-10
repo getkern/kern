@@ -6192,44 +6192,55 @@ fn supervise_box(
             // kernel counted, and only on a failing exit: a box that ends cleanly having once been
             // throttled has nothing to explain.
             if code != 0 {
-                if let Some(Some((before, dir))) = pids_baseline.get() {
-                    let after = kern_isolation::pids_denied_count_at(dir);
-                    if let (Some(a), Some(b)) = (before, after) {
-                        if b > *a {
-                            // WRITTEN TO THE LOG FILE BY PATH, NOT TO STDERR, and that is the whole
-                            // difference between a diagnostic and a defect.
-                            //
-                            // By the time this runs the workload is gone and this process's stderr
-                            // is the log PUMP's pipe, whose reader can be gone with it. `main` sets
-                            // `SIGPIPE` to `SIG_DFL` (so `kern … | head` behaves like a Unix tool),
-                            // so that write KILLS this process - and the supervisor then records
-                            // `128 + 13 = 141` as the box's exit, replacing whatever the workload
-                            // meant to say.
-                            //
-                            // MEASURED, and it was exactly this message: a box whose init does
-                            // `trap 'exit 7' TERM` recorded 141 instead of 7, reproducibly at 28-way
-                            // test parallelism and never below 8; with the message removed the suite
-                            // passed 116/116 twice; an instrumented supervisor named the signal
-                            // (`sig=13`, no core). The line goes where a reader looks for it -
-                            // `kern logs` - and reaches it through the file rather than the pipe.
-                            let line = format!(
-                                "kern: box '{}': the kernel refused a fork or a thread because a \
-                                 pids cap was reached while it ran ({} refusal(s) in kern's \
-                                 cgroup). A box gets a pids cap it cannot exceed; raise it with \
-                                 `--pids-limit <n>` (compose: `pids_limit:`) if the workload needs \
-                                 more tasks - ClickHouse, a JVM and an Elasticsearch node all ask \
-                                 for more than the default.\n",
-                                name.as_str(),
-                                b - a
-                            );
-                            if let Some(path) = log_path.as_deref() {
-                                use std::io::Write;
-                                if let Ok(mut f) =
-                                    std::fs::OpenOptions::new().append(true).open(path)
-                                {
-                                    let _ = f.write_all(line.as_bytes());
-                                }
-                            }
+                // THE BOX'S OWN COUNT FIRST, latched at the reap (`box_pids_denied`): the parent's
+                // counter below moves only where `pids.events` is hierarchical, Linux 6.13 on.
+                // MEASURED on Ubuntu 24.04's 6.8: a browser box refused at its cap of 400 exited
+                // with no line here, its parent's counter still `max 0`.
+                let (own, cap) = kern_isolation::box_pids_denied();
+                let ancestor =
+                    pids_baseline
+                        .get()
+                        .and_then(|b| b.as_ref())
+                        .and_then(|(before, dir)| {
+                            let (a, b) = ((*before)?, kern_isolation::pids_denied_count_at(dir)?);
+                            (b > a).then(|| b - a)
+                        });
+                let refused = if own > 0 { Some(own) } else { ancestor };
+                if let Some(refused) = refused {
+                    // WRITTEN TO THE LOG FILE BY PATH, NOT TO STDERR, and that is the whole
+                    // difference between a diagnostic and a defect.
+                    //
+                    // By the time this runs the workload is gone and this process's stderr
+                    // is the log PUMP's pipe, whose reader can be gone with it. `main` sets
+                    // `SIGPIPE` to `SIG_DFL` (so `kern … | head` behaves like a Unix tool),
+                    // so that write KILLS this process - and the supervisor then records
+                    // `128 + 13 = 141` as the box's exit, replacing whatever the workload
+                    // meant to say.
+                    //
+                    // MEASURED, and it was exactly this message: a box whose init does
+                    // `trap 'exit 7' TERM` recorded 141 instead of 7, reproducibly at 28-way
+                    // test parallelism and never below 8; with the message removed the suite
+                    // passed 116/116 twice; an instrumented supervisor named the signal
+                    // (`sig=13`, no core). The line goes where a reader looks for it -
+                    // `kern logs` - and reaches it through the file rather than the pipe.
+                    let capped = if cap > 0 {
+                        format!(" (its cap: {cap} tasks, threads included)")
+                    } else {
+                        String::new()
+                    };
+                    let line = format!(
+                        "kern: box '{}': the kernel refused a fork or a thread because a \
+                         pids cap was reached while it ran{capped} ({refused} refusal(s) in \
+                         kern's cgroup). A box gets a pids cap it cannot exceed; raise it \
+                         with `--pids-limit <n>` (compose: `pids_limit:`) if the workload \
+                         needs more tasks - ClickHouse, a JVM and an Elasticsearch node all \
+                         ask for more than the default.\n",
+                        name.as_str(),
+                    );
+                    if let Some(path) = log_path.as_deref() {
+                        use std::io::Write;
+                        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
+                            let _ = f.write_all(line.as_bytes());
                         }
                     }
                 }

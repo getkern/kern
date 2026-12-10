@@ -1397,7 +1397,8 @@ fn has_controlling_tty() -> bool {
 /// leaf, below the caps, so nothing it writes there lifts them.
 static CGROUP_WRITABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn mount_cgroup() {
+/// Returns 0 when the view is mounted, else the `mount` errno (or -1 when a path could not be made).
+fn mount_cgroup() -> i32 {
     // Create the mountpoint on the (still-writable) box root WITHOUT mounting a full sysfs, so `/sys`
     // otherwise stays empty and the host sysfs is never revealed. Neutralize a hostile image symlink at
     // `/sys/fs/cgroup` first (same guard as `/dev`), so the mount can't be redirected elsewhere.
@@ -1412,20 +1413,28 @@ fn mount_cgroup() {
             unsafe { libc::mkdir(c.as_ptr(), 0o755) };
         }
     }
-    if let (Ok(ty), Ok(tgt)) = (cstr("cgroup2"), cstr("/sys/fs/cgroup")) {
-        unsafe {
-            libc::mount(
-                ty.as_ptr(),
-                tgt.as_ptr(),
-                ty.as_ptr(),
-                (if CGROUP_WRITABLE.load(std::sync::atomic::Ordering::Relaxed) {
-                    libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC
-                } else {
-                    libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC
-                }) as libc::c_ulong,
-                ptr::null(),
-            );
-        }
+    let (Ok(ty), Ok(tgt)) = (cstr("cgroup2"), cstr("/sys/fs/cgroup")) else {
+        return -1;
+    };
+    // SAFETY: `ty` and `tgt` are NUL-terminated strings that outlive the call, and the data
+    // argument is null, which `mount(2)` accepts for cgroup2.
+    let r = unsafe {
+        libc::mount(
+            ty.as_ptr(),
+            tgt.as_ptr(),
+            ty.as_ptr(),
+            (if CGROUP_WRITABLE.load(std::sync::atomic::Ordering::Relaxed) {
+                libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC
+            } else {
+                libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC
+            }) as libc::c_ulong,
+            ptr::null(),
+        )
+    };
+    if r == 0 {
+        0
+    } else {
+        std::io::Error::last_os_error().raw_os_error().unwrap_or(-1)
     }
 }
 
@@ -1953,7 +1962,13 @@ fn child_setup_and_exec(
     // SECURITY: capture whether the unshare succeeded. If it FAILED (no cgroupns), we must NOT mount a
     // fresh `cgroup2` below: without our own cgroup-ns root it would expose the WHOLE host cgroup tree
     // (every sibling box + systemd unit) read-only. Gate the mount on this.
-    let cgroupns_ok = unsafe { libc::unshare(libc::CLONE_NEWCGROUP) } == 0;
+    // SAFETY: `unshare` takes a flag word and touches no memory of ours.
+    let cgroupns_errno = if unsafe { libc::unshare(libc::CLONE_NEWCGROUP) } == 0 {
+        0
+    } else {
+        std::io::Error::last_os_error().raw_os_error().unwrap_or(-1)
+    };
+    let cgroupns_ok = cgroupns_errno == 0;
     set_hostname(&spec.hostname);
     make_private()?;
     t.mark("unshare+private");
@@ -2216,8 +2231,26 @@ fn child_setup_and_exec(
     // the rest of the hardened set; before the optional read-only root remount below, while the root is
     // still writable for the mountpoint mkdir. ONLY when we own a cgroup namespace (else a fresh cgroup2
     // mount would reveal the whole host cgroup tree instead of just this box's leaf).
-    if cgroupns_ok {
-        mount_cgroup();
+    // SAID WHEN IT IS MISSING, and nothing else changes: the box's caps apply all the same (they are
+    // on its cgroup, not on this view). Without the line a workload that reads its own caps (a JVM
+    // sizing its heap, the browser image naming its task cap) fails to and nothing says why. MEASURED
+    // 10/12: in one tester's campaign `cat /sys/fs/cgroup/pids.max` failed in a browser box from its
+    // start, in 5 of 5 runs, and no line anywhere named a cause.
+    let no_view = if cgroupns_ok {
+        match mount_cgroup() {
+            0 => None,
+            e => Some(format!("mounting it failed, errno {e}")),
+        }
+    } else {
+        Some(format!(
+            "this kernel refused a cgroup namespace, errno {cgroupns_errno}"
+        ))
+    };
+    if let Some(why) = no_view {
+        eprintln!(
+            "kern: note: this box has no view of its own cgroup at /sys/fs/cgroup ({why}); its \
+             caps still apply, but a program inside cannot read them"
+        );
     }
     // AFTER EVERY MOUNT UNDER `/sys` (grants, topology, `-v` and `--tmpfs` targets, the cgroup view),
     // whose mountpoints are created in this tmpfs, and only on the tmpfs: each of those keeps its own
@@ -8487,6 +8520,13 @@ pub fn run_in_sandbox_with<F: FnOnce(i32) -> Option<i32>>(
     if code == 128 + libc::SIGKILL {
         if let Some(dir) = crate::cgroup::this_box_cgroup_dir() {
             crate::cgroup::latch_box_oom(dir);
+        }
+    }
+    // The pids refusals the same way, on any failing exit: a workload refused a fork ends however it
+    // chooses (the browser's entry point exits 74 or 75), not only by a signal. Two small reads.
+    if code != 0 {
+        if let Some(dir) = crate::cgroup::this_box_cgroup_dir() {
+            crate::cgroup::latch_box_pids_denied(dir);
         }
     }
     hint_missing_uid_range(range_unmet, code);

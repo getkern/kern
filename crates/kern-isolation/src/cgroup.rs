@@ -260,6 +260,37 @@ pub fn latch_box_oom(dir: &std::path::Path) {
     }
 }
 
+/// The forks and threads the box's OWN cgroup refused at its pids cap, and that cap, latched at the
+/// reap for the reason [`BOX_WAS_OOM_KILLED`] is: the directory is gone by the time the caller asks.
+///
+/// The box's own counter and not an ancestor's: `pids.events` is hierarchical only from Linux 6.13.
+/// MEASURED on Ubuntu 24.04's 6.8: the kernel logged 39 refusals in box cgroups in a day, and the
+/// parent's `pids.events` still read `max 0`, so a diagnosis that read the parent never fired there.
+static BOX_PIDS_DENIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BOX_PIDS_CAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Latch the refusals counted in `dir` and its `pids.max` (0 when unlimited or unreadable). Called
+/// right after the box is reaped, beside [`latch_box_oom`].
+pub fn latch_box_pids_denied(dir: &std::path::Path) {
+    if let Some(n) = pids_denied_count_at(dir) {
+        BOX_PIDS_DENIED.store(n, std::sync::atomic::Ordering::Release);
+    }
+    BOX_PIDS_CAP.store(
+        pids_max_at(dir).unwrap_or(0),
+        std::sync::atomic::Ordering::Release,
+    );
+}
+
+/// The refusals the box's own cgroup counted and its cap, `(refusals, cap)`; see
+/// [`latch_box_pids_denied`]. `(0, 0)` when nothing was latched.
+#[must_use]
+pub fn box_pids_denied() -> (u64, u64) {
+    (
+        BOX_PIDS_DENIED.load(std::sync::atomic::Ordering::Acquire),
+        BOX_PIDS_CAP.load(std::sync::atomic::Ordering::Acquire),
+    )
+}
+
 /// The signal that TERMINATED the box's workload, or 0 if it exited of its own accord. Latched at the
 /// reap, for the same reason as [`BOX_WAS_OOM_KILLED`]: the status is only in hand there.
 ///
