@@ -458,6 +458,27 @@ fn build_manifest(
     )
 }
 
+/// How long one blob's PUT may take: ended when it STALLS, not when it is slow.
+///
+/// It was `--max-time 600`, a speed requirement: a layer must move at size/600 bytes a second or the
+/// push fails however well it is going. MEASURED 10/12: a browser image (one layer of about 300 MB
+/// compressed) over a home uplink measured at 0.41 MB/s failed twice, each time after exactly 600 s
+/// with curl's "Operation timed out ... with 0 bytes received" (the response, which never came).
+/// The pull had the same bound and lost it for the same reason (see `pull::BLOB_MAX_SECONDS`).
+///
+/// Under 1 KiB/s for 120 s ends it with curl's exit 28. 120 and not the pull's 30: after its last
+/// byte the registry hashes the whole blob before it answers, and those seconds move nothing. The
+/// pull's six hours bound one that keeps moving for ever. No `--retry`: a refused PUT spends its upload
+/// session, so a retry would be refused too; the push fails with curl's message, as before.
+const BLOB_PUT_BOUNDS: [&str; 6] = [
+    "--speed-limit",
+    "1024",
+    "--speed-time",
+    "120",
+    "--max-time",
+    crate::pull::BLOB_MAX_SECONDS,
+];
+
 /// Upload one blob unless the registry already has it. Registry-v2 monolithic upload:
 ///   HEAD /blobs/<digest> - 200 → skip.
 ///   POST /blobs/uploads/ - 202 with a `Location` upload URL.
@@ -515,7 +536,8 @@ fn upload_blob(
     let at = format!("@{}", file.to_string_lossy());
     put.push(&at);
     put.extend_from_slice(ep.pin_args());
-    put.extend_from_slice(&["--connect-timeout", "10", "--max-time", "600"]);
+    put.extend_from_slice(&["--connect-timeout", "10"]);
+    put.extend_from_slice(&BLOB_PUT_BOUNDS);
     let code = curl_authed(&put, &put_url, auth)?;
     let code = String::from_utf8_lossy(&code);
     let code = code.trim();
@@ -611,6 +633,20 @@ fn short(digest: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// A blob PUT is ended by a stall, not by its length: no ten-minute total, a speed floor with a
+    /// window longer than a registry's hash of the blob, and the pull's own bound. See
+    /// `BLOB_PUT_BOUNDS`.
+    #[test]
+    fn a_blob_put_ends_on_a_stall_not_on_ten_minutes() {
+        let b = super::BLOB_PUT_BOUNDS;
+        let after = |k: &str| b.iter().position(|a| *a == k).map(|i| b[i + 1]);
+        assert_eq!(after("--speed-limit"), Some("1024"));
+        assert_eq!(after("--speed-time"), Some("120"));
+        assert_eq!(after("--max-time"), Some(crate::pull::BLOB_MAX_SECONDS));
+        assert!(!b.contains(&"600"));
+        assert!(!b.contains(&"--retry"));
+    }
 
     /// `sha256_file` under a path with a backslash returns the hash, not `\<hash>` refused as
     /// malformed. The reason is the one `verify_digest` documents; this is the push side of it.

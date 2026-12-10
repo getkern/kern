@@ -2938,7 +2938,7 @@ const MAX_LAYER_DOWNLOAD_BYTES: &str = "8000000000";
 /// measured at about 4 MB/s with other traffic did not make it (the pull died at 614 s). A stalled
 /// transfer is ended by [`STALL_GUARD`] (under 1 KiB/s for 30 s), so this only has to stop one that
 /// keeps moving for ever; at the 8 GB [`MAX_LAYER_DOWNLOAD_BYTES`] cap six hours is 370 KB/s.
-const BLOB_MAX_SECONDS: &str = "21600";
+pub(crate) const BLOB_MAX_SECONDS: &str = "21600";
 
 const STALL_GUARD: [&str; 8] = [
     "--speed-limit",
