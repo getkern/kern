@@ -283,7 +283,11 @@ kern compose down
   not read is refused or reported, never dropped in silence.
 - **Every service by name.** Services reach each other by name, each in a network namespace of its
   own, as under Docker; `networks:` keeps apart the services you separate. `compose up` prints
-  `http://<service>.<project>.localhost` for each published port.
+  `http://<service>.<project>.localhost` for each published port, with nothing to install.
+- **HTTPS on the same names.** Run `kern proxy trust` once and they answer at
+  `https://<service>.<project>.localhost:8443/` (on 443 where your user may bind it, with no port on
+  a Mac), trusted by Chrome and Firefox. The certificate authority is your own, can sign only names
+  under `localhost`, and `kern proxy untrust` removes it everywhere it was put.
 - **GPUs**: `--gpus all` on the command line, compose's `deploy.resources.reservations.devices`
   in a file, on Linux and WSL2.
 - **Build and publish**: `kern build` reads your Dockerfile (with BuildKit's `RUN --mount` for
