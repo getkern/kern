@@ -67,7 +67,7 @@ kern ps
 ```
 
 `--security-profile untrusted` is the seccomp allowlist, `--cap-drop ALL` and `--read-only` in one
-flag; `--network none` leaves the box loopback only. Your compose file: [below](#run-a-whole-stack-your-docker-composeyml-unchanged).
+flag; `--network none` leaves the box loopback only. Your compose file: [below](#kern-container-run-a-whole-stack-your-docker-composeyml-unchanged).
 [examples/](examples/) holds 11 examples, one per thing kern does.
 
 ### A sandbox
@@ -180,7 +180,7 @@ project root for Claude Code:
 
 Every option: [docs/MCP.md](docs/MCP.md).
 
-## A browser for AI agents
+## Kern Browser: a browser for AI agents
 
 Your AI agent browses real websites, opening pages, clicking, filling in forms, logging in and
 reading what comes back, in a Chromium that runs inside a kern box, isolated from your machine.
@@ -254,7 +254,7 @@ to watch without being able to touch it: the box's VNC server refuses its input.
   (`desktopUrl`, `desktopViewUrl` in Node).
 - **Measured:** 240 MB for one page with the desktop on; WebGL and video work, in software.
 
-## Run a whole stack: your `docker-compose.yml`, unchanged
+## Kern Container: run a whole stack, your `docker-compose.yml` unchanged
 
 ```yaml
 # compose.yaml
