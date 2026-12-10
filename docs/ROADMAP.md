@@ -21,7 +21,7 @@ Nothing here is a commitment or a date. Shipped work is in [CHANGELOG.md](../CHA
   for a box or a sandbox, a whole machine with `kern vm`, the same network policy applied from
   the host ([SECURITY.md](../SECURITY.md)). Where there is no KVM, the container with
   `--security-profile untrusted`.
-- **kern desktop**: a desktop app for kern. One-click install (on Windows it sets up the WSL
+- **A desktop app for kern.** One-click install (on Windows it sets up the WSL
   distro), your boxes and stacks with their logs and ports, a tray icon, and `kern doctor`'s
   findings explained.
 
@@ -37,7 +37,7 @@ In this order:
    with the VM tier, snapshot a VM.
 4. **`kern kube up`**: a local cluster in a kern VM, using kern as its runtime.
 5. **Local clusters from cluster tools**: their nodes run in a kern VM.
-6. **kern desktop with all of the above.**
+6. **The desktop app, with all of the above.**
 
 Alongside:
 
@@ -51,5 +51,5 @@ Alongside:
   from Python, Node and MCP. For pages you trust; arbitrary browsing needs the VM tier.
 - **Kubernetes pod**: kern runs in a privileged container today; next is the least privilege it
   needs.
-- **Remote machines in kern desktop**: pick a machine from `~/.ssh/config` and see its boxes,
+- **Remote machines in the desktop app**: pick a machine from `~/.ssh/config` and see its boxes,
   sandboxes and GPUs, over plain SSH: no agent, no daemon, no open port.
