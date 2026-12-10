@@ -692,7 +692,7 @@ jobs:
           (cd / && HOME="$home" PATH="/usr/bin:/bin" "$home/.local/bin/kern" ps) >/dev/null
           grep -qF 'CALL [start] [--tty=false] [kern]' "$log" || { echo 'the shim did not start a stopped VM' >&2; exit 1; }
           grep -qF "exec /usr/local/bin/kern 'ps']" "$log" || { echo 'the shim did not run kern ps' >&2; exit 1; }
-          if grep -F "exec /usr/local/bin/kern 'ps'" "$log" | grep -qF "cd '"; then
+          if grep -F "exec /usr/local/bin/kern 'ps'" "$log" | grep -F "cd '" >/dev/null; then
             echo 'outside HOME the shim must not change directory in the VM' >&2; exit 1; fi
           # The stand-in limactl runs nothing, so the environment file of that call is still there.
           grep -qxF "export KERN_HOST_CWD='/'" "$home"/.cache/kern/shim-env.* || {
@@ -732,8 +732,8 @@ jobs:
           # The Mac's environment reaches kern (so `-e VAR` and compose's `${VAR}` read it) through a
           # 0600 file the command in the VM reads and deletes: never on a command line, because macOS
           # `ps` shows every user's arguments.
-          printf '%s\n' "$got" | grep -qxF '<from the mac>' || { echo 'the Mac environment did not reach kern' >&2; exit 1; }
-          printf '%s\n' "$got" | grep -qxF "<$home>" || { echo 'the shared directories did not reach kern' >&2; exit 1; }
+          grep -qxF '<from the mac>' <<<"$got" || { echo 'the Mac environment did not reach kern' >&2; exit 1; }
+          grep -qxF "<$home>" <<<"$got" || { echo 'the shared directories did not reach kern' >&2; exit 1; }
           if grep -qF 'from the mac' "$log.ssh-args" "$log.ssh"; then
             echo 'a value of the Mac environment is on the ssh command line' >&2; exit 1; fi
           if ls "$home"/.cache/kern/shim-env.* >/dev/null 2>&1; then
