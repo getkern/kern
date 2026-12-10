@@ -188,7 +188,7 @@ The agent drives it over CDP (Playwright, Puppeteer, any CDP client); you watch 
 live, or take over, in a web page (noVNC) with `--desktop`.
 
 <p align="center">
-  <img src="assets/kern-browser-you-take-over.gif" width="820" alt="The desktop page (noVNC) of a kern browser: an AI agent opens getkern.dev, reads the Sandbox guide and a Wikipedia article; then you take over from the same page and type an address yourself, and the agent waits for you">
+  <img src="assets/kern-browser-demo.gif" width="820" alt="The desktop page (noVNC) of a kern browser: an AI agent opens getkern.dev, reads the Sandbox guide and a Wikipedia article; then you take over from the same page and type an address yourself, and the agent waits for you">
 </p>
 
 ```sh
