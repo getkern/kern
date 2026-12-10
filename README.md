@@ -241,10 +241,6 @@ host's loopback. Open the **Desktop** link to see every page the agent opens and
 log in yourself, for a captcha or a login your agent should not hold. Open the **View only** link
 to watch without being able to touch it: the box's VNC server refuses its input.
 
-<p align="center">
-  <img src="assets/kern-browser-desktop-agent.png" width="820" alt="Kern Desktop, view-only link: the agent has navigated to the kern browser guide on GitHub">
-</p>
-
 - **A password per box, per link.** The full page and the view-only page each have their own; the
   page relays the desktop only for the whole password.
 - **Links that expire.** `--desktop-ttl 30m` ends both links after that long, and closes one that is
