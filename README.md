@@ -225,6 +225,14 @@ b.close()
 - **Measured** rootless on Linux: ready in 149-173 ms; a page, a DOM read and a screenshot over CDP
   in 328 ms; 240 MB for one page with the desktop.
 
+**You stay in control.** The agent browses as a person would, one page at a time, in a plain
+Chromium as Debian ships it: kern adds nothing that hides automation, changes the browser's
+fingerprint, solves CAPTCHAs or rotates IP addresses. Without `--desktop` it runs headless and its
+user agent says `HeadlessChrome`; the site sees your own connection. You
+decide what the agent does, watch every page it opens with `--desktop`, take over at any moment,
+and confirm logins and payments yourself. Use it on sites whose terms allow automated browsing,
+as you would Playwright or Selenium.
+
 The image is kern's own (`ghcr.io/getkern/kern-browser`, amd64 and arm64), pulled on first use.
 Everything else: [docs/BROWSER.md](docs/BROWSER.md).
 
@@ -238,7 +246,7 @@ kern browser rm web web2
 
 The same browser your agent drives over CDP, on a virtual display, shown in a web page on this
 host's loopback. Open the **Desktop** link to see every page the agent opens and to click, type or
-log in yourself, for a captcha or a login your agent should not hold. Open the **View only** link
+log in yourself, for a login or a payment only you should confirm. Open the **View only** link
 to watch without being able to touch it: the box's VNC server refuses its input.
 
 - **A password per box, per link.** The full page and the view-only page each have their own; the
