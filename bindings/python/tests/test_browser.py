@@ -107,3 +107,38 @@ def test_a_read_only_profile_and_a_desktop_ttl_reach_kern(fake_kern):
     assert argv[argv.index("--desktop-ttl") + 1] == "1800"
     assert b.desktop_view_url is None and b.desktop_expires is None
     b.close()
+
+
+def test_on_a_mac_no_pid_is_handed_to_kern_and_a_watcher_here_does_its_job(fake_kern, monkeypatch):
+    # On a Mac kern runs in a VM where this process's pid names nothing (MEASURED: refused as "no such
+    # process", so every browser() failed there). The SDK watches from this host instead.
+    monkeypatch.setattr(k.sys, "platform", "darwin")
+    b = k.browser("macweb")
+    argv = [c for c in fake_kern() if c[:1] == ["browser"]][0]
+    assert "--close-with" not in argv
+    assert b._watcher is not None and b._watcher.poll() is None
+    b.close()
+    assert b._watcher.poll() is not None  # ended by close(), before it could remove a later namesake
+    assert [c for c in fake_kern() if c[:2] == ["browser", "rm"]] == [["browser", "rm", "macweb"]]
+
+
+def test_the_watcher_removes_the_browser_once_its_owner_ends(fake_kern):
+    import subprocess
+
+    owner = subprocess.Popen(["sleep", "0.3"])
+    w = subprocess.Popen(["/bin/sh", "-c", k._WATCH_SCRIPT, "kern-browser-watch", str(owner.pid),
+                          os.environ["KERN_BIN"], "gone"])
+    owner.wait()
+    assert w.wait(timeout=10) == 0
+    assert ["browser", "rm", "gone"] in fake_kern()
+    # Not before: nothing was removed while the owner ran (one rm, after it ended).
+    assert [c for c in fake_kern() if c[:2] == ["browser", "rm"]] == [["browser", "rm", "gone"]]
+
+
+def test_off_a_mac_kern_watches_the_pid_itself(fake_kern, monkeypatch):
+    monkeypatch.setattr(k.sys, "platform", "linux")
+    b = k.browser("linweb")
+    argv = [c for c in fake_kern() if c[:1] == ["browser"]][0]
+    assert argv[argv.index("--close-with") + 1] == str(os.getpid())
+    assert b._watcher is None
+    b.close()

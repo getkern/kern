@@ -145,3 +145,41 @@ test(
     await b.close();
   }),
 );
+
+test(
+  "on a Mac no pid is handed to kern and a watcher here does its job",
+  withKern(async (k, calls) => {
+    // On a Mac kern runs in a VM where this process's pid names nothing (MEASURED: refused as "no such
+    // process", so every browser() failed there). The SDK watches from this host instead.
+    const real = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    let b;
+    try {
+      b = await k.browser({ name: "macweb" });
+    } finally {
+      Object.defineProperty(process, "platform", real);
+    }
+    const argv = calls().filter((c) => c[0] === "browser")[0];
+    assert.ok(!argv.includes("--close-with"));
+    assert.ok(b._watcher && b._watcher.exitCode === null && b._watcher.signalCode === null);
+    const w = b._watcher;
+    const ended = new Promise((resolve) => w.once("exit", resolve));
+    await b.close();
+    await ended; // ended by close(), before it could remove a later namesake
+    assert.deepStrictEqual(
+      calls().filter((c) => c[0] === "browser" && c[1] === "rm"),
+      [["browser", "rm", "macweb"]],
+    );
+  }),
+);
+
+test(
+  "off a Mac kern watches the pid itself",
+  withKern(async (k, calls) => {
+    const b = await k.browser({ name: "linweb" });
+    const argv = calls().filter((c) => c[0] === "browser")[0];
+    assert.strictEqual(argv[argv.indexOf("--close-with") + 1], String(process.pid));
+    assert.strictEqual(b._watcher, null);
+    await b.close();
+  }),
+);

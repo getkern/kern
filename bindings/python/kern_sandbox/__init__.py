@@ -10378,6 +10378,11 @@ def _close_live_browsers() -> None:
     by_kern: "dict[str, list[str]]" = {}
     for b in live:
         b._closed = True
+        if b._watcher is not None:
+            try:
+                b._watcher.kill()
+            except Exception:
+                pass
         by_kern.setdefault(b._kern, []).append(b.name)
     for kern, names in by_kern.items():
         try:
@@ -10421,6 +10426,8 @@ class Browser:
         self.ready_ms = ready_ms
         self._kern = kern
         self._closed = False
+        #: On a Mac, the watcher on this host that removes the browser when this process ends.
+        self._watcher: "subprocess.Popen[bytes] | None" = None
         with _LIVE_BROWSERS_LOCK:
             _LIVE_BROWSERS.add(self)
 
@@ -10446,6 +10453,13 @@ class Browser:
         self._closed = True
         with _LIVE_BROWSERS_LOCK:
             _LIVE_BROWSERS.discard(self)
+        w = self._watcher
+        if w is not None:
+            try:
+                w.kill()
+                w.wait(timeout=5)
+            except Exception:
+                pass
         subprocess.run(  # noqa: S603 - argv list, no shell
             [self._kern, "browser", "rm", self.name], capture_output=True, timeout=120, check=False
         )
@@ -10499,7 +10513,14 @@ def browser(
     # REMOVED WHEN THIS PROCESS ENDS, however it ends: kern watches it (``--close-with``). The exit
     # handler below runs at an orderly exit only; MEASURED, a SIGTERM (whose default action runs no
     # Python code) left the browser running, 4 of 4.
-    argv = [kern, "browser", box, "--json", "--close-with", str(os.getpid())]
+    #
+    # NOT ON A MAC: there kern runs in a Linux VM, and this process's pid names nothing in it. MEASURED:
+    # `--close-with <this pid>` was refused there as "no such process", so every browser() failed. A
+    # watcher on THIS host does the same job, started once the browser is up (`_watch_from_here`).
+    on_mac = sys.platform == "darwin"
+    argv = [kern, "browser", box, "--json"]
+    if not on_mac:
+        argv += ["--close-with", str(os.getpid())]
     if url:
         argv.append(url)
     if desktop:
@@ -10546,7 +10567,29 @@ def browser(
         d = json.loads(out[-1])
     except ValueError as e:
         raise SandboxError(f"kern browser {box!r}: unexpected answer {out[-1][:200]!r}") from e
-    return Browser(d["name"], d["cdp"], d["ws"], d.get("desktop"), int(d.get("ready_ms", 0)), kern,
-                   d.get("desktop_https"), d.get("profile"), d.get("desktop_view"),
-                   d.get("desktop_view_https"), d.get("desktop_expires"),
-                   bool(d.get("profile_readonly", False)))
+    b = Browser(d["name"], d["cdp"], d["ws"], d.get("desktop"), int(d.get("ready_ms", 0)), kern,
+                d.get("desktop_https"), d.get("profile"), d.get("desktop_view"),
+                d.get("desktop_view_https"), d.get("desktop_expires"),
+                bool(d.get("profile_readonly", False)))
+    if on_mac:
+        b._watcher = _watch_from_here(kern, b.name)
+    return b
+
+
+# What `--close-with` does inside kern, done from this host: a shell in a session of its own (so a
+# SIGTERM or SIGKILL to this process's group does not reach it) that waits for this process to end and
+# then removes the browser. `kill -0` twice a second, as macOS has no pidfd; a pid reused before the
+# next check only keeps it waiting. Browser.close() ends it first, so it never removes a later browser
+# that took the same name.
+_WATCH_SCRIPT = 'while kill -0 "$1" 2>/dev/null; do sleep 0.5; done; exec "$2" browser rm "$3"'
+
+
+def _watch_from_here(kern: str, name: str) -> "subprocess.Popen[bytes] | None":
+    try:
+        return subprocess.Popen(  # noqa: S603 - argv list; the script is a constant
+            ["/bin/sh", "-c", _WATCH_SCRIPT, "kern-browser-watch", str(os.getpid()), kern, name],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True, close_fds=True,
+        )
+    except OSError:
+        return None

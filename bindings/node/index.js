@@ -9104,6 +9104,13 @@ const LIVE_BROWSERS = new Set();
 process.on("exit", () => {
   const byKern = new Map();
   for (const b of LIVE_BROWSERS) {
+    if (b._watcher) {
+      try {
+        b._watcher.kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
     if (!byKern.has(b._kern)) byKern.set(b._kern, []);
     byKern.get(b._kern).push(b.name);
   }
@@ -9135,6 +9142,8 @@ class Browser {
     this.readyMs = readyMs;
     this._kern = kern;
     this._closed = false;
+    /** On a Mac, the watcher on this host that removes the browser when this process ends. */
+    this._watcher = null;
     LIVE_BROWSERS.add(this);
   }
 
@@ -9156,6 +9165,13 @@ class Browser {
     if (this._closed) return;
     this._closed = true;
     LIVE_BROWSERS.delete(this);
+    if (this._watcher) {
+      try {
+        this._watcher.kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
     await runBuffered([this._kern, "browser", "rm", this.name], { timeoutMs: 120_000 });
   }
 }
@@ -9187,7 +9203,13 @@ async function browser(opts = {}) {
   // REMOVED WHEN THIS PROCESS ENDS, however it ends: kern watches it (`--close-with`). The "exit"
   // handler runs at an orderly exit only; a SIGTERM (Node's default action runs no handler) left the
   // browser running.
-  const argv = ["browser", box, "--json", "--close-with", String(process.pid)];
+  //
+  // NOT ON A MAC: there kern runs in a Linux VM, and this process's pid names nothing in it. MEASURED:
+  // `--close-with <this pid>` was refused there as "no such process", so every browser() failed. A
+  // watcher on THIS host does the same job, started once the browser is up (`watchFromHere`).
+  const onMac = process.platform === "darwin";
+  const argv = ["browser", box, "--json"];
+  if (!onMac) argv.push("--close-with", String(process.pid));
   if (url) argv.push(url);
   if (desktop) argv.push("--desktop");
   if (image) argv.push("--image", image);
@@ -9229,7 +9251,7 @@ async function browser(opts = {}) {
   } catch {
     throw new SandboxError(`kern browser '${box}': unexpected answer ${JSON.stringify(lines[lines.length - 1].slice(0, 200))}`);
   }
-  return new Browser(
+  const b = new Browser(
     d.name,
     d.cdp,
     d.ws,
@@ -9245,6 +9267,29 @@ async function browser(opts = {}) {
       profileReadonly: d.profile_readonly ?? false,
     },
   );
+  if (onMac) b._watcher = watchFromHere(kern, b.name);
+  return b;
+}
+
+// What `--close-with` does inside kern, done from this host: a shell in a session of its own (so a
+// SIGTERM or SIGKILL to this process's group does not reach it) that waits for this process to end and
+// then removes the browser. `kill -0` twice a second, as macOS has no pidfd; a pid reused before the
+// next check only keeps it waiting. close() ends it first, so it never removes a later browser that
+// took the same name.
+const WATCH_SCRIPT = 'while kill -0 "$1" 2>/dev/null; do sleep 0.5; done; exec "$2" browser rm "$3"';
+
+function watchFromHere(kern, name) {
+  try {
+    const w = spawn("/bin/sh", ["-c", WATCH_SCRIPT, "kern-browser-watch", String(process.pid), kern, name], {
+      detached: true,
+      stdio: "ignore",
+    });
+    w.on("error", () => {});
+    w.unref();
+    return w;
+  } catch {
+    return null;
+  }
 }
 
 module.exports = {
