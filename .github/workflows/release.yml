@@ -353,7 +353,13 @@ jobs:
           set -eu
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo apt-get update -qq
-          sudo apt-get install -y -qq uidmap passt qemu-user-static
+          sudo apt-get install -y -qq uidmap passt
+          # UBUNTU 26.04 MADE qemu-user-static A VIRTUAL PACKAGE, provided by qemu-user-binfmt, and apt
+          # refuses a virtual name ("has no installation candidate"): the v0.63.0 release lost its image
+          # job to that. 24.04 still ships the real package; 26.04's qemu-user-binfmt registers its
+          # static qemu with flags OPF, so the F check below holds for both.
+          sudo apt-get install -y -qq qemu-user-static || sudo apt-get install -y -qq qemu-user-binfmt
+          [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] || sudo systemctl restart systemd-binfmt
           # `kern build` runs an arm64 RUN only through a handler opened when it was registered.
           grep -q '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64 || {
             echo "::error::qemu-aarch64 is not registered with the F flag"
