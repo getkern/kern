@@ -188,7 +188,7 @@ The agent drives it over CDP (Playwright, Puppeteer, any CDP client); you watch 
 live, or take over, in a web page (noVNC) with `--desktop`.
 
 <p align="center">
-  <img src="assets/kern-browser-desktop.png" width="820" alt="An agent has opened getkern.dev in the Chromium of a kern box over CDP; the desktop page on the host shows it live">
+  <img src="assets/kern-browser-agent.gif" width="820" alt="An AI agent drives the Chromium of a kern box over CDP: it opens getkern.dev, scrolls, clicks Sandbox, then opens GitHub, while you watch it live in the view-only desktop page (noVNC)">
 </p>
 
 ```sh
@@ -215,8 +215,7 @@ b.close()
   renderer has its own user, pid and network namespace and Chromium's seccomp filter. The box has no
   capabilities, a read-only root, a 2 GiB memory cap (`--memory`) and a task cap (`--pids-limit`).
 - **Any CDP client** drives it: Playwright, Puppeteer, or your agent's own. `--json` prints the URLs.
-- **Watch it, or take over.** `--desktop` gives a full page and a view-only one, each behind its own
-  password; `--desktop-ttl 30m` ends their links while the browser keeps running.
+- **Watch it, or take over** with `--desktop`: see [Kern Desktop](#kern-desktop-watch-your-agents-browser-or-take-over) below.
 - **Logins that last.** `--profile NAME` keeps cookies across browsers; `--profile-readonly` lets
   many browsers start from one profile without writing it back.
 - **The network you choose.** `--egress-allow HOST` keeps it to the hosts you name, `--network none`
