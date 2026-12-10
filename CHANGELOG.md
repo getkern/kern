@@ -58,9 +58,14 @@ keeps running. A part of the browser that ends (Chromium, the display, the VNC s
 box, so no surface lists a browser that no longer answers, and so does reaching the box's task cap
 (8192, threads included: about 11 a tab, so memory is met first), named in its log. WebGL and video
 work, in software. `--close-with PID` removes the browser when that process ends, however it ends
-(a SIGTERM or a SIGKILL included), within a second; the SDKs pass their own. `--pids-limit N` sets the
+(a SIGTERM or a SIGKILL included), within a second; the SDKs pass their own, and on a Mac, where
+kern runs in a VM that a macOS process id means nothing to, watch it from macOS instead. `--pids-limit N` sets the
 box's task cap (8192 unless given; threads count), as `--memory` sets its memory, and reaching it
-ends the browser with the cap named in its log (SDKs: `pids_limit`, `pidsLimit`).
+ends the browser with the cap named in its log and how to raise it (SDKs: `pids_limit`,
+`pidsLimit`). A browser that ended by itself keeps its name and log until `kern browser rm NAME`,
+and `kern browser ls` lists it as ended. A box that ends after the kernel refused it forks at its
+pids cap gets kern's line in its log naming the cap and `--pids-limit` on Linux before 6.13 too,
+where it never appeared (the count is now read from the box's own cgroup).
 
 **kern sandbox 0.5.0** (Python and Node): `browser()` starts one and returns its DevTools URL, its
 WebSocket URL and, with `desktop=True`, its desktop's (full and view-only) and when they expire; it
@@ -79,6 +84,11 @@ built image is copied with its owners.
 allow list empty, and an empty list is no restriction: the box reached the whole network, the
 opposite of what was asked. `kern run` and `kern browser` now stop while reading the flags and say to
 name a host, or to use `--network none`.
+
+**`kern push` no longer fails a layer that takes over ten minutes.** Each layer's upload had a
+ten-minute limit, so a large one on a slow uplink failed however well it was going (measured: a
+layer of about 300 MB on a 0.41 MB/s uplink failed twice, at 600 s each time). An upload now ends
+when it stalls, under 1 KiB/s for two minutes, as `kern pull` does.
 
 ## v0.62.0 - 2026-12-02
 

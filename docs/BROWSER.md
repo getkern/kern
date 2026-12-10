@@ -54,7 +54,9 @@ desktop's pages (the full one and the view-only one) and when they expire. `clos
 rm`, and a browser the program did not close is removed when it ends, however it ends: an
 exception, `process.exit()`, a SIGTERM or a SIGKILL (the SDKs start it with `--close-with` their own
 process id, and kern removes it within a second of that process's end, measured 0.2 s); a browser
-meant to stay is `kern browser` from a shell. Both examples above were run as written
+meant to stay is `kern browser` from a shell. On a Mac kern runs in a Linux VM, where a macOS process
+id names nothing, so `--close-with` there takes a process of that VM, and the SDKs watch their own
+process from macOS instead (measured on a Mac mini: removed 0.6 s after a SIGTERM or a SIGKILL). Both examples above were run as written
 here, with Playwright 1.65.3 and puppeteer-core 26.0.0; a page, its title and a screenshot took
 420-513 ms.
 
@@ -104,6 +106,10 @@ One verb, whatever the browser was started with: one that writes a kept profile 
 Chromium writes its cookies, then removed (measured: a cookie set a moment before was in the profile
 afterwards, 196 ms in all), and one without a profile is removed at once. Several names end in one
 command. A box that is not a browser is refused and left running; `kern rm` is for those.
+
+A browser that ended by itself (its task cap, a part that stopped answering) keeps its name and its
+log until then: `kern browser ls` lists it as ended, with the reason's exit code, `kern logs NAME`
+says why, and `kern browser rm NAME` removes it and frees the name.
 
 ## A profile that stays: `--profile`
 
