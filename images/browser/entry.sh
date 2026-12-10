@@ -313,7 +313,16 @@ tasks_note() {
     while read -r k v; do [ "$k" = max ] && hits=$v; done 2>/dev/null < /sys/fs/cgroup/pids.events
     [ "$hits" -gt 0 ] 2>/dev/null || return 1
     read -r cap 2>/dev/null < /sys/fs/cgroup/pids.max || cap=?
-    echo "kern-browser: the box hit its task limit ($cap tasks, threads included) $hits times; fewer tabs at once keep under it" >&2
+    echo "kern-browser: the box hit its task limit ($cap tasks, threads included) $hits times; open fewer tabs at once, or raise it: kern browser NAME --pids-limit N" >&2
+}
+# What a part that ended said last, from its log in $RUN (socat's: why it stopped relaying), so the
+# browser's log names the cause and not only the part. Builtins only: near the task cap a `tail`
+# may be the fork that is refused. The `[ -f ]` first: a redirection that fails ends this shell.
+part_said() {
+    [ -f "$RUN/$1.log" ] || return 0
+    last=""
+    while IFS= read -r l; do [ -n "$l" ] && last=$l; done 2>/dev/null < "$RUN/$1.log"
+    [ -z "$last" ] || echo "kern-browser: $1 said: $last" >&2
 }
 # The desktop's links expired: no token is taken any more, and each open connection (a process of
 # websockify's per connection) is closed. Builtins only, as the rest of the loop.
@@ -355,6 +364,7 @@ while alive "$BROWSER"; do
     for part in $PARTS; do
         if ! alive "${part%%:*}"; then
             echo "kern-browser: ${part#*:} ended, so the browser stops (a part of it no longer answers)" >&2
+            part_said "${part#*:}"
             tasks_note
             graceful
             exit 74
