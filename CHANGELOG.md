@@ -19,7 +19,7 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
-## Unreleased
+## v0.63.0 - 2026-12-10
 
 **`kern browser NAME`: a browser for AI agents, in a kern container.** Chromium runs in a box of its
 own with **its own sandbox on**: each renderer in a user, pid and network namespace of its own under
