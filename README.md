@@ -230,8 +230,8 @@ Chromium as Debian ships it: kern adds nothing that hides automation, changes th
 fingerprint, solves CAPTCHAs or rotates IP addresses. Without `--desktop` it runs headless and its
 user agent says `HeadlessChrome`; the site sees your own connection. You
 decide what the agent does, watch every page it opens with `--desktop`, take over at any moment,
-and confirm logins and payments yourself. Use it on sites whose terms allow automated browsing,
-as you would Playwright or Selenium.
+and confirm logins and payments yourself. Use it on sites whose terms and `robots.txt` allow
+automated browsing, as you would Playwright or Selenium.
 
 The image is kern's own (`ghcr.io/getkern/kern-browser`, amd64 and arm64), pulled on first use.
 Everything else: [docs/BROWSER.md](docs/BROWSER.md).
