@@ -104,12 +104,10 @@ agent's code runs in, called from Python, Node or any MCP client. kern calls a c
 - **Every service by name**: `compose up` prints `http://<service>.<project>.localhost`.
 - **No daemon, and root is never required.** Six namespaces, a read-only or overlay root, a seccomp
   allowlist by default, cgroup v2 limits.
-- **A browser for AI agents**: `kern browser web` starts Chromium in a box with its own sandbox on,
-  driven over CDP from Playwright or Puppeteer on this host's loopback; `--desktop` shows it in a
-  web page ([docs/BROWSER.md](docs/BROWSER.md)).
-- **Kern Desktop**: `kern browser web --desktop` shows that browser on a desktop in a web page, to
-  watch your agent work or take over, behind a password made for the box; a second link is
-  view-only.
+- **A browser for AI agents**: `kern browser web` starts Chromium in a kern container with its own
+  sandbox on, driven over CDP from Playwright or Puppeteer on this host's loopback; `--desktop`
+  adds a live view in a web page, to watch your agent work or take over, behind a password made
+  for the box, plus a view-only link ([docs/BROWSER.md](docs/BROWSER.md)).
 - **Full NVIDIA GPU support**: `--gpus all`, `--gpus 2`, `--gpus device=0,1`,
   and compose's `deploy.resources.reservations.devices`, on Linux and WSL2.
 - **macOS**: containers, compose, sandboxes, the Python SDK and `kern-mcp` run on a Mac, in a small
@@ -188,7 +186,7 @@ The agent drives it over CDP (Playwright, Puppeteer, any CDP client); you watch 
 live, or take over, in a web page (noVNC) with `--desktop`.
 
 <p align="center">
-  <img src="assets/kern-browser-demo.gif" width="820" alt="The desktop page (noVNC) of a kern browser: an AI agent opens getkern.dev, reads the Sandbox guide and a Wikipedia article; then you take over from the same page and type an address yourself, and the agent waits for you">
+  <img src="assets/kern-browser-live-view.gif" width="820" alt="The live view (noVNC) of a kern browser: an AI agent opens getkern.dev, reads the Sandbox guide and a Wikipedia article; then you take over from the same page and type an address yourself, and the agent waits for you">
 </p>
 
 ```sh
@@ -215,7 +213,7 @@ b.close()
   renderer has its own user, pid and network namespace and Chromium's seccomp filter. The box has no
   capabilities, a read-only root, a 2 GiB memory cap (`--memory`) and a task cap (`--pids-limit`).
 - **Any CDP client** drives it: Playwright, Puppeteer, or your agent's own. `--json` prints the URLs.
-- **Watch it, or take over** with `--desktop`: see [Kern Desktop](#kern-desktop-watch-your-agents-browser-or-take-over) below.
+- **Watch it, or take over** with `--desktop`: see [Kern Browser live view](#kern-browser-live-view-watch-your-agent-or-take-over) below.
 - **Logins that last.** `--profile NAME` keeps cookies across browsers; `--profile-readonly` lets
   many browsers start from one profile without writing it back.
 - **The network you choose.** `--egress-allow HOST` keeps it to the hosts you name, `--network none`
@@ -234,9 +232,7 @@ and confirm logins and payments yourself. Use it on sites whose terms and `robot
 automated browsing, as you would Playwright or Selenium.
 
 The image is kern's own (`ghcr.io/getkern/kern-browser`, amd64 and arm64), pulled on first use.
-Everything else: [docs/BROWSER.md](docs/BROWSER.md).
-
-## Kern Desktop: watch your agent's browser, or take over
+### Kern Browser live view: watch your agent, or take over
 
 ```sh
 kern browser web --desktop          # prints Desktop (full) and View only, each with its own password
@@ -257,6 +253,8 @@ to watch without being able to touch it: the box's VNC server refuses its input.
 - **From the SDK:** `browser("web", desktop=True)` returns `desktop_url` and `desktop_view_url`
   (`desktopUrl`, `desktopViewUrl` in Node).
 - **Measured:** 240 MB for one page with the desktop on; WebGL and video work, in software.
+
+Everything else: [docs/BROWSER.md](docs/BROWSER.md).
 
 ## Kern Container: run a whole stack, your `docker-compose.yml` unchanged
 
