@@ -180,10 +180,10 @@ project root for Claude Code:
 
 Every option: [docs/MCP.md](docs/MCP.md).
 
-## Kern Browser: a browser for AI agents
+## Kern Browser: a browser for AI agents, in a kern container
 
 Your AI agent browses real websites, opening pages, clicking, filling in forms, logging in and
-reading what comes back, in a Chromium that runs inside a kern box, isolated from your machine.
+reading what comes back, in a Chromium that runs in a kern container, isolated from your machine.
 The agent drives it over CDP (Playwright, Puppeteer, any CDP client); you watch it
 live, or take over, in a web page (noVNC) with `--desktop`.
 
