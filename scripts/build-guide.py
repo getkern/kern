@@ -324,6 +324,12 @@ def localize_images(page: str, out: pathlib.Path) -> str:
     return re.sub(r'<img\b[^>]*\bsrc="([^"]+)"[^>]*>', fix, page)
 
 
+# THE NOTE THAT SAYS WHAT THE COUNTING IS, on every page the beacon is on and only there: no cookie
+# is set, and Cloudflare Web Analytics sets none either. Closing it is remembered in the visitor's
+# own localStorage, nowhere else. The home page carries the same block, by hand.
+PRIVACY_NOTICE = '<div id="kn-notice" role="region" aria-label="Privacy" style="display:none;position:fixed;left:16px;right:16px;bottom:16px;max-width:600px;margin:0 auto;z-index:50;background:#111827;color:#e5e7eb;border-radius:12px;padding:14px 16px;font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.25);gap:14px;align-items:center"><span>No cookies on this site. Visits are counted with Cloudflare Web Analytics, which sets no cookie and does not track you from site to site.</span><button type="button" style="flex:none;background:#2ea078;color:#fff;border:0;border-radius:8px;padding:7px 16px;font:600 14px system-ui,sans-serif;cursor:pointer">OK</button></div>\n<script>(function(){var n=document.getElementById(\'kn-notice\');try{if(localStorage.getItem(\'kn-notice\')===\'ok\')return}catch(e){}n.style.display=\'flex\';n.querySelector(\'button\').onclick=function(){n.style.display=\'none\';try{localStorage.setItem(\'kn-notice\',\'ok\')}catch(e){}}})();</script>\n'
+
+
 def beacon(token: str) -> str:
     """The analytics snippet, inlined at build time so regenerating the pages cannot drop it.
 
@@ -335,7 +341,8 @@ def beacon(token: str) -> str:
     if not token:
         return ""
     return (
-        "<!-- Cloudflare Web Analytics --><script type='module' "
+        PRIVACY_NOTICE
+        + "<!-- Cloudflare Web Analytics --><script type='module' "
         "src='https://static.cloudflareinsights.com/beacon.min.js' "
         f'data-cf-beacon=\'{{"token": "{token}"}}\'></script>'
         "<!-- End Cloudflare Web Analytics -->\n"
