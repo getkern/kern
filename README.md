@@ -252,6 +252,10 @@ to watch without being able to touch it: the box's VNC server refuses its input.
 
 ## Kern Container: run a whole stack, your `docker-compose.yml` unchanged
 
+kern is a container runtime of its own. It pulls, builds and runs OCI images by itself: **it does
+not need Docker or Podman installed**, runs no daemon, and never needs root. Your compose file and
+your images work as they are.
+
 ```yaml
 # compose.yaml
 services:
@@ -268,8 +272,31 @@ kern compose ps         # what runs, and what each service publishes
 kern compose down
 ```
 
-Each service gets its own network namespace and they reach each other by name.
-[docs/DOCKER-COMPAT.md](docs/DOCKER-COMPAT.md)
+- **No Docker, no Podman, no daemon.** Images come from Docker Hub, GHCR or any OCI registry
+  (`kern login` for private ones), and each container is a **box** that runs as your user. Nothing
+  stays running between commands. If Docker is installed, kern runs beside it and neither touches
+  the other's containers.
+- **Real compose files, as written**: 247 of 259 real `docker-compose.yml` files from public
+  repositories are accepted, and Docker refuses the same 12. kern reads `depends_on` with its
+  conditions, `healthcheck`, `volumes`, `secrets`, `env_file` and the `.env`, `profiles`,
+  `extends`, `include`, `restart:`, `deploy.resources.limits` and network aliases. A key it does
+  not read is refused or reported, never dropped in silence.
+- **Every service by name.** Services reach each other by name, each in a network namespace of its
+  own, as under Docker; `networks:` keeps apart the services you separate. `compose up` prints
+  `http://<service>.<project>.localhost` for each published port.
+- **GPUs**: `--gpus all` on the command line, compose's `deploy.resources.reservations.devices`
+  in a file, on Linux and WSL2.
+- **Build and publish**: `kern build` reads your Dockerfile (with BuildKit's `RUN --mount` for
+  secrets, SSH and caches, and `--platform linux/amd64,linux/arm64`), `kern push` sends the image to
+  a registry.
+- **Your scripts and tools keep working**: `kern compat docker -- npm run dev` makes `docker` and
+  `docker compose` mean kern inside that command, and Testcontainers, docker-py and Dev Containers
+  drive kern through a socket of your user. There is no `/var/run/docker.sock`.
+- **At boot**: `kern compose systemd` writes a unit that starts the stack, without a login when
+  lingering is on.
+- **The commands you know**: `ps`, `logs`, `exec`, `stats`, `top`, `inspect`, `stop`, `rm`.
+
+What maps, what does not, and where the differences bite: [docs/DOCKER-COMPAT.md](docs/DOCKER-COMPAT.md).
 
 ## Speed and footprint
 
