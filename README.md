@@ -107,6 +107,9 @@ agent's code runs in, called from Python, Node or any MCP client. kern calls a c
 - **A browser for AI agents**: `kern browser web` starts Chromium in a box with its own sandbox on,
   driven over CDP from Playwright or Puppeteer on this host's loopback; `--desktop` shows it in a
   web page ([docs/BROWSER.md](docs/BROWSER.md)).
+- **Kern Desktop**: `kern browser web --desktop` shows that browser on a desktop in a web page, to
+  watch your agent work or take over, behind a password made for the box; a second link is
+  view-only.
 - **Full NVIDIA GPU support**: `--gpus all`, `--gpus 2`, `--gpus device=0,1`,
   and compose's `deploy.resources.reservations.devices`, on Linux and WSL2.
 - **macOS**: containers, compose, sandboxes, the Python SDK and `kern-mcp` run on a Mac, in a small
@@ -179,6 +182,15 @@ Every option: [docs/MCP.md](docs/MCP.md).
 
 ## A browser for AI agents
 
+Your AI agent browses real websites, opening pages, clicking, filling in forms, logging in and
+reading what comes back, in a Chromium that runs inside a kern box, isolated from your machine.
+The agent drives it over CDP (Playwright, Puppeteer, any CDP client); you watch it
+live, or take over, in a web page (noVNC) with `--desktop`.
+
+<p align="center">
+  <img src="assets/kern-browser-desktop.png" width="820" alt="An agent has opened getkern.dev in the Chromium of a kern box over CDP; the desktop page on the host shows it live">
+</p>
+
 ```sh
 kern browser web                  # Chromium in a box; prints its DevTools URL on this host's loopback
 kern browser web2 --desktop       # plus a visible desktop in a web page, behind a password
@@ -216,6 +228,32 @@ b.close()
 
 The image is kern's own (`ghcr.io/getkern/kern-browser`, amd64 and arm64), pulled on first use.
 Everything else: [docs/BROWSER.md](docs/BROWSER.md).
+
+## Kern Desktop: watch your agent's browser, or take over
+
+```sh
+kern browser web --desktop          # prints Desktop (full) and View only, each with its own password
+kern browser web2 --desktop --desktop-ttl 30m   # both links stop working after 30 minutes
+kern browser rm web web2
+```
+
+The same browser your agent drives over CDP, on a virtual display, shown in a web page on this
+host's loopback. Open the **Desktop** link to see every page the agent opens and to click, type or
+log in yourself, for a captcha or a login your agent should not hold. Open the **View only** link
+to watch without being able to touch it: the box's VNC server refuses its input.
+
+<p align="center">
+  <img src="assets/kern-browser-desktop-agent.png" width="820" alt="Kern Desktop, view-only link: the agent has navigated to the kern browser guide on GitHub">
+</p>
+
+- **A password per box, per link.** The full page and the view-only page each have their own; the
+  page relays the desktop only for the whole password.
+- **Links that expire.** `--desktop-ttl 30m` ends both links after that long, and closes one that is
+  open; the browser keeps running for your agent.
+- **HTTPS on a name of its own** after `kern proxy trust`, instead of a port on 127.0.0.1.
+- **From the SDK:** `browser("web", desktop=True)` returns `desktop_url` and `desktop_view_url`
+  (`desktopUrl`, `desktopViewUrl` in Node).
+- **Measured:** 240 MB for one page with the desktop on; WebGL and video work, in software.
 
 ## Run a whole stack: your `docker-compose.yml`, unchanged
 
