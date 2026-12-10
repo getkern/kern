@@ -177,6 +177,46 @@ project root for Claude Code:
 
 Every option: [docs/MCP.md](docs/MCP.md).
 
+## A browser for AI agents
+
+```sh
+kern browser web                  # Chromium in a box; prints its DevTools URL on this host's loopback
+kern browser web2 --desktop       # plus a visible desktop in a web page, behind a password
+kern browser ls                   # the browsers, their URLs, and those that ended
+kern browser rm web web2
+```
+
+From Python (`pip install kern-sandbox`; Node: `browser()` from `kern-sandbox`):
+```python
+from kern_sandbox import browser
+from playwright.sync_api import sync_playwright
+
+b = browser("web")
+with sync_playwright() as pw:
+    page = pw.chromium.connect_over_cdp(b.cdp_url).contexts[0].new_page()
+    page.goto("https://example.com")
+    page.screenshot(path="example.png")
+b.close()
+```
+
+- **Two boundaries for a page.** Chromium runs with its own sandbox on, inside a kern box: each
+  renderer has its own user, pid and network namespace and Chromium's seccomp filter. The box has no
+  capabilities, a read-only root, a 2 GiB memory cap (`--memory`) and a task cap (`--pids-limit`).
+- **Any CDP client** drives it: Playwright, Puppeteer, or your agent's own. `--json` prints the URLs.
+- **Watch it, or take over.** `--desktop` gives a full page and a view-only one, each behind its own
+  password; `--desktop-ttl 30m` ends their links while the browser keeps running.
+- **Logins that last.** `--profile NAME` keeps cookies across browsers; `--profile-readonly` lets
+  many browsers start from one profile without writing it back.
+- **The network you choose.** `--egress-allow HOST` keeps it to the hosts you name, `--network none`
+  turns it off, `--ca FILE` trusts your certificate authority.
+- **Nothing left behind.** A browser the SDK started is removed when your program ends, even on
+  SIGKILL; `--close-with PID` does the same from the command line.
+- **Measured** rootless on Linux: ready in 149-173 ms; a page, a DOM read and a screenshot over CDP
+  in 328 ms; 240 MB for one page with the desktop.
+
+The image is kern's own (`ghcr.io/getkern/kern-browser`, amd64 and arm64), pulled on first use.
+Everything else: [docs/BROWSER.md](docs/BROWSER.md).
+
 ## Run a whole stack: your `docker-compose.yml`, unchanged
 
 ```yaml
