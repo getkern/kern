@@ -188,7 +188,7 @@ The agent drives it over CDP (Playwright, Puppeteer, any CDP client); you watch 
 live, or take over, in a web page (noVNC) with `--desktop`.
 
 <p align="center">
-  <img src="assets/kern-browser-agent.gif" width="820" alt="An AI agent drives the Chromium of a kern box over CDP: it opens getkern.dev, scrolls, clicks Sandbox, then opens GitHub, while you watch it live in the view-only desktop page (noVNC)">
+  <img src="assets/kern-browser-agent.gif" width="820" alt="Left: an AI agent's Playwright code, the running line lit. Right: the view-only desktop page (noVNC), where you watch the boxed Chromium live as the agent searches Wikipedia, then fills in and submits a form">
 </p>
 
 ```sh
