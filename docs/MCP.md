@@ -38,9 +38,9 @@ below.
 | `read_file` | read a UTF-8 workspace file, size-capped |
 | `list_files` | list the regular files in the workspace |
 
-- **Every reply says which kern ran it**, as `[exit 0 in kern 0.61.0]`, so a client that answered "run
-  this" from its own shell cannot pass for this server. A cell that prints that frame itself gets it
-  labelled as its own words.
+- **Every reply says which kern ran it**, as `[exit 0 in kern vX.Y.Z]` with what `kern --version`
+  prints for the binary that ran the call, so a client that answered "run this" from its own shell
+  cannot pass for this server. A cell that prints that frame itself gets it labelled as its own words.
 - **An argument a tool does not have is refused** (`-32602`, naming it), and nothing runs.
 - **Files persist across calls** in the workspace; variables do not, because each call is a fresh box,
   unless `KERN_MCP_KERNEL=1`.
@@ -62,6 +62,7 @@ Every knob is an environment variable in the client's `env` block; there is no c
 | `KERN_MCP_TMPFS_MB` | `64` | scratch at `/tmp`, charged to the memory cap (`0`: none) |
 | `KERN_MCP_USER` | the image's `USER` | the account the code runs as, e.g. `node` or `1000` |
 | `KERN_MCP_GPUS` | none | NVIDIA cards for every box: `all`, `2`, `device=0,1` or a card's UUID. The operator decides, never the model. A CUDA framework needs more RAM than 1024 MB |
+| `KERN_MCP_PROFILES` | none | `kern.toml` resource profiles for every box, comma-separated, e.g. `vcpu:heavy,vgpio:sensors`; a `vgpio:` profile is how a box gets a hardware device set |
 | `KERN_MCP_QUIET` | on | `0` shows kern's notes, which otherwise land in the model's output |
 | `KERN_BIN` | `kern` on `PATH` | where the binary is |
 

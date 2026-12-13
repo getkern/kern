@@ -93,10 +93,12 @@ One call costs about a twentieth of `docker run --rm`, and most of that is CPyth
 box. A prewarm pool starts the next box before it is asked for, and `Sandbox.kernel()` keeps one
 interpreter warm across cells. The numbers are in [BENCHMARKS.md](BENCHMARKS.md).
 
-## Why does `kern --version` print `0.0.0` from a source build?
+## What does `kern --version` print from a source build?
 
 The version lives in the git tag and the release, not in the source. A release binary reports its
-version; a from-source `cargo install` reports `0.0.0`.
+version; a build from source reports what `git describe --tags --always --dirty` says of its checkout
+(the nearest tag, the commits since it and the commit, `-dirty` for uncommitted changes), and `0.0.0`
+where git cannot answer.
 
 ## Does kern support GPUs?
 

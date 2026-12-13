@@ -66,9 +66,10 @@ threats, and the defence against the first does not cover the second.
 - **A prompt-injected agent** runs exactly the code it was asked to run, so containment does not
   help. The defence is that credentials are never in the box: mounts over the host's own
   directories, kern's own state and 17 credential directories by name (`.ssh`, `.aws`, `.kube`,
-  `.gnupg`, `.netrc`, `.npmrc`, `.git-credentials` and the rest, plus `~/.config/gh` and
-  `~/.config/gcloud`) are refused, with no opt-out, and the box does not inherit the caller's
-  environment: only what `env=` passes reaches it.
+  `.gnupg`, `.netrc`, `.npmrc`, `.git-credentials` and the rest, plus `~/.config/gh`,
+  `~/.config/gcloud`, `~/.config/doctl` and `~/.config/rclone`, and 9 shell and client history
+  files) are refused, with no opt-out, and the box does not inherit the caller's environment: only
+  what `env=` passes reaches it.
 
 The SDK's network has three settings. None is the default, for the SDKs, `kern-mcp` and `kern sandbox
 run` alike (a `kern run` box, by contrast, has a NAT of its own). `egress_allow=[...]` opens the named
@@ -77,26 +78,32 @@ hosts and nothing else, through an isolated network namespace and kern's filteri
 strangers on shared hardware, see [kern or a microVM](#kern-or-a-microvm).
 
 ## What is enforced now
-- **Namespaces**: user, PID, network, UTS, IPC and mount. By default the network namespace has a NAT
-  of its own, as a Docker container's does: outbound to the internet and the LAN, while the host's
-  loopback-only services are not reachable (measured with a canary on `127.0.0.1`). `--network none`
-  leaves it loopback only, and so does every SDK sandbox.
+- **Namespaces**: user, PID, network, UTS, IPC, mount and cgroup. By default the network namespace
+  has a NAT of its own, as a Docker container's does: outbound to the internet and the LAN, while
+  the host's loopback-only services are not reachable (measured with a canary on `127.0.0.1`).
+  `--network none` leaves it loopback only, and so does every SDK sandbox.
 - **`pivot_root`** into the rootfs: a writable overlay over the image cache (shared read-only), every
   write landing in a per-box upper discarded on exit; `--read-only` remounts it read-only.
-- **Least-privilege capabilities**: 16 dangerous caps (module load, raw I/O, `SYS_TIME`, `SYSLOG`,
-  `BPF`, `PERFMON`, MAC and audit admin, `SYS_BOOT`, `SYS_PTRACE`, `NET_ADMIN` and `SYS_ADMIN`, the
-  set Docker and Podman drop) are dropped from the effective, permitted, inheritable, **ambient and
-  bounding** sets just before exec, so no setuid or file-capability binary in the image can wield
-  them. Dropping `SYS_PTRACE` closes the **cross-UID** `/proc/<pid>/mem` read in a multi-uid box. A
-  **same-uid** read inside one box stays possible and is not a boundary: a box is one trust domain.
-  Host and peer-box memory is unreachable, because those pids are not in the box's pid namespace.
-- **Always-on seccomp, allowlist by default**: moby's default filter minus kern's 37 (deny-by-default,
-  the long tail returning `ENOSYS`); `KERN_SECCOMP=denylist` opts out to the wider denylist. Either
-  posture always refuses the **37 escape syscalls**: 25 that answer `EPERM` (or kill, see below) plus
-  the 12 that return `ENOSYS`. A rootless `--privileged` box denies 5 fewer. Ask the binary rather than this file:
-  `kern box <name> --image <ref> --show-config` prints `seccomp_denied_syscalls` from the live lists.
-- **`clone(2)` is filtered on its ARGUMENTS**, the only rule of that shape.
-- **`socket(AF_VSOCK, …)` is refused** with `EAFNOSUPPORT`, in BOTH the denylist and the allowlist.
+- **Least-privilege capabilities**: 27 caps, every one outside Docker's default set (module load,
+  raw I/O, `SYS_TIME`, `SYSLOG`, `BPF`, `PERFMON`, MAC and audit admin, `SYS_BOOT`, `SYS_PTRACE`,
+  `NET_ADMIN`, `SYS_ADMIN`, `DAC_READ_SEARCH` and the rest Docker and Podman drop) are dropped from
+  the effective, permitted, inheritable, **ambient and bounding** sets just before exec, so no
+  setuid or file-capability binary in the image can wield them. Dropping `SYS_PTRACE` closes the
+  **cross-UID** `/proc/<pid>/mem` read in a multi-uid box. A **same-uid** read inside one box stays
+  possible and is not a boundary: a box is one trust domain. Host and peer-box memory is
+  unreachable, because those pids are not in the box's pid namespace.
+- **Always-on seccomp, allowlist by default**: moby's default filter minus kern's 37
+  (deny-by-default, the long tail returning `ENOSYS`); `KERN_SECCOMP=denylist` opts out to the wider
+  denylist. Either posture lists the **37 escape syscalls**: 25 that answer `EPERM` (or kill, see
+  below) plus the 12 that return an errno and never kill (ten `EPERM`, two `ENOSYS`). One of the 25
+  is `ptrace`, which the default verdict permits (see below), so 36 are refused under it and all 37
+  under the kill verdict. A rootless `--privileged` box denies 5 fewer. Ask the binary rather than
+  this file: `kern box <name> --image <ref> --show-config` prints `seccomp_denied_syscalls` from the
+  live lists (the count includes `ptrace`).
+- **Four syscalls are filtered on their ARGUMENTS**: `clone` on its namespace flags, `socket` on its
+  family, `setsockopt` on two `SOL_PACKET` options and `ioctl` on two terminal requests (below).
+- **`socket(AF_VSOCK, …)` and `socket(AF_XDP, …)` are refused** with `EAFNOSUPPORT`, in BOTH the
+  denylist and the allowlist.
 - **Device access is deny-by-default**: the box's `/dev` is a fresh box-owned tmpfs shadowing the
   image's, with only `null`, `zero`, `full`, `random` and `urandom` bound in.
 - **Landlock write-allowlist** (`--landlock-rw <path>`, opt-in, Linux 5.13+): a kernel LSM confines
@@ -142,10 +149,12 @@ Twelve, in eight families, are denied and never kill, under any verdict, because
 answer glibc falls back from in `pthread_create`. Measured against Docker 29: the same errno for each.
 
 Two rules refuse an **argument**, returning what a kernel without the feature returns:
-`socket(AF_VSOCK, …)` gets `EAFNOSUPPORT`, and the two `SOL_PACKET` options that enable a
-caller-chosen `virtio_net_hdr` get `ENOPROTOOPT`. Ordinary sockets and packet capture keep working.
-This is for compatibility, not concealment: a kernel that implements the option returns success, so
-the refusal shows a filter to anyone who knows the host kernel has the feature.
+`socket(AF_VSOCK, …)` and `socket(AF_XDP, …)` get `EAFNOSUPPORT`, and the two `SOL_PACKET` options
+that enable a caller-chosen `virtio_net_hdr` get `ENOPROTOOPT`. Ordinary sockets and packet capture
+keep working. This is for compatibility, not concealment: a kernel that implements the option
+returns success, so the refusal shows a filter to anyone who knows the host kernel has the feature.
+A third, `ioctl(TIOCSTI)` and `ioctl(TIOCLINUX)`, answers `EPERM`: both push bytes into the input of
+the terminal the box was started from, and neither has a use inside a box.
 
 Measured inside a box on x86_64, kernel 7.0:
 
@@ -161,10 +170,11 @@ A survivable denial reveals no more than a fatal one: what is cheap to enumerate
 **permitted** set, since a permitted syscall runs and returns its own errno.
 
 ### Read-only and cgroup-mask integrity
-The default cap drop does **not** remove `CAP_SYS_ADMIN`: it is kept, held only over the box's own
-user namespace. The always-on filter **refuses** the mount API (`mount`, `umount2`, `pivot_root`,
-`setns` and the whole reconfiguration family, new mount API included), so a box cannot re-mount its
-root writable OR `umount` the cgroup masks to reach the host hierarchy, whatever caps it holds.
+The default cap drop removes `CAP_SYS_ADMIN`; `--privileged` or `--cap-add SYS_ADMIN` gives it back,
+held only over the box's own user namespace. The always-on filter **refuses** the mount API
+(`mount`, `umount2`, `pivot_root`, `setns` and the whole reconfiguration family, new mount API
+included), so a box cannot re-mount its root writable OR `umount` the cgroup masks to reach the host
+hierarchy, whatever caps it holds.
 
 ### Boxes that run a container runtime (`--privileged`)
 By default a `kern box`, docker-in-docker or BuildKit cannot run inside a box: their namespaces are
@@ -215,7 +225,7 @@ namespace with no capabilities, as root too: the box's processes hold no `CAP_SY
 what the restriction looks at. The kern binary then needs the profile `kern doctor
 --apparmor-profile` prints (one permission, `userns`), which its boxes inherit.
 
-### Pods share three namespaces, and one of them is the identity domain
+### Pods share two namespaces, and one of them is the identity domain
 Read from `/proc/self/ns` in four boxes alive at the same time:
 
 | namespace | in a pod | standalone |
@@ -321,10 +331,11 @@ hostile is not one to hand a secret to through any of these paths.
 - **File capabilities are kept like the setuid bits**, in the cache and not in a `--dest` tree, as v3
   capabilities whose root is the caller's uid: honoured in a box, by nothing on the host (measured).
   The box's capability set bounds them, and `no-new-privileges` disables them.
-- **`push`** and **`save`** normalise ownership to uid/gid 0. A setuid/setgid bit survives only on a
-  file the box's root owned; on any other owner it is dropped, since making the file 0:0 would forge a
-  setuid-root binary. A file capability goes out as v2; a v3 one whose root is not the box's is
-  dropped.
+- **`push`** and **`save`** write each file with the owner and group the box sees, as docker's
+  layers do. A setuid bit survives where that owner is one the box can name, a setgid bit where the
+  group is. An id the box cannot name goes out as the overflow id (65534), what the box itself sees,
+  and loses its setuid/setgid bit. A file capability goes out as v2; a v3 one whose root is not the
+  box's is dropped.
 
 ## Registry authentication
 - Auth follows the standard registry-v2 challenge, so any compliant registry works, anonymously or
@@ -405,11 +416,12 @@ kill only reaches same-uid processes, and an in-box workload cannot create host-
 It is not a cross-tenant boundary.
 
 ## Check it yourself
-Five adversarial suites in [pentest/](pentest/) ask the kernel what is true rather than asking kern:
-that a published port cannot tunnel into a host service, that `--ssh` does not hand out the host's
-shell, that `kern exec` does not escape the box, that a box cannot raise its own `memory.max` and
-sees no cgroup above its own, that a device not granted does not cross, that a SIGKILLed supervisor
-does not leave a host port held, and that `kern doctor`'s GPU report matches the host's driver.
+The adversarial suites in [pentest/](pentest/) (`pentest/run-all.sh` runs every one) ask the kernel
+what is true rather than asking kern. Among what they assert: that a published port cannot tunnel
+into a host service, that `--ssh` does not hand out the host's shell, that `kern exec` does not
+escape the box, that a box cannot raise its own `memory.max` and sees no cgroup above its own, that
+a device not granted does not cross, that a SIGKILLed supervisor does not leave a host port held,
+and that `kern doctor`'s GPU report matches the host's driver.
 
 ```sh
 sh pentest/pentest-gpu-claims.sh ./target/release/kern

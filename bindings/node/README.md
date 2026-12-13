@@ -96,8 +96,9 @@ const r = await kern.runCode("console.log([1,2,3].map(x => x * x))", {
 ```
 
 `language` is `"python"` (default), `"bash"`, `"sh"` or `"node"`. `bash` runs bash and `sh` runs the
-POSIX shell; alpine has no bash. A language the image lacks returns an `exec_failed` fault naming it,
-never a different interpreter.
+POSIX shell; alpine has no bash. A language an image you named lacks returns an `exec_failed` fault
+naming it, never a different interpreter; `"node"` on the default image is refused before a box
+starts.
 
 ## The result
 
@@ -144,7 +145,8 @@ about it, `fault` included. Three things reject instead, each a `SandboxError`, 
 
 - a mount refused before any box starts, by this package or by kern (`MountRefused`);
 - a box that kern began and that failed to start (kern's exit 125);
-- an option the sandbox cannot take (`persist: true` without `name`, a bad `tmpfs` size).
+- an option the sandbox cannot take (`persist: true` without `name` and `workspace`, a bad `tmpfs`
+  size, `language: "node"` on the default image, which has no node).
 
 kern refusing an image or a GPU before any box exists resolves with `fault.type` `startup_failed`,
 with kern's reason in `stderr`. So does `requireLimits: true` on a host where the caps cannot bind:
@@ -195,12 +197,21 @@ new Sandbox({
   timeoutS,          // default 30, mandatory per-call deadline
   network,           // default false (relaxes isolation)
   egressAllow,       // hosts the run phase may reach through kern's proxy, nothing else
+  egressDeny,        // destinations refused even when egressAllow covers them (deny wins)
   egressSecrets,     // credentials kern adds to outgoing requests; never in the box
   user,              // default null: the image's own USER. A non-root one needs `setfacl`
                      // and a range in /etc/subuid
   capDrop,           // default ["ALL"]; [] keeps the capabilities held over the box's own userns
+  labels,            // { key: "value" } on every box; Sandbox.list(labels) finds them
+  transcripts,       // default true: code and output kept for `kern sandbox show`
+  ports,             // box ports published on this host's loopback (persist and kernel() boxes);
+                     // getHost(port) answers where
+  startCmd,          // persist only: a background command the resident box runs when created
+  readyCmd,          // persist only: run until it exits 0 before any call
+  readyTimeoutS,     // default 60: the bound on readyCmd
   mounts,            // { hostSrc: boxTarget } or { src: [target, "ro"] }
   tmpfs,             // omitted -> 64 MiB at /tmp; {} -> none; { "/tmp": "512m" } to resize
+  profiles,          // kern.toml resource profiles, e.g. ["vcpu:heavy"]
   env,               // { KEY: "value" }
   maxOutputBytes,    // default 64 MiB per stream
   enforceLimits,     // default true; false is best-effort

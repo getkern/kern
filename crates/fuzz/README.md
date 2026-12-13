@@ -13,6 +13,7 @@ nightly + sanitizer toolchain never touches the normal build or CI.
 | `tar_member_path` | **Property:** whenever the layer-extraction guard deems a tar member path safe, an independent lexical normalization agrees it cannot escape the rootfs. A path that escapes but is passed is a crash. |
 | `tar_vet` | The in-process tar-header vetter (`check_layer_safe`'s core) never panics on arbitrary decompressed layer bytes, no OOB slice, no unbounded read/alloc, however malformed the ustar/GNU-long/PAX headers are. |
 | `compose_yaml` | The hand-rolled compose parser (`kern_compose::parse`, YAML-lite + kern TOML) never panics on an arbitrary `docker-compose.yml`, no OOB/non-char-boundary slice, no stack overflow from pathological nesting, no unbounded alloc. **Property:** a successful parse is always topo-orderable-or-cycle, so `topo_order` never panics either. |
+| `image_ref` | **Property:** the image-reference normalizer (`kern_oci::normalize_ref`), whose result becomes a cache file name, is idempotent, only ever appends the default tag, adds no `/` and no `..`, and does not change how the reference resolves. |
 
 ## Run
 
@@ -24,7 +25,7 @@ cargo install cargo-fuzz
 cargo +nightly fuzz run oci_json
 cargo +nightly fuzz run compose_yaml
 
-# time-boxed (what CI/regression uses)
+# time-boxed (no CI job runs the fuzzers; run them by hand)
 cargo +nightly fuzz run oci_json -- -max_total_time=60
 ```
 

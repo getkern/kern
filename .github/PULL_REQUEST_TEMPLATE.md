@@ -3,13 +3,12 @@
 
 ## Checklist
 
-Everything CI runs, in the order it runs it. A green local box is the point: the `docs` step used to
-be absent from this list and a contributor could tick every line and still be reddened by it.
+What CI checks, as commands to run first. `sh scripts/gate.sh` runs what CI runs, with CI's flags;
+`sh scripts/fast-check.sh` is the quicker check sized to what the change touches, documentation
+gates included. Read either one's exit code bare, never through a pipe.
 
-- [ ] `cargo fmt --all --check`
-- [ ] `cargo clippy --all-targets --all-features` clean (CI builds with `-D warnings`)
+- [ ] `sh scripts/fast-check.sh` green (or `sh scripts/gate.sh` for the full run)
 - [ ] `cargo test --all` green (HW-gated tests skip gracefully, with the reason)
-- [ ] `python3 scripts/no-ai-slop.py`
 - [ ] `python3 scripts/stale-numbers.py` (a re-measured figure has to be updated in EVERY file)
 - [ ] `cargo deny check` and `cargo audit`
 - [ ] No em-dash (U+2014) anywhere. Check under `LC_ALL=C.UTF-8`: under `LC_ALL=C` the grep errors

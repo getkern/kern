@@ -114,7 +114,7 @@ restarts (kern says so when the box starts). The box is kept: `kern start <name>
 
 | | what is checked |
 |---|---|
-| first install | the SHA256 of each file, over HTTPS from github.com; the signature too when `minisign.exe` is installed |
+| first install | the SHA256 of each file, against the digests the installer from getkern.dev carries (for another `KERN_VERSION`, the `.sha256` beside the file on github.com); the signature too when `minisign.exe` is installed |
 | update | the signature of the new `kern.exe`, distro and binary, checked by the kern installed before (no `minisign.exe` needed) |
 
 `KERN_RELEASE_URL=<url>` with `KERN_VERSION` installs from a mirror of one release, trusted only
@@ -178,8 +178,9 @@ own install.sh.
 It installs Lima (with Homebrew if you have it, else the latest Lima release, checked against its
 SHA256SUMS, in `~/.kern/lima`), creates a VM named `kern` from Ubuntu 24.04 LTS minimal (about 200 MB,
 once) with your home mounted writable, installs kern in it with what it needs (AppArmor profile,
-`uidmap`, `passt`, `zstd`), and puts `kern` in `~/.local/bin` on the Mac. About two and a half minutes
-from nothing to a box, measured on Apple Silicon.
+`uidmap`, `passt`, `zstd`), and puts `kern` in `~/.local/bin` on the Mac (from Homebrew, in
+`~/.kern/brew`, which Homebrew's `kern` runs). About two and a half minutes from nothing to a box,
+measured on Apple Silicon.
 
 That `kern` starts the VM when needed and runs kern in it:
 
@@ -192,7 +193,17 @@ That `kern` starts the VM when needed and runs kern in it:
 - `KERN_VM` names the VM (default `kern`); `KERN_LIMA_ARGS` adds `limactl start` flags
   (`--vm-type qemu` on an Intel Mac without `vz`).
 
-To remove it: `rm ~/.local/bin/kern && ~/.kern/lima/bin/limactl delete --force kern && rm -r ~/.kern`.
+To remove it, the VM and its images included, after the line:
+
+```sh
+PATH="$HOME/.kern/lima/bin:$PATH" limactl delete --force kern && rm ~/.local/bin/kern && rm -r ~/.kern
+```
+
+After Homebrew (`brew uninstall kern` leaves the VM and its images):
+
+```sh
+brew uninstall kern && limactl delete --force kern && rm -r ~/.kern/brew
+```
 
 **Kern Sandbox for Python runs on the Mac itself.** `pip install kern-sandbox` finds the `kern`
 above, also from an app with no shell PATH such as an MCP client; the workspace is under
@@ -219,7 +230,8 @@ kern uninstall          # shows what it would remove
 kern uninstall --yes    # removes it
 ```
 
-From a package: `brew uninstall kern`, `sudo apt remove kern`, `sudo dnf remove kern`.
+From a package: `brew uninstall kern`, `sudo apt remove kern`, `sudo dnf remove kern`. On a Mac,
+`brew uninstall kern` leaves kern's Lima VM: [macOS](#macos) has the line that removes it too.
 
 On Windows, in PowerShell (it shows what it would remove, and the command that removes it):
 

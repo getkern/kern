@@ -9,7 +9,7 @@ The structure of kern and the design choices behind it.
      │
      ▼
    runtime  (kern-isolation)
-     ├─ namespaces   user · pid · net · mnt · uts · ipc
+     ├─ namespaces   user · pid · net · mnt · uts · ipc · cgroup
      ├─ rootfs       OCI overlay → pivot_root   (typestate: Mounted → OldRootReady → ReadOnly)
      ├─ devices      fresh /dev · --device nodes · -v volumes (symlink-safe)
      ├─ cgroups v2   MemoryMax · CPUQuota · TasksMax
@@ -22,12 +22,13 @@ The structure of kern and the design choices behind it.
 
 A box is one short-lived process tree: no daemon, no shared state.
 
-1. **Namespaces.** `unshare` into a fresh user, PID, UTS, IPC and net namespace. The net namespace
-   gets a NAT of its own (pasta) with outbound access and no reach into the host's loopback;
-   `--network none` leaves it loopback only, as every SDK sandbox has it; `--net` shares the host's.
-   Two user and net namespaces with their NAT already up are kept ready between boxes, so a box
-   usually enters one instead of waiting for pasta, also when boxes start one right after another (`KERN_NET_POOL=0` turns it off). An `--image` box maps a
-   sub-uid range by default; your uid is root *inside* the box only.
+1. **Namespaces.** `unshare` into a fresh user, PID, mount, UTS, IPC, cgroup and net namespace. The
+   net namespace gets a NAT of its own (pasta) with outbound access and no reach into the host's
+   loopback; `--network none` leaves it loopback only, as every SDK sandbox has it; `--net` shares
+   the host's. Two user and net namespaces with their NAT already up are kept ready between boxes,
+   so a box usually enters one instead of waiting for pasta, also when boxes start one right after
+   another (`KERN_NET_POOL=0` turns it off). An `--image` box maps a sub-uid range by default; your
+   uid is root *inside* the box only.
 2. **Root filesystem.** An **overlay** by default (the image is the read-only lower, a private upper
    takes writes). `--read-only` remounts it read-only *after* a self-pivot
    (`pivot_root(".", ".")`), which works even where a bind remount is denied. Many boxes share one
@@ -39,8 +40,11 @@ A box is one short-lived process tree: no daemon, no shared state.
    NVIDIA cards and the host driver's libraries read-only.
 4. **Lockdown.** A clean environment, capabilities stripped, an optional `--user` drop, cgroup caps,
    and an always-on deny-by-default **seccomp allowlist**: moby's default filter minus kern's 37
-   escape syscalls, with wrong-arch and x32 calls refused. A refused syscall answers `EPERM`;
-   `--security-opt seccomp-deny=kill` (and `--security-profile untrusted`) kills the caller instead.
+   escape syscalls, with wrong-arch and x32 calls refused. A call outside the allowlist answers
+   `ENOSYS`, as on a kernel without it. Of the 37, 25 answer `EPERM` (but `ptrace`, which
+   is permitted) and kill the caller under `--security-opt seccomp-deny=kill` or `--security-profile
+   untrusted`; the other 12 answer `EPERM` or `ENOSYS` and never kill
+   ([SECURITY.md](../SECURITY.md#what-a-denied-syscall-returns)).
 
 `kern box <name> --plan` prints the exact sequence for your invocation without running it, generated
 from the code. [SECURITY.md](../SECURITY.md) says where each boundary is real, cooperative or opt-in.

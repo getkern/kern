@@ -173,7 +173,8 @@ about it, `fault` included. Three things raise instead, each a `SandboxError`, b
 
 - a mount refused before any box starts, by this package or by kern (`MountRefused`);
 - a box that kern began and that failed to start (kern's exit 125);
-- an argument the sandbox cannot take (`persist=True` without `name=`, a bad `tmpfs` size).
+- an argument the sandbox cannot take (`persist=True` without `name=` and `workspace=`, a bad
+  `tmpfs` size, `language="node"` on the default image, which has no node).
 
 kern refusing an image or a GPU before any box exists comes back as `startup_failed` in `fault`,
 with kern's reason in `stderr`.
@@ -265,8 +266,10 @@ and numbers: [BENCHMARKS.md](https://github.com/getkern/kern/blob/main/docs/BENC
 
 ## More
 
-The full API, mime-typed results, snapshots and the measured sharp edges:
-[SANDBOX-NOTES.md](https://github.com/getkern/kern/blob/main/bindings/python/SANDBOX-NOTES.md).
+The measured sharp edges (writable paths and scratch, faults, output, network, the full list of
+refused mounts, images, prewarm):
+[SANDBOX-NOTES.md](https://github.com/getkern/kern/blob/main/bindings/python/SANDBOX-NOTES.md). Every
+argument of `Sandbox` is documented in its docstring: `help(kern_sandbox.Sandbox)`.
 
 Linux with unprivileged user namespaces and cgroup v2, Python 3.9+. Windows through WSL2; on a Mac,
 after installing kern, the package runs on the Mac itself:

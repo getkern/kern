@@ -47,9 +47,10 @@ const puppeteer = require("puppeteer-core");
 })();
 ```
 
-`browser()` (Python and Node, kern sandbox 0.5.0) takes `url`, `desktop`, `image`, `memory_mb`,
-`network`, `egress_allow`, `size`, `profile`, `profile_readonly`, `ca` and `desktop_ttl_s` (Node:
-the same in camelCase), and returns the DevTools URL, its WebSocket and, with the desktop, the
+`browser()` (Python and Node, kern sandbox 0.5.0) takes `name`, `url`, `desktop`, `image`,
+`memory_mb`, `pids_limit`, `network`, `egress_allow`, `size`, `profile`, `profile_readonly`, `ca`,
+`desktop_ttl_s` and `timeout_s`, which bounds the start, an image pull included (300 s by default;
+Node: the same in camelCase), and returns the DevTools URL, its WebSocket and, with the desktop, the
 desktop's pages (the full one and the view-only one) and when they expire. `close()` is `kern browser
 rm`, and a browser the program did not close is removed when it ends, however it ends: an
 exception, `process.exit()`, a SIGTERM or a SIGKILL (the SDKs start it with `--close-with` their own

@@ -28,8 +28,8 @@ removed the `runs` object; everything else is as in schema 1.
 | `gpus` | one object per NVIDIA card: `index`, `name`, `bus`, `mem_used_mib`, `mem_total_mib`, `util_pct`, `temp_c`, `power_w` (`null` when the driver does not say) |
 | `box_starts` | box starts: `total`, `per_sec`, `peak_per_sec` |
 | `services` | `docker_api` and `https`: the Docker API socket and HTTPS, in `kern info`'s words |
-| `boxes` | one object per running box, and per `--restart` box between two runs: `name`, `pid` (`null` between two runs), `restarting`, `uptime_s`, `mem_bytes`, `cpu_pct`, `tasks`, `paused`, `orphaned`, `health`, `ports`, `pod`, `isolation` (`net:host`, `net:nat`, `root-mapped`, `caps:+`, `gpu:0,1`), `confinement` (`egress`, `landlock`), `oom_kills` and `oom_killed` (processes the OOM killer ended while the box runs on), `restarts` (Docker's `RestartCount`), `network` (`nat`, `pod`, `host`, `none`, or empty when the box's init could not be read), `kind` (`box` for a container; for a sandbox, the kind `kern sandbox ls --json` gives it: `sandbox-py`, `sandbox-js`, `sandbox-resident`, `sandbox-cli`, `sandbox-osb`) |
-| `counts` | `boxes` (every running box), `containers` and `sandboxes_live` (the two split), `images`, `builds`, `volumes`, `sandboxes` (finished) |
+| `boxes` | one object per running box, and per `--restart` box between two runs: `name`, `pid` (`null` between two runs), `restarting`, `uptime_s`, `mem_bytes`, `cpu_pct`, `tasks`, `paused`, `orphaned`, `health`, `ports`, `pod`, `isolation` (`net:host`, `net:nat`, `root-mapped`, `caps:+`, `gpu:0,1`), `confinement` (`egress`, `landlock`), `oom_kills` and `oom_killed` (processes the OOM killer ended while the box runs on), `restarts` (Docker's `RestartCount`), `network` (`nat`, `pod`, `host`, `none`, or empty when the box's init could not be read), `kind` (`box` for a container, `browser` for a `kern browser` box; for a sandbox, the kind `kern sandbox ls --json` gives it: `sandbox-py`, `sandbox-js`, `sandbox-resident`, `sandbox-cli`, `sandbox-osb`) |
+| `counts` | `boxes` (every running box), `containers` and `sandboxes_live` (the two split), `images`, `builds`, `profiles` (the profiles in `kern.toml`), `volumes`, `sandboxes` (finished) |
 
 Rates and CPU% are deltas against the previous frame; the first frame is taken 120 ms after a
 baseline, so it carries real numbers. A streamed frame costs about 2 ms of kern's CPU (measured with
@@ -44,7 +44,7 @@ for the stream, and `services` and `restarts` are re-read from `systemctl` every
 |---|---|
 | `images` | `images`, in the shape of `kern images --json`: `image`, `size_bytes`, `pulled`, `dangling` |
 | `builds` | `builds`: the newest 512, in the shape of `kern builds --json`; `counts.builds` is the total |
-| `storage` | `volumes`: `name`, `size_bytes`, `quota_bytes`; a stream measures sizes at most every 30 s, and a newer volume reads `null` |
+| `storage` | `volumes`: `name`, `size_bytes`, `quota_bytes`, `path` (the directory of a volume made with `--path`, else `null`); a stream measures sizes at most every 30 s, and a newer volume reads `null` |
 | `sandboxes` | `sandboxes`: the newest 512 finished sandboxes, in the shape of `kern sandbox history --json`; `counts.sandboxes` is the total |
 
 `overview` and `boxes` add nothing: their data is in every frame. `--tab logs` is refused:

@@ -65,8 +65,9 @@ credentials are never in the box, which is why mounts over them are refused.
 
 - **Mounts over sensitive sources are refused even if you ask**: the host's own directories, kern's
   state, and 17 credential directories by name (`.ssh`, `.aws`, `.kube`, `.gnupg`, `.netrc`, `.npmrc`,
-  `.git-credentials` and the rest), plus `~/.config/gh` and `~/.config/gcloud`. Mount a copy of what
-  the code needs.
+  `.git-credentials` and the rest), shell and client histories (`.bash_history`, `.psql_history` and
+  the rest), plus `~/.config/gh`, `~/.config/gcloud`, `~/.config/doctl` and `~/.config/rclone`.
+  Mount a copy of what the code needs.
 - **`network=True` includes the host's loopback**, where unauthenticated services live.
   [`egress_allow`](EGRESS.md) is the middle setting, route-level, so a client that cannot use an HTTP
   proxy has no path out at all.
@@ -106,10 +107,12 @@ each; on the stock `python:3.12-slim` the first two rows cost about three times 
 **Pick the top row unless you need the state.** A hundred one-shot calls on the stock image take
 **1.36 s in total**, after which `kern ps -a` lists nothing.
 
-`Sandbox(name="agent-1", persist=True)` keeps one box alive across calls and processes, so a second
-process naming the same sandbox finds what the first left in `/tmp`. It keeps the box, not the
-interpreter (11.4 ms a call against 13.9 for a fresh box). It ends after `persist_ttl_s`, an hour by
-default, or at `destroy()`. Node spells it `persist: true`.
+`Sandbox(name="agent-1", persist=True, workspace="/tmp/agent-1")` keeps one box alive across calls
+and processes, so a second process naming the same sandbox finds what the first left in `/tmp`. The
+`workspace=` is required: a temporary one would be a different path in every process, so nothing
+could be resumed. It keeps the box, not the interpreter (11.4 ms a call against 13.9 for a fresh
+box). It ends after `persist_ttl_s`, an hour by default, or at `destroy()`. Node spells it
+`persist: true` and needs `workspace` too.
 
 ## The one thing the host changes in your workspace
 
@@ -164,7 +167,10 @@ This is a **kernel boundary**: namespaces, cgroups and seccomp, for your own or 
 actively hostile code, or someone else's, use a microVM (Firecracker, Kata) or gVisor. The full
 statement is the [threat model](THREAT_MODEL.md).
 
-The full API, the LangChain tool and the benchmarks:
-[bindings/python](https://github.com/getkern/kern/tree/main/bindings/python),
+The Python README, [bindings/python](https://github.com/getkern/kern/tree/main/bindings/python)
+(examples, the faults, the LangChain tool), and the Node one,
+[bindings/node](https://github.com/getkern/kern/tree/main/bindings/node) (the result fields and the
+constructor options), are also the package pages of
 [`kern-sandbox`](https://pypi.org/project/kern-sandbox/) on PyPI and
-[npm](https://www.npmjs.com/package/kern-sandbox).
+[npm](https://www.npmjs.com/package/kern-sandbox). What a box does that you may not expect:
+[SANDBOX-NOTES.md](https://github.com/getkern/kern/blob/main/bindings/python/SANDBOX-NOTES.md).

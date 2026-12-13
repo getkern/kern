@@ -13,7 +13,10 @@ to use them for a fork, a modified build, or a competing product or service. See
 - `kern-logo.png` . stencil KERN wordmark, transparent background (works on light or dark)
 - `kern-logo-dark.png` . stencil KERN wordmark on dark (`#0d1117`)
 - `kern-banner.png` . 1500x500 header (X / social banner)
-- `og-image.png` . 1200x630 social card (the getkern.dev Open Graph / Twitter preview image)
+- `og-image-v8.png` . 1200x630 social card, the one getkern.dev uses as its Open Graph / Twitter
+  preview image
+- `og-image-v4.png` to `og-image-v7.png` . earlier versions of that card; `og-image.png` is the same
+  picture as v4 and v5
 
 ## Palette
 - background: `#0d1117`

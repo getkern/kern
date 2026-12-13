@@ -5,11 +5,13 @@ box does something you did not expect. The Python binding has the same list, wit
 [SANDBOX-NOTES.md](https://github.com/getkern/kern/blob/main/bindings/python/SANDBOX-NOTES.md).
 
 **Writable paths: `/workspace`, `/tmp` and `/dev/shm`.** The box root is read-only, so `/tmp` is a
-64 MiB tmpfs this binding mounts for you. It is charged to the box's memory cgroup, so filling it
-OOM-kills the box and never fills the host disk. Resize with `tmpfs: { "/tmp": "512m" }`, remove with
-`tmpfs: {}`, or bind your own directory at `/tmp` through `mounts`. **The unit is required and the
-target may not contain a `:`**: kern's CLI reads a bare `"64"` as 64 bytes and `"0"` as unlimited, so
-both are refused here. A size larger than `memoryMb` is refused too.
+64 MiB tmpfs this binding mounts for you. It is charged to the box's memory cgroup, so it never fills
+the host disk, and filling it returns `ENOSPC` at its size while the box lives: under a 128 MiB cap, a
+64 MiB `/tmp` stopped writes with `ENOSPC` at 64 MiB, and a 128 MiB one was an OOM. Resize with
+`tmpfs: { "/tmp": "512m" }`, remove with `tmpfs: {}`, or bind your own directory at `/tmp` through
+`mounts`. **The unit is required and the target may not contain a `:`**: kern's CLI reads a bare
+`"64"` as 64 bytes and `"0"` as unlimited, so both are refused here. A size larger than `memoryMb` is
+refused too.
 
 **`memoryMb` bounds the cgroup, not the workload's usable memory.** Memory-backed filesystems in the
 box share the cap, and `/dev/shm` has no size of its own (the kernel default, half of host RAM): 200
@@ -17,9 +19,10 @@ MiB written there under `memoryMb: 128` OOM-kills the box. `tmpfs: { "/dev/shm":
 `mounts` at that target is accepted, but a plain directory there is unbounded on disk and outlives the
 box.
 
-**Scratch does not survive a call.** Each `runCode` is a fresh box, so `/tmp` is fresh while the
-workspace persists. Put anything a later call needs in the workspace. The `setup` box gets no default
-`/tmp` cap, because an install needs room.
+**Scratch does not survive a call, except in a `kernel()`.** Each `runCode` is a fresh box, so `/tmp`
+is fresh while the workspace persists. A `kernel()` is one long-lived box, so its `/tmp` accumulates
+across cells until it fills (`ENOSPC`). Put anything a later call needs in the workspace. The `setup`
+box gets no default `/tmp` cap, because an install needs room.
 
 **A fault ends a `kernel()`, and only the workspace comes back.** A killed cell (OOM, timeout, a
 blocked syscall) takes the interpreter with it, and the next `runCode` throws `kernel is dead: a prior

@@ -2,25 +2,28 @@
 
 Nothing here is a commitment or a date. Shipped work is in [CHANGELOG.md](../CHANGELOG.md).
 
-## Shipped in v0.61.0
+## Shipped recently
 
-- **`kern run` runs an image**, as `docker run` does, and keeps its box until `kern rm` unless
-  `--rm`; a box's default network is a NAT of its own.
-- **Docker's API beside Docker**: `kern compat docker enable` serves the Engine API and makes a `kern`
-  docker context, changing nothing of Docker's; its answers carry Docker's fields.
-- **`kern sandbox run`**: a sandbox from the shell, with the SDKs' posture.
-- **`kern attach`**, **`kern build --build-context`**, and **HTTPS for the `.localhost` names**.
-- **A Mac in full**: Kern Sandbox for Python and `kern-mcp` run on the Mac, the Mac's environment and file
-  changes reach the boxes, and amd64 images run on Apple silicon with Rosetta. A page on
-  [running a coding agent in a box](CLAUDE-CODE.md).
+[CHANGELOG.md](../CHANGELOG.md) has every release. The latest:
+
+- **v0.63.1**: installers that carry and check the release's digests, `.deb` and `.rpm` packages,
+  `brew install getkern/tap/kern`, and `--restart` boxes that come back after a reboot.
+- **v0.63.0**: **`kern browser`**, a browser for AI agents in a kern container with Chromium's own
+  sandbox on, `--desktop` for a visible one in a web page, and `browser()` in kern sandbox 0.5.0 for
+  Python and Node; **`--security-opt nested-userns`**; `kern push` and `kern save` keep each file's
+  owner.
+- **v0.62.0**: `kern compat opensandbox`, `kern port-forward`, `kern exec --isolate` and
+  `--security-opt seccomp-deny-extra`.
+- **v0.61.0**: `kern run` with a NAT of its own per box, `kern compat docker enable`, `kern sandbox
+  run`, `kern attach`, and the Mac in full (the SDK and `kern-mcp` on the Mac, amd64 images with
+  Rosetta). A page on [running a coding agent in a box](CLAUDE-CODE.md).
 
 ## In development
 
-- **VM tier, the release after v0.61.0**: a microVM with its own kernel for hostile and
-  multi-tenant code, where the machine has KVM, on x86_64 first and then arm64: `--isolation vm`
-  for a box or a sandbox, a whole machine with `kern vm`, the same network policy applied from
-  the host ([SECURITY.md](../SECURITY.md)). Where there is no KVM, the container with
-  `--security-profile untrusted`.
+- **VM tier**: a microVM with its own kernel for hostile and multi-tenant code, where the machine
+  has KVM, on x86_64 first and then arm64: `--isolation vm` for a box or a sandbox, a whole machine
+  with `kern vm`, the same network policy applied from the host ([SECURITY.md](../SECURITY.md)).
+  Where there is no KVM, the container with `--security-profile untrusted`.
 - **A desktop app for kern.** One-click install (on Windows it sets up the WSL
   distro), your boxes and stacks with their logs and ports, a tray icon, and `kern doctor`'s
   findings explained.
@@ -48,7 +51,10 @@ Alongside:
 ## Under consideration
 
 - **Desktop for computer use**: a virtual screen with Chromium, mouse, keyboard and screenshots,
-  from Python, Node and MCP. For pages you trust; arbitrary browsing needs the VM tier.
+  from Python, Node and MCP. Part of it shipped in v0.63.0: `kern browser --desktop` runs Chromium
+  on a virtual display shown in a web page, and the SDKs' `browser()` returns its DevTools URL for a
+  CDP client to drive. Still to come: mouse, keyboard and screenshots as calls of their own, and
+  MCP. For pages you trust; arbitrary browsing needs the VM tier.
 - **Kubernetes pod**: kern runs in a privileged container today; next is the least privilege it
   needs.
 - **Remote machines in the desktop app**: pick a machine from `~/.ssh/config` and see its boxes,

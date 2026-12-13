@@ -98,8 +98,8 @@ network.
 
 The claims are checked by asking the kernel what is true, not by asking kern to report on itself.
 
-- Five adversarial suites in [pentest/](../pentest/) (listed in
-  [SECURITY.md](../SECURITY.md#check-it-yourself)). A host that cannot answer a question reports
+- The adversarial suites in [pentest/](../pentest/), all run by `pentest/run-all.sh` (described in
+  [pentest/README.md](../pentest/README.md) and [SECURITY.md](../SECURITY.md#check-it-yourself)). A host that cannot answer a question reports
   `SKIP`, never a false pass.
 - The tar byte-parser is fuzzed, production code is panic-free, and the boundaries have been exercised
   on x86_64, aarch64, WSL2 and a VPS.

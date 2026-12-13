@@ -21,9 +21,10 @@ cd /path/to/your/project
 pi -e /path/to/kern/bindings/pi
 ```
 
-Needs Linux, the `kern` binary on `PATH` (or `KERN_BIN` pointing at it), and **Node 22 or newer** on
-the host: pi's own package manager imports `globSync` from `node:fs`, and on Node 20 the extension
-dies at import with an error naming a file inside `pi-coding-agent`.
+Needs Linux, the `kern` binary (the `kern-sandbox` package brings it on x64 and arm64; elsewhere on
+`PATH`, or `KERN_BIN` pointing at it, which always wins), and **Node 22 or newer** on the host: pi's
+own package manager imports `globSync` from `node:fs`, and on Node 20 the extension dies at import
+with an error naming a file inside `pi-coding-agent`.
 
 ## What is confined, and by what
 
@@ -32,8 +33,8 @@ The two halves are not confined by the same thing.
 | Tool | Runs where | Confined by |
 |---|---|---|
 | `bash` and `!` | **inside the box** | namespaces, seccomp allowlist, memory/pids/CPU cgroup caps |
-| `ls` `grep` `find`, and `mkdir`/`access`/`stat` | **inside the box** | the box's mount namespace: no view of the host outside `/workspace`. A symlink under the workspace resolves inside the box |
-| `read`, and the staging half of `write` | host filesystem | a path check, plus the SDK's `O_NOFOLLOW` and a post-open `readlink("/proc/self/fd")` |
+| `ls`; the path checks of `read`, `write`, `grep` and `find` (`access`, `stat`, exists); placing a write (`mkdir`, `mv`) | **inside the box** | the box's mount namespace: no view of the host outside `/workspace`. A symlink under the workspace resolves inside the box |
+| `read`, the file contents `grep` searches, the file list `find` matches, and the staging half of `write` | host filesystem | a path check, plus the SDK's `O_NOFOLLOW` and a post-open `readlink("/proc/self/fd")` |
 
 A command the agent runs cannot see your `$HOME`, cannot reach the network unless you name a host,
 and cannot outlive its cap. That boundary is the kernel's.
@@ -131,8 +132,9 @@ workspace, and checks the path check holds. Both need `kern` and a cached image.
 
 - The `path` argument of every file verb goes through one gate **before anything is spawned**. An
   absolute path outside the workspace, or a `..` above it, is refused rather than clamped.
-- `bash` and `grep` run **in the box**, so a symlink under the workspace resolves inside the box
-  rather than being refused. `read`, `ls` and `find` differ there, as the table above says.
+- `bash` and `ls` run **in the box**, and so do the path checks of every file verb, so a symlink
+  under the workspace resolves inside the box rather than being refused. The bytes `read` returns and
+  `grep` searches are read on the host, as the table above says.
 - The workspace is a **bind mount**: the host's bytes, by design.
 - **No network** unless `KERN_PI_EGRESS` names a host.
 - Resource limits are enforced **where the host delegates cgroups**. Where `kern doctor` reports

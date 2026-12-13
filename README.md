@@ -339,7 +339,8 @@ What maps, what does not, and where the differences bite: [docs/DOCKER-COMPAT.md
 | Resident memory, nothing running | **0** | 154 to 160 MB | 0 |
 | Root required | **never** | opt-in to avoid it | never |
 
-<sub>Same machine, same workload, same day, rounded down, with the image already local. A first run
+<sub>Same machine, same workload, same day, rounded down, with the image already local; kern's boxes
+ran with `--network none`, and the default NAT adds about 11 ms to a start. A first run
 includes the registry pull, which dominates: about 11 s for `alpine:3.19` on this link against 3.6 ms
 to start the box. The method and every runtime: [BENCHMARKS.md](docs/BENCHMARKS.md); on your machine:
 `kern bench --image alpine:3.19`.</sub>
@@ -350,15 +351,16 @@ Namespaces, a `pivot_root`, dangerous capabilities dropped before exec, an alway
 **allowlist** that keeps kern's 37 escape syscalls denied, cgroup v2 limits and a deny-by-default
 `/dev`. Where a boundary is cooperative rather than kernel-enforced, [SECURITY.md](SECURITY.md) says
 so and names the bypass.
-[docs/CVE-POSTURE.md](docs/CVE-POSTURE.md) runs 25 published container-runtime escapes against this
+[docs/CVE-POSTURE.md](docs/CVE-POSTURE.md) runs 20 published container-runtime CVEs against this
 tree, one at a time, and [pentest/](pentest/) asserts the boundaries against the kernel.
 
 Report a vulnerability privately via GitHub Security Advisories or hello@getkern.dev.
 
 ## Roadmap
 
-In development: a VM tier and a desktop app for kern. Under consideration: a desktop for computer
-use, kern in a Kubernetes pod, snapshots. Details: [ROADMAP.md](docs/ROADMAP.md).
+In development: a VM tier and a desktop app for kern. Planned: Kubernetes YAML, kern as a Kubernetes
+container runtime (CRI), snapshot and restore. Under consideration: a desktop for computer use, kern
+in a Kubernetes pod. Details: [ROADMAP.md](docs/ROADMAP.md).
 
 ## Documentation
 

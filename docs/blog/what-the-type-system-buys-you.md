@@ -111,8 +111,10 @@ pub trait MountOps {
 ```
 
 Two implementations. `RealMounts` performs the actual syscalls. `Recorder` just appends a string
-per call. Production runs the typestate chain over `RealMounts`; the test suite runs the *same
-chain* over `Recorder` and asserts the recorded sequence byte-for-byte:
+per call. Production runs the typestate chain over `RealMounts` (an overlay root is mounted directly
+and enters the chain through `Rootfs::premounted`, still as `Rootfs<Mounted>`, so the pivot and the
+read-only remount go through it); the test suite runs the *same chain* over `Recorder` and asserts
+the recorded sequence byte-for-byte:
 
 ```
 mount(overlay,/root,overlay,0x0)

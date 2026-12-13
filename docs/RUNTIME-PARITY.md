@@ -27,7 +27,7 @@ identity, environment and mount rules, decided by runc and the daemon rather tha
 | 9b | `memswap_limit` present | `swap.max` = total minus memory | not measured | same, and the same two refusals | agree |
 | 10 | `oom_score_adj` of PID 1 | the daemon's (0) | not measured | inherited from the session (100 here) | kern deviates: no daemon to reset it |
 | 11 | `/etc/resolv.conf` | the daemon's DNS (`127.0.0.11`) | not measured | the host's nameservers and search domains | differs; peers resolve from `/etc/hosts` either way |
-| 12 | `logging: max-size` | rotates into `max-file` files | not measured | one window, newest kept | differs: the first line of the window can be cut mid-line |
+| 12 | `logging: max-size` | rotates into `max-file` files | not measured | same: `max-file` files, the active one included, the oldest dropped | agree (see below) |
 | 13 | `network_mode: host` | the host's interfaces | not measured | same (measured: `lo enp5s0 wlp4s0`) | agree |
 | 14 | A named volume, two different uids | writer AND reader refused (`0:0 755`) | not measured | same | agree |
 | 15 | UDP between peers | works (one network) | works | works in a pod, NOT under the relay wiring | kern deviates under the relay wiring, and says so |
@@ -38,11 +38,11 @@ identity, environment and mount rules, decided by runc and the daemon rather tha
 | 20 | Two mappings sharing a host port | accepted, **fails at runtime** half-started | not measured | refused at `config` | kern deviates: STRICTER, before anything runs |
 | 21 | `up -d` when a service exits immediately | exit **0**, nothing said | not measured | exit **1**, names the service | kern deviates: LOUDER |
 | 22 | `up` without `-d` | attaches, streams, Ctrl-C stops the stack | not measured | same, on a terminal or not; `-d` returns at once | agree |
-| 23 | `run --rm web sh -c 'exit 7'` | 7, deps up, ports not published | not measured | same on all three | agree |
-| 24 | `up --wait`, four cases | 0 / 0 / 1 / 1 | not measured | same | agree |
-| 25 | `up --build` after editing the Dockerfile | the OLD image without the flag | not measured | the old image without the flag, the new one with it; the service is recreated only when the image changed | agree |
-| 26 | `--exit-code-from db` while `tests` exits 3 | **137** (the abort ended db) | not measured | same | agree |
-| 27 | `compose ps --format json` | NDJSON since Compose 2.21 | not measured | NDJSON, kern's fields plus nine of Docker's (`ID`, `Name`, `Service`, `State`, `Publishers`, ...) | five of Docker's fields missing (see 29) |
+| 24 | `run --rm web sh -c 'exit 7'` | 7, deps up, ports not published | not measured | same on all three | agree |
+| 25 | `up --wait`, four cases | 0 / 0 / 1 / 1 | not measured | same | agree |
+| 26 | `up --build` after editing the Dockerfile | the OLD image without the flag | not measured | the old image without the flag, the new one with it; the service is recreated only when the image changed | agree |
+| 27 | `--exit-code-from db` while `tests` exits 3 | **137** (the abort ended db) | not measured | same | agree |
+| 29 | `compose ps --format json` | NDJSON since Compose 2.21 | not measured | NDJSON, kern's fields plus nine of Docker's (`ID`, `Name`, `Service`, `State`, `Publishers`, ...) | five of Docker's fields missing |
 
 ---
 
@@ -191,9 +191,10 @@ make a box harder for the kernel to pick than the session that started it. The c
 
 ## 12. The log window
 
-`logging: options: max-size` is honoured: measured 1k -> 19 lines, 8k -> 224, no key -> all 500. The
-window kept is the most recent one (lines 481-499 of 500). Docker rotates into `max-file` files and
-never shows a partial line; kern's window can begin mid-line.
+`logging: options: max-size` and `max-file` are honoured as Docker honours them: the log rotates
+at `max-size` into `max-file` files, the active one included, and the oldest is dropped (with no
+key, `[kern] log_max_size` and `log_max_file`, 16m and 2). `kern logs` reads the rotated files too
+and says on stderr how much rotation discarded.
 
 ## 15. UDP between peers
 
@@ -311,13 +312,15 @@ one `depends_on: service_healthy` waits under. `--wait-timeout N` sets it.
 
 ```
 Dockerfile edited between two runs, then `up`:
-  Docker without --build   VERSIONE_UNO     (the image it built before)
-  Docker with --build      VERSIONE_DUE
-  kern, always             VERSIONE_DUE
+  Docker without --build   first build      (the image it built before)
+  Docker with --build      second build
+  kern without --build     first build
+  kern with --build        second build
 ```
 
-A service with `build:` and no `image:` is rebuilt by kern on every `up`, from the layer cache, so
-`--no-build` cannot be honoured for it.
+A service with `build:` and no `image:` is built when its image is missing, as Docker builds it: a
+later `up` reuses the image the last build made and leaves the service running, and `--build` or
+`pull_policy: build` builds it again.
 
 A service that names an `image:` AND declares `build:` follows Docker (Compose v5.0.2, measured): the
 image is used when it is here or can be pulled, built when it cannot be, and built when `--build` or
@@ -447,7 +450,8 @@ user unit so it starts without a login. The generated unit prints both commands 
 
 * `runtime: nvidia` is honoured with NVIDIA's meaning: the box gets the GPUs its own
   `NVIDIA_VISIBLE_DEVICES` names (a `gpus:` or device reservation beside it wins). As for every GPU
-  request, the operator's `--allow-device-grants` is required; a file cannot grant itself the card.
+  request, the operator grants it, with `--allow-device-grants` or `allow_gpu_grants = true` in
+  their own `kern.toml`; a file cannot grant itself the card.
 * Any other value (`runsc`, `kata`) asks for a different runtime. kern is the runtime, so it warns
   that the key is not applied: the workload needs the engine that ships it.
 
@@ -471,8 +475,9 @@ the file is valid and runs under Docker.
 
 From two services up, kern gives each service its own network namespace on a bridge, as Docker
 does: a port bound on `127.0.0.1` stays private to its service. A single-service stack, and
-`--pod`, use one shared namespace. A file whose `networks:` separate two services gets the relay
-wiring, because one bridge would put them back on one network.
+`--pod`, use one shared namespace. A file whose `networks:` separate two services gets a bridge per
+network, each service attached only to its own networks' bridges, because one bridge would put them
+back on one network.
 
 The cost, whole `up -d`, warm images, medians of five (`scripts/wiring-cost.py`):
 
@@ -486,8 +491,8 @@ services     pod      bridge
 Each veth peer is created directly in its target namespace, and the members' NATs are attached
 concurrently; no service is released until every NAT is up.
 
-On the neutral corpus the bridge default took the compatibility rate from 87 of 259 to 188 of 259:
-the 101 files that carried the shared-loopback note and nothing else.
+On the neutral corpus (2026-09-11) the bridge default alone took the compatibility rate from 87 of
+259 to 188 of 259: the 101 files that carried the shared-loopback note and nothing else.
 
 ## 44. An `external:` network between two projects
 

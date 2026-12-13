@@ -135,6 +135,9 @@ The README names the groups. This is the list.
 - Credential directories, refused as a component anywhere in the path: `.ssh`, `.aws`, `.gnupg`,
   `.kube`, `.docker`, `.azure`, `.oci`, `.terraform.d`, `.password-store`, `.netrc`,
   `.git-credentials`, `.pypirc`, `.npmrc`, `.databrickscfg`, `.boto`, `.s3cfg`, `.rclone.conf`.
+- Shell and client histories, refused the same way: `.bash_history`, `.zsh_history`, `.histfile`,
+  `.python_history`, `.psql_history`, `.mysql_history`, `.sqlite_history`, `.node_repl_history`,
+  `.rediscli_history`.
 - Under `.config`, refused as a pair because the child name alone is too generic: `gcloud`, `gh`,
   `doctl`, `rclone`.
 - kern's own state: `$XDG_RUNTIME_DIR/kern`, the image cache, the config dir and the data dir that

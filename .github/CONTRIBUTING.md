@@ -114,6 +114,10 @@ assertions. Run it against the binary the tag will publish, not a local `cargo b
 
 ## Documentation
 
+CI's `docs` step runs more gates than the four below (`docker-vocabulary.py`,
+`readme-blocks-complete.py`, `registry-classified.py` and others); `sh scripts/fast-check.sh` and
+`sh scripts/gate.sh` run them for you. The ones a documentation change trips most often:
+
 ```sh
 python3 scripts/no-ai-slop.py                      # every tracked .md; exit 1 on a hit
 LC_ALL=C.UTF-8 grep -rlP '\x{2014}' --include='*.md' .   # the em-dash: must print nothing

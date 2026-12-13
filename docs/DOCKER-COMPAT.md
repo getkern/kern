@@ -4,8 +4,8 @@ kern speaks Docker's **formats**, so existing images and stacks work. The `docke
 the part of the Docker Engine API that test tools use are translated into kern's own commands; there
 is no Docker daemon. This page says what is supported, what is not, and where the differences bite.
 
-Figures here are measured against **Docker 29.6.2** and **podman 4.9.3** rootless;
-[RUNTIME-PARITY.md](RUNTIME-PARITY.md) lists them one by one.
+[RUNTIME-PARITY.md](RUNTIME-PARITY.md) lists the differences one by one, measured against
+**Docker 29.6.2** and **podman 4.9.3** rootless; the tables below name the Docker they used.
 
 ## The `docker` command line: `kern-docker`
 
@@ -26,11 +26,11 @@ hands a command to a Docker engine.
 
 **Translated, flag by flag.** A flag passes only when kern's flag of that name means the same:
 `run`, `create`, `exec`, `ps`, `logs`, `inspect`, `rm`, `stop`, `restart`, `start`, `kill`,
-`images`, `rmi`, `pull`, `push`, `tag`, `save`, `load`, `cp`, `stats`, `wait`, `rename`, `port`,
-`login`, `logout`, `info`, `build`, `volume ls|rm|create|inspect`, `network ls|inspect|create|rm`,
-`container <verb>`, `image <verb>`, and `compose` whole. Any other flag or verb stops with exit 125,
-naming it: `kern-docker: docker run --log-opt: kern has no flag with the same meaning, so the command
-is not run`.
+`images`, `rmi`, `pull`, `push`, `tag`, `save`, `load`, `history`, `cp`, `stats`, `top`, `attach`,
+`wait`, `rename`, `port`, `login`, `logout`, `info`, `build`, `volume ls|rm|create|inspect`,
+`network ls|inspect|create|rm`, `container <verb>`, `image <verb>`, and `compose` whole. Any other
+flag or verb stops with exit 125, naming it: `kern-docker: docker run --log-opt: kern has no flag
+with the same meaning, so the command is not run`.
 
 **What differs.**
 
@@ -145,7 +145,7 @@ Tested through the socket (Linux x86_64, images cached):
 
 ## What "compose compatibility" means, in three numbers
 
-**Corpus: 259 real compose files**, one per repository, sampled across 733.
+**Corpus: 259 real compose files**, one per repository, sampled across 733; measured 2026-09-11.
 
 | Question | Answer | What it means |
 |---|---|---|
@@ -186,8 +186,7 @@ kern replaces `docker compose` on files that do not need:
 - rootless, bind-mounted files owned by the service's uid: the host sees a subordinate uid, as under
   rootless Docker. As root, kern gives Docker's ownership;
 - a stack that comes back after a reboot on its own: use `compose systemd` plus `loginctl
-  enable-linger`;
-- a built image reused when its context changed: kern rebuilds, Docker does not.
+  enable-linger`.
 
 | From your Docker setup | kern |
 |---|---|
@@ -226,7 +225,8 @@ kern picks the wiring from the file and says which.
 
 **A namespace per service on a bridge (the default, from two services up).** Docker's arrangement:
 each service has its own `127.0.0.1`, peers are reached by name. It costs +17 ms for 2 services and
-+27 ms for 8 on `up -d`, against `--pod`.
++27 ms for 8 on `up -d`, alternated against `--pod` (2026-09-11; the medians are in
+[RUNTIME-PARITY.md](RUNTIME-PARITY.md), section 43).
 
 **A bridge per network**, when the file's `networks:` leave two services with nothing in common. Each
 service is attached only to its own networks' bridges (`eth0`, `eth1`, ... in its order), and a peer
@@ -414,11 +414,11 @@ installs its own unit.
 | `ps` / `inspect` / `stats` | same | `--filter`, `--format` (`json` is Docker's line), `--json`, `--no-trunc`; `inspect -f` takes Docker's paths; `kern top` is the live view |
 | `logs` | `logs` | `--tail`, `-f`, `-t`, `--since`/`--until`; `kern logs --all` merges every box. Log drivers: `json-file`/`local` (default), `none`, `journald`; others refused |
 | `stop` / `kill` | same | `stop` signals, waits 10 s, then SIGKILLs; `kill -s SIGNAL` |
-| `pause` / `unpause` / `attach` | same | cgroup v2 freezer; Ctrl-C detaches |
+| `pause` / `unpause` / `attach` | same | cgroup v2 freezer; Ctrl-P Ctrl-Q detaches a `-dit` box |
 | `cp` | `cp` | running or stopped box, `-` for a tar; symlinks cannot escape the box root |
 | `images` / `rename` / `wait` | same | `kern wait <box>` prints the exit code and exits 0 |
 | `history` | `image history` | `kern history` lists recent boxes |
-| `top` | `exec <box> ps` | or `kern top` |
+| `top` | `top <box>` | `ps -ef`'s columns; `kern top` alone is the live view |
 | `update` / `diff` / `events` | same | live cgroup limits; `events` is best-effort |
 | `commit` | `commit` | box → image |
 | `rm` | `rm` | `kern run` keeps the box until `kern rm` (`-v` removes its anonymous volumes), unless `--rm`; `kern box` keeps it only with `--keep` |
@@ -430,7 +430,7 @@ installs its own unit.
 | | |
 |---|---|
 | **Verbs** | `up`, `down`, `stop`, `start`, `restart`, `ps`, `logs`, `build`, `pull`, `config`, `watch`, `port`, `systemd`, `run`, `cp`, `exec`, `wait`, `events`, `images`, `push`, `rm`, `top`, `version`, `kill`, `scale`. `create` is refused (`up` creates a stack) |
-| **`up`** | `-d`, `--wait`, `--wait-timeout`, `--exit-code-from`, `--abort-on-container-exit`, `--no-deps`, `--build`, `--no-build`, `--quiet-pull`, `--force-recreate`, `--no-recreate`, `-V`, `--scale` |
+| **`up`** | `-d`, `--wait`, `--wait-timeout`, `--exit-code-from`, `--abort-on-container-exit`, `--no-deps`, `--build`, `--no-build`, `--pull`, `--quiet-pull`, `--force-recreate`, `--no-recreate`, `-V`, `--scale` |
 | **`down` / `run`** | `-v`, `--remove-orphans`, `-t`, `--rmi local\|all` · `-d`, `--rm`, `-T`, `--name`, `--entrypoint`, `-e`, `--user`, `--pull`, `--no-deps` |
 | **`logs` / `ps`** | `--tail`, `-f`, `-t`, `--since`, `--until`, `--no-log-prefix` · `-q`, `--services`, `--format json`, a template, or `table ...` |
 | **Everywhere** | `-p`, `--env-file`, `--profile`, `--build-arg`, `--project-root`, `--flag=value` |

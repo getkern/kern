@@ -1,7 +1,8 @@
 # Examples
 
 Eleven examples, one per thing kern is for. Each runs as it is, cleans up after itself, and prints what
-it shows. `KERN=/path/to/kern` picks another binary.
+it shows. `KERN=/path/to/kern` picks another binary for the shell examples, `KERN_BIN=/path/to/kern`
+for the Python, Node and MCP ones.
 
 | example | what it shows |
 |---|---|
