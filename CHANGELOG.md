@@ -21,7 +21,17 @@ both halves of that rule, so removing one from the parser fails the build by nam
 
 ## v0.63.1 - 2026-12-13
 
-The same kern as 0.63.0; what changes is how it is installed.
+The same kern as 0.63.0, with a new way to install it and four fixes to `--restart` boxes.
+
+**`--restart always|unless-stopped` boxes come back.** A box's unit refused its own second run
+("the name is already in use"), so after a reboot or a restart it stayed down; a supervisor killed
+(`systemctl kill`) left the box orphaned with its published port gone and every restart refused
+"already running"; an orphan matched `ps --filter health=healthy`; a `kern stop` run by the unit itself
+cancelled the unit. The unit now runs its box again, reaps an orphan first (and waits until its cgroup
+is empty), an orphan matches `status=orphaned` and no `health=`, and `kern stop` from inside the unit
+stops the box and leaves the unit. MEASURED on Linux with systemd: a killed supervisor, `kern start`
+from a shell, an `ExecStartPre` that stops the box, and a reboot all leave the box running and its port
+served.
 
 **The installers carry the release's digests.** The release writes its version and the SHA-256 of
 each of its files into `install.sh` and `install.ps1`, attaches them, and signs them with the rest. A
