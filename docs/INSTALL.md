@@ -32,6 +32,10 @@ and newer the step below is already done; a profile already there is left as it 
 package removes only the one it put there. A packaged kern is updated and removed by its package
 manager.
 
+**With Homebrew**: `brew install getkern/tap/kern`. On Linux, Homebrew may first install its own
+compiler toolchain (gcc, glibc) for a formula it has no bottle of, though kern compiles nothing: the
+line above or a package is lighter.
+
 For Kern Sandbox alone, `pip install kern-sandbox` or `npm install kern-sandbox` is enough: on
 `x86_64` and `aarch64` each brings the same binary.
 
@@ -138,7 +142,7 @@ enabled=false`), so a process that leaves a box cannot start them as your Window
 
 ## macOS
 
-kern runs in a Linux VM on a Mac, and the Linux line sets it up.
+kern runs in a Linux VM on a Mac, and Homebrew or the Linux line sets it up.
 
 ### Which Macs
 
@@ -150,11 +154,18 @@ kern runs in a Linux VM on a Mac, and the Linux line sets it up.
 - **amd64 images on Apple silicon** (`--platform linux/amd64`) need Apple's Rosetta:
   `softwareupdate --install-rosetta --agree-to-license`, then run the install line again.
 
-The line:
+With Homebrew, or with the line:
+
+```sh
+brew install getkern/tap/kern
+```
 
 ```sh
 curl -fsSL https://getkern.dev/install.sh | sh
 ```
+
+From Homebrew, the first `kern` after an install or an upgrade does what follows, with the release's
+own install.sh.
 
 It installs Lima (with Homebrew if you have it, else the latest Lima release, checked against its
 SHA256SUMS, in `~/.kern/lima`), creates a VM named `kern` from Ubuntu 24.04 LTS minimal (about 200 MB,
@@ -188,8 +199,9 @@ kern self-update --check      # only say whether a newer release exists
 kern self-update --rollback   # put back the binary the last update replaced
 ```
 
-A kern installed by pip, npm, cargo or a package manager is updated by that tool (`sudo apt
-install --only-upgrade kern`, `sudo dnf upgrade kern`); `self-update` says which command to run. On Windows, `kern self-update` updates the kern in the distro, then `kern.exe`,
+A kern installed by pip, npm, cargo or a package manager is updated by that tool (`brew upgrade
+kern`, `sudo apt install --only-upgrade kern`, `sudo dnf upgrade kern`); `self-update` says which
+command to run. On Windows, `kern self-update` updates the kern in the distro, then `kern.exe`,
 checking its signature first.
 
 ## Uninstall
@@ -199,7 +211,7 @@ kern uninstall          # shows what it would remove
 kern uninstall --yes    # removes it
 ```
 
-From a package: `sudo apt remove kern`, `sudo dnf remove kern`.
+From a package: `brew uninstall kern`, `sudo apt remove kern`, `sudo dnf remove kern`.
 
 On Windows, in PowerShell (it shows what it would remove, and the command that removes it):
 

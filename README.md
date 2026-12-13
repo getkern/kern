@@ -26,6 +26,12 @@
 
 ## Install and quickstart
 
+<img src="assets/os/macos.svg" alt="macOS, in a Linux VM">
+
+```sh
+brew install getkern/tap/kern
+```
+
 <img src="assets/os/linux.svg" alt="Linux, x86_64 or aarch64"> <img src="assets/os/macos.svg" alt="macOS, in a Linux VM">
 
 ```sh
