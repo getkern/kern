@@ -179,8 +179,10 @@ It installs Lima (with Homebrew if you have it, else the latest Lima release, ch
 SHA256SUMS, in `~/.kern/lima`), creates a VM named `kern` from Ubuntu 24.04 LTS minimal (about 200 MB,
 once) with your home mounted writable, installs kern in it with what it needs (AppArmor profile,
 `uidmap`, `passt`, `zstd`), and puts `kern` in `~/.local/bin` on the Mac (from Homebrew, in
-`~/.kern/brew`, which Homebrew's `kern` runs). About two and a half minutes from nothing to a box,
-measured on Apple Silicon.
+`~/.kern/brew`, which Homebrew's `kern` runs). From one and a half to two and a half minutes from
+nothing to a box, measured on Apple Silicon; the VM step says what it is doing while it runs. Lima
+is a dependency of the formula, so brew also upgrades a Lima already there (its other VMs then run
+with it). `kern --version` answers at once, before the VM exists.
 
 That `kern` starts the VM when needed and runs kern in it:
 
@@ -199,10 +201,12 @@ To remove it, the VM and its images included, after the line:
 PATH="$HOME/.kern/lima/bin:$PATH" limactl delete --force kern && rm ~/.local/bin/kern && rm -r ~/.kern
 ```
 
-After Homebrew (`brew uninstall kern` leaves the VM and its images):
+After Homebrew, the VM first: `brew uninstall` also removes a Lima it installed for kern, and the
+VM is then left running with no `limactl` to stop it (measured on the Mac mini). The full name,
+because plain `kern` also names an unrelated Homebrew cask and brew warns:
 
 ```sh
-brew uninstall kern && limactl delete --force kern && rm -r ~/.kern/brew
+limactl delete --force kern && rm -rf ~/.kern/brew ~/.kern/lima-start.log ~/.kern/docker.sock && brew uninstall getkern/tap/kern
 ```
 
 **Kern Sandbox for Python runs on the Mac itself.** `pip install kern-sandbox` finds the `kern`
@@ -230,8 +234,8 @@ kern uninstall          # shows what it would remove
 kern uninstall --yes    # removes it
 ```
 
-From a package: `brew uninstall kern`, `sudo apt remove kern`, `sudo dnf remove kern`. On a Mac,
-`brew uninstall kern` leaves kern's Lima VM: [macOS](#macos) has the line that removes it too.
+From a package: `brew uninstall getkern/tap/kern`, `sudo apt remove kern`, `sudo dnf remove kern`.
+On a Mac, delete kern's Lima VM before the brew uninstall: [macOS](#macos) has the line.
 
 On Windows, in PowerShell (it shows what it would remove, and the command that removes it):
 

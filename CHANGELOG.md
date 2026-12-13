@@ -31,6 +31,25 @@ both halves of that rule, so removing one from the parser fails the build by nam
   v0.63.1 printed "1 service(s) already up to date" and kept `old`; now it prints "1 orphan(s)
   stopped" and only `web` runs.
   Injection: verified - the same run with the v0.63.1 binary leaves `old` running.
+- **The first run on a Mac says what it is doing.** A new user's report from an M2 Pro (13/12): the
+  Lima VM step printed nothing for 60 s, the point where a new user thinks it hung. The installer
+  now reads Lima's log while it runs and says each step (image download, disk, boot, Lima's five
+  boot steps), and a step that takes longer than 10 s says so. MEASURED from scratch on the Mac mini:
+  63 s from nothing to kern installed, never more than 10 s without a line.
+- **`kern --version` from Homebrew answers at once.** Run to check the install, it made the whole
+  Lima VM first (about a minute). Now it prints the version, 0.16 s on the Mac mini, and the VM is
+  made by the first other command.
+- **Removing kern from Homebrew no longer leaves the VM running.** The documented line ran
+  `brew uninstall kern` first, which also removed the Lima brew installed for kern, and then
+  `limactl delete` was not there to stop the VM. The VM is now deleted first, and the line uses the
+  full name `getkern/tap/kern` (plain `kern` also names an unrelated Homebrew cask, and brew warned).
+- **Installer output without a terminal has no colour codes.** Sent to a file or a pipe, its lines
+  carried literal `[0;32m` codes; colours are now used only on a terminal and never with `NO_COLOR`.
+  Inside the Mac's VM the minisign hint (an apt line that read as a command for the Mac) is gone:
+  the file there is checked against the digest the installer carries.
+- The Mac install says that the home folder is shared with the VM, writable, and the time it gives
+  for the VM is the measured one on Apple silicon (about a minute). The Homebrew notes say that brew
+  installs Lima, or upgrades the one already there.
 
 ## v0.63.1 - 2026-12-13
 

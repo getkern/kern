@@ -18,8 +18,15 @@
 set -eu
 
 REPO="getkern/kern"
-RED='\033[0;31m'; GRN='\033[0;32m'; DIM='\033[2m'; ZZ='\033[0m'
-err() { printf "${RED}error${ZZ}: %s\n" "$1" >&2; exit 1; }
+# COLOURS ONLY ON A TERMINAL, and never with NO_COLOR set: with the output sent to a file or a pipe
+# the codes arrived as literal `[0;32m==>[0m` (seen in a Mac install log, 13/12). KERN_COLOR=1 is how
+# the Mac's run passes its terminal to the install inside the VM, whose output is not a terminal.
+RED=''; GRN=''; DIM=''; ZZ=''; EZZ=''
+if [ -z "${NO_COLOR:-}" ]; then
+  if [ -t 1 ] || [ "${KERN_COLOR:-}" = 1 ]; then GRN='\033[0;32m'; DIM='\033[2m'; ZZ='\033[0m'; fi
+  if [ -t 2 ] || [ "${KERN_COLOR:-}" = 1 ]; then RED='\033[0;31m'; EZZ='\033[0m'; fi
+fi
+err() { printf "${RED}error${EZZ}: %s\n" "$1" >&2; exit 1; }
 info() { printf "${GRN}==>${ZZ} %s\n" "$1"; }
 note() { printf "${DIM}    %s${ZZ}\n" "$1"; }
 
@@ -33,13 +40,53 @@ script_sums=""
 # LIMA'S OWN LOG GOES TO A FILE, shown only when the start fails. On a terminal it printed every
 # `INFO` line of the boot (gvproxy, forwards, ssh) and, on an update, yellow `WARN` lines: dozens of
 # lines that read like errors on an install that worked (measured on the Mac mini, 30/11).
+# BUT NEVER A SILENT MINUTE: with the log in a file, a new VM printed nothing for 60 s between
+# "creating the Lima VM" and the next line (measured on an M2 Pro, 13/12), the point where a new user
+# thinks it hung. So the log is read while Lima runs: each step it reaches is said in one line, and a
+# step that takes longer says so every 10 s.
 lima_run() {
   llog="$HOME/.kern/lima-start.log"
   mkdir -p "$HOME/.kern"
-  "$@" >"$llog" 2>&1 && return 0
+  "$@" >"$llog" 2>&1 &
+  lpid=$!
+  # A job started with `&` by a script ignores Ctrl-C: without this trap the install stopped and
+  # left limactl running alone.
+  trap 'kill "$lpid" 2>/dev/null; exit 130' INT TERM HUP
+  lima_progress "$lpid" "$llog"
+  lrc=0; wait "$lpid" || lrc=$?
+  trap - INT TERM HUP
+  [ "$lrc" -eq 0 ] && return 0
   tail -n 20 "$llog" >&2
   note "Lima's full log: $llog"
   return 1
+}
+lima_progress() {
+  ldl=""; lconv=""; lboot=""; lstep=0; lt0="$(date +%s)"; llast="$lt0"
+  while kill -0 "$1" 2>/dev/null; do
+    sleep 0.2 2>/dev/null || sleep 1
+    lsay=""
+    if [ -z "$ldl" ] && grep -q 'Attempting to download the image' "$2" 2>/dev/null; then
+      ldl=1; lsay="downloading the Ubuntu image"
+    elif [ -z "$lconv" ] && grep -q 'Converting .* to a raw disk' "$2" 2>/dev/null; then
+      lconv=1; lsay="preparing the VM's disk"
+    elif [ -z "$lboot" ] && grep -q '\[hostagent\] Starting' "$2" 2>/dev/null; then
+      lboot=1; lsay="booting the VM"
+    else
+      # Lima's own numbered steps once the VM is up: "( 2/5) <emoji> User session to be ready ..."
+      lnext=$((lstep + 1))
+      ltxt="$(LC_ALL=C sed -n "s/.*msg=\"( ${lnext}\/\([0-9]*\)) [^ ]* \([^\"(]*\).*/\1 \2/p" "$2" 2>/dev/null | head -n 1)"
+      if [ -n "$ltxt" ]; then
+        lstep=$lnext; lsay="VM step ${lstep}/${ltxt%% *}: ${ltxt#* }"
+        lsay="${lsay% }"
+      fi
+    fi
+    lnow="$(date +%s)"
+    if [ -n "$lsay" ]; then
+      note "$lsay"; llast="$lnow"
+    elif [ $((lnow - llast)) -ge 10 ]; then
+      note "still working ($((lnow - lt0)) s so far)"; llast="$lnow"
+    fi
+  done
 }
 
 # --- macOS: kern in a small Lima VM ---
@@ -158,12 +205,15 @@ kern_macos() {
       idigest="$(curl -fsSL "${ibase}/SHA256SUMS" | awk -v f="*${ifile}" '$2 == f { print $1 }')"
       [ -n "$idigest" ] || err "could not read the checksum of ${ifile} from ${ibase}/SHA256SUMS."
       iset=".images = [{\"location\": \"${ibase}/${ifile}\", \"arch\": \"${garch}\", \"digest\": \"sha256:${idigest}\"}]"
-      info "creating the Lima VM '${vm}': Ubuntu 24.04 minimal, no Docker, no containerd (about 200 MB to download and a few minutes, once)"
+      # The time said is the measured one: 55-72 s from scratch on Apple silicon (M2 Pro, Mac mini).
+      if [ "$(uname -m)" = arm64 ]; then lwait="about a minute"; else lwait="a few minutes"; fi
+      info "creating the Lima VM '${vm}': Ubuntu 24.04 minimal, no Docker, no containerd (about 200 MB to download and ${lwait}, once)"
     else
       info "creating the Lima VM '${vm}': Ubuntu, no Docker, no containerd (about 1 GB to download and a few minutes, once)"
     fi
     # `template:default` since Lima 2.0, which warns at `template://default` ("should be written");
     # a Lima from before 2.0, as an older Homebrew can have, knows only the old spelling.
+    note "your home folder is shared with the VM, writable, so kern runs in the directory you are in"
     lmaj="$(limactl --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p')"
     if [ "${lmaj:-0}" -ge 2 ]; then ltpl="template:default"; else ltpl="template://default"; fi
     # KERN_LIMA_ARGS is split into flags on purpose, e.g. "--vm-type qemu".
@@ -205,9 +255,11 @@ kern_macos() {
   esac
   # shellcheck disable=SC2016
   limactl shell "$vm" sh -c 'f=$(mktemp) && { curl -fsSL "$1" -o "$f" 2>/dev/null || curl -fsSL "$2" -o "$f"; } &&
-    sudo env KERN_VERSION="$3" KERN_INSTALL_FROM_MAC=1 sh "$f"; r=$?; rm -f "$f"; exit $r' \
-    sh "$url1" "$url2" "$mver" ||
+    sudo env KERN_VERSION="$3" KERN_INSTALL_FROM_MAC=1 KERN_COLOR="$4" NO_COLOR="$5" sh "$f"; r=$?; rm -f "$f"; exit $r' \
+    sh "$url1" "$url2" "$mver" "$( [ -n "$GRN" ] && echo 1)" "$( [ -n "$GRN" ] || echo 1)" ||
     err "installing kern inside the VM failed."
+  # The steps below took 5 s with nothing said (measured, 13/12).
+  info "finishing the VM: AppArmor profile, uidmap/passt/zstd, the launcher"
   # shellcheck disable=SC2016
   limactl shell "$vm" sh -c '
     if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
@@ -813,6 +865,10 @@ if dl "${base}/${asset}.minisig" "${tmp}/${asset}.minisig" 2>/dev/null; then
     # A mirror is not github.com over HTTPS: it is trusted through the signature, or through the
     # checksum this installer carries for its own release.
     err "${asset} came from the mirror ${base} and minisign is not installed to check its signature. A mirror is trusted only through the signatures: install minisign, or install from github.com."
+  elif [ -n "${KERN_INSTALL_FROM_MAC:-}" ] && [ -n "$embedded" ]; then
+    # Inside the Mac's VM: an apt line there read as a command for the Mac (13/12), and the file was
+    # just checked against the digest this installer carries for its own release.
+    :
   else
     note "signature not checked; for that: apt install minisign (or dnf install minisign)"
   fi
@@ -852,7 +908,7 @@ for other in /usr/bin/kern /usr/local/bin/kern /home/linuxbrew/.linuxbrew/bin/ke
   by=""
   if command -v dpkg >/dev/null 2>&1 && dpkg -S "$other" >/dev/null 2>&1; then by="apt (remove: sudo apt remove kern)"
   elif command -v rpm >/dev/null 2>&1 && rpm -qf "$other" >/dev/null 2>&1; then by="rpm (remove: sudo dnf remove kern)"
-  else case "$other" in */linuxbrew/*) by="Homebrew (remove: brew uninstall kern)" ;; esac; fi
+  else case "$other" in */linuxbrew/*) by="Homebrew (remove: brew uninstall getkern/tap/kern)" ;; esac; fi
   if [ -n "$by" ]; then note "note: another kern is installed by ${by} at ${other}"; fi
 done
 # THE ONE HOST POLICY THAT MAKES THE NEXT COMMAND FAIL, said HERE rather than left for the reader to

@@ -667,7 +667,7 @@ jobs:
           # The `$1` to `$3` are the literal text the installer passes to the VM's shell: the release's
           # own install.sh first, getkern.dev's as the fallback, saved to a file and run from it.
           # shellcheck disable=SC2016
-          { grep -qF 'sudo env KERN_VERSION="$3" KERN_INSTALL_FROM_MAC=1 sh "$f"' "$log" &&
+          { grep -qF 'sudo env KERN_VERSION="$3" KERN_INSTALL_FROM_MAC=1 KERN_COLOR="$4" NO_COLOR="$5" sh "$f"' "$log" &&
             grep -qF '[https://github.com/getkern/kern/releases/latest/download/install.sh] [https://getkern.dev/install.sh] [latest]' "$log"; } || {
             echo 'kern is not installed inside the VM through install.sh' >&2; exit 1; }
           # What Lima's Ubuntu lacks (measured): uidmap or nginx and redis fail to start, passt or a
