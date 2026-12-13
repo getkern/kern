@@ -70,7 +70,7 @@ jobs:
           # is the VM user's, not in this runner's shell. shellcheck cannot see across that boundary.
           # shellcheck disable=SC2016
           colima ssh -- uname -s -m
-          colima ssh -- sh -c 'curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh'
+          colima ssh -- sh -s < install.sh   # this tree's installer, as the release stamps it minus the digests
           # shellcheck disable=SC2016
           colima ssh -- sh -c '$HOME/.local/bin/kern --version'
           # shellcheck disable=SC2016

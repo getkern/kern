@@ -1,7 +1,8 @@
 name: site-sync
 
-# `getkern.dev/install.sh` and `install.ps1` must stay byte-identical to the ones in this repo,
-# because a user can audit the file on GitHub before piping the OTHER one into their shell. That is the whole argument for
+# `getkern.dev/install.sh` and `install.ps1` must be the code in this repo (from 0.63.1 on, the latest
+# release's, which is the tree's file at that tag plus its stamped digests), because a user can audit
+# the file on GitHub before piping the OTHER one into their shell. That is the whole argument for
 # `curl | sh` being acceptable here, and it is only true while the two agree.
 #
 # Nothing enforced it. The file drifted TWICE in a single day: once carrying a stale Darwin message
@@ -32,28 +33,51 @@ jobs:
           # tag, and the default shallow checkout fetches none, so `git describe` would fail on a
           # repository that has plenty.
           fetch-depth: 0
-      - name: compare the served installers with this tree
+      - name: compare the served installers with the release and this tree
         run: |
           # BOTH INSTALLERS, and the second one is here because checking only the first hid a drift
-          # for longer than the one it caught. `install.sh` was audited daily and `install.ps1` was
-          # not, so while the Linux file was being re-synced the Windows one sat at 271 lines against
-          # the tree's 575: no antivirus detection, no `kern.cmd` fallback, seven fewer checksum
-          # checks. A gate that watches one of two identical surfaces does not report the other as
-          # unwatched, it reports nothing at all, which reads exactly like "fine".
+          # for longer than the one it caught (install.ps1 sat at 271 lines against the tree's 575).
           #
-          # A cache-busting query so Cloudflare answers from origin: a HIT could show yesterday's file
-          # and report drift that was already fixed, or hide drift that exists.
+          # FROM 0.63.1 ON THE SITE SERVES THE LATEST RELEASE'S STAMPED INSTALLERS: the release's
+          # version and the SHA-256 of its files are written between @@KERN-STAMP-BEGIN@@ and
+          # @@KERN-STAMP-END@@, and nothing else differs. So each served file must be the release's,
+          # byte for byte, and without that block it must be the tree's file AT THE RELEASE'S TAG
+          # (main may legitimately be ahead of the release). A release without stamped installers is
+          # checked as before: the served file is this tree's.
+          #
+          # A cache-busting query so Cloudflare answers from origin.
+          tag=$(git describe --tags --abbrev=0)
+          rel="https://github.com/getkern/kern/releases/download/$tag"
+          strip() { sed '/@@KERN-STAMP-BEGIN@@/,/@@KERN-STAMP-END@@/d' "$1"; }
           bad=0
-          for f in install.sh install.ps1; do
-            curl -fsSL "https://getkern.dev/$f?ci=${GITHUB_RUN_ID}" -o "/tmp/served-$f"
-            if diff -u "$f" "/tmp/served-$f"; then
-              echo "getkern.dev serves the $f in this tree"
-            else
-              echo "::error::getkern.dev/$f has drifted from $f in main" >&2
-              echo "  scp $f root@getkern.dev:/var/www/getkern.dev/$f" >&2
-              bad=1
-            fi
-          done
+          if curl -fsSL "$rel/install.sh" -o /tmp/release-install.sh 2>/dev/null; then
+            for f in install.sh install.ps1 uninstall.ps1; do
+              curl -fsSL "https://getkern.dev/$f?ci=${GITHUB_RUN_ID}" -o "/tmp/served-$f"
+              curl -fsSL "$rel/$f" -o "/tmp/release-$f"
+              git show "$tag:$f" > "/tmp/tree-$f"
+              if ! cmp -s "/tmp/served-$f" "/tmp/release-$f"; then
+                echo "::error::getkern.dev/$f is not $tag's $f" >&2
+                echo "  sh ~/dev/getkern.dev/deploy.sh   (it serves the latest release's, signature checked)" >&2
+                bad=1
+              elif ! diff -u <(strip "/tmp/tree-$f") <(strip "/tmp/served-$f"); then
+                echo "::error::$tag's $f differs from the tree's at $tag beyond the stamp block" >&2
+                bad=1
+              else
+                echo "getkern.dev serves $tag's $f, the tree's file at $tag plus its stamp"
+              fi
+            done
+          else
+            for f in install.sh install.ps1; do
+              curl -fsSL "https://getkern.dev/$f?ci=${GITHUB_RUN_ID}" -o "/tmp/served-$f"
+              if diff -u "$f" "/tmp/served-$f"; then
+                echo "getkern.dev serves the $f in this tree"
+              else
+                echo "::error::getkern.dev/$f has drifted from $f in main" >&2
+                echo "  sh ~/dev/getkern.dev/deploy.sh" >&2
+                bad=1
+              fi
+            done
+          fi
           # Every file is reported before exiting: stopping at the first turns a two-file drift into a
           # one-file fix and a red run tomorrow.
           exit $bad

@@ -1,0 +1,71 @@
+name: windows-installer
+
+# install.ps1 on a clean Windows runner: it parses, its WSL decisions hold (tests/windows/install-ps1-wsl.ps1,
+# WSL simulated: ready, broken, missing as a user, missing as an administrator, enabling failing), and the
+# release's stamped copy (scripts/stamp-installers.py) still parses and carries the digests it was given.
+#
+# Only when the Windows installer or its test changes: the rest of the tree has nothing here to break.
+# GitHub's Windows runners cannot run WSL2 (no nested virtualization), so the reboot and the resume
+# themselves are checked on a Windows VM with a clean checkpoint, by hand; every decision leading to
+# them is checked here.
+on:
+  push:
+    paths:
+      - install.ps1
+      - uninstall.ps1
+      - tests/windows/**
+      - scripts/stamp-installers.py
+      - .github/workflows/windows-installer.yml
+  pull_request:
+    paths:
+      - install.ps1
+      - uninstall.ps1
+      - tests/windows/**
+      - scripts/stamp-installers.py
+      - .github/workflows/windows-installer.yml
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  install-ps1:
+    name: install.ps1 on Windows
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: install.ps1 and uninstall.ps1 parse (Windows PowerShell 5.1, what `irm | iex` runs in)
+        shell: powershell
+        run: |
+          foreach ($f in 'install.ps1', 'uninstall.ps1') {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errors)
+            if ($errors.Count -gt 0) { throw "$f does not parse: $($errors[0].Message) at line $($errors[0].Extent.StartLineNumber)" }
+            "$f parses"
+          }
+      - name: the WSL decisions hold, WSL simulated
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-ps1-wsl.ps1
+      - name: a stamped install.ps1 parses and carries its digests
+        shell: powershell
+        run: |
+          $a = Join-Path $env:RUNNER_TEMP 'assets'
+          New-Item -ItemType Directory -Force -Path $a | Out-Null
+          foreach ($n in 'kern-windows-x86_64.exe', 'kern-wsl-rootfs.tar.gz') {
+            $p = Join-Path $a $n
+            [IO.File]::WriteAllBytes($p, [Text.Encoding]::ASCII.GetBytes("test $n"))
+            $h = (Get-FileHash $p -Algorithm SHA256).Hash.ToLower()
+            Set-Content -NoNewline -Path "$p.sha256" -Value "$h  $n"
+          }
+          $o = Join-Path $env:RUNNER_TEMP 'stamped'
+          python scripts/stamp-installers.py 9.9.9 $a $o --allow-missing
+          if ($LASTEXITCODE -ne 0) { throw 'stamp-installers.py failed' }
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $o 'install.ps1'), [ref]$null, [ref]$errors)
+          if ($errors.Count -gt 0) { throw "the stamped install.ps1 does not parse: $($errors[0].Message)" }
+          $text = Get-Content (Join-Path $o 'install.ps1') -Raw
+          if ($text -notmatch "\`$KernScriptVer = '9\.9\.9'") { throw 'the stamped install.ps1 carries no version' }
+          $want = (Get-FileHash (Join-Path $a 'kern-windows-x86_64.exe') -Algorithm SHA256).Hash.ToLower()
+          if ($text -notmatch [regex]::Escape("'kern-windows-x86_64.exe' = '$want'")) { throw 'the stamped install.ps1 carries the wrong digest' }
+          'the stamped install.ps1 parses, version 9.9.9, digests as given'
