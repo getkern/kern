@@ -206,15 +206,20 @@ cat <<EOF
         EOF
       must exit 1.
 
-   4. WHAT \`install.sh\` ACTUALLY SERVES, which is a different question from step 2. The installer
-      follows \`releases/latest\`, and \`latest\` skips a release marked PRE-RELEASE: mark this one by
-      mistake and every reader keeps getting the previous binary, with a checksum that verifies,
-      because the old \`.sha256\` is the one they fetch too. Nothing about that looks wrong.
+   4. WHAT \`install.sh\` ACTUALLY SERVES, which is a different question from step 2. getkern.dev
+      serves the LATEST release's stamped installers, and only after \`sign-release.sh\` has signed
+      them and the site is deployed (deploy.sh checks their signature). \`latest\` skips a release
+      marked PRE-RELEASE: mark this one by mistake and every reader keeps getting the previous one.
 
         curl -sI https://github.com/getkern/kern/releases/latest | grep -i '^location:'   # must name $VERSION
+        sh ~/dev/getkern.dev/deploy.sh                                                    # the site's installers = this release's
+        curl -fsSL https://getkern.dev/install.sh | grep '^script_ver='                   # must name $VERSION
         # then, on a machine that has never had kern:
-        curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh
+        curl -fsSL https://getkern.dev/install.sh | sh
         kern --version    # must print $VERSION
+
+      \`sign-release.sh\` also wrote ~/kern-release-out/v$VERSION/: kern.rb goes to the tap
+      (getkern/homebrew-tap, Formula/kern.rb), winget/ to a pull request to microsoft/winget-pkgs.
 
       Do this BEFORE announcing anywhere. A post that describes a version the install line does not
       deliver is the one launch failure no amount of testing prevents.

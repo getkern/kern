@@ -95,7 +95,7 @@ that's cooperative or opt-in, and says when to use kern versus a microVM.
 ## Try it
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh
+curl -fsSL https://getkern.dev/install.sh | sh
 ```
 
 Or from source, `cargo install --git https://github.com/getkern/kern getkern --locked`. Then:

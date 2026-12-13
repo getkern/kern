@@ -19,6 +19,36 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
+## v0.63.1 - 2026-12-12
+
+The same kern as 0.63.0; what changes is how it is installed.
+
+**The installers carry the release's digests.** The release writes its version and the SHA-256 of
+each of its files into `install.sh` and `install.ps1`, attaches them, and signs them with the rest. A
+published installer installs its own release and checks every download against the digest it
+carries, with `sha256sum`, `shasum` or `openssl`, so a file swapped on the download server is refused
+even where minisign is not installed. MEASURED: a tampered tarball whose own `.sha256` matched was
+refused on Linux (x86_64 and arm64, the code that also runs in a Mac's Lima VM), and a tampered WSL
+distro on Windows 10 and 11. getkern.dev
+serves the latest release's installers after checking their signature; the copies in the repository,
+which carry no digests, work as before. On a Mac the Lima VM installs kern with the installer of the
+release it installs, never main's.
+
+**Packages and Homebrew.** Each release carries `kern_<version>_amd64.deb`, `_arm64.deb`,
+`kern-<version>-1.x86_64.rpm` and `.aarch64.rpm`: the release's static binary at `/usr/bin/kern`,
+byte for byte. The `.deb` installs kern's AppArmor profile where the machine's AppArmor reads it
+(4.0 and newer: Ubuntu 24.04, Debian 13; not 22.04 or Debian 12, which refuse its ABI) and leaves a
+profile already there alone. `brew install getkern/tap/kern` installs it from the tap, on a Mac
+through Lima as the one-line install does. `kern self-update` and `kern uninstall` leave a kern in
+`/usr/bin` to its package manager.
+
+**Windows.** On a new Windows 11, `wsl.exe` exists before WSL is installed (`wsl --status` exits 50),
+and `install.ps1` stopped with "enable virtualization in BIOS"; it now enables WSL. Enabling it now
+stops for the reboot instead of failing on `wsl --import`, the resume after the reboot keeps its
+window open and the command to run again is said, and a `kern.exe` installed by winget is used
+rather than a second one. MEASURED on a new Windows 11 VM: WSL enabled, reboot, the resume finished
+the install, and the first box ran.
+
 ## v0.63.0 - 2026-12-10
 
 **`kern browser NAME`: a browser for AI agents, in a kern container.** Chromium runs in a box of its

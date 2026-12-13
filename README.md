@@ -29,16 +29,21 @@
 <img src="assets/os/linux.svg" alt="Linux, x86_64 or aarch64"> <img src="assets/os/macos.svg" alt="macOS, in a Linux VM">
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh
+curl -fsSL https://getkern.dev/install.sh | sh
 ```
 
 <img src="assets/os/windows.svg" alt="Windows, through WSL2">
 
 ```powershell
-irm https://raw.githubusercontent.com/getkern/kern/main/install.ps1 | iex
+irm https://getkern.dev/install.ps1 | iex
 ```
 
-Then `kern doctor`. Each system in detail: [docs/INSTALL.md](docs/INSTALL.md).
+On a Mac: Apple silicon or Intel, macOS 13.5 or newer ([which Macs](docs/INSTALL.md#which-macs)).
+
+Then `kern doctor`. The installer checks the download against the SHA-256 it carries and, with
+minisign installed, its signature ([the script](https://github.com/getkern/kern/releases/latest/download/install.sh)).
+Debian, Ubuntu and Fedora packages, a checked manual download, updating (`kern self-update`) and
+removing (`kern uninstall`): [docs/INSTALL.md](docs/INSTALL.md).
 
 ### A container
 

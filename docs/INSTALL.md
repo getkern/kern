@@ -6,14 +6,31 @@ and cgroup v2; on Windows and macOS the installer provides one.
 ## Linux
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh
+curl -fsSL https://getkern.dev/install.sh | sh
 kern doctor
 kern run -it alpine sh
 ```
 
-The script picks your architecture (`x86_64` or `aarch64`), checks the SHA256 and puts `kern` in
-`~/.local/bin`. With `minisign` installed it also checks the signature, which must name the file,
-your architecture and the version. `kern doctor` tells you what your machine can and cannot do.
+The script picks your architecture (`x86_64` or `aarch64`), checks the download against the SHA-256
+it carries and puts `kern` in `~/.local/bin`. With `minisign` installed it also checks the signature,
+which must name the file, your architecture and the version ([what the installer checks](#what-the-installer-checks)).
+`kern doctor` tells you what your machine can and cannot do.
+
+**Debian, Ubuntu and Fedora packages.** Each release carries a `.deb` and an `.rpm` for `x86_64` and
+`aarch64` (any 64-bit Arm Linux): the same static binary, at `/usr/bin/kern`. Download
+`kern_<version>_amd64.deb` (`_arm64.deb`) or `kern-<version>-1.x86_64.rpm` (`.aarch64.rpm`) from the
+[latest release](https://github.com/getkern/kern/releases/latest), then:
+
+```sh
+sudo apt install ./kern_*_amd64.deb
+sudo dnf install ./kern-*.x86_64.rpm
+```
+
+The `.deb` also installs and loads kern's AppArmor profile (`/etc/apparmor.d/kern`: one permission,
+`userns`, nothing confined) where the machine's AppArmor reads it (4.0 and newer), so on Ubuntu 23.10
+and newer the step below is already done; a profile already there is left as it is, and removing the
+package removes only the one it put there. A packaged kern is updated and removed by its package
+manager.
 
 For Kern Sandbox alone, `pip install kern-sandbox` or `npm install kern-sandbox` is enough: on
 `x86_64` and `aarch64` each brings the same binary.
@@ -60,7 +77,7 @@ In **Windows PowerShell** (its prompt starts with `PS`; the command fails in a C
 shell):
 
 ```powershell
-irm https://raw.githubusercontent.com/getkern/kern/main/install.ps1 | iex
+irm https://getkern.dev/install.ps1 | iex
 ```
 
 It sets up WSL2 (one reboot, if it was not there yet) and a small Linux distro with kern inside, and
@@ -118,10 +135,22 @@ enabled=false`), so a process that leaves a box cannot start them as your Window
 
 ## macOS
 
-kern runs in a Linux VM on a Mac, and the Linux line sets it up:
+kern runs in a Linux VM on a Mac, and the Linux line sets it up.
+
+### Which Macs
+
+- **Apple silicon or Intel.** The installer takes either; MEASURED on Apple silicon (macOS 27). An Intel
+  Mac takes the same path and has not been measured.
+- **macOS 13.5 or newer.** Lima runs its VM with Apple's Virtualization framework from macOS 13.5 on
+  ([Lima's documentation](https://lima-vm.io/docs/config/vmtype/)); an older macOS would need QEMU,
+  which the installer does not set up.
+- **amd64 images on Apple silicon** (`--platform linux/amd64`) need Apple's Rosetta:
+  `softwareupdate --install-rosetta --agree-to-license`, then run the install line again.
+
+The line:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh
+curl -fsSL https://getkern.dev/install.sh | sh
 ```
 
 It installs Lima (with Homebrew if you have it, else the latest Lima release, checked against its
@@ -156,8 +185,8 @@ kern self-update --check      # only say whether a newer release exists
 kern self-update --rollback   # put back the binary the last update replaced
 ```
 
-A kern installed by pip, npm, cargo or a package manager is updated by that tool; `self-update` says
-which command to run. On Windows, `kern self-update` updates the kern in the distro, then `kern.exe`,
+A kern installed by pip, npm, cargo or a package manager is updated by that tool (`sudo apt
+install --only-upgrade kern`, `sudo dnf upgrade kern`); `self-update` says which command to run. On Windows, `kern self-update` updates the kern in the distro, then `kern.exe`,
 checking its signature first.
 
 ## Uninstall
@@ -167,11 +196,40 @@ kern uninstall          # shows what it would remove
 kern uninstall --yes    # removes it
 ```
 
+From a package: `sudo apt remove kern`, `sudo dnf remove kern`.
+
 On Windows, in PowerShell (it shows what it would remove, and the command that removes it):
 
 ```powershell
-irm https://raw.githubusercontent.com/getkern/kern/main/uninstall.ps1 | iex
+irm https://getkern.dev/uninstall.ps1 | iex
 ```
+
+## What the installer checks
+
+`install.sh` and `install.ps1` are published with each release, with that release's version and the
+SHA-256 of each of its files written in, and signed with the release key; getkern.dev serves the
+latest release's, after checking that signature. The copies in the repository carry no digests.
+
+- **The checksum, always.** A published installer installs its own release and checks each download
+  against the SHA-256 it carries, with `sha256sum`, `shasum` or `openssl`: a file swapped on the
+  download server is refused even without minisign. For another release (`KERN_VERSION`) it reads
+  the `.sha256` published beside the file, as the repository's copy does.
+- **The signature, with minisign installed** (`brew install minisign`, `apt install minisign`,
+  `winget install jedisct1.minisign`). It must be made with one of the two kern release keys, and its
+  signed comment must name the file, your architecture and the version, so an older or another
+  platform's signed file cannot stand in. Without minisign the installer says it did not check it.
+- **A mirror** (`KERN_RELEASE_URL`, with `KERN_VERSION`) is trusted only through the signature, or
+  through the checksums of the installer's own release.
+
+The same checks by hand, for a manual download:
+
+```sh
+sha256sum -c kern-x86_64-unknown-linux-musl.tar.gz.sha256
+minisign -Vm kern-x86_64-unknown-linux-musl.tar.gz -P RWSuYG/qtD8AV5p5IzIqfRuCwh5eJlT7ed5+7lVKrgILE1qvIpPGv+Ej
+```
+
+The second key, for a file the first does not verify:
+`RWRLQt2lFPXXsC0g2+1SPfSmOdjpxJ/f+t5DU+xPOaRNjElnisOR0Uo3`.
 
 ## Requirements and limitations
 
