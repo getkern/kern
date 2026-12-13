@@ -1,7 +1,7 @@
 # kern uninstaller for Windows.
 #
-#   irm https://raw.githubusercontent.com/getkern/kern/main/uninstall.ps1 | iex          # shows what it would remove, removes nothing
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/getkern/kern/main/uninstall.ps1))) -Yes    # actually removes it
+#   irm https://getkern.dev/uninstall.ps1 | iex          # shows what it would remove, removes nothing
+#   & ([scriptblock]::Create((irm https://getkern.dev/uninstall.ps1))) -Yes    # actually removes it
 #
 # Windows installs kern in three places, so removing it is three steps: the WSL distro that holds the
 # Linux side (and everything inside it: images, volumes, config), the kern.exe bridge, and the user
@@ -115,7 +115,7 @@ function Invoke-Uninstall {
         # `irm ... | iex` CANNOT take -Yes: iex receives the script as pipeline input and has no such
         # parameter, so the flag would be a parameter-binding error on iex itself. Turning the text into
         # a scriptblock first is what makes arguments reachable.
-        Warn '  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/getkern/kern/main/uninstall.ps1))) -Yes'
+        Warn '  & ([scriptblock]::Create((irm https://getkern.dev/uninstall.ps1))) -Yes'
         Info "not touched: your other WSL distros, and anything outside the folder above."
         return $true
     }

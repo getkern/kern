@@ -1,5 +1,5 @@
 # install.ps1 -- PLUG-AND-PLAY, ONE-SHOT Windows installer for kern.
-#     irm https://raw.githubusercontent.com/getkern/kern/main/install.ps1 | iex
+#     irm https://getkern.dev/install.ps1 | iex
 #
 # One command -> kern works immediately. It:
 #   1. ensures the WSL2 engine (no Ubuntu needed -- we bring our own distro). If WSL must be enabled it
@@ -32,6 +32,14 @@ $KernPrevEAP = $ErrorActionPreference
 $ErrorActionPreference = 'Stop'
 try {
 
+# WRITTEN BY THE RELEASE (scripts/stamp-installers.py); empty in the repository. The release's version
+# and the SHA-256 of each of its files: a stamped installer installs its own release and checks every
+# file against these, so a file swapped on the download server is refused even without minisign.
+# @@KERN-STAMP-BEGIN@@
+$KernScriptVer = ''
+$KernScriptSums = @{}
+# @@KERN-STAMP-END@@
+
 # By default pull from the LATEST GitHub release (its Windows assets are CI-built, each with a
 # `.sha256` beside it and, from 0.52.0 on, a minisign `.minisig`: see Check-Signature);
 # pin an exact release with KERN_VERSION=v0.6.5. GitHub's /releases/latest/download/<asset> redirects
@@ -49,6 +57,9 @@ if ($env:KERN_RELEASE_URL -and -not $env:KERN_VERSION) { throw "kern: KERN_RELEA
 $script:TargetVersion = $null
 if ($env:KERN_VERSION) {
     $script:TargetVersion = $env:KERN_VERSION -replace '^v', ''
+} elseif ($KernScriptVer) {
+    # A stamped installer: "latest" is the release that published it, asked of nobody.
+    $script:TargetVersion = $KernScriptVer
 } elseif (-not $env:KERN_RELEASE_URL) {
     try {
         $rel = Invoke-RestMethod -TimeoutSec 8 -Uri 'https://api.github.com/repos/getkern/kern/releases/latest' -UseBasicParsing
@@ -61,7 +72,9 @@ $RelBase    = if ($env:KERN_RELEASE_URL) { $env:KERN_RELEASE_URL.TrimEnd('/') } 
 # run into a throwaway distro without touching the user's `kern`.
 $InstallDir = if ($env:KERN_INSTALL_DIR) { $env:KERN_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'kern' }
 $DistroName = if ($env:KERN_WSL_DISTRO) { $env:KERN_WSL_DISTRO } else { 'kern' }
-$DistroDir  = Join-Path $InstallDir 'distro'
+# KERN_DISTRO_DIR: where the distro's disk goes (default: `distro` beside kern.exe). A trial install that
+# keeps kern.exe where it is (a winget one) still needs its distro away from the user's.
+$DistroDir  = if ($env:KERN_DISTRO_DIR) { $env:KERN_DISTRO_DIR } else { Join-Path $InstallDir 'distro' }
 $ExePath    = Join-Path $InstallDir 'kern.exe'
 $ExeUrl     = "$RelBase/kern-windows-x86_64.exe"
 # The release keys, the same two `kern self-update`, install.sh and scripts/sign-release.sh carry (a
@@ -83,7 +96,7 @@ $RootfsUrl  = "$RelBase/kern-wsl-rootfs.tar.gz"
 # The standalone static-musl Linux binary (same asset the Linux installer uses) - runs as-is inside the
 # Alpine WSL distro, so an UPGRADE can swap just this file and keep the distro's image cache + boxes.
 $BinUrl     = "$RelBase/kern-x86_64-unknown-linux-musl.tar.gz"
-$ScriptUrl  = 'https://raw.githubusercontent.com/getkern/kern/main/install.ps1'
+$ScriptUrl  = 'https://getkern.dev/install.ps1'
 $RunOnceKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
 
 function Info($m) { Write-Host "kern: $m" -ForegroundColor Cyan }
@@ -147,6 +160,15 @@ function Resolve-Local($envName, $fileNames) {
 # TLS alone is not integrity: a corporate TLS-intercepting proxy or a swapped release asset would
 # otherwise hand us an arbitrary exe / rootfs. Local files (dev/offline) skip verification, and
 # KERN_SKIP_VERIFY=1 is the explicit escape hatch.
+# The SHA-256 this installer carries for a file of ITS OWN release, or $null (another release pinned
+# with KERN_VERSION, or an unstamped installer: then the `.sha256` published beside the file is read).
+function Get-EmbeddedSha($url) {
+    if (-not $KernScriptVer -or $script:TargetVersion -ne $KernScriptVer) { return $null }
+    $name = ($url -split '/')[-1]
+    if (-not $KernScriptSums.ContainsKey($name)) { Die "kern $KernScriptVer publishes no $name." }
+    return $KernScriptSums[$name].ToLower()
+}
+
 function Fetch($url, $dest, $envName, $fileName, $what, $target) {
     $local = Resolve-Local $envName $fileName
     if ($local) {
@@ -163,15 +185,24 @@ function Fetch($url, $dest, $envName, $fileName, $what, $target) {
         Note-Check $what 'NOT verified (KERN_SKIP_VERIFY=1)'
         return
     }
-    $shaFile = "$dest.sha256"
-    try { Invoke-WebRequest -Uri "$url.sha256" -OutFile $shaFile -UseBasicParsing }
-    catch { Die "could not download the checksum for $what ($url.sha256) -- refusing to install unverified. (KERN_SKIP_VERIFY=1 overrides.)" }
-    $want = ((Get-Content $shaFile -Raw) -split '\s+')[0].ToLower()
+    $want = Get-EmbeddedSha $url
+    $script:EmbeddedChecked = [bool]$want
+    if (-not $want) {
+        $shaFile = "$dest.sha256"
+        try { Invoke-WebRequest -Uri "$url.sha256" -OutFile $shaFile -UseBasicParsing }
+        catch { Die "could not download the checksum for $what ($url.sha256) -- refusing to install unverified. (KERN_SKIP_VERIFY=1 overrides.)" }
+        $want = ((Get-Content $shaFile -Raw) -split '\s+')[0].ToLower()
+        Remove-Item $shaFile -ErrorAction SilentlyContinue
+    }
     $got  = (Get-FileHash $dest -Algorithm SHA256).Hash.ToLower()
-    Remove-Item $shaFile -ErrorAction SilentlyContinue
     if ($want -ne $got) { Die "checksum MISMATCH for ${what}: expected $want, got $got. Not installing." }
-    Info "$what verified (sha256 ok)."
-    Note-Check $what 'sha256 ok'
+    if ($script:EmbeddedChecked) {
+        Info "$what verified (sha256 of kern $KernScriptVer, carried by this installer)."
+        Note-Check $what "sha256 ok (kern $KernScriptVer's, carried by this installer)"
+    } else {
+        Info "$what verified (sha256 ok)."
+        Note-Check $what 'sha256 ok'
+    }
     Check-Signature $dest $url $target $what
 }
 
@@ -253,10 +284,10 @@ function Check-Signature($dest, $url, $target, $what) {
             # A MIRROR IS TRUSTED ONLY THROUGH THE SIGNATURE: what came from it was not served by
             # github.com over its HTTPS, so with nothing able to check the signature there is nothing
             # to trust.
-            if ($env:KERN_RELEASE_URL) {
+            if ($env:KERN_RELEASE_URL -and -not $script:EmbeddedChecked) {
                 Die "$what came from the mirror $RelBase and its signature could not be checked ($($r.Why)). A mirror is trusted only through the signatures: install minisign (winget install jedisct1.minisign) and run this again, or install from github.com."
             }
-            Info "  (signature of $what not checked: install minisign to check it, e.g. winget install jedisct1.minisign)"
+            Info "  signature of $what not checked; for that: winget install jedisct1.minisign"
             Note-Check $what "signature NOT verified ($($r.Why)): trusting HTTPS from github.com"
         }
     }
@@ -386,12 +417,33 @@ function Add-UserPath($dir) {
 function Ensure-WslEngine {
     $wslPresent = $false
     try { $null = Get-Command wsl.exe -ErrorAction Stop; $wslPresent = $true } catch { }
+    # A FRESH WINDOWS 11 HAS wsl.exe WITHOUT WSL: MEASURED on Windows 11 26H2 in a new VM, `wsl --status`
+    # exits 50 with "The Windows Subsystem for Linux is not installed", and both features are off. Read
+    # as "installed but won't start", that sent every new machine to its BIOS. WSL is installed when its
+    # service exists (WSLService for the current WSL, LxssManager for the inbox one), which needs no
+    # admin and no parsing of a message in the machine's language.
+    $wslInstalled = $wslPresent -and [bool](Get-Service -Name WSLService, LxssManager -ErrorAction SilentlyContinue)
+    # THE FIRST LOGON AFTER ENABLING WSL is when the resume runs, and WSL is not answering yet: MEASURED
+    # on a new Windows 11, the resume at logon found `wsl --status` failing, stopped with "won't start"
+    # in a window that closed, and installed nothing, while the same command 8 minutes later finished.
+    # So an installed WSL is given up to KERN_WSL_START_WAIT seconds (default 120) to answer.
     $ready = $false
-    if ($wslPresent) { try { wsl.exe --status *> $null; $ready = ($LASTEXITCODE -eq 0) } catch { } }
+    if ($wslInstalled) {
+        $wait = 120
+        if ($env:KERN_WSL_START_WAIT -match '^\d+$') { $wait = [int]$env:KERN_WSL_START_WAIT }
+        $deadline = (Get-Date).AddSeconds($wait)
+        $said = $false
+        while ($true) {
+            try { wsl.exe --status *> $null; $ready = ($LASTEXITCODE -eq 0) } catch { }
+            if ($ready -or (Get-Date) -ge $deadline) { break }
+            if (-not $said) { Info "waiting for WSL to start (the first logon after enabling it can take a minute or two)..."; $said = $true }
+            Start-Sleep -Seconds 5
+        }
+    }
     if ($ready) { return $true }
 
-    # WSL present but won't start -> not fixable by an installer: BIOS virtualization or org policy.
-    if ($wslPresent) {
+    # WSL installed but won't start -> not fixable by an installer: BIOS virtualization or org policy.
+    if ($wslInstalled) {
         Die @"
 WSL is installed but won't start. Almost always one of:
   * Virtualization is OFF in BIOS/UEFI     -> enable Intel VT-x / AMD-V, reboot.
@@ -414,15 +466,23 @@ Fix that, then re-run this installer.
         Info "continuing in the elevated window - you can close this one."
         return $false
     }
-    wsl.exe --install --no-distribution
+    # TO THE SCREEN, NOT INTO THIS FUNCTION'S RESULT: a native command's output is part of what a
+    # PowerShell function returns, so "<wsl's lines>, $false" read as true and the install went on to
+    # `wsl --import` before the reboot (MEASURED on a new Windows 11: "wsl --import failed" instead of
+    # "REBOOT now").
+    wsl.exe --install --no-distribution | Out-Host
     if ($LASTEXITCODE -ne 0) {
         Die "'wsl --install' failed - likely BIOS virtualization off or org policy. Enable VT-x/AMD-V + 'Virtual Machine Platform', then re-run."
     }
     # Arm the post-reboot resume ONLY after the install step succeeded -- a failed run must never
     # leave a RunOnce behind that executes a remote script at some future logon.
+    # -NoExit: the resume's window stays open, so its last lines (installed, or what to do) are read.
     New-ItemProperty -Path $RunOnceKey -Name 'kern-install' -Force `
-        -Value "powershell $(Get-Relaunch)" | Out-Null
+        -Value "powershell -NoExit $(Get-Relaunch)" | Out-Null
     Warn "WSL2 enabled. REBOOT now; after you log back in, kern's install continues on its own."
+    # The one line a reader needs if the resume does not show up (a policy that blocks RunOnce, a
+    # different account at the next logon): the same command, which picks up where this one stopped.
+    Warn "If it does not, run the same command again:  irm $ScriptUrl | iex"
     return $false
 }
 
@@ -448,10 +508,14 @@ function Update-DistroBinary($want) {
         } else {
             try { Invoke-WebRequest -Uri $BinUrl -OutFile $tgz -UseBasicParsing } catch { return $false }
             if ($env:KERN_SKIP_VERIFY -ne '1') {
-                try { Invoke-WebRequest -Uri "$BinUrl.sha256" -OutFile "$tgz.sha256" -UseBasicParsing } catch { return $false }
-                $want256 = ((Get-Content "$tgz.sha256" -Raw) -split '\s+')[0].ToLower()
+                $want256 = Get-EmbeddedSha $BinUrl
+                $embedded = [bool]$want256
+                if (-not $want256) {
+                    try { Invoke-WebRequest -Uri "$BinUrl.sha256" -OutFile "$tgz.sha256" -UseBasicParsing } catch { return $false }
+                    $want256 = ((Get-Content "$tgz.sha256" -Raw) -split '\s+')[0].ToLower()
+                    Remove-Item "$tgz.sha256" -ErrorAction SilentlyContinue
+                }
                 $got256  = (Get-FileHash $tgz -Algorithm SHA256).Hash.ToLower()
-                Remove-Item "$tgz.sha256" -ErrorAction SilentlyContinue
                 if ($want256 -ne $got256) { return $false }
                 # The signature, by the one check every download uses: any doubt (missing in a release that
                 # signs, refused, unchecked from a mirror) falls back to the full re-import, which checks
@@ -464,7 +528,7 @@ function Update-DistroBinary($want) {
                         Note-Check 'the kern in the distro' 'sha256 ok; signature: none (this release predates them)'
                     }
                     'unchecked' {
-                        if ($env:KERN_RELEASE_URL) { return $false }
+                        if ($env:KERN_RELEASE_URL -and -not $embedded) { return $false }
                         Note-Check 'the kern in the distro' "sha256 ok; signature NOT verified ($($r.Why)): trusting HTTPS from github.com"
                     }
                     default { return $false }
@@ -782,7 +846,30 @@ function Set-DistroUser {
 }
 
 # ---- 3. shim + PATH ---------------------------------------------------------
+# A kern.exe that winget installed (`winget install getkern.kern`) is on PATH under WinGet's folder.
+# It is the bridge already: this installer then sets up the distro and adds no second kern.exe.
+# Looked for at winget's own link first: a session without the user's PATH (an ssh one, MEASURED on
+# Windows 11) does not find it by name.
+function Get-WingetKern {
+    $link = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\kern.exe'
+    if (Test-Path $link) { return $link }
+    $c = Get-Command kern.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c -and $c.Source -match '\\Microsoft\\WinGet\\') { return $c.Source }
+    return $null
+}
+
 function Install-Shim {
+    $wg = Get-WingetKern
+    if ($wg -and -not $env:KERN_INSTALL_DIR) {
+        $script:ExePath = $wg
+        # The window that just ran `winget install` does not see winget's Links folder on its PATH yet
+        # (MEASURED on Windows 11: "the name 'kern' does not resolve"), so it is added here, as below.
+        $wgDir = Split-Path $wg
+        if (($env:PATH -split ';') -notcontains $wgDir) { $env:PATH = "$wgDir;$env:PATH" }
+        Set-Alias -Name kern -Value $wg -Scope Global -Force -ErrorAction SilentlyContinue
+        Info "using the kern.exe winget installed ($wg), not adding a second one; update it with: winget upgrade getkern.kern"
+        return
+    }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     Fetch $ExeUrl $ExePath 'KERN_EXE_LOCAL' @('kern-windows-x86_64.exe', 'kern.exe') 'the kern.exe bridge' 'x86_64-pc-windows-gnu'
     Add-UserPath $InstallDir

@@ -8,13 +8,13 @@
 # Honors:
 #   KERN_INSTALL_DIR   where to install (default: ~/.local/bin, or /usr/local/bin as root; on macOS
 #                      the `kern` command for the Mac, which Homebrew's formula puts in ~/.kern/brew)
-#   KERN_VERSION       a specific tag, e.g. v0.3.0 (default: latest)
+#   KERN_VERSION       a specific release, e.g. v0.63.0 (default: this installer's release)
 #   KERN_RELEASE_URL   a mirror holding that release's files (with KERN_VERSION); signatures still checked
 #   KERN_VM            macOS only: the Lima VM's name (default: kern)
 #   KERN_LIMA_ARGS     macOS only: extra `limactl start` flags for a new VM, e.g. "--vm-type qemu"
-# No dependencies beyond a POSIX shell, curl (or wget), tar, and sha256sum (optional, for
-# integrity verification). kern is a Linux sandbox: on macOS this script sets up a small Lima VM
-# and installs kern inside it (kern_macos below).
+# Needs a POSIX shell, curl or wget, tar, and sha256sum, shasum or openssl. kern is a Linux sandbox:
+# on macOS this script sets up a small Lima VM and installs kern inside it (kern_macos below). What
+# each check does: docs/INSTALL.md, "What the installer checks".
 set -eu
 
 REPO="getkern/kern"
@@ -22,6 +22,14 @@ RED='\033[0;31m'; GRN='\033[0;32m'; DIM='\033[2m'; ZZ='\033[0m'
 err() { printf "${RED}error${ZZ}: %s\n" "$1" >&2; exit 1; }
 info() { printf "${GRN}==>${ZZ} %s\n" "$1"; }
 note() { printf "${DIM}    %s${ZZ}\n" "$1"; }
+
+# --- written by the release (scripts/stamp-installers.py); empty in the repository ---
+# The release's version and the SHA-256 of each of its files. A stamped installer checks its own
+# release against these, so a file swapped on the download server is refused even without minisign.
+# @@KERN-STAMP-BEGIN@@
+script_ver=""
+script_sums=""
+# @@KERN-STAMP-END@@
 # LIMA'S OWN LOG GOES TO A FILE, shown only when the start fails. On a terminal it printed every
 # `INFO` line of the boot (gvproxy, forwards, ssh) and, on an update, yellow `WARN` lines: dozens of
 # lines that read like errors on an install that worked (measured on the Mac mini, 30/11).
@@ -181,15 +189,24 @@ kern_macos() {
   # shellcheck disable=SC2016
   # KERN_INSTALL_FROM_MAC: the AppArmor step below is done here, so the Linux path must not tell
   # the reader to run it by hand (it did, in the middle of a Mac install that then did it itself).
-  # THE SCRIPT OF THAT VERSION for a given KERN_VERSION (Homebrew's formula pins one), `main`'s for
-  # the latest: a pinned install never runs a script newer than the release it installs.
-  case "${KERN_VERSION:-latest}" in
-    latest) vref=main ;;
-    v*) vref="$KERN_VERSION" ;;
-    *) vref="v$KERN_VERSION" ;;
+  # THE INSTALLER OF THE RELEASE IT INSTALLS, never main's: a stamped installer runs its own
+  # release's (stamped too, so the VM checks its download against the same digests); a pinned
+  # KERN_VERSION runs that release's (attached from 0.63.1 on, the tag's file before); the
+  # repository's unstamped copy runs the latest release's.
+  mver="${KERN_VERSION:-latest}"
+  if [ "$mver" = latest ] && [ -n "$script_ver" ]; then mver="v${script_ver}"; fi
+  case "$mver" in
+    latest)
+      url1="https://github.com/${REPO}/releases/latest/download/install.sh"
+      url2="https://getkern.dev/install.sh" ;;
+    *)
+      url1="https://github.com/${REPO}/releases/download/v${mver#v}/install.sh"
+      url2="https://raw.githubusercontent.com/${REPO}/v${mver#v}/install.sh" ;;
   esac
-  limactl shell "$vm" sh -c 'curl -fsSL "$1" | sudo env KERN_VERSION="$2" KERN_INSTALL_FROM_MAC=1 sh' \
-    sh "https://raw.githubusercontent.com/${REPO}/${vref}/install.sh" "${KERN_VERSION:-latest}" ||
+  # shellcheck disable=SC2016
+  limactl shell "$vm" sh -c 'f=$(mktemp) && { curl -fsSL "$1" -o "$f" 2>/dev/null || curl -fsSL "$2" -o "$f"; } &&
+    sudo env KERN_VERSION="$3" KERN_INSTALL_FROM_MAC=1 sh "$f"; r=$?; rm -f "$f"; exit $r' \
+    sh "$url1" "$url2" "$mver" ||
     err "installing kern inside the VM failed."
   # shellcheck disable=SC2016
   limactl shell "$vm" sh -c '
@@ -669,7 +686,11 @@ else
   err "need curl or wget to download."
 fi
 
+# A stamped installer installs its own release: "latest" is the release that published it.
 ver="${KERN_VERSION:-latest}"
+if [ "$ver" = latest ] && [ -n "$script_ver" ]; then
+  ver="v${script_ver}"
+fi
 asset="kern-${arch}.tar.gz"
 if [ -n "${KERN_RELEASE_URL:-}" ]; then
   # A MIRROR (an internal server, an offline copy): the files of ONE release, so the version has to be
@@ -682,6 +703,12 @@ elif [ "$ver" = "latest" ]; then
 else
   # A release's tag is `v<version>`: KERN_VERSION may be given with or without the `v`.
   base="https://github.com/${REPO}/releases/download/v${ver#v}"
+fi
+# The checksum this installer carries for that file, when it is this installer's own release.
+embedded=""
+if [ -n "$script_ver" ] && [ "${ver#v}" = "$script_ver" ]; then
+  embedded="$(printf '%s\n' "$script_sums" | awk -v f="$asset" '$2 == f { print $1 }')"
+  [ -n "$embedded" ] || err "kern ${script_ver} publishes no ${asset}: this platform is not in that release."
 fi
 
 # --- install dir ---
@@ -699,10 +726,26 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 info "downloading ${asset} (${ver})"
 dl "${base}/${asset}" "${tmp}/${asset}" || err "download failed - is ${ver} published for ${arch}?"
 
-# --- integrity (best-effort: verify if the checksum asset and sha256sum are both available) ---
-if command -v sha256sum >/dev/null 2>&1 && dl "${base}/${asset}.sha256" "${tmp}/${asset}.sha256" 2>/dev/null; then
+# --- integrity ---
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'
+  else openssl dgst -sha256 -r "$1" | awk '{print $1}'; fi
+}
+have_sha=""
+for t in sha256sum shasum openssl; do
+  if command -v "$t" >/dev/null 2>&1; then have_sha=1; break; fi
+done
+if [ -n "$embedded" ]; then
+  # This installer's own release: the checksum written into it, ALWAYS checked.
+  [ -n "$have_sha" ] || err "need sha256sum, shasum or openssl to check the download (e.g. apt install coreutils)."
+  got="$(sha256_of "${tmp}/${asset}")"
+  [ "$got" = "$embedded" ] || err "${asset} is not the file kern ${script_ver} published (expected $embedded, got $got) - not installing."
+  info "checksum verified (kern ${script_ver})"
+elif [ -n "$have_sha" ] && dl "${base}/${asset}.sha256" "${tmp}/${asset}.sha256" 2>/dev/null; then
+  # Another release (KERN_VERSION) or an unstamped installer: the checksum published beside the file.
   want="$(awk '{print $1}' "${tmp}/${asset}.sha256")"
-  got="$(sha256sum "${tmp}/${asset}" | awk '{print $1}')"
+  got="$(sha256_of "${tmp}/${asset}")"
   [ "$want" = "$got" ] || err "checksum mismatch (expected $want, got $got)."
   info "checksum verified"
 else
@@ -762,14 +805,16 @@ if dl "${base}/${asset}.minisig" "${tmp}/${asset}.minisig" 2>/dev/null; then
     else
       want_ver="${ver#v}"
     fi
-    [ -n "$signed_ver" ] && [ "$signed_ver" = "$want_ver" ] \
-      || err "the signature of ${asset} is valid but names version ${signed_ver:-none}, not ${want_ver:-unknown} - not installing."
+    if [ -z "$signed_ver" ] || [ "$signed_ver" != "$want_ver" ]; then
+      err "the signature of ${asset} is valid but names version ${signed_ver:-none}, not ${want_ver:-unknown} - not installing."
+    fi
     info "signature verified (${signed_ver})"
-  elif [ -n "${KERN_RELEASE_URL:-}" ]; then
-    # A mirror is trusted only through the signature: it is not github.com over HTTPS.
+  elif [ -n "${KERN_RELEASE_URL:-}" ] && [ -z "$embedded" ]; then
+    # A mirror is not github.com over HTTPS: it is trusted through the signature, or through the
+    # checksum this installer carries for its own release.
     err "${asset} came from the mirror ${base} and minisign is not installed to check its signature. A mirror is trusted only through the signatures: install minisign, or install from github.com."
   else
-    printf "${DIM}    (signature not checked: install minisign to check it)${ZZ}\n"
+    note "signature not checked; for that: apt install minisign (or dnf install minisign)"
   fi
 elif [ -n "$signed_era" ]; then
   err "${asset} has no signature (${asset}.minisig), and every release from 0.51.2 on is signed - not installing. If the network dropped, run this again."
@@ -783,19 +828,33 @@ tar -C "$tmp" -xzf "${tmp}/${asset}"
 install -m755 "${tmp}/kern" "${bindir}/kern"
 
 info "installed $("${bindir}/kern" --version)"
+# Two paths compared as FILES: on Fedora 42+ /usr/local/sbin is a link to /usr/local/bin, so the same
+# kern answers under another name.
+same_file() {
+  [ "$(readlink -f "$1" 2>/dev/null || echo "$1")" = "$(readlink -f "$2" 2>/dev/null || echo "$2")" ]
+}
 case ":${PATH}:" in
   *":${bindir}:"*)
     # On PATH is not the same as FIRST on PATH. An older kern in /usr/local/bin keeps winning, so
     # `kern --version` reports the old one and the install looks like it did nothing. Say which file
     # actually answers, and only when it is not the one just written.
     winner=$(command -v kern 2>/dev/null || true)
-    if [ -n "$winner" ] && [ "$winner" != "${bindir}/kern" ]; then
+    if [ -n "$winner" ] && ! same_file "$winner" "${bindir}/kern"; then
       printf "${DIM}    note: \`kern\` still resolves to ${winner} ($("$winner" --version 2>/dev/null || echo 'unknown version')) - it comes earlier on your PATH${ZZ}\n"
       printf "${DIM}    to use the one just installed: export PATH=\"${bindir}:\$PATH\"  (or remove ${winner})${ZZ}\n"
     fi
     ;;
   *) printf "${DIM}    ${bindir} is not on your PATH - add:  export PATH=\"${bindir}:\$PATH\"${ZZ}\n" ;;
 esac
+# Another kern a package manager put elsewhere: two copies would update apart from each other.
+for other in /usr/bin/kern /usr/local/bin/kern /home/linuxbrew/.linuxbrew/bin/kern "$HOME/.local/bin/kern"; do
+  if [ ! -e "$other" ] || same_file "$other" "${bindir}/kern"; then continue; fi
+  by=""
+  if command -v dpkg >/dev/null 2>&1 && dpkg -S "$other" >/dev/null 2>&1; then by="apt (remove: sudo apt remove kern)"
+  elif command -v rpm >/dev/null 2>&1 && rpm -qf "$other" >/dev/null 2>&1; then by="rpm (remove: sudo dnf remove kern)"
+  else case "$other" in */linuxbrew/*) by="Homebrew (remove: brew uninstall kern)" ;; esac; fi
+  if [ -n "$by" ]; then note "note: another kern is installed by ${by} at ${other}"; fi
+done
 # THE ONE HOST POLICY THAT MAKES THE NEXT COMMAND FAIL, said HERE rather than left for the reader to
 # discover from a syscall name. Ubuntu 23.10+ ships `kernel.apparmor_restrict_unprivileged_userns=1`,
 # which grants the user namespace and refuses its rootless id map, so no box starts at all. MEASURED
@@ -887,4 +946,8 @@ if [ "$(cat /sys/fs/selinux/enforce 2>/dev/null || echo 0)" = "1" ] && command -
       printf "${DIM}    installer again. chcon said: %s${ZZ}\n\n" "$(head -c 200 "${tmp}/chcon.err")"
     fi
   fi
+fi
+if [ -z "${KERN_INSTALL_FROM_MAC:-}" ]; then
+  note "next: kern doctor"
+  note "try:  kern run --rm alpine echo hello"
 fi
