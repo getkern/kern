@@ -19,7 +19,9 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
-## Unreleased
+## v0.63.2 - 2026-12-13
+
+A first run that says what it is doing, on a Mac and on Windows, and `compose up --remove-orphans`.
 
 ### Fixed
 
