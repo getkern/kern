@@ -2072,6 +2072,21 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
     let service_names: Vec<String> = boxes.iter().map(|b| b.name.clone()).collect();
     let box_name_of = resolve_box_names(&mut boxes, &pod, numbered);
     let replica_names = replica_names(&boxes, &surplus, &pod);
+    // `up --remove-orphans`, AS DOCKER READS IT: this project's boxes the file no longer names are
+    // stopped and removed before the file's own come up, so an old service still holding a port does
+    // not fail the new `up` on a bind conflict. The flag was parsed for `up` and advertised in the
+    // help, and only `down` acted on it. HERE, after `resolve_box_names`: membership is read in box
+    // names, the ones the registry holds.
+    if action == ComposeAction::Up && remove_orphans {
+        let orphans = crate::commands::remove_orphan_boxes(&boxes, &pod);
+        if !orphans.is_empty() {
+            println!(
+                "compose up: {} orphan(s) stopped: {}",
+                orphans.len(),
+                orphans.join(", ")
+            );
+        }
+    }
     let box_name = |svc: &str| {
         box_name_of
             .get(svc)

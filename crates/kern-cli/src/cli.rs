@@ -1024,7 +1024,7 @@ pub enum Command {
         exit_code_from: Option<String>,
         /// `--abort-on-container-exit`: stop the whole stack as soon as any service exits.
         abort_on_exit: bool,
-        /// `down --remove-orphans`: also stop this project's boxes the file no longer names.
+        /// `up`/`down --remove-orphans`: also stop and remove this project's boxes the file no longer names.
         remove_orphans: bool,
         /// `ps -q`: print ids only, for `for c in $(compose ps -q)`.
         ps_quiet: bool,

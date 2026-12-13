@@ -19,6 +19,19 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
+## Unreleased
+
+### Fixed
+
+- **`compose up --remove-orphans` removes the orphans.** The flag was parsed for `up` and named in
+  `kern compose --help`, and only `down` acted on it: an `up` after a service was renamed or removed
+  in the file left the old box running, still holding its ports. `up --remove-orphans` now stops and
+  removes this project's boxes the file no longer names before the file's own come up, as Docker does.
+  MEASURED: a stack of `web` and `old`, `old` removed from the file, then `up -d --remove-orphans`:
+  v0.63.1 printed "1 service(s) already up to date" and kept `old`; now it prints "1 orphan(s)
+  stopped" and only `web` runs.
+  Injection: verified - the same run with the v0.63.1 binary leaves `old` running.
+
 ## v0.63.1 - 2026-12-13
 
 The same kern as 0.63.0, with a new way to install it and four fixes to `--restart` boxes.

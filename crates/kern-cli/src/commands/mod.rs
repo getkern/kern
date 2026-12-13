@@ -10386,7 +10386,7 @@ fn compose_dir(file: &str) -> std::path::PathBuf {
 /// pod is touched, so another project's `db` is never in range however it is named.
 ///
 /// Returns the names stopped.
-fn remove_orphan_boxes(boxes: &[crate::compose::ComposeBox], pod: &str) -> Vec<String> {
+pub(crate) fn remove_orphan_boxes(boxes: &[crate::compose::ComposeBox], pod: &str) -> Vec<String> {
     if pod.is_empty() {
         return Vec::new(); // a `--no-pod` stack has no membership to read
     }
@@ -10826,7 +10826,7 @@ struct TerminalOpts<'a> {
     allow_device_grants: bool,
     /// `down -v`: also delete the named volumes this project owns.
     remove_volumes: bool,
-    /// `down --remove-orphans`: also stop this project's boxes the file no longer names.
+    /// `up`/`down --remove-orphans`: also stop and remove this project's boxes the file no longer names.
     remove_orphans: bool,
     /// `ps -q` / `--services` / `--format`.
     ps_quiet: bool,
@@ -12380,7 +12380,7 @@ pub struct ComposeOpts<'a> {
     pub exit_code_from: Option<&'a str>,
     /// `--abort-on-container-exit`: tear the stack down as soon as any service exits.
     pub abort_on_exit: bool,
-    /// `down --remove-orphans`.
+    /// `up`/`down --remove-orphans`.
     pub remove_orphans: bool,
     /// `ps -q`.
     pub ps_quiet: bool,
