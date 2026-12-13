@@ -8492,8 +8492,40 @@ pub fn run_in_sandbox_with<F: FnOnce(i32) -> Option<i32>>(
     // unit says `OOMPolicy=continue`, so systemd sends nothing on an OOM kill.
     if die_with_parent || crate::cgroup::env_flag("KERN_MANAGED") {
         forward_signals_to_the_box(pid);
+        // AND UNDER systemd, THE BOX IS KILLED AFTER ITS GRACE, as `docker stop` does: a workload
+        // that ignores SIGTERM (a shell as PID 1) kept this process waiting until systemd's
+        // `TimeoutStopSec` SIGKILLed it, and the box, in a cgroup of its own outside the unit's,
+        // ran on ORPHANED with its published port gone (MEASURED 11/12: `systemctl --user stop`
+        // of a unit left its box running, `kern ps` said orphaned, `kern start` refused it).
+        if crate::cgroup::env_flag("KERN_MANAGED") {
+            kill_the_box_after_its_grace(managed_stop_grace());
+        }
     } else {
         keep_waiting_through_signals();
+    }
+    // THE KILL AFTER THE GRACE IS CALLED OFF BEFORE THE PID IS FREED: the box is waited for without
+    // being reaped (`WNOWAIT`, its pid still a zombie no one else can take), the alarm cancelled and
+    // the pid forgotten, and only then reaped, so a late SIGALRM can never reach a process that
+    // reused the pid.
+    if BOX_KILL_AFTER.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        loop {
+            // SAFETY: a zeroed `siginfo_t` for the kernel to fill; `WNOWAIT` leaves the child waitable.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                break;
+            }
+        }
+        BOX_PID.store(0, std::sync::atomic::Ordering::SeqCst);
+        // SAFETY: `alarm(0)` only cancels a pending alarm.
+        unsafe { libc::alarm(0) };
     }
     // Reap the box (EINTR-robust, so a signal can't return early and drop the cgroup guard on a
     // still-live box → EBUSY leak).
@@ -11283,6 +11315,44 @@ static BOX_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new
 /// it, so two Ctrl-Cs end a box whose workload ignores the first.
 static BOX_SIGNALS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// Seconds between the first fatal signal and a SIGKILL of the box, `0` for never. See
+/// [`kill_the_box_after_its_grace`].
+static BOX_KILL_AFTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The grace a `--restart` unit gives its box: `KERN_STOP_GRACE` (the unit writes the box's
+/// `--stop-timeout` there, and its `TimeoutStopSec` five seconds past it). A unit an older kern wrote
+/// has neither and stops at 10 s, so 8 s leaves this process the time to end the box first.
+fn managed_stop_grace() -> u32 {
+    std::env::var("KERN_STOP_GRACE")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(8)
+}
+
+/// SIGALRM: the grace is over; end the box. PID 1 of its pid namespace, so the whole namespace goes.
+/// Async-signal-safe: an atomic and `kill`.
+extern "C" fn kill_box_now(_sig: libc::c_int) {
+    let pid = BOX_PID.load(std::sync::atomic::Ordering::SeqCst);
+    if pid > 0 {
+        // SAFETY: `kill` is async-signal-safe and takes plain integers.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
+/// After the first fatal signal [`forward_to_box`] passes on, SIGKILL the box `secs` later if it has
+/// not ended (`0`: a grace of nothing, the kill at once).
+fn kill_the_box_after_its_grace(secs: u32) {
+    BOX_KILL_AFTER.store(secs.max(1), std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: a zeroed `sigaction` with a plain handler and an empty mask is a valid argument.
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = kill_box_now as extern "C" fn(libc::c_int) as usize;
+        sa.sa_flags = 0;
+        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaction(libc::SIGALRM, &sa, std::ptr::null_mut());
+    }
+}
+
 /// Handler for the fatal signals a waiting kern can take. Async-signal-safe: two atomics, `kill` and
 /// `_exit`, nothing else.
 extern "C" fn forward_to_box(sig: libc::c_int) {
@@ -11293,6 +11363,11 @@ extern "C" fn forward_to_box(sig: libc::c_int) {
     let pid = BOX_PID.load(std::sync::atomic::Ordering::SeqCst);
     if pid > 0 {
         unsafe { libc::kill(pid, sig) };
+        let after = BOX_KILL_AFTER.load(std::sync::atomic::Ordering::SeqCst);
+        if after > 0 {
+            // SAFETY: `alarm` is async-signal-safe and takes a plain integer.
+            unsafe { libc::alarm(after) };
+        }
     }
     // `pid == 0`: swallow it and keep waiting. See `keep_waiting_through_signals`.
 }

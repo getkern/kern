@@ -3767,8 +3767,11 @@ fn ps_matches(b: &registry::Instance, filters: &[(String, String)]) -> bool {
         // healthcheck is `paused` there and still `healthy` here, and a readiness loop wants the
         // second answer. `none` is the box that declares no healthcheck, which is the one value an
         // empty string cannot express in a `k=v` filter.
+        // AN ORPHAN MATCHES NO `health=`: its checker ended with its supervisor, so it is neither
+        // healthy nor a box that declares no check. `status=orphaned` is what selects it.
+        "health" if b.orphaned => false,
         "health" => {
-            let h = registry::health_of(&b.name, b.pid);
+            let h = registry::health_of_box(b);
             match v.as_str() {
                 "none" => h.is_empty(),
                 want => h == want,
@@ -3880,7 +3883,7 @@ pub(crate) fn current_run(b: &registry::Instance) -> (u64, Option<i32>) {
 fn box_status(b: &registry::Instance, empty: &str) -> String {
     match box_lifecycle_status(b) {
         "running" => {
-            let h = registry::health_of(&b.name, b.pid);
+            let h = registry::health_of_box(b);
             if h.is_empty() {
                 empty.to_string()
             } else {
@@ -4002,7 +4005,7 @@ impl PsRow for registry::Instance {
         }
     }
     fn ps_health(&self) -> String {
-        let h = registry::health_of(&self.name, self.pid);
+        let h = registry::health_of_box(self);
         if h == "none" {
             String::new()
         } else {

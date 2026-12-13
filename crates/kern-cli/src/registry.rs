@@ -752,6 +752,17 @@ pub fn set_health(name: &str, pid: i32, status: &str) {
 }
 
 /// A box's current health, or empty string if it has no health check.
+/// [`health_of`] for a box as listed: an ORPHANED box has no verdict, because the checker that wrote
+/// it ended with its supervisor and the last word it left is stale (MEASURED 11/12: an orphaned box
+/// still matched `ps --filter health=healthy`, and its `--json` said `healthy`).
+pub fn health_of_box(b: &Instance) -> String {
+    if b.orphaned {
+        String::new()
+    } else {
+        health_of(&b.name, b.pid)
+    }
+}
+
 pub fn health_of(name: &str, pid: i32) -> String {
     health_dir()
         .ok()

@@ -782,7 +782,7 @@ pub fn ps(
                     crate::localrouter::url_of(&b.name, &b.pod, &b.ports)
                         .map_or_else(|| "null".to_string(), |u| json_str(&u)),
                     labels_json(&b.labels),
-                    json_str(&registry::health_of(&b.name, b.pid)),
+                    json_str(&registry::health_of_box(b)),
                     json_str(&super::box_status(b, "running")),
                 )
             })
@@ -1833,10 +1833,7 @@ pub fn inspect_formatted(name: &str, json: bool, format: Option<&str>) -> Result
     };
     let b = registry::find_ref(name);
     let running = b.is_some();
-    let health = b
-        .as_ref()
-        .map(|i| registry::health_of(&i.name, i.pid))
-        .unwrap_or_default();
+    let health = b.as_ref().map(registry::health_of_box).unwrap_or_default();
     // A BOX THAT NEVER EXISTED IS NOT AN EXITED BOX, and this used to answer `exited` for both.
     //
     // The lookup was "is it running?", so every name that was not running - a typo, a service from
@@ -2209,7 +2206,7 @@ pub fn inspect(name: &str, json: bool) -> Result<(), Error> {
         // `inspect -f '{{.State.ExitCode}}'`, which reads the same exit record.
         return inspect_image(name, json);
     };
-    let health = registry::health_of(&b.name, b.pid);
+    let health = registry::health_of_box(&b);
     let mem = registry::mem_bytes(b.cgroup_pid());
     let cpu = registry::cpu_usec(b.cgroup_pid());
     let tasks = registry::tasks(b.cgroup_pid());
@@ -3430,6 +3427,24 @@ pub fn stop_with_grace(
     r
 }
 
+/// Ends an ORPHANED box (its supervisor gone, its processes alive in its cgroup) and everything this
+/// host keeps for it: the whole cgroup at once (`cgroup.kill`, which frees a published port its
+/// forwarder held), its exit and history line, its sidecars and its scratch. `true` when the cgroup
+/// was reaped. What `kern stop` does to an orphan, and what a box's own `--restart` unit does before
+/// it runs the box again.
+pub(crate) fn reap_orphaned_box(b: &registry::Instance) -> bool {
+    let reaped = registry::reap_orphan(b);
+    record_stop_exit(b, 137);
+    crate::history::record_stopped(b, 137);
+    registry::clear_health(&b.name, b.pid);
+    // The environment sidecar has the same lifetime as the health one: cleared together so a
+    // runtime dir cannot accumulate one and not the other.
+    registry::clear_box_env(&b.name, b.pid);
+    registry::clear_box_dirs(&b.name);
+    cleanup_box_scratch(&b.rootfs);
+    reaped
+}
+
 fn stop_boxes_with_grace(
     names: &[String],
     all: bool,
@@ -3676,15 +3691,7 @@ fn stop_boxes_with_grace(
         // (`cgroup.kill`), which frees the host port the forwarder was holding, and drops the record.
         // Without this branch `kern stop <name>` answered "no running box" while the port stayed bound.
         if b.orphaned {
-            let reaped = registry::reap_orphan(b);
-            record_stop_exit(b, 137);
-            crate::history::record_stopped(b, 137);
-            registry::clear_health(&b.name, b.pid);
-            // The environment sidecar has the same lifetime as the health one: cleared together so a
-            // runtime dir cannot accumulate one and not the other.
-            registry::clear_box_env(&b.name, b.pid);
-            registry::clear_box_dirs(&b.name);
-            cleanup_box_scratch(&b.rootfs);
+            let reaped = reap_orphaned_box(b);
             if reaped {
                 println!(
                     "stopped '{}' (was orphaned; reaped via cgroup.kill)",

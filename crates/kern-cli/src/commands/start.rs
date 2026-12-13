@@ -1818,6 +1818,24 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
     // dead same-name entry, so a freed name is immediately reusable. ADVISORY fast-fail only - the
     // authoritative check runs inside `claim_name` below; skipped on the scoped inner re-run
     // (`KERN_SCOPE`), which already passed it in the outer process.
+    // THE BOX'S OWN `--restart` UNIT FIRST ENDS AN ORPHAN OF IT: the box runs in a cgroup of its
+    // own, outside the unit's, so a unit killed (`systemctl kill -s KILL`, a crashed supervisor)
+    // took the supervisor and the port forwarder and left the workload running unreachable, and
+    // every restart was refused "already running" (MEASURED 11/12: a Postgres box orphaned, its
+    // port dead, the unit looping on 125). What `kern stop` does to an orphan, done here.
+    if crate::global_env("KERN_SCOPE").is_none()
+        && kern_common::env_flag("KERN_MANAGED")
+        && crate::commands::managed_unit_policy(name.as_str()).is_some()
+    {
+        if let Some(orphan) = registry::find(name.as_str()).filter(|b| b.orphaned) {
+            if crate::commands::reap_orphaned_box(&orphan) {
+                eprintln!(
+                    "kern: '{}' was orphaned (its supervisor had ended); reaped it to run it again",
+                    name.as_str()
+                );
+            }
+        }
+    }
     if crate::global_env("KERN_SCOPE").is_none() && registry::name_taken(name.as_str()) {
         return Err(Error::AlreadyRunning(format!(
             "a box named '{}' is already running",
@@ -2442,7 +2460,13 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
             // name is already in use"). `kern box --keep` reusing its own layer is that verb's
             // contract; `run` keeps its boxes only because Docker does, so it must not also adopt a
             // box it did not make. `kern start` replays the record as `box`, so it is not refused.
-            if crate::cli::run_verb() && previous.is_some() {
+            // THE RUN ITS OWN `--restart` UNIT DRIVES IS NOT A NEW `run`: the record is the one the
+            // unit's previous run left, and refusing it ended every restart after the first with 125,
+            // forever (MEASURED 11/12: `kern run -d --restart unless-stopped --name kbug1` looped on
+            // "already in use" from its second run; a Postgres box stayed down across a reboot).
+            let own_unit = kern_common::env_flag("KERN_MANAGED")
+                && crate::commands::managed_unit_policy(name.as_str()).is_some();
+            if crate::cli::run_verb() && previous.is_some() && !own_unit {
                 return Err(Error::Cli(format!(
                     "the name '{n}' is already in use by a box `kern ps -a` lists: `kern rm {n}` \
                      removes it, `kern start {n}` starts it again, or give this one another --name",
@@ -6955,7 +6979,14 @@ fn install_persistent_box(
     // On stop/restart, SIGTERM the kern wrapper (MainPID) so it tears the box down gracefully, then
     // SIGKILL anything still in the cgroup after a bounded grace - otherwise a box whose init ignores
     // SIGTERM (PID 1 in its own namespace) would stall the whole 90s default `TimeoutStopSec`.
-    svc.push_str("KillMode=mixed\nTimeoutStopSec=10\n");
+    // THE BOX'S OWN GRACE, then systemd's five seconds past it: the run SIGKILLs the box when its
+    // `--stop-timeout` is over (`KERN_STOP_GRACE`), so systemd's kill, which reaches the run and
+    // not the box (the box has a cgroup of its own), never comes first and leaves it orphaned.
+    svc.push_str(&format!(
+        "Environment=KERN_STOP_GRACE={grace}\nKillMode=mixed\nTimeoutStopSec={}\n",
+        args.stop_grace.saturating_add(5),
+        grace = args.stop_grace
+    ));
     // The run forwards systemd's SIGTERM to the box (see `forward_signals_to_the_box`'s caller); on an
     // OOM kill systemd must then send nothing, or its relayed SIGTERM can reach the workload before the
     // kernel's `oom.group` kill and record 143 for an OOM. A newer manager's default is `stop`.
