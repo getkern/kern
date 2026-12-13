@@ -32,15 +32,17 @@
 brew install getkern/tap/kern
 ```
 
-<img src="assets/os/linux.svg" alt="Linux, x86_64 or aarch64"> <img src="assets/os/macos.svg" alt="macOS, in a Linux VM">
+<img src="assets/os/linux.svg" alt="Linux, x86_64 or aarch64">
 
-```sh
+```text
 curl -fsSL https://getkern.dev/install.sh | sh
 ```
 
+<sub>Also works on macOS if you don't use Homebrew.</sub>
+
 <img src="assets/os/windows.svg" alt="Windows, through WSL2">
 
-```powershell
+```text
 irm https://getkern.dev/install.ps1 | iex
 ```
 
