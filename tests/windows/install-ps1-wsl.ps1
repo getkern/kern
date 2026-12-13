@@ -65,7 +65,12 @@ function Get-Service {
     if ($ErrorActionPreference -ne 'SilentlyContinue') { throw 'no such service' }
 }
 function Test-Admin { return $script:Admin }
-function Start-Process { param($FilePath, $Verb, $ArgumentList) $script:Elevated = "$FilePath $Verb $ArgumentList" }
+$script:UacDeclined = $false
+function Start-Process {
+    param($FilePath, $Verb, $ArgumentList)
+    if ($script:UacDeclined) { throw 'This command cannot be run due to the error: The operation was canceled by the user.' }
+    $script:Elevated = "$FilePath $Verb $ArgumentList"
+}
 function New-ItemProperty { param($Path, $Name, $Value, [switch]$Force) $script:RunOnce = @{ Path = $Path; Name = $Name; Value = $Value } }
 
 function Reset-Machine($present, $statusExit, $admin, $installExit, $service = $present) {
@@ -109,6 +114,14 @@ $r = Run-Ensure
 Check 'WSL missing, not admin: elevation requested' ($script:Elevated -match 'RunAs' -and $script:Elevated -match [regex]::Escape($ScriptUrl))
 Check 'WSL missing, not admin: this window stops' ($r.Result -eq $false -and -not $r.Died)
 Check 'WSL missing, not admin: nothing enabled here' (-not ($script:WslCalls -match '--install') -and -not $script:RunOnce)
+
+# 3b. The UAC prompt is answered No (or times out): said in one line, and the install stops with an error.
+Reset-Machine $false 0 $false 0
+$script:UacDeclined = $true
+$r = Run-Ensure
+$script:UacDeclined = $false
+Check 'UAC declined: stops, saying to run again and answer Yes' ($r.Died -match 'answer Yes')
+Check 'UAC declined: nothing enabled, no resume armed' (-not ($script:WslCalls -match '--install') -and -not $script:RunOnce)
 
 # 4. WSL missing, administrator: enable it, arm the resume with the site's installer, ask for a reboot.
 Reset-Machine $false 0 $true 0

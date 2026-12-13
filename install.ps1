@@ -462,7 +462,15 @@ Fix that, then re-run this installer.
     Info "enabling the WSL2 engine (the one step that needs admin + a reboot)..."
     if (-not (Test-Admin)) {
         Info "requesting administrator rights (UAC)..."
-        Start-Process powershell -Verb RunAs -ArgumentList (Get-Relaunch) | Out-Null
+        # -NoExit: the elevated window stays open, so "REBOOT now" is read before the window is gone.
+        # A "No" (or a prompt left to time out) is said in one line, not as PowerShell's error record:
+        # MEASURED on a new Windows 11, a declined prompt printed "Start-Process : This command cannot
+        # be run ... canceled by the user" and the installer still exited 0.
+        try {
+            Start-Process powershell -Verb RunAs -ArgumentList ("-NoExit " + (Get-Relaunch)) -ErrorAction Stop | Out-Null
+        } catch {
+            Die "administrator rights were not given (the Windows prompt was declined or timed out): enabling WSL needs them once. Run the same command again and answer Yes."
+        }
         Info "continuing in the elevated window - you can close this one."
         return $false
     }

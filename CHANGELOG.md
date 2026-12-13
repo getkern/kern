@@ -19,7 +19,7 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
-## v0.63.1 - 2026-12-12
+## v0.63.1 - 2026-12-13
 
 The same kern as 0.63.0; what changes is how it is installed.
 
@@ -45,9 +45,11 @@ through Lima as the one-line install does. `kern self-update` and `kern uninstal
 **Windows.** On a new Windows 11, `wsl.exe` exists before WSL is installed (`wsl --status` exits 50),
 and `install.ps1` stopped with "enable virtualization in BIOS"; it now enables WSL. Enabling it now
 stops for the reboot instead of failing on `wsl --import`, the resume after the reboot keeps its
-window open and the command to run again is said, and a `kern.exe` installed by winget is used
-rather than a second one. MEASURED on a new Windows 11 VM: WSL enabled, reboot, the resume finished
-the install, and the first box ran.
+window open and the command to run again is said, the window opened by the administrator prompt
+stays open on "REBOOT now", a prompt answered No is said in one line, and a `kern.exe` installed by
+winget is used rather than a second one. MEASURED on a new Windows 11 VM, run without elevation: the
+administrator prompt answered Yes, WSL enabled, a restart, the resume finished the install, and the
+first box ran, about 8 minutes from the command.
 
 ## v0.63.0 - 2026-12-10
 
