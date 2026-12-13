@@ -6000,7 +6000,7 @@ fn dropped_caps_are_cleared_from_every_set_including_ambient() {
     }
 }
 
-/// **Red-team regression: the DEFAULT box (no `--cap-drop`) drops the 16 dangerous caps.**
+/// **Red-team regression: the DEFAULT box (no `--cap-drop`) drops the 16 dangerous caps named below** (of the 27 it drops).
 ///
 /// The `--cap-drop ALL` test proves the extreme profile; this proves the SHIPPED default. Each cap in
 /// the always-dropped set (`NET_ADMIN`, `SYS_MODULE`, `SYS_RAWIO`, `SYS_PTRACE`, `SYS_PACCT`,

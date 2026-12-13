@@ -74,7 +74,9 @@ def code_figures() -> list[tuple]:
             const(PY, r"^_CAP_WATCH_K = ([0-9]+)"),
             const(JS, r"^const CAP_WATCH_K = ([0-9]+)"),
             lambda v: "eight biggest" if v == "8" else f"{v} biggest",
-            ["CHANGELOG.md", "docs/MCP.md"],
+            # docs/MCP.md stopped repeating it in 5b575df1 (every page concise for v0.61.0); a
+            # surface is listed here only while it repeats the figure.
+            ["CHANGELOG.md"],
         ),
         (
             "headroom fraction",
@@ -94,11 +96,12 @@ def code_figures() -> list[tuple]:
 
 
 # RULE 2. A measured figure and every surface that repeats it. Same string in all, or the gate fails.
+# docs/MCP.md repeated the overshoot figures until 5b575df1 trimmed it; only CHANGELOG.md does now.
 CROSS = [
-    ("overshoot, empty workspace, Python", "1.26x", ["CHANGELOG.md", "docs/MCP.md"]),
-    ("overshoot, 50,000 files, Python", "12.88x", ["CHANGELOG.md", "docs/MCP.md"]),
-    ("overshoot, empty workspace, Node", "1.30x", ["CHANGELOG.md", "docs/MCP.md"]),
-    ("overshoot, 50,000 files, Node", "12.80x", ["CHANGELOG.md", "docs/MCP.md"]),
+    ("overshoot, empty workspace, Python", "1.26x", ["CHANGELOG.md"]),
+    ("overshoot, 50,000 files, Python", "12.88x", ["CHANGELOG.md"]),
+    ("overshoot, empty workspace, Node", "1.30x", ["CHANGELOG.md"]),
+    ("overshoot, 50,000 files, Node", "12.80x", ["CHANGELOG.md"]),
 ]
 
 
