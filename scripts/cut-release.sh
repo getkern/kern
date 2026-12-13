@@ -98,7 +98,7 @@ if [ "${2:-}" != "--full" ]; then
     done
 fi
 if [ -n "$GREEN" ]; then
-    ok "CI is green on $(git rev-parse --short "$GREEN"), and HEAD differs from it only in docs or release scripts: local suite, gates and pentest skipped"
+    ok "CI is green on $(git rev-parse --short "$GREEN"), and HEAD differs from it only in docs or release scripts: local suite and gates skipped (the pentest is asked below either way)"
 else
     ok "no green CI run covers HEAD: running the suite, the gates and the pentest here"
 fi
@@ -126,9 +126,13 @@ done
 # every push. Here only its anchors (milliseconds): each sabotage still finds the text it edits.
 python3 scripts/gates-selftest.py --anchors >/dev/null 2>&1 || die "scripts/gates-selftest.py --anchors failed"
 ok "8 doc/consistency gates + gates-selftest anchors"
-
+fi
 
 # ---------------------------------------------------------------- the evidence
+# ASKED WHETHER OR NOT CI IS GREEN. This block used to sit inside the "no green CI run" branch above,
+# so a green CI skipped it, and the last check below (asked without `--about-to-tag`, before the tag
+# existed) read fresh: v0.63.1 was tagged on a stamp from v0.63.0 and the Release workflow refused it
+# on its first push (2026-12-13). CI never runs these suites, so a green CI says nothing about them.
 # THE PENTEST RUNS ONLY WHEN ITS EVIDENCE IS STALE. `check-pentest-freshness.py` is what the Release
 # workflow itself refuses on (older than its threshold, or older than a tag); when it is green the
 # suites' last run still stands for this release, and running them again cost every release about
@@ -142,6 +146,8 @@ else
     # RUN THEM ON THE CODE THAT WILL SHIP, WHICH IS THE POINT OF DOING IT HERE. `run-all.sh` stamps
     # `pentest/.last-run` with the commit it ran at; the stamp commit made below is the last thing that
     # happens before the tag, so the tagged tree carries evidence for its own code.
+    # The suites run `./target/release/kern`; on the green-CI path nothing above built it.
+    cargo build -q --release --bin kern || die "cargo build --release failed, so the suites cannot run"
     sh pentest/run-all.sh >/tmp/cut-release-pentest.$$ 2>&1 || {
         tail -20 /tmp/cut-release-pentest.$$ >&2
         die "pentest suites failed (full output in /tmp/cut-release-pentest.$$)"
@@ -163,9 +169,7 @@ else
     fi
 fi
 
-fi
-
-python3 scripts/check-pentest-freshness.py >/dev/null || die "the freshness gate refuses this tree; the release workflow would refuse it too"
+python3 scripts/check-pentest-freshness.py --about-to-tag >/dev/null || die "the freshness gate refuses this tree; the release workflow would refuse it too"
 ok "freshness gate green"
 
 # ---------------------------------------------------------------- the irreversible part
@@ -187,6 +191,11 @@ ok "tag pushed; the Release workflow is building"
 # ---------------------------------------------------------------- what is left, and it is not nothing
 step "what is left for you"
 cat <<EOF
+   0. ONE COMMAND publishes it: waits for the Release workflow, signs the draft (the key's password
+      once), publishes it, updates the Homebrew tap and deploys getkern.dev:
+        sh scripts/publish-release.sh $VERSION
+      Then the checks below, which read what it published.
+
    1. Watch the Release workflow. It must attach FOUR Linux/Windows binaries plus their checksums;
       v0.9.31 published with the Windows half only and nobody noticed until an install failed.
 

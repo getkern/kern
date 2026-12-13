@@ -1,7 +1,7 @@
 #!/bin/sh
 # Sign a release's assets, attach the signatures, and publish it. The OWNER runs this, on the machine
-# that holds the release key: the key never leaves it, and minisign asks for its password once per
-# file.
+# that holds the release key: the key never leaves it, and minisign asks for its password once for
+# the whole release.
 #
 #   sh scripts/sign-release.sh v0.52.0
 #
@@ -47,8 +47,27 @@ done
 }
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT INT TERM
 chmod 700 "$work"
+
+# ONE PASSWORD FOR THE WHOLE RELEASE. Each file is signed with its own trusted comment (target and file
+# name), so they cannot share one `minisign -S` call, and the encrypted key asked for its password once
+# per file: 16 times for 0.63.1. The password is asked once here instead, to unlock a COPY of the key
+# in a directory only this user can read, on the runtime tmpfs (RAM) where there is one, and every
+# file is signed with that copy (`-W`). The copy is deleted when the script ends, by error, by Ctrl-C or
+# normally; the key file itself is never changed.
+unlocked_dir="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/kern-sign.XXXXXX")"
+chmod 700 "$unlocked_dir"
+unlocked="$unlocked_dir/release.key"
+trap 'rm -rf "$work"; rm -f -- "$unlocked"; rmdir -- "$unlocked_dir" 2>/dev/null' EXIT
+trap 'exit 130' INT TERM HUP
+(umask 077 && cp "$key" "$unlocked")
+echo "sign-release: the release key's password, once for every file:"
+minisign -C -W -s "$unlocked" >/dev/null || {
+  echo "sign-release: the key did not open (wrong password?): nothing was signed" >&2
+  exit 1
+}
+release_key="$key"
+key="$unlocked"
 
 # The credential goes in a header FILE, not on a command line where `ps` would show it.
 token="$(printf 'protocol=https\nhost=github.com\nusername=realexhub\n\n' | git credential fill 2>/dev/null | sed -n 's/^password=//p')"
@@ -172,7 +191,7 @@ for pair in "$@"; do
       ;;
   esac
   comment="kern-release v1 version=$ver target=$target file=$file"
-  minisign -S -s "$key" -m "$work/$file" -x "$work/$file.minisig" -t "$comment"
+  minisign -S -W -s "$key" -m "$work/$file" -x "$work/$file.minisig" -t "$comment" >/dev/null
   ok=""
   for pub in $KERN_RELEASE_KEYS; do
     if minisign -V -q -P "$pub" -m "$work/$file" -x "$work/$file.minisig" >/dev/null 2>&1; then
@@ -180,7 +199,7 @@ for pair in "$@"; do
     fi
   done
   [ -n "$ok" ] || {
-    echo "sign-release: the signature does not verify with either release public key: is $key the release key?" >&2
+    echo "sign-release: the signature does not verify with either release public key: is $release_key the release key?" >&2
     exit 1
   }
   grep -qxF "trusted comment: $comment" "$work/$file.minisig" || {
