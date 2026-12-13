@@ -47,7 +47,7 @@ fi
 [ -n "$blocks" ] || { echo "error: the file changed but reports no attestation - not committing" >&2; exit 1; }
 
 echo "anchored in block(s): $blocks"
-cd "$DIR/.."
+cd "$DIR/../.."
 git add "docs/provenance/$TAG.provenance.txt.ots"
 git commit -m "chore(provenance): upgrade the $TAG anchor, now in the Bitcoin chain
 
