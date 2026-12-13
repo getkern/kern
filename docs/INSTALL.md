@@ -93,6 +93,9 @@ wsl -d kern
 In the distro kern runs boxes as its user `kern` (uid 1000). Running `install.ps1` again updates kern
 and keeps images and volumes.
 
+The distro has no systemd, so `--restart` runs a box again while the distro is up, not after Windows
+restarts (kern says so when the box starts). The box is kept: `kern start <name>` runs it again.
+
 ### What install.ps1 trusts
 
 `kern.exe` carries no Authenticode signature. Each release file is signed with minisign instead:
