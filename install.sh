@@ -325,8 +325,12 @@ if [ -z "$p" ] || ! kill -0 "$p" 2>/dev/null; then
     limactl edit "$vm" --tty=false --start=false \
       --set '.portForwards += [{"guestSocket": "/run/user/{{.UID}}/kern/compat-docker.sock", "hostSocket": "{{.Home}}/.kern/docker.sock"}]' >/dev/null 2>&1
   fi
-  limactl start --tty=false "$vm" >/dev/null 2>&1 ||
-    { echo "kern: could not start the Lima VM $vm (run: limactl start $vm)" >&2; exit 125; }
+  # SAID, ON A TERMINAL ONLY: a VM stopped by a Mac restart took its boot with nothing printed, and
+  # read as a hang. A program reading kern's stderr (the SDKs) gets nothing new.
+  [ -t 2 ] && echo "kern: starting the Lima VM $vm (it was stopped)" >&2
+  mkdir -p "$HOME/.kern"
+  limactl start --tty=false "$vm" >"$HOME/.kern/lima-start.log" 2>&1 ||
+    { echo "kern: could not start the Lima VM $vm (log: ~/.kern/lima-start.log; run: limactl start $vm)" >&2; exit 125; }
 fi
 q() { R=; s=$1; while :; do case $s in *"'"*) R="$R${s%%"'"*}'\\''"; s=${s#*"'"} ;; *) R="'$R$s'"; break ;; esac; done; }
 # What the VM shares with this Mac: the home, mounted at the same path. kern refuses a bind source

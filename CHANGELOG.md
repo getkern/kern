@@ -35,7 +35,10 @@ both halves of that rule, so removing one from the parser fails the build by nam
   Lima VM step printed nothing for 60 s, the point where a new user thinks it hung. The installer
   now reads Lima's log while it runs and says each step (image download, disk, boot, Lima's five
   boot steps), and a step that takes longer than 10 s says so. MEASURED from scratch on the Mac mini:
-  63 s from nothing to kern installed, never more than 10 s without a line.
+  63 s from nothing to kern installed, never more than 10 s without a line; with Homebrew, 53 s from
+  `brew install` to `hello`. The `kern` command on the Mac also says so when it starts a stopped VM
+  (after a Mac restart: 3 s on the Mac mini), on a terminal only, and keeps Lima's log in
+  `~/.kern/lima-start.log` instead of discarding it.
 - **`kern --version` from Homebrew answers at once.** Run to check the install, it made the whole
   Lima VM first (about a minute). Now it prints the version, 0.16 s on the Mac mini, and the VM is
   made by the first other command.
