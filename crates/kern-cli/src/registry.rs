@@ -3048,6 +3048,11 @@ fn kill_recorded_cgroup(inst: &Instance) -> ReapOutcome {
             let wrote = unsafe { libc::write(kfd, b"1".as_ptr().cast(), 1) } == 1;
             unsafe { libc::close(kfd) };
             if wrote {
+                // THE KILL IS OVER WHEN THE CGROUP IS EMPTY, not when `cgroup.kill` is written: the
+                // write only sends the SIGKILLs. Returning there handed the caller a box still dying,
+                // so the next `kern rm`/`kern ps` warned about a RUNNING box with no record, and a
+                // restart could find the published port still held (MEASURED 11/12).
+                wait_until_empty(dirfd, CGROUP_EMPTY_WAIT);
                 ReapOutcome::Killed
             } else {
                 ReapOutcome::Unknown // the write itself faulted (ENOMEM/EINTR) ⇒ retry
@@ -3065,6 +3070,51 @@ fn kill_recorded_cgroup(inst: &Instance) -> ReapOutcome {
     };
     unsafe { libc::close(dirfd) };
     outcome
+}
+
+/// How long [`kill_recorded_cgroup`] waits for a killed cgroup to empty. SIGKILLed processes leave in
+/// milliseconds; the bound is for one stuck in an uninterruptible wait, which no signal ends sooner.
+const CGROUP_EMPTY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Waits, at most `bound`, until the cgroup pinned by `dirfd` says `populated 0` in its
+/// `cgroup.events`. Read relative to the pinned fd, so it is the same cgroup that was killed. Returns
+/// whether it emptied; a cgroup whose events cannot be read is not waited for.
+fn wait_until_empty(dirfd: libc::c_int, bound: std::time::Duration) -> bool {
+    let began = std::time::Instant::now();
+    let mut buf = [0u8; 256];
+    loop {
+        // SAFETY: `dirfd` is an open directory fd the caller holds for the whole call, and the path is
+        // a NUL-terminated literal.
+        let efd = unsafe {
+            libc::openat(
+                dirfd,
+                c"cgroup.events".as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC,
+            )
+        };
+        if efd < 0 {
+            // Gone with its last process (`ENOENT`), or unreadable: nothing left to wait for here.
+            return io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT);
+        }
+        // SAFETY: `buf` is a live stack buffer of `buf.len()` bytes and `efd` an fd this frame owns.
+        let n = unsafe { libc::read(efd, buf.as_mut_ptr().cast(), buf.len()) };
+        // SAFETY: `efd` is open and closed once, here.
+        unsafe { libc::close(efd) };
+        let Ok(n) = usize::try_from(n) else {
+            return false;
+        };
+        let empty = buf
+            .get(..n)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .is_some_and(|t| t.lines().any(|l| l.trim() == "populated 0"));
+        if empty {
+            return true;
+        }
+        if began.elapsed() >= bound {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// The LIVE box named `name`, or `None`. The targeted-lookup primitive: unlike [`list`], it opens and
@@ -4782,6 +4832,44 @@ mod tests {
         let probe = second.join(format!("memo-probe-{}", std::process::id()));
         fs::write(&probe, b"x").expect("a write through the re-resolved path must succeed");
         let _ = fs::remove_file(&probe);
+    }
+
+    /// A killed cgroup is waited for until its `cgroup.events` says `populated 0`, read through the
+    /// pinned directory fd; a cgroup that stays populated is waited for only up to the bound, and one
+    /// that is gone (no events file) is not waited for at all.
+    #[test]
+    fn a_killed_cgroup_is_waited_for_until_it_is_empty() {
+        let dir = std::env::temp_dir().join(format!("kern-cg-empty-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let Ok(c) = std::ffi::CString::new(dir.to_string_lossy().as_bytes()) else {
+            return;
+        };
+        // SAFETY: a NUL-terminated path; the fd is closed at the end of the test.
+        let fd = unsafe {
+            libc::open(
+                c.as_ptr(),
+                libc::O_DIRECTORY | libc::O_PATH | libc::O_CLOEXEC,
+            )
+        };
+        assert!(fd >= 0, "open the test directory");
+        let events = dir.join("cgroup.events");
+        assert!(
+            wait_until_empty(fd, std::time::Duration::from_millis(5)),
+            "no events file: gone"
+        );
+        let _ = std::fs::write(&events, "populated 1\nfrozen 0\n");
+        let t = std::time::Instant::now();
+        assert!(!wait_until_empty(fd, std::time::Duration::from_millis(30)));
+        assert!(
+            t.elapsed() >= std::time::Duration::from_millis(30),
+            "it waited for the bound"
+        );
+        let _ = std::fs::write(&events, "populated 0\nfrozen 0\n");
+        assert!(wait_until_empty(fd, std::time::Duration::from_millis(30)));
+        // SAFETY: `fd` is open and closed once.
+        unsafe { libc::close(fd) };
+        let _ = std::fs::remove_file(&events);
+        let _ = std::fs::remove_dir(&dir);
     }
 
     /// `comm` is the workload's own executable name, so it is hostile input to every reader of
