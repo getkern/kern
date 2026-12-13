@@ -20,9 +20,9 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 both halves of that rule, so removing one from the parser fails the build by name.
 
 ## kern sandbox 0.5.1 - 2026-12-14
-Python only. The Linux wheels carry kern 0.63.2 (0.5.0 carried 0.63.0): `--restart` boxes that come
-back after a reboot or a killed supervisor (0.63.1) and `compose up --remove-orphans` (0.63.2). No API
-changes. The Node package stays at 0.5.0, with kern 0.63.0.
+The Python Linux wheels and the Node package carry kern 0.63.2 (0.5.0 carried 0.63.0): `--restart`
+boxes that come back after a reboot or a killed supervisor (0.63.1) and `compose up --remove-orphans`
+(0.63.2). No API changes.
 
 ## v0.63.2 - 2026-12-13
 
