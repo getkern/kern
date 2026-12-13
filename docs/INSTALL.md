@@ -281,6 +281,6 @@ The second key, for a file the first does not verify:
 | Platform | Status |
 |---|---|
 | Linux x86_64 | automated CI |
-| Linux aarch64 | automated CI |
+| Linux aarch64 | automated CI; v0.63.1 installed with the line above and run on a Jetson Orin Nano (JetPack 6) |
 | Windows 10 and 11 | through WSL2 |
 | macOS | in the Lima VM the installer creates; weekly CI on an Intel runner |
