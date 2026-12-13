@@ -356,7 +356,7 @@ pub(crate) const SETTABLE_KERN_KEYS: &[(&str, SettingKind, &str)] = &[
     (
         "local_domains_port",
         SettingKind::Count,
-        "the port of those names (default 80 if allowed, else 8080)",
+        "the port of those names (default 80 if allowed, else the first free of 8780-8789)",
     ),
     (
         "data_dir",
