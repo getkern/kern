@@ -713,7 +713,7 @@ fn run_wsl_cmd(cmd: WslCmd) -> i32 {
                         "kern: {} exists but kern is not installed inside it, so it is NOT stored:\n\
                          a stored choice that cannot answer would break every later command.\n\n\
                          Install kern in it:  wsl -d {want} -- sh -lc 'curl -fsSL \
-                         https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh'\n\
+                         https://getkern.dev/install.sh | sh'\n\
                          or re-run the Windows installer:\n\n{INSTALL_HINT}",
                         short(&want)
                     );
@@ -1410,7 +1410,7 @@ fn run_compat(c: Compat) -> i32 {
 /// The one-shot Windows install command - quoted in both "distro missing" messages, so the URL
 /// lives in exactly one place.
 const INSTALL_HINT: &str =
-    "   powershell -ExecutionPolicy Bypass -Command \"irm https://raw.githubusercontent.com/getkern/kern/main/install.ps1 | iex\"";
+    "   powershell -ExecutionPolicy Bypass -Command \"irm https://getkern.dev/install.ps1 | iex\"";
 
 fn main() {
     // `args_os` + lossy, NOT `env::args()`: the latter PANICS on an argument with invalid Unicode
@@ -1466,7 +1466,7 @@ fn forward_to_kern(args: &[String], doctor: bool) -> i32 {
                     "kern: found WSL distro '{d}', but kern isn't installed inside it. Easiest fix - re-run the\n\
                      kern installer (it imports a ready-made distro with kern already inside):\n\n\
                      {INSTALL_HINT}\n\n\
-                     or, if '{d}' has curl:  wsl -d {d} -- sh -lc 'curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh'"
+                     or, if '{d}' has curl:  wsl -d {d} -- sh -lc 'curl -fsSL https://getkern.dev/install.sh | sh'"
                 );
                 return 1;
             }

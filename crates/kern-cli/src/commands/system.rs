@@ -1374,11 +1374,24 @@ pub fn uninstall(yes: bool, keep_images: bool) -> Result<(), Error> {
             }
         }
     }
-    // The binary itself, only when it is the one running AND sits in a known install location.
+    // The binary itself, only when it is the one running AND sits in a known install location. In
+    // /usr/bin it is a package's (the kern .deb or .rpm installs there): removed by hand, the package
+    // manager would still list a kern whose file is gone, so it is named with that tool's command.
+    let mut packaged = None;
     if let (Some(exe), Some(h)) = (std::env::current_exe().ok(), crate::global_env("HOME")) {
         if is_installed_binary(&exe, std::path::Path::new(&h)) {
-            push(exe, "the kern binary", false);
+            if exe.parent() == Some(std::path::Path::new("/usr/bin")) {
+                packaged = Some(exe);
+            } else {
+                push(exe, "the kern binary", false);
+            }
         }
+    }
+    if let Some(exe) = &packaged {
+        println!(
+            "{} belongs to a package and is left to it: `sudo apt remove kern` or `sudo dnf remove kern`.",
+            exe.display()
+        );
     }
 
     // The SELinux file-context rules the installer adds for kern as root (see `install.sh`). Not a

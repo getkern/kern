@@ -264,7 +264,8 @@ fn owned_elsewhere(owner: &Owner, exe: &Path) -> Option<String> {
         Owner::Homebrew => "Homebrew installed it: run `brew upgrade kern`",
         Owner::Nix => "it is in the Nix store: update it through Nix",
         Owner::System => {
-            "it is in a directory a package manager owns: update it with that package manager"
+            "it is in a directory a package manager owns (the kern .deb or .rpm installs there): \
+             run `sudo apt install --only-upgrade kern` or `sudo dnf upgrade kern`"
         }
         Owner::SourceTree => "it was built in a source tree: rebuild it there",
     };
@@ -320,10 +321,10 @@ fn current_version() -> Result<Version, Error> {
 /// manages. The same lines as README.md and docs/INSTALL.md.
 fn release_installer(in_kerns_wsl_distro: bool) -> &'static str {
     if in_kerns_wsl_distro {
-        "`irm https://raw.githubusercontent.com/getkern/kern/main/install.ps1 | iex` in PowerShell on \
+        "`irm https://getkern.dev/install.ps1 | iex` in PowerShell on \
          Windows"
     } else {
-        "`curl -fsSL https://raw.githubusercontent.com/getkern/kern/main/install.sh | sh`"
+        "`curl -fsSL https://getkern.dev/install.sh | sh`"
     }
 }
 
