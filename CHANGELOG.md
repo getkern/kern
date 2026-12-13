@@ -39,6 +39,11 @@ both halves of that rule, so removing one from the parser fails the build by nam
   `brew install` to `hello`. The `kern` command on the Mac also says so when it starts a stopped VM
   (after a Mac restart: 3 s on the Mac mini), on a terminal only, and keeps Lima's log in
   `~/.kern/lima-start.log` instead of discarding it.
+- **A Mac install stopped with Ctrl-C and run again finishes.** Run again while the VM was still in
+  its first boot, the install failed at `apt-get` (the boot held apt's lock) and left no `kern`
+  command. apt now waits for the lock, and Ctrl-C says that the VM goes on booting and how to finish
+  or remove it. MEASURED on the Mac mini: Ctrl-C at "booting the VM", then the line again: done in
+  10 s, and `hello` runs.
 - **`kern --version` from Homebrew answers at once.** Run to check the install, it made the whole
   Lima VM first (about a minute). Now it prints the version, 0.16 s on the Mac mini, and the VM is
   made by the first other command.

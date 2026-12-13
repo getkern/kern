@@ -51,7 +51,8 @@ lima_run() {
   lpid=$!
   # A job started with `&` by a script ignores Ctrl-C: without this trap the install stopped and
   # left limactl running alone.
-  trap 'kill "$lpid" 2>/dev/null; exit 130' INT TERM HUP
+  # Lima's host agent detaches from limactl, so the VM itself goes on booting: said, with the way on.
+  trap 'kill "$lpid" 2>/dev/null; printf "\n"; note "stopped. The Lima VM may go on booting in the background: run the install line again to finish, or remove it with: $(command -v limactl) delete --force ${vm:-kern}"; exit 130' INT TERM HUP
   lima_progress "$lpid" "$llog"
   lrc=0; wait "$lpid" || lrc=$?
   trap - INT TERM HUP
@@ -272,11 +273,13 @@ kern_macos() {
   # - passt (pasta): without it a compose service has no outbound network at all, which read as a
   #   "rete front" failure and was blamed on kern before `kern doctor` named the missing pasta;
   # - zstd: images with zstd-compressed layers cannot be pulled without it.
+  # The LOCK TIMEOUT: a VM still in its first boot holds apt's lock (Lima installs its own packages
+  # then), and the install run again right after a Ctrl-C failed here at once (measured, 13/12).
   # shellcheck disable=SC2016
   limactl shell "$vm" sh -c '
     { command -v newuidmap && command -v pasta && command -v zstd; } >/dev/null 2>&1 ||
       ! command -v apt-get >/dev/null 2>&1 ||
-      sudo apt-get install -y -q uidmap passt zstd >/dev/null 2>&1' ||
+      sudo apt-get -o DPkg::Lock::Timeout=300 install -y -q uidmap passt zstd >/dev/null 2>&1' ||
     err "installing uidmap, passt and zstd inside the VM failed (kern still runs; \`kern doctor\` names what is missing)."
   # THE LAUNCHER: a user service in the VM that runs the Mac's commands inside the user manager's
   # tree. Over ssh a command lands in a login session's scope, outside it, and `kern exec` then asks
