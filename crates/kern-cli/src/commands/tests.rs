@@ -9572,3 +9572,28 @@ fn a_kept_row_between_runs_formats_as_restarting() {
     k.meta.last_exit = Some(3);
     assert_eq!(f("{{.State}}", &k).as_deref(), Some("exited"));
 }
+
+/// A `kern stop` run by a box's own unit (an `ExecStartPre`) is told apart from one run anywhere else
+/// by its cgroup: the unit's own, or below it, and not a unit whose name merely starts the same.
+#[test]
+fn a_process_in_a_box_unit_reads_as_inside_it() {
+    let unit = "kern-memebot-pg.service";
+    let base = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/";
+    assert!(crate::commands::cgroup_text_names_unit(
+        &format!("{base}kern-memebot-pg.service\n"),
+        unit
+    ));
+    assert!(crate::commands::cgroup_text_names_unit(
+        &format!("{base}kern-memebot-pg.service/supervisor\n"),
+        unit
+    ));
+    assert!(!crate::commands::cgroup_text_names_unit(
+        &format!("{base}kern-memebot-pg2.service\n"),
+        unit
+    ));
+    assert!(!crate::commands::cgroup_text_names_unit(
+        "0::/user.slice/user-1000.slice/session-3.scope\n",
+        unit
+    ));
+    assert!(!crate::commands::cgroup_text_names_unit("", unit));
+}

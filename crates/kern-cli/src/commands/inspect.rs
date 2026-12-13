@@ -3479,6 +3479,7 @@ fn stop_boxes_with_grace(
             // The name only makes a file a CANDIDATE. Ownership is read from the file itself, or
             // `stop --all` removes units it never wrote - see `is_kern_managed_unit`.
             .filter(|n| managed_unit_path(n).is_some_and(|p| is_kern_managed_unit(&p)))
+            .filter(|n| !crate::commands::inside_own_unit(n))
             .filter(|n| !targets.iter().any(|b| &b.name == n))
             .collect()
     } else {
@@ -3486,6 +3487,7 @@ fn stop_boxes_with_grace(
             .iter()
             .filter(|n| !targets.iter().any(|b| &b.name == *n))
             .filter(|n| managed_unit_path(n).is_some_and(|p| is_kern_managed_unit(&p)))
+            .filter(|n| !crate::commands::inside_own_unit(n))
             .cloned()
             .collect()
     };

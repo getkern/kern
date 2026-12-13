@@ -6592,8 +6592,28 @@ fn stop_managed_unit(name: &str) -> bool {
 }
 
 /// Whether `name` runs as a systemd unit kern wrote (`--restart`): stopped through systemd only.
+///
+/// NOT FROM INSIDE THAT UNIT: a `kern stop` run by the unit itself (an `ExecStartPre`, a script its
+/// `ExecStart` calls) stops the box directly, as it stops an orphan. Through systemd it stopped,
+/// disabled and removed its own unit. MEASURED: `kern stop` in an `ExecStartPre` made
+/// `systemctl restart` end with "Job ... canceled" and left the unit `inactive (dead)`.
 pub(crate) fn is_managed_box(name: &str) -> bool {
-    managed_unit_path(name).is_some_and(|p| is_kern_managed_unit(&p))
+    managed_unit_path(name).is_some_and(|p| is_kern_managed_unit(&p)) && !inside_own_unit(name)
+}
+
+/// Whether this process runs in the cgroup of box `name`'s own unit, `kern-<name>.service`, or below
+/// it: read from `/proc/self/cgroup`, the one place the manager's placement of this process is said.
+pub(crate) fn inside_own_unit(name: &str) -> bool {
+    let unit = unit_file_name(name);
+    std::fs::read_to_string("/proc/self/cgroup")
+        .is_ok_and(|text| cgroup_text_names_unit(&text, &unit))
+}
+
+/// [`inside_own_unit`]'s reading of a `/proc/<pid>/cgroup` text: a path component equal to `unit`.
+fn cgroup_text_names_unit(text: &str, unit: &str) -> bool {
+    text.lines()
+        .filter_map(|l| l.splitn(3, ':').nth(2))
+        .any(|path| path.split('/').any(|c| c == unit))
 }
 
 /// `systemctl --user stop unit`, SIGKILLed after `grace` when it has not finished, as `docker stop -t`
@@ -6667,6 +6687,10 @@ fn unit_main_exit(unit: &str) -> Option<i32> {
 /// and exits 0 was listed `exit 137` while systemd's `ExecMainStatus` said 0; Docker records 0. Read
 /// after the stop and before the unit is removed, while systemd still holds it.
 pub(crate) fn stop_managed_unit_with_exit(name: &str, grace: Option<u64>) -> Option<Option<i32>> {
+    // Never the unit this process runs in: see `is_managed_box`.
+    if inside_own_unit(name) {
+        return None;
+    }
     let path = managed_unit_path(name)?;
     // Last line of defence, deliberately duplicated with the callers' filter: this function DELETES,
     // and a future caller that forgets to filter must not be able to remove a stranger's unit.
