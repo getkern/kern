@@ -172,6 +172,9 @@ brew install getkern/tap/kern
 curl -fsSL https://getkern.dev/install.sh | sh
 ```
 
+On a first install from the tap, a recent Homebrew asks two questions: whether to trust the
+getkern/tap formula, then whether to install kern with Lima. Answer `y` to both.
+
 From Homebrew, the first `kern` after an install or an upgrade does what follows, with the release's
 own install.sh.
 
