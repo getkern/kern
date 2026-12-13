@@ -32,13 +32,13 @@
 brew install getkern/tap/kern
 ```
 
+<sub>Without Homebrew, the `curl` line below works on macOS too.</sub>
+
 <img src="assets/os/linux.svg" alt="Linux, x86_64 or aarch64">
 
 ```text
 curl -fsSL https://getkern.dev/install.sh | sh
 ```
-
-<sub>Also works on macOS if you don't use Homebrew.</sub>
 
 <img src="assets/os/windows.svg" alt="Windows, through WSL2">
 
