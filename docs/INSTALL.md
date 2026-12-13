@@ -209,6 +209,10 @@ because plain `kern` also names an unrelated Homebrew cask and brew warns:
 limactl delete --force kern && rm -rf ~/.kern/brew ~/.kern/lima-start.log ~/.kern/docker.sock && brew uninstall getkern/tap/kern
 ```
 
+Either way Lima keeps its download cache, the Ubuntu image of about 200 MB, in
+`~/Library/Caches/lima`. `limactl prune`, run before the line, empties it (the cache of any other
+Lima VM too, which downloads again when needed).
+
 **Kern Sandbox for Python runs on the Mac itself.** `pip install kern-sandbox` finds the `kern`
 above, also from an app with no shell PATH such as an MCP client; the workspace is under
 `~/.cache/kern-sandbox`, which the VM shares. A Python `run_code` took about 70-110 ms on Apple
