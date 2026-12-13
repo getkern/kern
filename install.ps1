@@ -169,6 +169,43 @@ function Get-EmbeddedSha($url) {
     return $KernScriptSums[$name].ToLower()
 }
 
+# A download that says how far it is: one line every 5 s ("40 of 120 MB"). Invoke-WebRequest showed
+# nothing off a console, and on a slow line the distro took 43 s without a word (measured on Windows
+# 11); its progress bar, on a console, also slows Windows PowerShell 5.1's download. $false when this
+# way fails for any reason (no System.Net.Http, a proxy it does not take): Fetch then falls back to
+# Invoke-WebRequest, which reports the error.
+function Save-WithProgress($url, $dest) {
+    $client = $null; $in = $null; $out = $null
+    try {
+        Add-Type -AssemblyName System.Net.Http -ErrorAction Stop
+        $client = New-Object System.Net.Http.HttpClient
+        $client.Timeout = [TimeSpan]::FromMinutes(30)
+        $resp = $client.GetAsync($url, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+        if (-not $resp.IsSuccessStatusCode) { return $false }
+        $total = $resp.Content.Headers.ContentLength
+        $in = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+        $out = [IO.File]::Create($dest)
+        $buf = New-Object byte[] 1048576
+        $done = 0; $tick = [Diagnostics.Stopwatch]::StartNew()
+        while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+            $out.Write($buf, 0, $n); $done += $n
+            if ($tick.Elapsed.TotalSeconds -ge 5) {
+                $tick.Restart()
+                if ($total) { Info ("  {0:N0} of {1:N0} MB" -f ($done / 1MB), ($total / 1MB)) }
+                else { Info ("  {0:N0} MB so far" -f ($done / 1MB)) }
+            }
+        }
+        if ($total -and $done -ne $total) { return $false }
+        return $true
+    } catch {
+        return $false
+    } finally {
+        if ($out) { $out.Dispose() }
+        if ($in) { $in.Dispose() }
+        if ($client) { $client.Dispose() }
+    }
+}
+
 function Fetch($url, $dest, $envName, $fileName, $what, $target) {
     $local = Resolve-Local $envName $fileName
     if ($local) {
@@ -178,8 +215,12 @@ function Fetch($url, $dest, $envName, $fileName, $what, $target) {
         return
     }
     Info "downloading $what..."
-    try { Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing }
-    catch { Die "could not download $what from $url ($($_.Exception.Message))" }
+    if (-not (Save-WithProgress $url $dest)) {
+        $pp = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
+        try { Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing }
+        catch { Die "could not download $what from $url ($($_.Exception.Message))" }
+        finally { $ProgressPreference = $pp }
+    }
     if ($env:KERN_SKIP_VERIFY -eq '1') {
         Warn "KERN_SKIP_VERIFY=1 -- skipping checksum for $what"
         Note-Check $what 'NOT verified (KERN_SKIP_VERIFY=1)'

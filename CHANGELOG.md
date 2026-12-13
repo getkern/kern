@@ -23,6 +23,9 @@ both halves of that rule, so removing one from the parser fails the build by nam
 
 ### Fixed
 
+- **The Windows installer says how far a download is.** One line every 5 s ("40 of 120 MB") while
+  the distro and `kern.exe` download; before, a slow line showed nothing for 43 s (measured on
+  Windows 11). If that way of downloading fails, the installer falls back to the old one.
 - **`compose up --remove-orphans` removes the orphans.** The flag was parsed for `up` and named in
   `kern compose --help`, and only `down` acted on it: an `up` after a service was renamed or removed
   in the file left the old box running, still holding its ports. `up --remove-orphans` now stops and
