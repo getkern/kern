@@ -430,7 +430,7 @@ installs its own unit.
 | | |
 |---|---|
 | **Verbs** | `up`, `down`, `stop`, `start`, `restart`, `ps`, `logs`, `build`, `pull`, `config`, `watch`, `port`, `systemd`, `run`, `cp`, `exec`, `wait`, `events`, `images`, `push`, `rm`, `top`, `version`, `kill`, `scale`. `create` is refused (`up` creates a stack) |
-| **`up`** | `-d`, `--wait`, `--wait-timeout`, `--exit-code-from`, `--abort-on-container-exit`, `--no-deps`, `--build`, `--no-build`, `--pull`, `--quiet-pull`, `--force-recreate`, `--no-recreate`, `-V`, `--scale` |
+| **`up`** | `-d`, `--wait`, `--wait-timeout`, `--exit-code-from`, `--abort-on-container-exit`, `--no-deps`, `--build`, `--no-build`, `--pull`, `--remove-orphans`, `--quiet-pull`, `--force-recreate`, `--no-recreate`, `-V`, `--scale` |
 | **`down` / `run`** | `-v`, `--remove-orphans`, `-t`, `--rmi local\|all` · `-d`, `--rm`, `-T`, `--name`, `--entrypoint`, `-e`, `--user`, `--pull`, `--no-deps` |
 | **`logs` / `ps`** | `--tail`, `-f`, `-t`, `--since`, `--until`, `--no-log-prefix` · `-q`, `--services`, `--format json`, a template, or `table ...` |
 | **Everywhere** | `-p`, `--env-file`, `--profile`, `--build-arg`, `--project-root`, `--flag=value` |
