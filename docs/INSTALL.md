@@ -46,6 +46,14 @@ kern doctor --apparmor-profile | sudo tee /etc/apparmor.d/kern >/dev/null
 sudo apparmor_parser -r /etc/apparmor.d/kern
 ```
 
+**Ubuntu 22.04 (and JetPack 6 on a Jetson) has no `passt` package:** a box starts without outbound
+network, and kern says so. pasta builds from its source in about 20 seconds (measured on a Jetson Orin
+Nano), and x86_64 also has static builds at [passt.top/builds](https://passt.top/builds/latest/x86_64/):
+
+```sh
+git clone --depth 1 https://passt.top/passt && cd passt && make && sudo make install
+```
+
 **SELinux hosts whose policy refuses pasta (openSUSE Leap 16):** boxes get no internet until kern is
 labelled as a container runtime. The script does it where needed; for any other install, `kern doctor`
 says whether this host needs it:
