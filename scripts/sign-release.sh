@@ -95,13 +95,63 @@ fetch() {
     "https://api.github.com/repos/$repo/releases/assets/$id" -o "$2"
 }
 
+# THE INSTALLERS AND THE PACKAGES (from 0.63.1 on): install.sh and install.ps1 carry the release's
+# digests, written by the release workflow (scripts/stamp-installers.py), and getkern.dev serves them
+# after checking their signature. An older release has none of them and is signed as before.
+extras=""
+if [ -n "$(asset_id install.sh)" ]; then
+  extras=1
+fi
+
+# Every digest a stamped installer carries must be the digest of the file just downloaded and checked
+# here, and its version this release's: an installer is signed only if it promises these bytes.
+check_stamp() {
+  python3 -I - "$1" "$ver" "$work" <<'PY'
+import hashlib, os, re, sys
+path, ver, work = sys.argv[1:4]
+text = open(path, encoding="utf-8").read()
+lines = text.split("\n")
+b = [i for i, l in enumerate(lines) if l.strip().endswith("@@KERN-STAMP-BEGIN@@")]
+e = [i for i, l in enumerate(lines) if l.strip().endswith("@@KERN-STAMP-END@@")]
+if len(b) != 1 or len(e) != 1:
+    sys.exit("%s: no single stamp block" % path)
+block = "\n".join(lines[b[0] + 1:e[0]])
+vm = re.search(r"""(?:script_ver="|\$KernScriptVer = ')([0-9.]+)["']""", block)
+if not vm or vm.group(1) != ver:
+    sys.exit("%s: stamped for %s, not %s" % (path, vm.group(1) if vm else "no version", ver))
+pairs = re.findall(r"([0-9a-f]{64})  (kern-[A-Za-z0-9_.-]+)", block)
+pairs += [(d, n) for n, d in re.findall(r"'(kern-[A-Za-z0-9_.-]+)' = '([0-9a-f]{64})'", block)]
+if not pairs:
+    sys.exit("%s: the stamp carries no digest" % path)
+for digest, name in pairs:
+    f = os.path.join(work, name)
+    if not os.path.isfile(f):
+        sys.exit("%s: stamps %s, which is not among the files signed here" % (path, name))
+    got = hashlib.sha256(open(f, "rb").read()).hexdigest()
+    if got != digest:
+        sys.exit("%s: stamps %s as %s, the release's file is %s" % (path, name, digest, got))
+print("   stamp checked: %d digests, version %s" % (len(pairs), ver))
+PY
+}
+
 # file and the target its signed comment names
-for pair in \
+set -- \
   "kern-x86_64-unknown-linux-musl.tar.gz x86_64-unknown-linux-musl" \
   "kern-aarch64-unknown-linux-musl.tar.gz aarch64-unknown-linux-musl" \
   "kern-windows-x86_64.exe x86_64-pc-windows-gnu" \
   "kern-wsl-rootfs.tar.gz x86_64-wsl-rootfs" \
-  "kern.spdx.json sbom"; do
+  "kern.spdx.json sbom"
+if [ -n "$extras" ]; then
+  set -- "$@" \
+    "kern_${ver}_amd64.deb x86_64-deb" \
+    "kern_${ver}_arm64.deb aarch64-deb" \
+    "kern-${ver}-1.x86_64.rpm x86_64-rpm" \
+    "kern-${ver}-1.aarch64.rpm aarch64-rpm" \
+    "install.sh installer" \
+    "install.ps1 installer" \
+    "uninstall.ps1 installer"
+fi
+for pair in "$@"; do
   file="${pair%% *}"
   target="${pair#* }"
   echo "== $file"
@@ -113,6 +163,14 @@ for pair in \
     echo "sign-release: $file does not match its .sha256 ($got, release says $want): not signing" >&2
     exit 1
   }
+  case "$file" in
+    install.sh | install.ps1)
+      check_stamp "$work/$file" || {
+        echo "sign-release: $file does not carry this release's digests: not signing" >&2
+        exit 1
+      }
+      ;;
+  esac
   comment="kern-release v1 version=$ver target=$target file=$file"
   minisign -S -s "$key" -m "$work/$file" -x "$work/$file.minisig" -t "$comment"
   ok=""
@@ -138,6 +196,17 @@ for pair in \
     "https://uploads.github.com/repos/$repo/releases/$release_id/assets?name=$file.minisig" >/dev/null
   echo "   signed and attached: $file.minisig"
 done
+
+# THE HOMEBREW FORMULA AND THE WINGET MANIFEST, from the files just checked and signed: their
+# digests come from nowhere else. Written for the owner to publish (the tap repository, and a pull
+# request to microsoft/winget-pkgs after review); nothing is sent from here.
+if [ -n "$extras" ]; then
+  out="${KERN_SIGN_OUT:-$HOME/kern-release-out}/$tag"
+  mkdir -p "$out"
+  sh "$(dirname "$0")/homebrew-formula.sh" "$tag" "$work" > "$out/kern.rb"
+  python3 -I "$(dirname "$0")/winget-manifest.py" "$ver" "$work/kern-windows-x86_64.exe" "$out/winget"
+  echo "written for publishing: $out/kern.rb (tap: Formula/kern.rb), $out/winget/ (winget-pkgs)"
+fi
 
 if [ "$draft" = 1 ]; then
   if [ "${KERN_SIGN_NO_PUBLISH:-}" = 1 ]; then

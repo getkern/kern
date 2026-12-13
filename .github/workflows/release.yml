@@ -406,6 +406,75 @@ jobs:
           ./linux/kern browser release-check --network none --json
           ./linux/kern browser rm release-check
 
+  installers:
+    # install.sh AND install.ps1 WITH THE RELEASE'S DIGESTS WRITTEN IN (scripts/stamp-installers.py):
+    # a stamped installer installs its own release and checks each file against the digest it carries,
+    # so a file swapped on the download server is refused even where minisign is not installed. The
+    # owner's `sign-release.sh` signs these three files with the rest, after checking that every digest
+    # in them is the release's; getkern.dev then serves exactly them (deploy.sh checks the signature).
+    name: installers (stamped with the release's digests)
+    needs: [build, windows]
+    if: >-
+      !cancelled()
+      && needs.build.result == 'success'
+      && needs.windows.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          path: assets
+          merge-multiple: true
+      - name: Stamp install.sh and install.ps1
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -eu
+          python3 scripts/stamp-installers.py "${TAG#v}" assets installers
+          sh -n installers/install.sh
+          grep -q "^script_ver=\"${TAG#v}\"$" installers/install.sh
+          ls -l installers
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: extra-installers
+          path: |
+            installers/install.sh
+            installers/install.sh.sha256
+            installers/install.ps1
+            installers/install.ps1.sha256
+            installers/uninstall.ps1
+            installers/uninstall.ps1.sha256
+
+  packages:
+    # THE .deb AND .rpm OF THE RELEASE (scripts/build-packages.sh), x86_64 and arm64: the release's
+    # own static binary at /usr/bin/kern, byte for byte, plus (the .deb) kern's AppArmor profile, so a
+    # stock Ubuntu starts a box right after `apt install`. Signed by the owner with the rest.
+    name: packages (.deb, .rpm)
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*-linux-musl
+          path: assets
+          merge-multiple: true
+      - name: Install rpmbuild
+        run: sudo apt-get update -q && sudo apt-get install -y -q rpm
+      - name: Build the packages
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -eu
+          sh scripts/build-packages.sh "${TAG#v}" assets packages
+          ls -l packages
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: extra-packages
+          path: packages/*
+
   publish:
     # ONE STEP PUTS EVERY ASSET ON THE RELEASE, AND A NEW RELEASE IS A DRAFT. The owner signs the
     # draft (`sh scripts/sign-release.sh vX.Y.Z`, the key never leaves their machine) and the script
@@ -413,12 +482,14 @@ jobs:
     # releases on, nothing can be added or swapped after that. A draft that already exists (a
     # dispatch rebuilding one) gets the files uploaded over; a published release is refused.
     name: publish (draft)
-    needs: [build, windows, sbom]
+    needs: [build, windows, sbom, installers, packages]
     if: >-
       !cancelled()
       && needs.build.result == 'success'
       && needs.windows.result == 'success'
       && needs.sbom.result == 'success'
+      && needs.installers.result == 'success'
+      && needs.packages.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -432,6 +503,13 @@ jobs:
         with:
           name: kern.spdx.json
           path: assets
+      # `extra-*`, not `release-*`: the SBOM job reads every `release-*` file and refuses one it does
+      # not describe, and these two jobs may finish before it starts.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: extra-*
+          path: assets
+          merge-multiple: true
       - name: Create the draft, or update the existing release
         env:
           GH_TOKEN: ${{ github.token }}

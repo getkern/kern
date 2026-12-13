@@ -1,50 +1,80 @@
-# Homebrew formula for kern, the template `scripts/homebrew-formula.sh <tag>` fills in, for
-# homebrew-core (Formula/k/kern.rb), so that a Mac installs kern with
+# Homebrew formula for kern, for the tap getkern/homebrew-tap (Formula/kern.rb):
 #
-#   brew install kern
+#   brew install getkern/tap/kern
 #
-# kern is a Linux runtime. On a Mac it runs in a small Lima VM, as Colima and Podman do: this
-# formula installs a `kern` command and Lima, and the first `kern` makes the VM and installs kern
-# @VERSION@ inside it with the same install.sh the one-line install runs. After `brew upgrade`, the
-# next `kern` installs the new version in the VM.
+# Filled by `scripts/homebrew-formula.sh <tag> <dir>`, which `scripts/sign-release.sh` runs on the
+# release files it has just checked and signed: every digest below is of a signed file.
+#
+# kern is a Linux runtime. On a Mac it runs in a small Lima VM: this formula installs Lima and a
+# `kern` command, and the first `kern` (and the first after an upgrade) makes the VM and installs kern
+# @VERSION@ in it with the release's own install.sh, the same as the one-line install. On Linux the
+# release's static binary is installed as is.
 class Kern < Formula
-  desc "Rootless container runtime and sandbox with Docker's commands"
+  desc "Rootless container runtime and sandbox for AI agents"
   homepage "https://getkern.dev"
-  url "https://github.com/getkern/kern/archive/refs/tags/v@VERSION@.tar.gz"
-  sha256 "@SHA256@"
   license "Apache-2.0"
 
-  depends_on "lima"
-  depends_on :macos
+  on_macos do
+    on_arm do
+      url "https://github.com/getkern/kern/releases/download/v@VERSION@/install.sh"
+      sha256 "@SHA_INSTALL_SH@"
+    end
+    on_intel do
+      url "https://github.com/getkern/kern/releases/download/v@VERSION@/install.sh"
+      sha256 "@SHA_INSTALL_SH@"
+    end
+    depends_on "lima"
+  end
+
+  on_linux do
+    on_intel do
+      url "https://github.com/getkern/kern/releases/download/v@VERSION@/kern-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "@SHA_LINUX_X86_64@"
+    end
+    on_arm do
+      url "https://github.com/getkern/kern/releases/download/v@VERSION@/kern-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "@SHA_LINUX_AARCH64@"
+    end
+  end
 
   def install
-    libexec.install "install.sh"
-    (bin/"kern").write <<~SH
-      #!/bin/sh
-      # kern from Homebrew: the Lima VM and kern @VERSION@ in it are made by the first command (and
-      # again after an upgrade), with Homebrew's copy of install.sh; then every command runs there.
-      set -eu
-      v="@VERSION@"
-      dir="$HOME/.kern/brew"
-      if [ ! -x "$dir/kern" ] || [ "$(cat "$dir/version" 2>/dev/null)" != "$v" ]; then
-        echo "kern: setting up kern $v in its Lima VM (once; after an upgrade, a few seconds)" >&2
-        KERN_INSTALL_DIR="$dir" KERN_VERSION="v$v" sh "#{libexec}/install.sh" >&2
-        printf '%s\\n' "$v" > "$dir/version"
-      fi
-      exec "$dir/kern" "$@"
-    SH
+    if OS.mac?
+      libexec.install "install.sh"
+      (bin/"kern").write <<~SH
+        #!/bin/sh
+        # kern from Homebrew: the Lima VM and kern #{version} in it are made by the first command (and
+        # again after an upgrade), with the release's install.sh; then every command runs there.
+        set -eu
+        v="#{version}"
+        dir="$HOME/.kern/brew"
+        if [ ! -x "$dir/kern" ] || [ "$(cat "$dir/version" 2>/dev/null)" != "$v" ]; then
+          echo "kern: setting up kern $v in its Lima VM (once; after an upgrade, a few seconds)" >&2
+          KERN_INSTALL_DIR="$dir" KERN_VERSION="v$v" sh "#{libexec}/install.sh" >&2
+          printf '%s\\n' "$v" > "$dir/version"
+        fi
+        exec "$dir/kern" "$@"
+      SH
+    else
+      bin.install "kern"
+    end
   end
 
   def caveats
-    <<~EOS
-      The first `kern` makes kern's Lima VM (Ubuntu 24.04 minimal, about 200 MB, once).
-      `brew uninstall kern` leaves the VM and its images; to remove them too:
-        limactl delete --force kern && rm -r ~/.kern/brew
-    EOS
+    on_macos do
+      <<~EOS
+        The first `kern` makes kern's Lima VM (Ubuntu, about 200 MB, once).
+        `brew uninstall kern` leaves the VM and its images; to remove them too:
+          limactl delete --force kern && rm -r ~/.kern/brew
+      EOS
+    end
   end
 
   test do
-    system "sh", "-n", libexec/"install.sh"
-    system "sh", "-n", bin/"kern"
+    if OS.mac?
+      system "sh", "-n", libexec/"install.sh"
+      system "sh", "-n", bin/"kern"
+    else
+      assert_match version.to_s, shell_output("#{bin}/kern --version")
+    end
   end
 end
