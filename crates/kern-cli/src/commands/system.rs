@@ -1531,8 +1531,13 @@ pub fn uninstall(yes: bool, keep_images: bool) -> Result<(), Error> {
     items.sort_by_key(|i| i.what == "the kern binary");
     let (mut done, mut failed) = (0usize, Vec::new());
     for i in &items {
-        let r = if i.path.is_dir() {
-            std::fs::remove_dir_all(&i.path)
+        // THROUGH THE ID-MAPPED NAMESPACE WHEN NEEDED, as `kern rmi` removes an image: an image's
+        // layers keep their own owners (redis's /data, node's /home/node), subuids this user cannot
+        // unlink as itself. MEASURED on 0.63.2 (a Jetson, 14/12): `--yes` left the 3.9 GB image
+        // cache and the runtime directory with "Operation not permitted" and still ended "nothing
+        // else is left", exit 0.
+        let r = if i.path.is_dir() && !i.is_symlink {
+            super::remove_tree_mapped(&i.path)
         } else {
             std::fs::remove_file(&i.path)
         };
@@ -1618,7 +1623,7 @@ pub fn uninstall(yes: bool, keep_images: bool) -> Result<(), Error> {
             y = p.y,
             z = p.z
         );
-    } else if rules_left.is_empty() {
+    } else if rules_left.is_empty() && failed.is_empty() {
         println!(
             "{d}{anchor_note}; nothing else is left.{z}",
             d = p.d,
@@ -1644,6 +1649,14 @@ pub fn uninstall(yes: bool, keep_images: bool) -> Result<(), Error> {
                 z = p.z
             );
         }
+    }
+    // What could not be removed is an error, so `kern uninstall --yes && echo done` does not say
+    // done over a cache still on disk.
+    if !failed.is_empty() {
+        return Err(Error::Sandbox(format!(
+            "uninstall incomplete: {} item(s) could not be removed (listed above)",
+            failed.len()
+        )));
     }
     Ok(())
 }
