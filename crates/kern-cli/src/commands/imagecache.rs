@@ -1222,6 +1222,24 @@ pub(crate) fn is_safe_stem(s: &str) -> bool {
 }
 
 /// The on-disk artifacts of cached image `<stem>`: the flat rootfs dir, a single-diff dir, and the
+/// The exclusive lock on cache entry `safe`, held for as long as the returned file lives: every writer
+/// of an entry (a pull, a `load`) takes it, so one never replaces or clears what another is writing.
+///
+/// MEASURED (14/12, a cluster on a host without internet, then reproduced): a `kern kube load` that
+/// ran while the node's own pull of the same image was still waiting on DNS put the image in place,
+/// and the failing pull then removed the directory it thought it had made, the loaded one: the
+/// entry kept its sidecars and lost its root, the CRI listed it with no id, and the pod stayed in
+/// `ImageInspectError` for good. `load` took no lock.
+pub(crate) fn entry_lock(cache: &std::path::Path, safe: &str) -> Result<std::fs::File, Error> {
+    let lock = std::fs::File::create(cache.join(format!("{safe}.lock")))
+        .map_err(|e| Error::Oci(format!("image lock: {e}")))?;
+    // SAFETY: `flock` on a descriptor this function owns, with a documented constant.
+    if unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) } != 0 {
+        return Err(Error::Oci("could not acquire the image's lock".into()));
+    }
+    Ok(lock)
+}
+
 /// `.layers`/`.base`/`.image`/`.ok`/`.lock` sidecars. ONE place owns this list so every remover (`rmi`,
 /// untag, temp-stage drop) deletes the SAME set and can't drift - a leaked `.base`/`.image` would
 /// otherwise linger and misclassify a later same-name pull. Best-effort; a missing artifact is fine.
@@ -2069,7 +2087,6 @@ pub(crate) fn pull_to_cache(
     image: &str,
     policy: PullPolicy,
 ) -> Result<(String, kern_oci::ImageConfig), Error> {
-    use std::os::unix::io::AsRawFd;
     let cache = cache_dir();
     // ANOTHER PLATFORM IS ANOTHER IMAGE: its own cache entry and its own download, so an arm64
     // `alpine` fetched for a `--platform linux/arm64` build never replaces the amd64 one a box runs.
@@ -2156,11 +2173,8 @@ pub(crate) fn pull_to_cache(
     // Serialize concurrent pulls of the SAME image: take an exclusive lock, then re-check the
     // sentinel (another process may have completed the pull while we waited). Different images
     // use different lock files, so they still pull in parallel.
-    let lock = std::fs::File::create(cache.join(format!("{safe}.lock")))
-        .map_err(|e| Error::Oci(format!("pull lock: {e}")))?;
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(Error::Oci("could not acquire pull lock".into()));
-    }
+    // Named, not `_`: held until this function returns (it drops at the end).
+    let _lock = entry_lock(&cache, &safe)?;
     if policy == PullPolicy::Always {
         // THE SAME IMAGE IS NOT DOWNLOADED AGAIN, as docker does not: the manifest is read, and when
         // the config digest it names is the one this cache holds, the entry is current. See

@@ -1229,6 +1229,10 @@ pub fn load(input: Option<&str>) -> Result<(), Error> {
         };
         let safe = sanitize_ref(primary);
         let dest = cache.join(&safe);
+        // THE ENTRY'S LOCK, as a pull of it holds: a pull still running (waiting on a registry)
+        // finishes, or fails and clears what it made, before this replaces the entry. See
+        // `imagecache::entry_lock`. Held until the entry is sealed.
+        let _lock = super::imagecache::entry_lock(&cache, &safe)?;
         clear_for_replace(&cache, &safe);
         // Place the assembled rootfs as the image's cache dir + write the sentinel and config sidecar,
         // the exact on-disk shape of a flat pulled image (so `box --image <tag>` / `images` see it).
