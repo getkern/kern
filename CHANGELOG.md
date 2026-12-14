@@ -34,7 +34,8 @@ and `curl -fsSL https://getkern.dev/uninstall.sh | sh` removes it on Linux and m
   included, removed in under a second, no process left.
 - **`kern uninstall` on Windows.** It went to the distro too. `kern.exe` now carries the release's
   `uninstall.ps1` and runs it: the distro, `kern.exe`'s folder and the PATH entry (334 ms for the dry
-  run, 2.6 s for `--yes`, measured on Windows 10).
+  run, 2.6 s for `--yes`, measured on Windows 10). From a terminal inside that folder, which Windows
+  will not let go, it removes nothing and says so, rather than leaving the folder without its distro.
 - **`uninstall.sh`**, on getkern.dev and signed with each release, for a `kern` that is not at hand
   or older than this: `kern uninstall` on Linux, the Mac removal above on a Mac.
 

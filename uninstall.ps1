@@ -137,6 +137,18 @@ function Invoke-Uninstall {
         return $true
     }
 
+    # A TERMINAL INSIDE THE FOLDER holds it: Windows refuses to delete a folder that is a process's
+    # current directory, and this script's is the caller's. MEASURED (Windows 10, from kern.exe with
+    # the prompt in that folder): the distro was unregistered and the folder stayed, half removed.
+    # Refused before anything is touched.
+    $here = [IO.Path]::GetFullPath($PWD.ProviderPath).TrimEnd('\') + '\'
+    $inst = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\') + '\'
+    if ($hasDir -and $here.StartsWith($inst, [StringComparison]::OrdinalIgnoreCase)) {
+        Warn "this terminal is inside $InstallDir, and Windows will not delete a folder in use."
+        Warn "nothing was removed: leave it first (cd ~), then run the same command again."
+        return $false
+    }
+
     $failed = @()
 
     if ($distro -and -not $KeepDistro) {
@@ -196,4 +208,7 @@ function Invoke-Uninstall {
 
 if (-not (Invoke-Uninstall)) {
     Warn "uninstall INCOMPLETE - nothing above was silently accepted."
+    # Run by kern.exe (`powershell -File`), an exit code is how its caller learns it; never under
+    # `irm | iex`, where `exit` would close the user's window.
+    if ($env:KERN_UNINSTALL_VIA) { exit 1 }
 }
