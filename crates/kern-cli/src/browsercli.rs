@@ -581,7 +581,15 @@ fn run_argv(
     a.extend(["-e".into(), format!("KERN_BROWSER_ALLOW_ORIGINS={origins}")]);
     if let Some(d) = desktop {
         publish(&mut a, d.port, 6080, v6);
+        // `localhost` FOR THE IPv6 LOOPBACK TOO, in this box only. x11vnc's `-localhost` also asks
+        // for `localhost` as an IPv6 address at its start; a box's hosts file names `::1` only as
+        // `ip6-localhost` (kern's rule for every box, see `setup_etc_identity`), so the question
+        // went to the network's DNS. MEASURED 14/12: on a router that does not answer it, 10.0 s
+        // (two 5 s timeouts) before the desktop took its first connection, every cold start; with
+        // the line, 0 ms. The browser box runs no `wget localhost` check the rule protects.
         a.extend([
+            "--add-host".into(),
+            "localhost:::1".into(),
             "-e".into(),
             "KERN_BROWSER_DESKTOP=1".into(),
             "-e".into(),
@@ -2125,6 +2133,13 @@ mod tests {
         };
         let a = run_argv(&v, 1, Some(&d), false, None).join(" ");
         assert!(a.contains("KERN_BROWSER_DESKTOP_TTL=1800"), "{a}");
+        assert!(a.contains("--add-host localhost:::1"), "{a}");
+        assert!(
+            !run_argv(&v, 1, None, false, None)
+                .join(" ")
+                .contains("--add-host"),
+            "only a desktop needs it"
+        );
         let mut r = Record {
             port: 1,
             desktop: Some(d),
