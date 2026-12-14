@@ -19,6 +19,53 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
+## Unreleased
+
+`kern uninstall` removes kern on a Mac and on Windows too, `kern self-update` updates it on a Mac,
+and `curl -fsSL https://getkern.dev/uninstall.sh | sh` removes it on Linux and macOS.
+
+### Added
+
+- **`kern uninstall` on a Mac.** It went to the VM like any command, and removed only kern's files
+  inside it. It now removes what kern put on the Mac, the VM first: the Lima VM, Lima when the
+  installer downloaded it, the Ubuntu image in Lima's download cache, the `kern` command, what
+  `kern compat docker enable` set up, and after Homebrew the `getkern/tap/kern` package. A dry run
+  unless `--yes`; a running box is refused, as on Linux. Measured on a Mac mini: 1.9 GB, the VM
+  included, removed in under a second, no process left.
+- **`kern uninstall` on Windows.** It went to the distro too. `kern.exe` now carries the release's
+  `uninstall.ps1` and runs it: the distro, `kern.exe`'s folder and the PATH entry (334 ms for the dry
+  run, 2.6 s for `--yes`, measured on Windows 10).
+- **`uninstall.sh`**, on getkern.dev and signed with each release, for a `kern` that is not at hand
+  or older than this: `kern uninstall` on Linux, the Mac removal above on a Mac.
+
+### Fixed
+
+- **`kern self-update` on a Mac.** It ended "cannot write /usr/local/bin ... e.g. `sudo kern
+  self-update`", the VM's kern being root's: on a Mac it now runs the release's installer again
+  (2 s, the VM kept), or `brew upgrade` after Homebrew, and `--check` answers.
+- **`kern uninstall --yes` removes an image cache whose layers belong to other users.** Files an
+  image's layers own as another user (apt's `partial` directories in a Debian image) were refused
+  with "Operation not permitted", and the command still ended "nothing else is left", exit 0: 3.8 GB
+  stayed on a Jetson. They are removed now as `kern rmi` removes them, and anything left is an error.
+- **`kern uninstall` names a kern binary it leaves.** Installed with `KERN_INSTALL_DIR`, the binary
+  was left in place and the command ended "nothing else is left"; it now says where it is and how to
+  remove it.
+- **`uninstall.ps1` removes the install the same variables point at.** Beside a trial install
+  (`KERN_WSL_DISTRO`, `KERN_INSTALL_DIR`, `KERN_DISTRO_DIR`, which `install.ps1` reads), it took the
+  fixed names and unregistered the user's own `kern` distro, with its images and volumes. It now
+  removes the trial one, and only that; with none of them set it does what it did.
+- **`install.sh` says it needs `awk`.** A minimal openSUSE has none, and the install stopped at
+  "awk: command not found", exit 127.
+- **`kern load` waits for a pull of the same image instead of racing it.** A load that ran while a
+  pull of that image was failing had its image removed by the pull's cleanup. Both now take the
+  entry's lock.
+- **`kern browser ls` lists a browser whose start was killed before it answered.**
+- **The first `kern browser` on a new machine waits for the image before its 60 seconds start.** The
+  deadline counted from the command, the image's download inside it: from an empty home on a Mac the
+  first browser ended "did not become ready in 60 s" at 61 s.
+- **`kern browser --desktop` shows its first frame in 0.5 s, not 11.** The desktop's VNC server
+  looked `localhost` up as an IPv6 address in DNS at every start; the box now names `::1` itself.
+
 ## kern sandbox 0.5.1 - 2026-12-14
 The Python Linux wheels and the Node package carry kern 0.63.2 (0.5.0 carried 0.63.0): `--restart`
 boxes that come back after a reboot or a killed supervisor (0.63.1) and `compose up --remove-orphans`
