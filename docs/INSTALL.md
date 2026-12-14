@@ -201,8 +201,9 @@ That `kern` starts the VM when needed and runs kern in it:
 To remove it, the VM and its images included, from the line or from Homebrew: `kern uninstall`
 shows what it would remove, `kern uninstall --yes` removes it. That is the Lima VM, Lima when the
 installer downloaded it, the Ubuntu image in Lima's download cache, the `kern` command and what
-`kern compat docker enable` set up; after Homebrew, the `getkern/tap/kern` package too. A Lima that Homebrew installed stays, and the uninstall names it.
-With a kern older than 0.63.3, or none on PATH:
+`kern compat docker enable` set up; after Homebrew, the `getkern/tap/kern` package too, and with it
+the Lima Homebrew installed for kern only. Any other Lima stays, and the uninstall names it. With a
+kern older than 0.63.5, or none on PATH:
 
 ```sh
 curl -fsSL https://getkern.dev/uninstall.sh | sh -s -- --yes
@@ -239,7 +240,7 @@ The same command on Linux, on a Mac (the VM included, see [macOS](#macos)) and o
 it removes the distro, `kern.exe` and its PATH entry. From a Linux package: `sudo apt remove kern`,
 `sudo dnf remove kern`.
 
-When `kern` is not at hand, or is older than 0.63.3, on Linux and macOS:
+When `kern` is not at hand, or is older than 0.63.5, on Linux and macOS:
 
 ```sh
 curl -fsSL https://getkern.dev/uninstall.sh | sh            # shows what it would remove

@@ -36,7 +36,8 @@ kern_mac_uninstall() {
   size() { du -sk "$1" 2>/dev/null | awk '{ k = $1; if (k >= 1048576) printf "%.1f GB", k / 1048576; else if (k >= 1024) printf "%.0f MB", k / 1024; else printf "%d kB", k }'; }
   # The Mac `kern` commands: a file is kern's when its second line is the header install.sh writes.
   shims=
-  for f in "${KERN_INSTALL_DIR:-$HOME/.local/bin}/kern" "$HOME/.kern/brew/kern"; do
+  # (Homebrew's is ~/.kern/brew/kern, removed with that folder, listed below.)
+  for f in "${KERN_INSTALL_DIR:-$HOME/.local/bin}/kern"; do
     [ -f "$f" ] && sed -n 2p "$f" 2>/dev/null | grep -q '^# kern on macOS: runs kern inside the Lima VM' &&
       shims="$shims $f"
   done
@@ -102,7 +103,11 @@ kern_mac_uninstall() {
   if [ -z "$yes" ]; then
     echo
     echo "nothing was removed. to remove it: $how --yes"
-    if ! echo " $owned " | grep -q ' lima ' && command -v limactl >/dev/null 2>&1; then
+    # A Lima Homebrew installed only as kern's dependency goes with the package: `brew uninstall`
+    # removes it (MEASURED on the Mac mini, Homebrew 5). One the user asked for stays.
+    if [ -n "$brewed" ] && ! brew list --installed-on-request 2>/dev/null | grep -qx lima; then
+      echo "Homebrew installed Lima for kern only, and removes it with the package"
+    elif ! echo " $owned " | grep -q ' lima ' && command -v limactl >/dev/null 2>&1; then
       echo "not touched: Homebrew's Lima ($(command -v limactl)): brew uninstall lima, when nothing else needs it"
     fi
     [ -d "$HOME/.kern/mac" ] && echo "not touched: $HOME/.kern/mac, not made by the installer"
