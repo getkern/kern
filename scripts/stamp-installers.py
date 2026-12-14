@@ -123,12 +123,13 @@ def main(argv):
         ps1 = f.read()
     write(os.path.join(out_dir, "install.sh"), stamp_sh(sh, version, digests))
     write(os.path.join(out_dir, "install.ps1"), stamp_ps1(ps1, version, digests))
-    shutil.copyfile(os.path.join(root, "uninstall.ps1"), os.path.join(out_dir, "uninstall.ps1"))
-    write(os.path.join(out_dir, "uninstall.ps1"),
-          open(os.path.join(out_dir, "uninstall.ps1"), encoding="utf-8", newline="").read())
+    # The uninstallers carry no digest: copied as they are, each with its .sha256.
+    for u in ("uninstall.ps1", "uninstall.sh"):
+        shutil.copyfile(os.path.join(root, u), os.path.join(out_dir, u))
+        write(os.path.join(out_dir, u), open(os.path.join(out_dir, u), encoding="utf-8", newline="").read())
     for n, d in digests:
         print("%s  %s" % (d, n))
-    print("stamped kern %s: install.sh, install.ps1 (+ uninstall.ps1) in %s" % (version, out_dir))
+    print("stamped kern %s: install.sh, install.ps1 (+ uninstall.ps1, uninstall.sh) in %s" % (version, out_dir))
 
 
 if __name__ == "__main__":

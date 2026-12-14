@@ -198,23 +198,15 @@ That `kern` starts the VM when needed and runs kern in it:
 - `KERN_VM` names the VM (default `kern`); `KERN_LIMA_ARGS` adds `limactl start` flags
   (`--vm-type qemu` on an Intel Mac without `vz`).
 
-To remove it, the VM and its images included, after the line:
+To remove it, the VM and its images included, from the line or from Homebrew: `kern uninstall`
+shows what it would remove, `kern uninstall --yes` removes it. That is the Lima VM, Lima when the
+installer downloaded it, the Ubuntu image in Lima's download cache, the `kern` command and what
+`kern compat docker enable` set up; after Homebrew, the `getkern/tap/kern` package too. A Lima that Homebrew installed stays, and the uninstall names it.
+With a kern older than 0.63.3, or none on PATH:
 
 ```sh
-PATH="$HOME/.kern/lima/bin:$PATH" limactl delete --force kern && rm ~/.local/bin/kern && rm -r ~/.kern
+curl -fsSL https://getkern.dev/uninstall.sh | sh -s -- --yes
 ```
-
-After Homebrew, the VM first: `brew uninstall` also removes a Lima it installed for kern, and the
-VM is then left running with no `limactl` to stop it (measured on the Mac mini). The full name,
-because plain `kern` also names an unrelated Homebrew cask and brew warns:
-
-```sh
-limactl delete --force kern && rm -rf ~/.kern/brew ~/.kern/lima-start.log ~/.kern/docker.sock && brew uninstall getkern/tap/kern
-```
-
-Either way Lima keeps its download cache, the Ubuntu image of about 200 MB, in
-`~/Library/Caches/lima`. `limactl prune`, run before the line, empties it (the cache of any other
-Lima VM too, which downloads again when needed).
 
 **Kern Sandbox for Python runs on the Mac itself.** `pip install kern-sandbox` finds the `kern`
 above, also from an app with no shell PATH such as an MCP client; the workspace is under
@@ -232,7 +224,9 @@ kern self-update --rollback   # put back the binary the last update replaced
 A kern installed by pip, npm, cargo or a package manager is updated by that tool (`brew upgrade
 kern`, `sudo apt install --only-upgrade kern`, `sudo dnf upgrade kern`); `self-update` says which
 command to run. On Windows, `kern self-update` updates the kern in the distro, then `kern.exe`,
-checking its signature first.
+checking its signature first. On a Mac it runs the release's installer again, which updates the
+`kern` command and the kern in the VM and keeps the VM (`--to X.Y.Z` installs that release); from
+Homebrew it runs `brew upgrade getkern/tap/kern`.
 
 ## Uninstall
 
@@ -241,10 +235,18 @@ kern uninstall          # shows what it would remove
 kern uninstall --yes    # removes it
 ```
 
-From a package: `brew uninstall getkern/tap/kern`, `sudo apt remove kern`, `sudo dnf remove kern`.
-On a Mac, delete kern's Lima VM before the brew uninstall: [macOS](#macos) has the line.
+The same command on Linux, on a Mac (the VM included, see [macOS](#macos)) and on Windows, where
+it removes the distro, `kern.exe` and its PATH entry. From a Linux package: `sudo apt remove kern`,
+`sudo dnf remove kern`.
 
-On Windows, in PowerShell (it shows what it would remove, and the command that removes it):
+When `kern` is not at hand, or is older than 0.63.3, on Linux and macOS:
+
+```sh
+curl -fsSL https://getkern.dev/uninstall.sh | sh            # shows what it would remove
+curl -fsSL https://getkern.dev/uninstall.sh | sh -s -- --yes # removes it
+```
+
+On Windows, in PowerShell:
 
 ```powershell
 irm https://getkern.dev/uninstall.ps1 | iex

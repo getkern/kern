@@ -14,6 +14,7 @@
 
 mod npipe;
 mod selfupdate;
+mod uninstall;
 
 use std::env;
 use std::fs;
@@ -1437,6 +1438,11 @@ fn main() {
     // `kern self-update`: the distro's kern, then this bridge, each checked by its own signature.
     if args.first().map(String::as_str) == Some("self-update") {
         exit(selfupdate::run(&args));
+    }
+    // `kern uninstall`: the distro, kern.exe's folder and the PATH entry (uninstall.ps1), not only
+    // kern inside the distro.
+    if args.first().map(String::as_str) == Some("uninstall") {
+        exit(uninstall::run(&args));
     }
     // `kern proxy trust|untrust`: the distro's half, and the Windows store of this user.
     if let Some(action) = parse_proxy(&args) {

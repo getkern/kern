@@ -433,6 +433,7 @@ jobs:
           set -eu
           python3 scripts/stamp-installers.py "${TAG#v}" assets installers
           sh -n installers/install.sh
+          sh -n installers/uninstall.sh
           grep -q "^script_ver=\"${TAG#v}\"$" installers/install.sh
           ls -l installers
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -445,6 +446,8 @@ jobs:
             installers/install.ps1.sha256
             installers/uninstall.ps1
             installers/uninstall.ps1.sha256
+            installers/uninstall.sh
+            installers/uninstall.sh.sha256
 
   packages:
     # THE .deb AND .rpm OF THE RELEASE (scripts/build-packages.sh), x86_64 and arm64: the release's

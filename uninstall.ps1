@@ -124,10 +124,15 @@ function Invoke-Uninstall {
     if (-not $Yes) {
         Write-Host ""
         Warn "nothing was removed. to actually do it:"
-        # `irm ... | iex` CANNOT take -Yes: iex receives the script as pipeline input and has no such
-        # parameter, so the flag would be a parameter-binding error on iex itself. Turning the text into
-        # a scriptblock first is what makes arguments reachable.
-        Warn '  & ([scriptblock]::Create((irm https://getkern.dev/uninstall.ps1))) -Yes'
+        if ($env:KERN_UNINSTALL_VIA) {
+            # Run by `kern uninstall` (kern.exe carries this file): the same command with --yes.
+            Warn "  $($env:KERN_UNINSTALL_VIA) --yes"
+        } else {
+            # `irm ... | iex` CANNOT take -Yes: iex receives the script as pipeline input and has no such
+            # parameter, so the flag would be a parameter-binding error on iex itself. Turning the text
+            # into a scriptblock first is what makes arguments reachable.
+            Warn '  & ([scriptblock]::Create((irm https://getkern.dev/uninstall.ps1))) -Yes'
+        }
         Info "not touched: your other WSL distros, and anything outside the folder above."
         return $true
     }
@@ -175,7 +180,13 @@ function Invoke-Uninstall {
     Write-Host ""
     if ($failed.Count -eq 0) {
         Ok "kern is uninstalled."
-        Info "a new terminal will no longer see it on PATH; this one already does not."
+        if ($env:KERN_UNINSTALL_VIA) {
+            # Run from kern.exe: this is a child PowerShell, and the terminal that typed the command
+            # keeps the PATH it started with.
+            Info "a new terminal will no longer see it on PATH."
+        } else {
+            Info "a new terminal will no longer see it on PATH; this one already does not."
+        }
         return $true
     }
     Warn "some parts could not be removed:"

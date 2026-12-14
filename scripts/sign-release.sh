@@ -169,6 +169,8 @@ if [ -n "$extras" ]; then
     "install.sh installer" \
     "install.ps1 installer" \
     "uninstall.ps1 installer"
+  # uninstall.sh from 0.63.3 on.
+  if [ -n "$(asset_id uninstall.sh)" ]; then set -- "$@" "uninstall.sh installer"; fi
 fi
 for pair in "$@"; do
   file="${pair%% *}"

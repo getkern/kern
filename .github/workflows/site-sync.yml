@@ -51,7 +51,10 @@ jobs:
           strip() { sed '/@@KERN-STAMP-BEGIN@@/,/@@KERN-STAMP-END@@/d' "$1"; }
           bad=0
           if curl -fsSL "$rel/install.sh" -o /tmp/release-install.sh 2>/dev/null; then
-            for f in install.sh install.ps1 uninstall.ps1; do
+            # uninstall.sh from 0.63.3 on: checked when the tag has it.
+            files="install.sh install.ps1 uninstall.ps1"
+            git cat-file -e "$tag:uninstall.sh" 2>/dev/null && files="$files uninstall.sh"
+            for f in $files; do
               curl -fsSL "https://getkern.dev/$f?ci=${GITHUB_RUN_ID}" -o "/tmp/served-$f"
               curl -fsSL "$rel/$f" -o "/tmp/release-$f"
               git show "$tag:$f" > "/tmp/tree-$f"

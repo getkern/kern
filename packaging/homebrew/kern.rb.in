@@ -47,6 +47,11 @@ class Kern < Formula
         set -eu
         v="#{version}"
         dir="$HOME/.kern/brew"
+        # `kern uninstall` before anything is set up: it removes the VM, so it must not make one first.
+        if [ "${1:-}" = uninstall ]; then
+          shift
+          KERN_UNINSTALL=1 exec sh "#{libexec}/install.sh" "$@"
+        fi
         if [ ! -x "$dir/kern" ] || [ "$(cat "$dir/version" 2>/dev/null)" != "$v" ]; then
           # `kern --version` answers at once: run to check the install, it made the whole VM first
           # (about a minute, seen on a new Mac, 13/12). The VM's kern is this same version.
@@ -72,9 +77,9 @@ class Kern < Formula
         The first `kern` command makes kern's Lima VM (Ubuntu, about 200 MB, once). Your home
         folder is shared with the VM, writable, so kern runs in the directory you are in.
         Lima is a dependency: brew installs it, or upgrades the one already here.
-        To remove kern with its VM and images, the VM first (brew also removes a Lima it
-        installed for kern, and with it the command that deletes the VM):
-          limactl delete --force kern && rm -rf ~/.kern/brew ~/.kern/lima-start.log ~/.kern/docker.sock && brew uninstall getkern/tap/kern
+        To remove kern with its VM and images (it shows what it removes; --yes removes it,
+        this package included):
+          kern uninstall
       EOS
     end
   end
