@@ -1045,15 +1045,43 @@ fn list(json: bool) -> Result<i32, Error> {
             }
         }
     }
+    // A BROWSER WHOSE START ENDED BEFORE IT WAS READY: its box runs and holds the name, and it has
+    // no record, which is written once it answers. MEASURED: a start killed after 0.15 s left one;
+    // `ls` said "no browsers running" while a new start of that name was refused as "already
+    // running". Listed, so the two agree, with the way to end it.
+    let incomplete: Vec<String> = crate::registry::list()
+        .into_iter()
+        .filter(|i| is_browser(&i.labels))
+        .map(|i| i.name)
+        .filter(|n| !rows.iter().any(|(r, _)| r == n))
+        .collect();
     if json {
-        println!(
-            "{}",
-            kern_common::json_array(&rows, |(n, u)| u.json(n, None))
-        );
+        let mut items: Vec<String> = rows
+            .iter()
+            .map(|(n, u)| {
+                let j = u.json(n, None);
+                format!("{},\"state\":\"ready\"}}", j.trim_end_matches('}'))
+            })
+            .collect();
+        items.extend(incomplete.iter().map(|n| {
+            format!(
+                "{{\"name\":{},\"cdp\":\"\",\"ws\":\"\",\"desktop\":null,\"desktop_https\":null,\
+                 \"desktop_view\":null,\"desktop_view_https\":null,\"desktop_expires\":null,\
+                 \"profile\":null,\"profile_readonly\":false,\"state\":\"incomplete\"}}",
+                kern_common::json_str(n)
+            )
+        }));
+        println!("[{}]", items.join(","));
         return Ok(0);
     }
-    if rows.is_empty() {
+    if rows.is_empty() && incomplete.is_empty() {
         println!("no browsers running (start one: kern browser NAME)");
+    }
+    for n in &incomplete {
+        println!("{n}");
+        println!(
+            "  not ready: its start ended before the browser answered; `kern browser rm {n}` ends it"
+        );
     }
     for (n, u) in &rows {
         println!("{n}");
