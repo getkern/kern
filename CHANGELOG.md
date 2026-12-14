@@ -19,7 +19,7 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
-## Unreleased
+## v0.63.5 - 2026-12-14
 
 `kern uninstall` removes kern on a Mac and on Windows too, `kern self-update` updates it on a Mac,
 and `curl -fsSL https://getkern.dev/uninstall.sh | sh` removes it on Linux and macOS.
