@@ -22,10 +22,20 @@ param(
     [switch]$KeepDistro
 )
 
-# These three MUST match install.ps1. `distro/` lives inside $InstallDir, so removing that folder
-# takes the downloaded rootfs with it; the registered distro is separate WSL state and needs its own step.
-$DistroName = 'kern'
-$InstallDir = Join-Path $env:LOCALAPPDATA 'kern'
+# These three MUST match install.ps1, the variables that move a trial install included: an uninstall
+# run beside a trial install (KERN_WSL_DISTRO, KERN_INSTALL_DIR, KERN_DISTRO_DIR) removes THAT install
+# and not the user's own. MEASURED (14/12, a pre-release round on a Windows 10 host): with the trial
+# variables set, this script took the fixed names, unregistered the user's `kern` distro with its
+# images, removed its kern.exe and PATH entry, and left the trial distro and folders behind.
+# `distro/` lives inside $InstallDir by default, so removing that folder takes the downloaded rootfs with
+# it; the registered distro is separate WSL state and needs its own step, and a KERN_DISTRO_DIR outside
+# the folder is removed after it.
+$InstallDir = if ($env:KERN_INSTALL_DIR) { $env:KERN_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'kern' }
+$DistroName = if ($env:KERN_WSL_DISTRO) { $env:KERN_WSL_DISTRO } else { 'kern' }
+$DistroDir  = if ($env:KERN_DISTRO_DIR) { $env:KERN_DISTRO_DIR } else { Join-Path $InstallDir 'distro' }
+# Its disk's folder, when it is not inside $InstallDir (which goes whole).
+# Compared with the separator after the folder: `...\kf633-distro` is not inside `...\kf633`.
+$OwnDistroDir = $env:KERN_DISTRO_DIR -and -not ([IO.Path]::GetFullPath($DistroDir).TrimEnd('\') + '\').StartsWith([IO.Path]::GetFullPath($InstallDir).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
 
 function Info($m) { Write-Host "kern: $m" -ForegroundColor Cyan }
 function Ok($m)   { Write-Host "kern: $m" -ForegroundColor Green }
@@ -90,8 +100,9 @@ function Invoke-Uninstall {
     $distro  = Get-KernDistro
     $hasDir  = Test-Path $InstallDir
     $hasPath = Test-UserPathHas $InstallDir
+    $hasDistroDir = $OwnDistroDir -and (Test-Path $DistroDir) -and -not $KeepDistro
 
-    if (-not $distro -and -not $hasDir -and -not $hasPath) {
+    if (-not $distro -and -not $hasDir -and -not $hasPath -and -not $hasDistroDir) {
         Ok "nothing to remove - kern is not installed for this user."
         return $true
     }
@@ -107,6 +118,7 @@ function Invoke-Uninstall {
         }
     }
     if ($hasDir)  { Info "  $InstallDir - the kern.exe bridge and the downloaded rootfs" }
+    if ($hasDistroDir) { Info "  $DistroDir - the distro's disk (KERN_DISTRO_DIR)" }
     if ($hasPath) { Info "  the user PATH entry for that folder" }
 
     if (-not $Yes) {
@@ -138,6 +150,14 @@ function Invoke-Uninstall {
             Remove-Item -Recurse -Force $InstallDir -ErrorAction Stop
             Ok "removed $InstallDir"
         } catch { $failed += "$InstallDir : $($_.Exception.Message)" }
+    }
+
+    # Looked at again: `wsl --unregister` above deletes the disk, and with it a folder it leaves empty.
+    if ($hasDistroDir -and (Test-Path $DistroDir)) {
+        try {
+            Remove-Item -Recurse -Force $DistroDir -ErrorAction Stop
+            Ok "removed $DistroDir"
+        } catch { $failed += "$DistroDir : $($_.Exception.Message)" }
     }
 
     if ($hasPath) {
