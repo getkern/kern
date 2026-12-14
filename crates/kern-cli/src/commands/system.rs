@@ -1377,7 +1377,12 @@ pub fn uninstall(yes: bool, keep_images: bool) -> Result<(), Error> {
     // The binary itself, only when it is the one running AND sits in a known install location. In
     // /usr/bin it is a package's (the kern .deb or .rpm installs there): removed by hand, the package
     // manager would still list a kern whose file is gone, so it is named with that tool's command.
+    // ONE ANYWHERE ELSE IS NAMED, NOT REMOVED: it may be a build in a source tree, and it may be where
+    // the installer put it (`KERN_INSTALL_DIR`). MEASURED (14/12, the pre-release install round on a
+    // Jetson): installed with KERN_INSTALL_DIR, `kern uninstall --yes` left the binary and ended
+    // "nothing else is left".
     let mut packaged = None;
+    let mut binary_left = None;
     if let (Some(exe), Some(h)) = (std::env::current_exe().ok(), crate::global_env("HOME")) {
         if is_installed_binary(&exe, std::path::Path::new(&h)) {
             if exe.parent() == Some(std::path::Path::new("/usr/bin")) {
@@ -1385,6 +1390,8 @@ pub fn uninstall(yes: bool, keep_images: bool) -> Result<(), Error> {
             } else {
                 push(exe, "the kern binary", false);
             }
+        } else {
+            binary_left = Some(exe);
         }
     }
     if let Some(exe) = &packaged {
@@ -1601,7 +1608,17 @@ pub fn uninstall(yes: bool, keep_images: bool) -> Result<(), Error> {
             rules_left.push(spec);
         }
     }
-    if rules_left.is_empty() {
+    if let Some(exe) = binary_left.as_ref().filter(|_| rules_left.is_empty()) {
+        println!("{d}{anchor_note}.{z}", d = p.d, z = p.z);
+        println!(
+            "{y}left: the kern binary running this, {}, which is outside the places kern installs to \
+             (~/.local/bin, /usr/local/bin), so it is not removed: `rm {}`{z}",
+            exe.display(),
+            exe.display(),
+            y = p.y,
+            z = p.z
+        );
+    } else if rules_left.is_empty() {
         println!(
             "{d}{anchor_note}; nothing else is left.{z}",
             d = p.d,
@@ -1613,6 +1630,16 @@ pub fn uninstall(yes: bool, keep_images: bool) -> Result<(), Error> {
             println!(
                 "{y}left: the SELinux file-context rule for {spec}, which only root can remove: \
                  sudo semanage fcontext -d '{spec}'{z}",
+                y = p.y,
+                z = p.z
+            );
+        }
+        if let Some(exe) = &binary_left {
+            println!(
+                "{y}left: the kern binary running this, {}, outside the places kern installs to: \
+                 `rm {}`{z}",
+                exe.display(),
+                exe.display(),
                 y = p.y,
                 z = p.z
             );
