@@ -44,11 +44,17 @@ pub(crate) fn parse(args: &[String]) -> Result<bool, String> {
         match a.as_str() {
             "--yes" | "-y" | "--force" => yes = true,
             "--keep-images" => {
-                return Err("uninstall: on Windows the images are inside kern's WSL distro, which \
+                return Err(
+                    "uninstall: on Windows the images are inside kern's WSL distro, which \
                             uninstall removes; --keep-images cannot keep them"
-                    .into())
+                        .into(),
+                )
             }
-            other => return Err(format!("uninstall: unknown argument {other:?} - it takes --yes")),
+            other => {
+                return Err(format!(
+                    "uninstall: unknown argument {other:?} - it takes --yes"
+                ))
+            }
         }
     }
     Ok(yes)
@@ -75,7 +81,10 @@ pub(crate) fn run(args: &[String]) -> i32 {
     if yes {
         if let (Some(exe), Some(dir)) = (&exe, &dir) {
             if inside(exe, dir) {
-                let parent = dir.parent().map(Path::to_path_buf).unwrap_or_else(env::temp_dir);
+                let parent = dir
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(env::temp_dir);
                 let aside = parent.join(format!("kern-uninstall-{pid}.exe"));
                 if fs::rename(exe, &aside).is_ok() {
                     moved = Some((exe.clone(), aside));
@@ -158,9 +167,18 @@ mod tests {
     #[test]
     fn inside_is_by_folder_and_without_case() {
         let d = Path::new("C:\\Users\\x\\AppData\\Local\\kern");
-        assert!(inside(Path::new("C:\\Users\\x\\AppData\\Local\\kern\\kern.exe"), d));
-        assert!(inside(Path::new("c:\\users\\X\\appdata\\local\\KERN\\kern.exe"), d));
-        assert!(!inside(Path::new("C:\\Users\\x\\AppData\\Local\\kern2\\kern.exe"), d));
+        assert!(inside(
+            Path::new("C:\\Users\\x\\AppData\\Local\\kern\\kern.exe"),
+            d
+        ));
+        assert!(inside(
+            Path::new("c:\\users\\X\\appdata\\local\\KERN\\kern.exe"),
+            d
+        ));
+        assert!(!inside(
+            Path::new("C:\\Users\\x\\AppData\\Local\\kern2\\kern.exe"),
+            d
+        ));
         assert!(!inside(
             Path::new("C:\\Users\\x\\AppData\\Local\\Microsoft\\WinGet\\Links\\kern.exe"),
             d
