@@ -1496,6 +1496,12 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
     if code != 0 {
         return Ok(code);
     }
+    // THE DEADLINE COUNTS FROM THE BOX UP, as `READY_WITHIN` says, not from this command: `kern run`
+    // above pulled the image first when it was not here. MEASURED (14/12, the Mac's pre-release
+    // round from an empty home): the first `kern browser` ended "did not become ready in 60 s" at
+    // 61 s, with nothing in its log, the image's download inside those 60 s; the same command again
+    // was up in 93 ms.
+    let box_up = Instant::now();
     // READY WHEN DEVTOOLS ANSWERS ON THE PUBLISHED PORT, asked here with no process started per try
     // (a `kern logs` every 25 ms was 20 to 40 of them per start). The entry point says it is ready only
     // once Chromium answers inside, so an answer here comes no earlier than its line. A box that ended
@@ -1512,7 +1518,7 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
             break version;
         }
         let running = crate::registry::find(&v.name).is_some();
-        if !running || t0.elapsed() > READY_WITHIN {
+        if !running || box_up.elapsed() > READY_WITHIN {
             let (_, out, lerr) = kern(&logs)?;
             eprintln!(
                 "kern browser: '{}' did not become ready{}; its log:",
