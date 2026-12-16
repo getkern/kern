@@ -24,7 +24,7 @@
 
 </div>
 
-The agent in the clip is Qwen, running locally on the same Mac. Use any agent: Claude Code, Codex, or your own model.
+<sub>**Who does what:** the agent is Qwen2.5-7B running **locally** on a Mac (llama.cpp on the GPU, no cloud LLM); it decides every step, logged on the **right**. On the **left**, the live view of Chromium in the kern container, driven over CDP. At the **bottom**, the kern command that started it, with the only hosts it may reach. Click the clip for full size. Use any agent: Claude Code, Codex, or your own model.</sub>
 
 **Quick install, then a browser your agent can drive** (Linux, WSL2, macOS):
 
