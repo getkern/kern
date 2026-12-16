@@ -9,9 +9,20 @@
 [![npm](https://img.shields.io/npm/v/kern-sandbox?label=npm%20kern-sandbox&color=blue)](https://www.npmjs.com/package/kern-sandbox)
 [![Runs on](https://img.shields.io/badge/runs%20on-Linux%20%C2%B7%20Windows%20via%20WSL2%20%C2%B7%20macOS%20via%20a%20Linux%20VM-informational.svg)](docs/INSTALL.md)
 
+<a href="assets/kern-browser-live-view.gif"><img src="assets/kern-browser-live-view.gif" width="880" alt="A real run of Kern Browser 0.63.5, shown at 2x with waits cut: a local model (Qwen2.5-7B, llama.cpp on an Apple M6, no cloud LLM) drives Chromium in a kern container over CDP. It opens Wikipedia, finds Alan Turing's birth year (1912) and opens the Turing machine article; then it plays 2048 with real key presses and an open-source Klondike solitaire with real drags. The live view (noVNC) shows the container's desktop, where a human can take over at any time."></a>
+
 **Kern Browser:** a browser for AI agents, in a kern container. Your agent drives Chromium over CDP, you watch it live and can take over, and only the hosts you allow are reachable.
 
-<a href="assets/kern-browser-live-view.gif"><img src="assets/kern-browser-live-view.gif" width="880" alt="A real run of Kern Browser 0.63.5, shown at 2x with waits cut: a local model (Qwen2.5-7B, llama.cpp on an Apple M6, no cloud LLM) drives Chromium in a kern container over CDP. It opens Wikipedia, finds Alan Turing's birth year (1912) and opens the Turing machine article; then it plays 2048 with real key presses and an open-source Klondike solitaire with real drags. The live view (noVNC) shows the container's desktop, where a human can take over at any time."></a>
+<div align="left">
+
+- **Isolated**: Chromium runs with its own sandbox on, inside a kern container, rootless, away from your files and your logged-in browser.
+- **Any CDP client**: Playwright, Puppeteer, browser-use, Playwright MCP; the DevTools URL is on this host's loopback only.
+- **Watch or take over** with `--desktop`: a Desktop link to control it and a View only link, each behind a password of its own.
+- **Only the hosts you allow** with `--egress-allow`: everything else is refused.
+- **Logins kept** between runs with `--profile NAME`; from Python, `pip install kern-sandbox`.
+- The first start downloads the browser image once (about 365 MB); measured on one Linux machine, 46 s from an empty home directory, download included.
+
+</div>
 
 The agent in the clip is Qwen, running locally on the same Mac. Use any agent: Claude Code, Codex, or your own model.
 
