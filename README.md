@@ -13,6 +13,8 @@
 
 **Kern Browser:** a browser for AI agents, in a kern container. Your agent drives Chromium over CDP, you watch it live and can take over, and only the hosts you allow are reachable.
 
+**Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. This clip uses Qwen2.5-7B running locally.
+
 <div align="left">
 
 - **Isolated**: Chromium runs with its own sandbox on, inside a kern container, rootless, away from your files and your logged-in browser.
