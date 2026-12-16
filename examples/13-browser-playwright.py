@@ -16,6 +16,7 @@ try:
     with sync_playwright() as pw:
         page = pw.chromium.connect_over_cdp(b.cdp_url).contexts[0].new_page()
         page.goto("https://en.wikipedia.org/wiki/Alan_Turing")
+        print(page.title())
         first = page.locator("#mw-content-text p:not(.mw-empty-elt)").first.inner_text()
         print(first[:200])
 finally:
