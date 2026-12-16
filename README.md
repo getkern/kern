@@ -11,7 +11,7 @@
 
 **Kern Browser:** a browser for AI agents, in a kern container. Your agent drives Chromium over CDP, you watch it live and can take over, and only the hosts you allow are reachable.
 
-<a href="assets/kern-browser-live-view.gif"><img src="assets/kern-browser-live-view.gif" width="880" alt="A real run of Kern Browser 0.63.5, shown at 2x with waits cut: a local model (Qwen2.5-7B, llama.cpp on an Apple M6, no cloud LLM) drives Chromium in a kern container over CDP. It opens Wikipedia, finds Alan Turing's birth year (1912), opens the Turing machine article and finds a Wikimedia Commons video; then it plays 2048 with real key presses and an open-source Klondike solitaire with real drags. The live view (noVNC) shows the container's desktop, where a human can take over at any time."></a>
+<a href="assets/kern-browser-live-view.gif"><img src="assets/kern-browser-live-view.gif" width="880" alt="A real run of Kern Browser 0.63.5, shown at 2x with waits cut: a local model (Qwen2.5-7B, llama.cpp on an Apple M6, no cloud LLM) drives Chromium in a kern container over CDP. It opens Wikipedia, finds Alan Turing's birth year (1912) and opens the Turing machine article; then it plays 2048 with real key presses and an open-source Klondike solitaire with real drags. The live view (noVNC) shows the container's desktop, where a human can take over at any time."></a>
 
 The agent in the clip is Qwen, running locally on the same Mac. Use any agent: Claude Code, Codex, or your own model.
 
@@ -27,6 +27,21 @@ kern browser web --desktop --egress-allow en.wikipedia.org
 
 ```sh
 kern browser rm web
+```
+
+**Connect your agent** to the DevTools port that `kern browser web` prints. Claude Code, Codex or any MCP client, through Playwright MCP:
+
+```sh
+claude mcp add kern-browser -- npx @playwright/mcp@latest --cdp-endpoint http://127.0.0.1:PORT
+```
+
+Your own code, with any model (the clip's agent is a local Qwen, llama.cpp, driving it over CDP), for example through Playwright:
+
+```python
+from playwright.sync_api import sync_playwright
+with sync_playwright() as pw:
+    page = pw.chromium.connect_over_cdp("http://127.0.0.1:PORT").contexts[0].new_page()
+    page.goto("https://en.wikipedia.org")
 ```
 
 <sub>It prints a DevTools URL for your agent (Playwright, Puppeteer, any CDP client) and two links to watch or take over. More in [Kern Browser](#kern-browser-a-browser-for-ai-agents-in-a-kern-container-with-a-live-view) · [full clip (MP4)](assets/kern-browser-demo.mp4)</sub>
