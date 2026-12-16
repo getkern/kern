@@ -16,6 +16,12 @@
 
 **MCP support** for Claude Code, Cursor, Claude Desktop and LM Studio, through Kern Sandbox.
 
+**Kern Browser:** a browser for AI agents, in a kern container. Your agent drives Chromium over CDP, you watch it live and can take over, and only the hosts you allow are reachable.
+
+<img src="assets/kern-browser-live-view.gif" width="800" alt="A real run of Kern Browser 0.63.5, shown at 2x with waits cut: a local model (Qwen2.5-7B, llama.cpp on an Apple M6, no cloud LLM) drives Chromium in a kern container over CDP. It opens Wikipedia, finds Alan Turing's birth year (1912), opens the Turing machine article and finds a Wikimedia Commons video; google.com is refused, because only the Wikipedia and Wikimedia hosts are allowed; then it plays 2048 with real key presses. The live view (noVNC) shows the container's desktop, where a human can take over at any time.">
+
+<sub>`kern browser wiki --desktop --egress-allow en.wikipedia.org` · [Kern Browser](#kern-browser-a-browser-for-ai-agents-in-a-kern-container-with-a-live-view) · [full clip (MP4)](assets/kern-browser-demo.mp4)</sub>
+
 <img src="assets/readme-windows.svg" width="880" alt="Two windows. Container: kern box dev --image alpine -it -- sh; kern compose up -d, for your compose.yaml; kern ps. Sandbox: import kern_sandbox as kern; r = kern.run_code(&quot;print(6 * 7)&quot;); print(r.stdout) prints 42.">
 
 <img src="assets/kern-top.gif" width="880" alt="kern top, recorded live on one machine: the Boxes tab with a GPU box, a dev box, a worker and a compose stack (app and postgres, healthy); the Sandboxes tab with SDK calls running and finishing, ok, exit codes and runs on the GPU; the Logs tab with every box's output in one stream.">
@@ -199,7 +205,7 @@ The agent drives it over CDP (Playwright, Puppeteer, any CDP client); you watch 
 live, or take over, in a web page (noVNC) with `--desktop`.
 
 <p align="center">
-  <img src="assets/kern-browser-live-view.gif" width="820" alt="The live view (noVNC) of a kern browser: an AI agent opens getkern.dev, reads the Sandbox guide and a Wikipedia article; then you take over from the same page and type an address yourself, and the agent waits for you">
+  <a href="assets/kern-browser-demo.mp4">The clip at the top of this page, as an MP4</a>: a local model drives the browser, google.com is refused by the allow list, and the live view shows it all.
 </p>
 
 ```sh
