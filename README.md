@@ -9,9 +9,9 @@
 [![npm](https://img.shields.io/npm/v/kern-sandbox?label=npm%20kern-sandbox&color=blue)](https://www.npmjs.com/package/kern-sandbox)
 [![Runs on](https://img.shields.io/badge/runs%20on-Linux%20%C2%B7%20Windows%20via%20WSL2%20%C2%B7%20macOS%20via%20a%20Linux%20VM-informational.svg)](docs/INSTALL.md)
 
-<a href="assets/kern-browser-live-view.gif"><img src="assets/kern-browser-live-view.gif" width="880" alt="A real run of Kern Browser 0.63.5, shown at 2x with waits cut: a local model (Qwen2.5-7B, llama.cpp on an Apple M6, no cloud LLM) drives Chromium in a kern container over CDP. It opens Wikipedia, finds Alan Turing's birth year (1912) and opens the Turing machine article; then it plays 2048 with real key presses and an open-source Klondike solitaire with real drags. The live view (noVNC) shows the container's desktop, where a human can take over at any time."></a>
-
 **Kern Browser:** a browser for AI agents, in a kern container. Your agent drives Chromium over CDP, you watch it live and can take over, and only the hosts you allow are reachable.
+
+<a href="assets/kern-browser-live-view.gif"><img src="assets/kern-browser-live-view.gif" width="880" alt="A real run of Kern Browser 0.63.5, shown at 2x with waits cut: a local model (Qwen2.5-7B, llama.cpp on an Apple M6, no cloud LLM) drives Chromium in a kern container over CDP. It opens Wikipedia, finds Alan Turing's birth year (1912) and opens the Turing machine article; then it plays 2048 with real key presses and an open-source Klondike solitaire with real drags. The live view (noVNC) shows the container's desktop, where a human can take over at any time."></a>
 
 **Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. This clip uses Qwen2.5-7B running locally.
 
