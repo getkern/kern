@@ -11,7 +11,9 @@
 
 **Kern Browser:** a browser for AI agents, in a kern container. Your agent drives Chromium over CDP, you watch it live and can take over, and only the hosts you allow are reachable.
 
-<img src="assets/kern-browser-live-view.gif" width="800" alt="A real run of Kern Browser 0.63.5, shown at 2x with waits cut: a local model (Qwen2.5-7B, llama.cpp on an Apple M6, no cloud LLM) drives Chromium in a kern container over CDP. It opens Wikipedia, finds Alan Turing's birth year (1912), opens the Turing machine article and finds a Wikimedia Commons video; then it plays 2048 with real key presses and an open-source Klondike solitaire with real drags. The live view (noVNC) shows the container's desktop, where a human can take over at any time.">
+<a href="assets/kern-browser-live-view.gif"><img src="assets/kern-browser-live-view.gif" width="880" alt="A real run of Kern Browser 0.63.5, shown at 2x with waits cut: a local model (Qwen2.5-7B, llama.cpp on an Apple M6, no cloud LLM) drives Chromium in a kern container over CDP. It opens Wikipedia, finds Alan Turing's birth year (1912), opens the Turing machine article and finds a Wikimedia Commons video; then it plays 2048 with real key presses and an open-source Klondike solitaire with real drags. The live view (noVNC) shows the container's desktop, where a human can take over at any time."></a>
+
+The agent in the clip is Qwen, running locally on the same Mac. Use any agent: Claude Code, Codex, or your own model.
 
 **Quick install, then a browser your agent can drive** (Linux, WSL2, macOS):
 
@@ -349,9 +351,10 @@ What maps, what does not, and where the differences bite: [docs/DOCKER-COMPAT.md
 
 | one isolated `/bin/true`&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | kern is |
 |---|---:|
-| one container, against `docker run --rm` | **80x faster** |
-| 200 at once, against `docker run --rm` | **130x faster** |
-| one container, against rootless `runc` | **3.6x faster** |
+| one container with its default network, against `docker run --rm` | **20x faster** |
+| one container, no network, against `docker run --rm` | **70x faster** |
+| 200 at once, no network, against `docker run --rm` | **over 100x faster** |
+| one container, against rootless `runc` | **3x faster** |
 
 | | kern | Docker | Podman&emsp;&emsp;&emsp;&emsp;&emsp; |
 |---|---|---|---|
