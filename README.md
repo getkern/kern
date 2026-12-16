@@ -11,9 +11,23 @@
 
 **Kern Browser:** a browser for AI agents, in a kern container. Your agent drives Chromium over CDP, you watch it live and can take over, and only the hosts you allow are reachable.
 
-<img src="assets/kern-browser-live-view.gif" width="800" alt="A real run of Kern Browser 0.63.5, shown at 2x with waits cut: a local model (Qwen2.5-7B, llama.cpp on an Apple M6, no cloud LLM) drives Chromium in a kern container over CDP. It opens Wikipedia, finds Alan Turing's birth year (1912), opens the Turing machine article and finds a Wikimedia Commons video; google.com is refused, because only the Wikipedia and Wikimedia hosts are allowed; then it plays 2048 with real key presses. The live view (noVNC) shows the container's desktop, where a human can take over at any time.">
+<img src="assets/kern-browser-live-view.gif" width="800" alt="A real run of Kern Browser 0.63.5, shown at 2x with waits cut: a local model (Qwen2.5-7B, llama.cpp on an Apple M6, no cloud LLM) drives Chromium in a kern container over CDP. It opens Wikipedia, finds Alan Turing's birth year (1912), opens the Turing machine article and finds a Wikimedia Commons video; then it plays 2048 with real key presses and an open-source Klondike solitaire with real drags. The live view (noVNC) shows the container's desktop, where a human can take over at any time.">
 
-<sub>`kern browser wiki --desktop --egress-allow en.wikipedia.org` · [Kern Browser](#kern-browser-a-browser-for-ai-agents-in-a-kern-container-with-a-live-view) · [full clip (MP4)](assets/kern-browser-demo.mp4)</sub>
+**Quick install, then a browser your agent can drive** (Linux, WSL2, macOS):
+
+```sh
+curl -fsSL https://getkern.dev/install.sh | sh
+```
+
+```sh
+kern browser web --desktop --egress-allow en.wikipedia.org
+```
+
+```sh
+kern browser rm web
+```
+
+<sub>It prints a DevTools URL for your agent (Playwright, Puppeteer, any CDP client) and two links to watch or take over. More in [Kern Browser](#kern-browser-a-browser-for-ai-agents-in-a-kern-container-with-a-live-view) · [full clip (MP4)](assets/kern-browser-demo.mp4)</sub>
 
 **kern:** fast, rootless container runtime and sandbox with MCP, no daemon and full NVIDIA GPU support. Runs untrusted code and AI agent tool calls under kernel-enforced isolation.
 
