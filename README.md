@@ -18,7 +18,7 @@
 - **Isolated**: Chromium runs with its own sandbox on, inside a kern container, rootless, away from your files and your logged-in browser.
 - **Any CDP client**: Playwright, Puppeteer, browser-use, Playwright MCP; the DevTools URL is on this host's loopback only.
 - **Watch or take over** with `--desktop`: a Desktop link to control it and a View only link, each behind a password of its own.
-- **Only the hosts you allow** with `--egress-allow`: everything else is refused.
+- **Only the hosts you allow** with `--egress-allow`: one flag, a comma list, subdomains included (`--egress-allow wikipedia.org,wikimedia.org`); everything else is refused.
 - **Logins kept** between runs with `--profile NAME`; from Python, `pip install kern-sandbox`.
 - The first start downloads the browser image once (about 365 MB); measured on one Linux machine, 46 s from an empty home directory, download included.
 
