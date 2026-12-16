@@ -11,7 +11,7 @@
 
 **Kern Browser:** a browser for AI agents, sandboxed in a kern container. Your agent drives Chromium over CDP, you watch it live and can take over, and only the hosts you allow are reachable.
 
-<a href="assets/kern-browser-clip.gif"><img src="assets/kern-browser-clip.gif" width="880" alt="A real run of Kern Browser 0.63.5, shown at 2x with waits cut: a local model (Qwen2.5-7B, llama.cpp on an Apple M6, no cloud LLM) drives Chromium in a kern container over CDP. It plays 2048 with real key presses, then an open-source Klondike solitaire with real drags, each in a browser that can reach only that game's site. The live view (noVNC) shows the container's desktop, where a human can take over at any time."></a>
+<a href="assets/kern-browser-clip-v2.gif"><img src="assets/kern-browser-clip-v2.gif" width="880" alt="A real run of Kern Browser 0.63.5, waits cut: a local model (Qwen2.5-7B, llama.cpp, no cloud LLM) drives Chromium in a kern container over CDP. On Wikipedia it finds Alan Turing's birth year (1912), opens the Turing machine article, finds a Wikimedia Commons video and plays it; then it plays 2048 and an open-source Klondike solitaire. On the left the live view of the container's desktop, on the right the agent's log, at the bottom the kern command."></a>
 
 **Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. This clip uses Qwen2.5-7B running locally.
 
@@ -26,7 +26,7 @@
 
 </div>
 
-<sub>**Who does what:** the agent is Qwen2.5-7B running **locally** on a Mac (llama.cpp on the GPU, no cloud LLM); it decides every step, logged on the **right**. On the **left**, the live view of Chromium in the kern container, driven over CDP. At the **bottom**, the kern command that started it, with the only hosts it may reach. Click the clip for full size. Use any agent: Claude Code, Codex, or your own model.</sub>
+<sub>**Who does what:** the agent is Qwen2.5-7B running **locally** (llama.cpp, no cloud LLM: Wikipedia on a Linux PC's GPU, the games on a Mac); it decides every step, logged on the **right**. On the **left**, the live view of Chromium in the kern container, driven over CDP. At the **bottom**, the kern command that started it, with the only hosts it may reach. Click the clip for full size. Use any agent: Claude Code, Codex, or your own model.</sub>
 
 <div align="left">
 
