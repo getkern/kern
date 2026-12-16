@@ -1,4 +1,29 @@
-# kern browser: a browser for AI agents, in a kern container
+# Kern Browser: a browser for AI agents, in a kern container
+
+Your agent drives Chromium over CDP, you watch it live and can take over, and only the hosts you allow are reachable.
+
+<a href="../assets/kern-browser-clip-v2.gif"><img src="../assets/kern-browser-clip-v2.gif" width="880" alt="A real run of Kern Browser 0.63.5, waits cut: a local model (Qwen2.5-7B, llama.cpp, no cloud LLM) drives Chromium in a kern container over CDP. On Wikipedia it finds Alan Turing's birth year (1912), opens the Turing machine article, finds a Wikimedia Commons video and plays it; then it plays 2048 and an open-source Klondike solitaire."></a>
+
+**Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. The agent in this clip is Qwen2.5-7B running locally (llama.cpp), no cloud.
+
+```sh
+curl -fsSL https://getkern.dev/install.sh | sh
+```
+
+```sh
+kern browser web --desktop --egress-allow wikipedia.org,wikimedia.org
+```
+
+It prints a DevTools address for your agent and two links, **Desktop** (watch and take over) and **View only**. With Claude Code or Codex, through Playwright MCP:
+
+```sh
+claude mcp add kern-browser -- npx -y @playwright/mcp --cdp-endpoint "<DEVTOOLS_ADDRESS>"
+```
+
+`--egress-allow` takes a comma list, subdomains included; everything else is refused. Linux runs it natively; macOS and Windows through a small Linux VM the installer sets up. The first start downloads the browser image once (about 365 MB).
+
+## The details
+
 
 `kern browser NAME` starts Chromium in a box of its own and prints where to drive it from: the
 DevTools protocol (CDP) on a port of this host's loopback, which Playwright, Puppeteer and any CDP
