@@ -28,6 +28,8 @@
 
 <sub>**Who does what:** the agent is Qwen2.5-7B running **locally** on a Mac (llama.cpp on the GPU, no cloud LLM); it decides every step, logged on the **right**. On the **left**, the live view of Chromium in the kern container, driven over CDP. At the **bottom**, the kern command that started it, with the only hosts it may reach. Click the clip for full size. Use any agent: Claude Code, Codex, or your own model.</sub>
 
+<div align="left">
+
 **How it works**
 
 1. `kern browser web` starts Chromium in a kern container and prints a **DevTools (CDP) address** on this machine.
@@ -64,6 +66,8 @@ with sync_playwright() as pw:
 ```
 
 <sub>It prints a DevTools URL for your agent (Playwright, Puppeteer, any CDP client) and two links to watch or take over. More in [Kern Browser](#kern-browser-a-browser-for-ai-agents-in-a-kern-container-with-a-live-view) · [full clip (MP4)](assets/kern-browser-demo.mp4)</sub>
+
+</div>
 
 **kern:** fast, rootless container runtime and sandbox with MCP, no daemon and full NVIDIA GPU support. Runs untrusted code and AI agent tool calls under kernel-enforced isolation.
 
