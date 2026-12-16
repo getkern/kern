@@ -17,6 +17,8 @@ for the Python, Node and MCP ones.
 | [09-precompiled-image/](09-precompiled-image/) | `kern build` an image whose standard library is compiled once, for faster sandbox calls |
 | [10-docker-tools.sh](10-docker-tools.sh) | the `docker` CLI running its containers on kern, through `kern compat docker` |
 | [11-browser.sh](11-browser.sh) | `kern browser`: Chromium with its own sandbox on, a page opened over CDP, its renderers checked, `browser ls` |
+| [12-browser-egress.sh](12-browser-egress.sh) | `kern browser --egress-allow wikipedia.org,wikimedia.org`: one flag, a comma list, subdomains included; Wikipedia opens, google.com is refused |
+| [13-browser-playwright.py](13-browser-playwright.py) | `uv run 13-browser-playwright.py`: a Kern Browser driven by Playwright over CDP, reading the first sentence of a Wikipedia article |
 
 ```sh
 sh examples/01-run-a-container.sh

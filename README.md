@@ -11,7 +11,7 @@
 
 **Kern Browser:** a sandboxed alternative to OpenAI's Skydive for the web. A browser for AI agents, in a kern container. Your agent drives Chromium over CDP, you watch it live and can take over, and only the hosts you allow are reachable.
 
-<a href="assets/kern-browser-live-view.gif"><img src="assets/kern-browser-live-view.gif" width="880" alt="A real run of Kern Browser 0.63.5, shown at 2x with waits cut: a local model (Qwen2.5-7B, llama.cpp on an Apple M6, no cloud LLM) drives Chromium in a kern container over CDP. It opens Wikipedia, finds Alan Turing's birth year (1912) and opens the Turing machine article; then it plays 2048 with real key presses and an open-source Klondike solitaire with real drags. The live view (noVNC) shows the container's desktop, where a human can take over at any time."></a>
+<a href="assets/kern-browser-live-view.gif"><img src="assets/kern-browser-live-view.gif" width="880" alt="A real run of Kern Browser 0.63.5, shown at 2x with waits cut: a local model (Qwen2.5-7B, llama.cpp on an Apple M6, no cloud LLM) drives Chromium in a kern container over CDP. It plays 2048 with real key presses, then an open-source Klondike solitaire with real drags, each in a browser that can reach only that game's site. The live view (noVNC) shows the container's desktop, where a human can take over at any time."></a>
 
 **Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. This clip uses Qwen2.5-7B running locally.
 
