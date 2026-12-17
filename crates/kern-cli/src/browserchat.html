@@ -225,11 +225,14 @@
   <ol>
     <li><b>Install Ollama</b> (free): <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download</a> for Mac, Windows or Linux. On Linux, or inside WSL on Windows:
       <div class="cmd"><code>curl -fsSL https://ollama.com/install.sh | sh</code><button data-copy>Copy</button></div></li>
-    <li><b>Download a model</b> (in a terminal). One that <b>sees the screen</b> does more (games, buttons without text):
+    <li><b>Download a model</b> (in a terminal). These are <b>only examples</b>: any model from
+      <a href="https://ollama.com/search?c=vision" target="_blank" rel="noopener">Ollama's catalogue</a> works, and those marked <b>vision</b> see the screen (they do more: games, buttons without text). For example:
       <div class="cmd"><code>ollama pull qwen2.5vl:7b</code><button data-copy>Copy</button></div>
       <div class="cmd"><code>ollama pull gemma3:4b</code><button data-copy>Copy</button></div>
-      A smaller one that only reads pages:
-      <div class="cmd"><code>ollama pull qwen2.5:7b</code><button data-copy>Copy</button></div></li>
+      One that only reads pages:
+      <div class="cmd"><code>ollama pull qwen2.5:7b</code><button data-copy>Copy</button></div>
+      Or any other: write its name
+      <div class="cmd"><input id="anyModel" placeholder="e.g. llama3.2-vision" style="flex:1;background:#111;color:#fff;border:1px solid #333;border-radius:6px;padding:5px 8px"><code id="anyCmd" style="flex:2">ollama pull …</code><button data-copy>Copy</button></div></li>
     <li><b>Press Look again</b>: it is found by itself and shows in the list.
       <div class="hint">On Windows, Ollama installed inside WSL is found by itself; one installed on Windows itself needs its address (see Advanced).</div></li>
   </ol>
@@ -760,7 +763,7 @@ const PROVIDERS = [
     keyUrl: "https://aistudio.google.com/apikey", keyBy: "Google", models: [["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]], free: true },
   { id: "zai", name: "Z.ai", by: "GLM models", note: "GLM-4.5V sees the screen.",
     keyUrl: "https://z.ai/manage-apikey/apikey-list", keyBy: "Z.ai", models: [["glm-4.5v", "glm-4.5v"]], free: true },
-  { id: "openrouter", name: "OpenRouter", by: "many models with one key", note: "Hundreds of models with one key; pick one from the list as you type.",
+  { id: "openrouter", name: "OpenRouter", by: "many models with one key", note: "Hundreds of models with one key: OpenAI, Google, Anthropic, xAI, Qwen, Z.ai, Meta... (pick below).",
     keyUrl: "https://openrouter.ai/keys", keyBy: "OpenRouter", models: [["anthropic/claude-sonnet-5.5", "anthropic/claude-sonnet-5.5"]], free: true },
   { id: "local", name: "On this computer", by: "free and private", note: "Ollama, LM Studio or llama-server running here." },
   { id: "custom", name: "Another server", by: "any OpenAI-compatible address", note: "For a server on your network or a company gateway." },
@@ -886,10 +889,6 @@ function drawFields() {
     }
     const sel = document.createElement("select");
     sel.id = "fModel";
-    const add = document.createElement("button");
-    add.className = "btn alt"; add.textContent = "＋ Add a model"; add.style.marginTop = "8px";
-    add.onclick = () => $("addModel").classList.add("on");
-    setTimeout(() => f.appendChild(add), 0);
     for (const m of localList) {
       const o = document.createElement("option");
       o.value = JSON.stringify({ base: m.base, model: m.model });
@@ -898,6 +897,10 @@ function drawFields() {
       sel.appendChild(o);
     }
     f.appendChild(field("Model", sel));
+    const add = document.createElement("button");
+    add.className = "btn alt"; add.textContent = "＋ Add a model"; add.style.marginTop = "8px";
+    add.onclick = () => $("addModel").classList.add("on");
+    f.appendChild(add);
     return;
   }
   if (chosen === "claudecode") {
@@ -958,8 +961,29 @@ function drawFields() {
   f.appendChild(field("Model", modelInput, p.id === "openrouter"
     ? "Start typing (claude, gpt, gemini, qwen...): the list shows OpenRouter's models that see the screen."
     : p.free ? "You can write any model name this service offers." : ""));
-  if (p.id === "openrouter") openRouterList(modelInput);
+  if (p.id === "openrouter") {
+    openRouterList(modelInput);
+    const lab = document.createElement("div");
+    lab.className = "hint"; lab.style.margin = "10px 0 4px";
+    lab.textContent = "Models that see the screen, one click to pick (try several):";
+    f.appendChild(lab);
+    const chips = document.createElement("div");
+    chips.style.cssText = "display:flex;flex-wrap:wrap;gap:6px";
+    for (const id of OPENROUTER_PICKS) {
+      const c = document.createElement("button");
+      c.className = modelInput.value === id ? "btn" : "btn alt";
+      c.style.cssText = "padding:5px 10px !important;font-size:12px;font-weight:500";
+      c.textContent = id;
+      c.onclick = () => { modelInput.value = id; [...chips.children].forEach((x) => (x.className = "btn alt")); c.className = "btn"; };
+      chips.appendChild(c);
+    }
+    f.appendChild(chips);
+  }
 }
+// Strong models that see the screen, from seven makers, checked on OpenRouter's public list.
+const OPENROUTER_PICKS = ["openai/gpt-6.3-astra", "openai/gpt-6.2-astra-pro", "google/gemini-4-neon", "google/gemini-4-hydrogen",
+  "anthropic/claude-sonnet-5.5", "anthropic/claude-fable-5.2", "x-ai/grok-4.7", "qwen/qwen4-max", "qwen/qwen3.8-max-prime",
+  "z-ai/glm-5.4", "meta-llama/llama-4-maverick"];
 // OpenRouter's own public list (no key needed), the models that take images, as suggestions.
 let openRouterModels = null;
 async function openRouterList(input) {
@@ -1030,7 +1054,7 @@ $("save").onclick = async () => {
   voiceHow();
   showModel();
   welcome();
-  setTimeout(() => tab("chat"), 700);
+  // Stay in Settings: the choice is made, the person decides when to go back to the chat.
 };
 
 // The "add a model" window: copy buttons, look again, close.
@@ -1054,9 +1078,7 @@ async function openSwitcher() {
     openai: ["gpt-4.1-mini", "gpt-4.1-mini"], openrouter: ["OpenRouter · claude-sonnet-5.5", "anthropic/claude-sonnet-5.5"], zai: ["GLM-4.5V", "glm-4.5v"] };
   // OpenRouter: a few strong models that see the screen, from different makers, one click each
   // (checked on OpenRouter's public list; any other one is typed in Settings).
-  const openRouterPicks = ["openai/gpt-6.3-astra", "openai/gpt-6.2-astra-pro", "google/gemini-4-neon", "google/gemini-4-hydrogen",
-    "anthropic/claude-sonnet-5.5", "anthropic/claude-fable-5.2", "x-ai/grok-4.7", "qwen/qwen4-max", "qwen/qwen3.8-max-prime",
-    "z-ai/glm-5.4", "meta-llama/llama-4-maverick"];
+  const openRouterPicks = OPENROUTER_PICKS;
   if ((d.savedKeys || {}).openrouter) {
     const cur = d.current && d.current.provider === "openrouter" ? d.current.model : null;
     const list = cur && !openRouterPicks.includes(cur) ? [cur].concat(openRouterPicks) : openRouterPicks;
@@ -1103,6 +1125,7 @@ async function openSwitcher() {
 $("switchClose").onclick = () => $("switcher").classList.remove("on");
 $("switcher").onclick = (e) => { if (e.target === $("switcher")) $("switcher").classList.remove("on"); };
 $("switchMore").onclick = () => { $("switcher").classList.remove("on"); if (voiceMode) setVoice(false); tab("set"); };
+$("anyModel").oninput = () => { $("anyCmd").textContent = "ollama pull " + ($("anyModel").value.trim() || "…"); };
 $("addModelClose").onclick = () => $("addModel").classList.remove("on");
 $("addModel").onclick = (e) => { if (e.target === $("addModel")) $("addModel").classList.remove("on"); };
 $("addModelAgain").onclick = async () => { await loadSettings(); $("addModel").classList.remove("on"); chosen = "local"; drawChoices(); };
