@@ -782,9 +782,16 @@ async function loadSettings() {
   }
   VOICE = r.ok ? r.data.voice : VOICE;
   setTimeout(drawVoiceChoices, 0);
+  // Two models, said by name: one hears (speech to text), one speaks (the answer read aloud); the
+  // model that drives the browser is a third thing.
+  const hears = /Gemini/.test(VOICE || "") ? "Gemini · gemini-3.5-flash-lite"
+    : /OpenAI/.test(VOICE || "") ? "OpenAI · whisper-1"
+    : (VOICE || "").replace(/[<&]/g, "");
+  const speaks = /Gemini/.test(VOICE || "") ? "Gemini's voice · gemini-3.1-flash-tts-preview (voice Kore)" : "this computer's own voice";
+  const drives = MODEL ? MODEL.label.replace(/[<&]/g, "") : "no AI chosen yet";
   $("voiceInfo").innerHTML = VOICE
-    ? "<p>🎤 turns speech into text with <b>" + VOICE.replace(/[<&]/g, "") + "</b>.</p>" +
-      ""
+    ? "<p>👂 <b>Hears you with:</b> " + hears + "</p><p>🔊 <b>Speaks the answer with:</b> " + speaks + "</p>" +
+      "<p class='hint'>🧠 Drives the browser: " + drives + " (a separate model, chosen above)</p>"
     : "<p><b>Voice is not set up.</b> To talk to the agent, save a <b>Gemini</b> key (free, from " +
       '<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>) or an <b>OpenAI</b> key in the list above. ' +
       "The voice then uses it, whichever AI drives the browser; with Gemini chosen, answers are read in its own voice too.</p>";
