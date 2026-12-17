@@ -2476,6 +2476,11 @@ async function refreshModel() {
     const changed = JSON.stringify(MODEL) !== JSON.stringify(r.data.current);
     MODEL = r.data.current;
     VOICE = r.data.voice;
+    // Who reads the answers is known from the start, not only once Settings were opened (the
+    // computer's robotic voice read them until then).
+    GEMINI_TTS = !!r.data.geminiVoice;
+    SPEAKER = r.data.speaker || null;
+    savedKeys = r.data.savedKeys || savedKeys;
     // Compared key by key: kern sends the keys in its own order, and a plain comparison saw a
     // change every 5 s, redrawing the page (the box blinked, the history jumped to the top).
     if (r.data.prefs && samePrefs(r.data.prefs, PREFS) === false) {
@@ -2568,21 +2573,23 @@ $("form").onsubmit = (e) => {
 // voices (robotic on most Linux desktops) are the fallback.
 // Gemini's free voice reads about 10 answers a day; past that, this computer's voice reads them,
 // and the chat says so once instead of changing voice in silence.
-async function sayGemini(text, turn) {
-  if (geminiVoiceOut) throw new Error("Gemini's voice is out for today");
+// A NATURAL VOICE, ONE SENTENCE AT A TIME: a whole long answer took many seconds before a word was
+// heard (and the conversation waited meanwhile). The first sentence is asked for at once, the
+// next one while the current one plays; a newer answer or a "stop" ends the queue.
+async function fetchSpeech(text) {
   const r = await fetch("/api/speak", { method: "POST", headers: { "X-Kern-Token": CFG.token }, body: text });
   if (!r.ok) {
     const why = await r.text().catch(() => "");
     if (/429|quota|RESOURCE_EXHAUSTED/.test(why)) {
       geminiVoiceOut = true;
-      add("err", "The voice that reads the answers (Gemini's, the only natural one with your keys: OpenRouter has no voice that speaks) has used today's free answers, so this computer's voice reads them until tomorrow. Hearing you is not touched. A Gemini key with billing on has no such limit.");
+      add("err", "The natural voice that reads the answers has used its free answers for today, so this computer's voice reads them. Hearing you is not touched.");
       if (typeof loadSettings === "function") loadSettings();
     }
-    throw new Error("no Gemini voice");
+    throw new Error("no natural voice");
   }
-  const d = await r.json();
-  // A newer answer came meanwhile: this one is not read.
-  if (turn !== undefined && turn !== sayTurn) return;
+  return r.json();
+}
+function pcmToWav(d) {
   const bin = (d.parts || [d.pcm]).map((x) => atob(x)).join("");
   const n = bin.length >> 1;
   const buf = new ArrayBuffer(44 + n * 2);
@@ -2593,12 +2600,47 @@ async function sayGemini(text, turn) {
   v.setUint32(24, d.rate, true); v.setUint32(28, d.rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
   str(36, "data"); v.setUint32(40, n * 2, true);
   for (let i = 0; i < n * 2; i++) v.setUint8(44 + i, bin.charCodeAt(i));
-  const audio = new Audio(URL.createObjectURL(new Blob([buf], { type: "audio/wav" })));
+  return new Blob([buf], { type: "audio/wav" });
+}
+function sentences(text) {
+  const parts = String(text).match(/[^.!?…]+[.!?…]*\s*/g) || [String(text)];
+  const out = [];
+  for (const p of parts) {
+    const last = out[out.length - 1];
+    // The first piece is the first sentence (heard soonest); later short ones go together, up
+    // to about 220 characters (fewer requests).
+    if (last && (last.length < 40 || (out.length > 1 && last.length + p.length < 220))) out[out.length - 1] = last + p;
+    else out.push(p);
+  }
+  return out.map((x) => x.trim()).filter(Boolean);
+}
+async function sayGemini(text, turn) {
+  if (geminiVoiceOut) throw new Error("the natural voice is out for today");
+  const queue = sentences(text);
   speaking = true;
   speakingNow(true);
-  sayAudio = audio;
-  audio.onended = audio.onerror = () => { speaking = false; sayAudio = null; speakingNow(false); setTimeout(voiceLoop, 250); };
-  await audio.play();
+  const ask = (t) => fetchSpeech(t).catch((e) => (e instanceof Error ? e : new Error(String(e))));
+  let next = ask(queue[0]);
+  try {
+    for (let i = 0; i < queue.length; i++) {
+      const d = await next;
+      if (turn !== sayTurn) return;
+      // The first piece failing means no natural voice: the caller reads it with the computer's.
+      if (d instanceof Error) { if (i === 0) throw d; return; }
+      if (i + 1 < queue.length) next = ask(queue[i + 1]);
+      const audio = new Audio(URL.createObjectURL(pcmToWav(d)));
+      sayAudio = audio;
+      await new Promise((resolve) => { audio.onended = audio.onerror = resolve; audio.play().catch(resolve); });
+      if (turn !== sayTurn || !speaking) return;
+    }
+  } finally {
+    if (turn === sayTurn) {
+      speaking = false;
+      sayAudio = null;
+      speakingNow(false);
+      setTimeout(voiceLoop, 250);
+    }
+  }
 }
 // ---------------------------------------------------------------- interrupting the voice
 // A long answer is cut at once: 🔇 (shown while it speaks), Esc, or 🎤 (which then listens).
@@ -2640,7 +2682,9 @@ async function bargeIn() {
   proc.connect(ctx.destination);
 }
 function hush() {
-  if (sayAudio) { sayAudio.pause(); sayAudio = null; }
+  // A new turn: the sentence queue of the answer being read stops at once.
+  sayTurn++;
+  if (sayAudio) { const a = sayAudio; sayAudio = null; a.pause(); a.dispatchEvent(new Event("ended")); }
   if ("speechSynthesis" in window) speechSynthesis.cancel();
   speaking = false;
   speakingNow(false);
@@ -2980,7 +3024,11 @@ async function recordAndTranscribe(quiet, onText) {
     for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
     const now = performance.now();
     const rms = Math.sqrt(sum / d.length);
-    if (now - t0 < 400) { floor = (floor * floorN + rms) / (floorN + 1); floorN++; return; }
+    if (now - t0 < 300) { floor = (floor * floorN + rms) / (floorN + 1); floorN++; return; }
+    // THE ROOM'S NOISE IS FOLLOWED, not taken once: the quietest moments set it (it creeps up
+    // slowly). MEASURED by its owner: measured once while he was already talking, the bar stayed
+    // above his voice and "Listening" never turned into "Hearing you".
+    floor = Math.min(floor * 1.002 + 0.00001, Math.max(rms, 0.0005));
     peak = Math.max(peak, rms);
     // LIVE FEEDBACK: the microphone glows with your voice, the box shows a small meter, and says
     // when it knows you are talking.
@@ -2998,7 +3046,7 @@ async function recordAndTranscribe(quiet, onText) {
     // A laptop's microphone, with noise suppression on, can speak at 0.01: the bar is low, and
     // three times the room's own noise.
     // MEASURED by its owner: at 0.01 and four times the room his microphone was never "speaking".
-    if (rms > Math.max(0.006, floor * 3)) {
+    if (rms > Math.max(0.004, floor * 2.5)) {
       loudMs += (d.length / ctx.sampleRate) * 1000;
       if (loudMs >= 300) spoke = true;
       lastVoice = now;
