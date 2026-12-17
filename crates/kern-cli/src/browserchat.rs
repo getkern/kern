@@ -59,6 +59,9 @@ pub enum Api {
     Chat,
     /// Anthropic's `/messages`.
     Anthropic,
+    /// Claude Code on this computer, run by kern with the person's own subscription; it drives
+    /// the browser through Playwright's MCP server and nothing else (see [`start_agent`]).
+    ClaudeCode,
 }
 
 impl Api {
@@ -66,6 +69,7 @@ impl Api {
         match self {
             Api::Chat => "chat",
             Api::Anthropic => "anthropic",
+            Api::ClaudeCode => "claudecode",
         }
     }
 }
@@ -118,6 +122,12 @@ pub fn sees_images(name: &str) -> bool {
 impl Model {
     /// What the page shows: the file name of a local model (llama-server lists the path), and where.
     fn label(&self) -> String {
+        if self.api == Api::ClaudeCode {
+            return match self.name.as_str() {
+                "default" => "Claude Code, your subscription".to_string(),
+                n => format!("Claude Code ({n}), your subscription"),
+            };
+        }
         let short = self
             .name
             .rsplit('/')
@@ -166,6 +176,7 @@ impl Model {
         let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
         let api = match s("api").as_deref() {
             Some("anthropic") => Api::Anthropic,
+            Some("claudecode") => Api::ClaudeCode,
             _ => Api::Chat,
         };
         Some(Model {
@@ -186,6 +197,26 @@ struct Ctx {
     cdp_port: u16,
     /// Changed by the page's settings; read for every request.
     model: RwLock<Option<Model>>,
+    /// The Claude Code run, when that is the model (see [`start_agent`]).
+    agent: Arc<std::sync::Mutex<AgentRun>>,
+}
+
+/// One Claude Code run and what it said so far, as events the page reads.
+#[derive(Default)]
+struct AgentRun {
+    /// JSON objects: `{"kind":"step"|"answer"|"error","text":...}`.
+    events: Vec<String>,
+    done: bool,
+    child: Option<std::process::Child>,
+    /// Claude Code's session, so the next message continues the same conversation.
+    session: Option<String>,
+}
+
+fn lock_agent(a: &std::sync::Mutex<AgentRun>) -> std::sync::MutexGuard<'_, AgentRun> {
+    match a.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    }
 }
 
 impl Ctx {
@@ -250,8 +281,9 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         v.egress_allow.join(", ")
     };
     let config = format!(
-        "{{\"desktop\":{},\"token\":{},\"reach\":{},\"settings\":{},\"keyFile\":{}}}",
+        "{{\"desktop\":{},\"cdp\":{},\"token\":{},\"reach\":{},\"settings\":{},\"keyFile\":{}}}",
         kern_common::json_str(&up.desktop),
+        kern_common::json_str(&up.cdp),
         kern_common::json_str(&token),
         kern_common::json_str(&reach),
         model
@@ -269,6 +301,7 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         page,
         cdp_port,
         model: RwLock::new(model.clone()),
+        agent: Arc::new(std::sync::Mutex::new(AgentRun::default())),
     });
 
     let url = format!("{origin}/?t={token}");
@@ -334,10 +367,9 @@ struct BrowserUp {
 fn start_browser(v: &crate::browsercli::Verb, origin: &str) -> Result<Option<BrowserUp>, Error> {
     let exe = std::env::current_exe()
         .map_err(|e| Error::Sandbox(format!("locating this kern binary: {e}")))?;
-    let mut argv: Vec<String> = vec!["browser".into(), CHAT_BROWSER.into()];
-    if let Some(u) = &v.url {
-        argv.push(u.clone());
-    }
+    // A BLANK PAGE FIRST, not a search engine's: the window opens on nothing until you ask.
+    let start = v.url.clone().unwrap_or_else(|| "about:blank".to_string());
+    let mut argv: Vec<String> = vec!["browser".into(), CHAT_BROWSER.into(), start];
     argv.extend([
         "--desktop".into(),
         "--json".into(),
@@ -476,6 +508,11 @@ pub fn find_model() -> Option<Model> {
     {
         return Some(m);
     }
+    // CLAUDE CODE FIRST when nothing was chosen: the strongest at a browser, and already paid for
+    // by its owner's subscription.
+    if let Some(m) = claude_code_model("default") {
+        return Some(m);
+    }
     if let Some(m) = local_models().into_iter().next() {
         return Some(m);
     }
@@ -495,6 +532,58 @@ pub fn find_model() -> Option<Model> {
         base: ANTHROPIC_BASE.into(),
         name: env_value("KERN_AGENT_MODEL").unwrap_or_else(|| "claude-opus-5-5".into()),
         key: Some(k),
+        vision: true,
+    })
+}
+
+/// The `claude` binary of Claude Code on this computer: on PATH, where its installer puts it, or
+/// the one VS Code's extension carries (the newest).
+pub fn find_claude_code() -> Option<std::path::PathBuf> {
+    let exec = |p: &std::path::Path| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if let Some(path) = env_value("PATH") {
+        for dir in path.split(':').filter(|d| !d.is_empty()) {
+            let c = std::path::Path::new(dir).join("claude");
+            if exec(&c) {
+                return Some(c);
+            }
+        }
+    }
+    let home = std::path::PathBuf::from(env_value("HOME")?);
+    for c in [
+        home.join(".local/bin/claude"),
+        home.join(".claude/local/claude"),
+    ] {
+        if exec(&c) {
+            return Some(c);
+        }
+    }
+    let ext = home.join(".vscode/extensions");
+    let mut found: Vec<std::path::PathBuf> = std::fs::read_dir(&ext)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("anthropic.claude-code-")
+        })
+        .map(|e| e.path().join("resources/native-binary/claude"))
+        .filter(|p| exec(p))
+        .collect();
+    found.sort();
+    found.pop()
+}
+
+/// Claude Code as the model, `name` its model choice (`default`, `sonnet`, `opus`).
+fn claude_code_model(name: &str) -> Option<Model> {
+    find_claude_code().map(|p| Model {
+        provider: "claudecode".into(),
+        api: Api::ClaudeCode,
+        base: p.display().to_string(),
+        name: name.into(),
+        key: None,
         vision: true,
     })
 }
@@ -564,7 +653,7 @@ fn auth_headers(key: Option<&str>) -> Vec<String> {
 /// The headers a model's server needs, the key among them.
 fn model_headers(m: &Model) -> Vec<String> {
     match m.api {
-        Api::Chat => auth_headers(m.key.as_deref()),
+        Api::Chat | Api::ClaudeCode => auth_headers(m.key.as_deref()),
         Api::Anthropic => {
             let mut h = vec![
                 format!("anthropic-version: {ANTHROPIC_VERSION}"),
@@ -583,6 +672,9 @@ fn relay(m: &Model, body: &str) -> Result<String, String> {
     let path = match m.api {
         Api::Chat => "/chat/completions",
         Api::Anthropic => "/messages",
+        Api::ClaudeCode => {
+            return Err("Claude Code runs through the agent, not the chat relay".into())
+        }
     };
     let headers = model_headers(m);
     if let Some((host, port, base_path)) = split_http(&m.base) {
@@ -592,7 +684,7 @@ fn relay(m: &Model, body: &str) -> Result<String, String> {
             "POST",
             &format!("{base_path}{path}"),
             &headers,
-            Some(body),
+            Some(("application/json", body.as_bytes())),
             MODEL_TIMEOUT,
         )?;
         return if status == 200 {
@@ -609,12 +701,36 @@ fn relay(m: &Model, body: &str) -> Result<String, String> {
 
 /// Ask the model for one word, to tell the person their settings work.
 fn test_model(m: &Model) -> Result<String, String> {
+    if m.api == Api::ClaudeCode {
+        let out = Command::new(&m.base)
+            .args([
+                "-p",
+                "Reply with the word OK.",
+                "--tools",
+                "",
+                "--strict-mcp-config",
+            ])
+            .args(model_flag(m))
+            .current_dir(agent_dir()?)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("could not run Claude Code: {e}"))?;
+        let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return if out.status.success() && !said.is_empty() {
+            Ok(said.chars().take(80).collect())
+        } else {
+            Err(format!(
+                "Claude Code did not answer: {}",
+                clip(String::from_utf8_lossy(&out.stderr).trim())
+            ))
+        };
+    }
     let body = match m.api {
         Api::Chat => format!(
             "{{\"model\":{},\"messages\":[{{\"role\":\"user\",\"content\":\"Reply with the word OK.\"}}],\"max_tokens\":16}}",
             kern_common::json_str(&m.name)
         ),
-        Api::Anthropic => format!(
+        Api::Anthropic | Api::ClaudeCode => format!(
             "{{\"model\":{},\"max_tokens\":1024,\"messages\":[{{\"role\":\"user\",\"content\":\"Reply with the word OK.\"}}]}}",
             kern_common::json_str(&m.name)
         ),
@@ -631,6 +747,7 @@ fn test_model(m: &Model) -> Result<String, String> {
             .and_then(|c| c.get("content"))
             .and_then(|c| c.as_str())
             .map(str::to_string),
+        Api::ClaudeCode => None,
         Api::Anthropic => v.get("content").and_then(|c| c.as_array()).map(|blocks| {
             blocks
                 .iter()
@@ -660,7 +777,7 @@ fn http_request(
     method: &str,
     path: &str,
     headers: &[String],
-    body: Option<&str>,
+    body: Option<(&str, &[u8])>,
     timeout: Duration,
 ) -> Result<(u16, String), String> {
     let addr = (host, port)
@@ -682,16 +799,16 @@ fn http_request(
         req.push_str(h);
         req.push_str("\r\n");
     }
-    let payload = body.unwrap_or_default();
+    let (kind, payload): (&str, &[u8]) = body.unwrap_or(("", &[]));
     if body.is_some() {
         req.push_str(&format!(
-            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            "Content-Type: {kind}\r\nContent-Length: {}\r\n",
             payload.len()
         ));
     }
     req.push_str("\r\n");
     s.write_all(req.as_bytes())
-        .and_then(|()| s.write_all(payload.as_bytes()))
+        .and_then(|()| s.write_all(payload))
         .map_err(|e| format!("{host}:{port}: {e}"))?;
     let mut raw = Vec::new();
     s.take((MAX_BODY * 2) as u64)
@@ -738,15 +855,25 @@ fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// POST a JSON body over HTTPS, see [`https_post_bytes`].
+fn https_post(url: &str, headers: &[String], body: &str) -> Result<String, String> {
+    https_post_bytes(url, headers, "application/json", body.as_bytes())
+}
+
 /// POST over HTTPS with curl. Every header goes through a file of mode 0600 (the key is among
 /// them), never curl's argv; the body goes through its stdin.
-fn https_post(url: &str, headers: &[String], body: &str) -> Result<String, String> {
+fn https_post_bytes(
+    url: &str,
+    headers: &[String],
+    kind: &str,
+    body: &[u8],
+) -> Result<String, String> {
     let path = std::env::temp_dir().join(format!(
         ".kern-agent-headers-{}-{}",
         std::process::id(),
         random_token().map_err(|e| e.to_string())?
     ));
-    let mut text = String::from("Content-Type: application/json\n");
+    let mut text = format!("Content-Type: {kind}\n");
     for h in headers {
         text.push_str(h);
         text.push('\n');
@@ -775,9 +902,7 @@ fn https_post(url: &str, headers: &[String], body: &str) -> Result<String, Strin
             .spawn()
             .map_err(|e| format!("curl: {e}"))?;
         if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(body.as_bytes())
-                .map_err(|e| format!("curl: {e}"))?;
+            stdin.write_all(body).map_err(|e| format!("curl: {e}"))?;
         }
         let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -854,12 +979,24 @@ fn model_from_settings(body: &str, current: Option<&Model>) -> Result<Model, Str
             }
             (Api::Chat, base, sees_images(&name))
         }
+        "claudecode" => {
+            let m = claude_code_model(&name).ok_or(
+                "Claude Code was not found on this computer; install it from claude.com/code",
+            )?;
+            return Ok(m);
+        }
         "anthropic" => (Api::Anthropic, ANTHROPIC_BASE.to_string(), true),
         "openai" => (Api::Chat, "https://api.openai.com/v1".to_string(), true),
         "google" => (
             Api::Chat,
             "https://generativelanguage.googleapis.com/v1beta/openai".to_string(),
             true,
+        ),
+        "zai" => (
+            Api::Chat,
+            "https://api.z.ai/api/paas/v4".to_string(),
+            // GLM's seeing models end in "v" (glm-4.5v).
+            sees_images(&name) || name.to_ascii_lowercase().ends_with('v'),
         ),
         "openrouter" => (
             Api::Chat,
@@ -909,13 +1046,343 @@ fn settings_view(ctx: &Ctx) -> String {
             )
         })
         .collect();
+    let model = ctx.model();
+    let voice = find_voice(model.as_ref())
+        .map_or_else(|| "null".to_string(), |v| kern_common::json_str(&v.label));
     format!(
-        "{{\"current\":{},\"local\":[{}]}}",
-        ctx.model()
+        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"claudeCode\":{}}}",
+        model
             .as_ref()
             .map_or_else(|| "null".to_string(), Model::view_json),
-        local.join(",")
+        local.join(","),
+        voice,
+        find_claude_code().is_some()
     )
+}
+
+/// Where speech is turned into text, when kern does it (the page falls back to the browser's own
+/// speech recognition otherwise). Every one takes OpenAI's `/audio/transcriptions` form.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Voice {
+    /// The API's base, ending in `/v1`.
+    pub base: String,
+    pub key: Option<String>,
+    /// What the settings say about it.
+    pub label: String,
+}
+
+/// The ports a Whisper server on this computer answers on: kern's habit for whisper.cpp's
+/// `whisper-server` (8178), and the one speaches and faster-whisper-server take by default (8000).
+const LOCAL_WHISPER_PORTS: [u16; 2] = [8178, 8000];
+
+/// The speech-to-text: `KERN_WHISPER_URL` when set, else a Whisper server on this computer, else
+/// OpenAI when the chosen model is OpenAI's (its key does both). `None`: the browser's own.
+fn find_voice(model: Option<&Model>) -> Option<Voice> {
+    if let Some(base) = env_value("KERN_WHISPER_URL") {
+        return Some(Voice {
+            base: base.trim_end_matches('/').to_string(),
+            key: env_value("KERN_WHISPER_KEY"),
+            label: "Whisper at the address you set".into(),
+        });
+    }
+    for port in LOCAL_WHISPER_PORTS {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+            return Some(Voice {
+                base: format!("http://127.0.0.1:{port}/v1"),
+                key: None,
+                label: "Whisper on this computer".into(),
+            });
+        }
+    }
+    model
+        .filter(|m| m.provider == "openai" && m.key.is_some())
+        .map(|m| Voice {
+            base: m.base.clone(),
+            key: m.key.clone(),
+            label: "OpenAI (with your key)".into(),
+        })
+}
+
+/// The body of one `/audio/transcriptions` request: the WAV the page recorded and the language.
+fn transcription_form(boundary: &str, wav: &[u8], language: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(wav.len() + 512);
+    for (name, value) in [
+        ("model", "whisper-1"),
+        ("response_format", "json"),
+        ("language", language),
+    ] {
+        if value.is_empty() {
+            continue;
+        }
+        out.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    out.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\n\
+             Content-Type: audio/wav\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(wav);
+    out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    out
+}
+
+/// The text Whisper heard in `wav` (16-bit PCM, recorded by the page), in `language` (`it`, `en`,
+/// ...; empty: Whisper guesses).
+fn transcribe(v: &Voice, wav: &[u8], language: &str) -> Result<String, String> {
+    if !wav.starts_with(b"RIFF") {
+        return Err("the recording is not a WAV file".into());
+    }
+    let language: String = language
+        .chars()
+        .filter(char::is_ascii_alphabetic)
+        .take(3)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let boundary = format!("kern{}", random_token().map_err(|e| e.to_string())?);
+    let form = transcription_form(&boundary, wav, &language);
+    let kind = format!("multipart/form-data; boundary={boundary}");
+    let headers = auth_headers(v.key.as_deref());
+    let answer = if let Some((host, port, path)) = split_http(&v.base) {
+        let (status, text) = http_request(
+            &host,
+            port,
+            "POST",
+            &format!("{path}/audio/transcriptions"),
+            &headers,
+            Some((&kind, &form)),
+            Duration::from_secs(120),
+        )?;
+        if status != 200 {
+            return Err(format!("Whisper answered HTTP {status}: {}", clip(&text)));
+        }
+        text
+    } else if v.base.starts_with("https://") {
+        https_post_bytes(
+            &format!("{}/audio/transcriptions", v.base),
+            &headers,
+            &kind,
+            &form,
+        )?
+    } else {
+        return Err(format!("{} is neither http:// nor https://", v.base));
+    };
+    let parsed = kern_common::json::parse(&answer)
+        .map_err(|_| format!("Whisper's answer was not JSON: {}", clip(&answer)))?;
+    parsed
+        .get("text")
+        .and_then(|t| t.as_str())
+        .map(|t| t.trim().to_string())
+        .ok_or_else(|| format!("Whisper's answer has no text: {}", clip(&answer)))
+}
+
+/// Where Claude Code runs: an empty directory of its own, so no project's files, settings or
+/// instructions come with it.
+fn agent_dir() -> Result<std::path::PathBuf, String> {
+    let dir = crate::kern_xdg_root("XDG_CACHE_HOME", ".cache")
+        .ok_or("no home directory")?
+        .join("browser-agent");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+fn model_flag(m: &Model) -> Vec<String> {
+    if m.name == "default" || m.name.is_empty() {
+        Vec::new()
+    } else {
+        vec!["--model".into(), m.name.clone()]
+    }
+}
+
+/// The browser tools Claude Code may use: Playwright's, on this browser only. Its own tools (files,
+/// shell, web fetch) are all off, and the one that could carry a file of this computer into a page
+/// is refused too.
+const AGENT_RULES: &str = "You drive an isolated web browser for the user through the kern-browser \
+tools. Do what the user asks in that browser, one step at a time, and look at the page (snapshot or \
+screenshot) after each step. Refuse cookie and consent banners. When you are done, answer in one or two \
+short sentences. Never invent what a page says.";
+
+/// Start Claude Code on `goal`, driving the browser at `cdp_port`; its steps and answer become the
+/// run's events. A run still going is stopped first.
+fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), String> {
+    stop_agent(&ctx.agent);
+    let mcp = format!(
+        "{{\"mcpServers\":{{\"kern-browser\":{{\"command\":\"npx\",\"args\":[\"-y\",\"@playwright/mcp\",\"--cdp-endpoint\",\"http://127.0.0.1:{}\"]}}}}}}",
+        ctx.cdp_port
+    );
+    let session = lock_agent(&ctx.agent).session.clone();
+    let mut cmd = Command::new(&m.base);
+    cmd.arg("-p")
+        .arg(goal)
+        .args([
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--strict-mcp-config",
+            "--mcp-config",
+            &mcp,
+            "--tools",
+            "",
+            "--allowedTools",
+            "mcp__kern-browser",
+            "--disallowedTools",
+            "mcp__kern-browser__browser_file_upload",
+            "--append-system-prompt",
+        ])
+        .arg(if language.is_empty() {
+            AGENT_RULES.to_string()
+        } else {
+            format!("{AGENT_RULES} Answer in {language}.")
+        })
+        .args(model_flag(m));
+    if let Some(sid) = session {
+        cmd.args(["--resume", &sid]);
+    }
+    let mut child = cmd
+        .current_dir(agent_dir()?)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run Claude Code: {e}"))?;
+    let stdout = child.stdout.take().ok_or("Claude Code has no output")?;
+    let stderr = child.stderr.take();
+    {
+        let mut run = lock_agent(&ctx.agent);
+        run.events.clear();
+        run.done = false;
+        run.child = Some(child);
+    }
+    let agent = Arc::clone(&ctx.agent);
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let mut answered = false;
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            for ev in agent_events(&line) {
+                let mut run = lock_agent(&agent);
+                match ev {
+                    AgentEvent::Session(sid) => run.session = Some(sid),
+                    AgentEvent::Show(kind, text) => {
+                        answered |= kind == "answer";
+                        run.events.push(format!(
+                            "{{\"kind\":{},\"text\":{}}}",
+                            kern_common::json_str(kind),
+                            kern_common::json_str(&text)
+                        ));
+                    }
+                }
+            }
+        }
+        let mut err = String::new();
+        if let Some(mut e) = stderr {
+            let _ = e.read_to_string(&mut err);
+        }
+        let mut run = lock_agent(&agent);
+        if let Some(mut c) = run.child.take() {
+            let _ = c.wait();
+        }
+        if !answered && !run.done {
+            let why = err.trim();
+            run.events.push(format!(
+                "{{\"kind\":\"error\",\"text\":{}}}",
+                kern_common::json_str(if why.is_empty() {
+                    "Claude Code ended without an answer"
+                } else {
+                    why
+                })
+            ));
+        }
+        run.done = true;
+    });
+    Ok(())
+}
+
+/// Stop a Claude Code run at once.
+fn stop_agent(agent: &std::sync::Mutex<AgentRun>) {
+    let mut run = lock_agent(agent);
+    if let Some(c) = run.child.as_mut() {
+        let _ = c.kill();
+    }
+    if !run.done && run.child.is_some() {
+        run.events
+            .push("{\"kind\":\"answer\",\"text\":\"Stopped.\"}".to_string());
+        run.done = true;
+    }
+}
+
+enum AgentEvent {
+    Session(String),
+    /// `step`, `answer` or `error`, and the text to show.
+    Show(&'static str, String),
+}
+
+/// What one line of Claude Code's `stream-json` says: its session, a tool it calls (shown as a
+/// step), its final answer, or an error.
+fn agent_events(line: &str) -> Vec<AgentEvent> {
+    let Ok(v) = kern_common::json::parse(line) else {
+        return Vec::new();
+    };
+    let s = |x: &kern_common::json::Value, k: &str| {
+        x.get(k).and_then(|y| y.as_str()).map(str::to_string)
+    };
+    let mut out = Vec::new();
+    match s(&v, "type").as_deref() {
+        Some("system") => {
+            if let Some(sid) = s(&v, "session_id") {
+                out.push(AgentEvent::Session(sid));
+            }
+        }
+        Some("assistant") => {
+            let blocks = v
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(|c| c.as_array())
+                .unwrap_or_default();
+            for b in blocks {
+                if s(b, "type").as_deref() == Some("tool_use") {
+                    let name = s(b, "name").unwrap_or_default();
+                    let short = name
+                        .rsplit("__")
+                        .next()
+                        .unwrap_or(&name)
+                        .trim_start_matches("browser_");
+                    let input = b.get("input");
+                    let detail = ["url", "element", "text", "key", "ref"]
+                        .iter()
+                        .find_map(|k| input.and_then(|i| s(i, k)))
+                        .unwrap_or_default();
+                    out.push(AgentEvent::Show(
+                        "step",
+                        format!("{} {}", short.replace('_', " "), clip(&detail))
+                            .trim()
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        Some("result") => {
+            let text = s(&v, "result").unwrap_or_default();
+            let failed = v.get("is_error").and_then(|e| e.as_bool()).unwrap_or(false);
+            out.push(AgentEvent::Show(
+                if failed { "error" } else { "answer" },
+                if text.trim().is_empty() {
+                    "Done.".into()
+                } else {
+                    text.trim().to_string()
+                },
+            ));
+        }
+        _ => {}
+    }
+    out
 }
 
 /// One request from the page.
@@ -1066,6 +1533,80 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                     &error_json("the browser did not answer"),
                 ),
             }
+        }
+        // Speech to text: the page's WAV, the language in the query (`?lang=it`).
+        ("POST", "/api/transcribe") if header_ok => {
+            let Some(voice) = find_voice(ctx.model().as_ref()) else {
+                return respond(
+                    &mut s,
+                    "503 Service Unavailable",
+                    json,
+                    &error_json("no Whisper here; the browser's speech recognition is used"),
+                );
+            };
+            let language = req
+                .path
+                .split_once("lang=")
+                .map(|(_, l)| l.split('&').next().unwrap_or_default())
+                .unwrap_or_default();
+            match transcribe(&voice, &req.body, language) {
+                Ok(text) => respond(
+                    &mut s,
+                    "200 OK",
+                    json,
+                    &format!("{{\"text\":{}}}", kern_common::json_str(&text)),
+                ),
+                Err(e) => respond(&mut s, "502 Bad Gateway", json, &error_json(&e)),
+            }
+        }
+        // Claude Code: start a goal, read what it did so far, stop it.
+        ("POST", "/api/agent/start") if header_ok => {
+            let Some(model) = ctx.model().filter(|m| m.api == Api::ClaudeCode) else {
+                return respond(
+                    &mut s,
+                    "409 Conflict",
+                    json,
+                    &error_json("the model is not Claude Code"),
+                );
+            };
+            let body = String::from_utf8_lossy(&req.body).to_string();
+            let parsed = kern_common::json::parse(&body).ok();
+            let get = |k: &str| {
+                parsed
+                    .as_ref()
+                    .and_then(|p| p.get(k))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let goal = get("goal");
+            if goal.trim().is_empty() {
+                return respond(&mut s, "400 Bad Request", json, &error_json("no goal"));
+            }
+            if get("fresh") == "1" {
+                lock_agent(&ctx.agent).session = None;
+            }
+            match start_agent(ctx, &model, &goal, &get("language")) {
+                Ok(()) => respond(&mut s, "200 OK", json, "{\"ok\":true}"),
+                Err(e) => respond(&mut s, "500 Internal Server Error", json, &error_json(&e)),
+            }
+        }
+        ("GET", "/api/agent/events") if header_ok => {
+            let since: usize = req
+                .path
+                .split_once("since=")
+                .and_then(|(_, n)| n.split('&').next())
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            let run = lock_agent(&ctx.agent);
+            let events = run.events.get(since..).unwrap_or_default().join(",");
+            let body = format!("{{\"events\":[{events}],\"done\":{}}}", run.done);
+            drop(run);
+            respond(&mut s, "200 OK", json, &body)
+        }
+        ("POST", "/api/agent/stop") if header_ok => {
+            stop_agent(&ctx.agent);
+            respond(&mut s, "200 OK", json, "{\"ok\":true}")
         }
         ("GET", "/api/settings") if header_ok => {
             respond(&mut s, "200 OK", json, &settings_view(ctx))
@@ -1228,6 +1769,38 @@ mod tests {
         );
         let near = r#"{"provider":"local","model":"x","base":"http://127.0.0.1:8080/v1"}"#;
         assert!(model_from_settings(near, None).is_ok());
+    }
+
+    #[test]
+    fn the_transcription_form_carries_the_wav_and_the_language() {
+        let form = transcription_form("B", b"RIFFdata", "it");
+        let text = String::from_utf8_lossy(&form);
+        assert!(text.contains("name=\"language\"\r\n\r\nit\r\n"), "{text}");
+        assert!(text.contains(
+            "filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFFdata\r\n--B--"
+        ));
+        let bare = transcription_form("B", b"RIFF", "");
+        let none = String::from_utf8_lossy(&bare);
+        assert!(
+            !none.contains("name=\"language\""),
+            "an empty language lets Whisper guess"
+        );
+    }
+
+    #[test]
+    fn claude_code_lines_become_steps_and_an_answer() {
+        let init = r#"{"type":"system","subtype":"init","session_id":"s-1"}"#;
+        assert!(matches!(agent_events(init).as_slice(), [AgentEvent::Session(s)] if s == "s-1"));
+        let tool = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__kern-browser__browser_navigate","input":{"url":"https://example.com"}}]}}"#;
+        assert!(
+            matches!(agent_events(tool).as_slice(), [AgentEvent::Show("step", t)] if t == "navigate https://example.com")
+        );
+        let done =
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"Born in 1912."}"#;
+        assert!(
+            matches!(agent_events(done).as_slice(), [AgentEvent::Show("answer", t)] if t == "Born in 1912.")
+        );
+        assert!(agent_events("not json").is_empty());
     }
 
     #[test]

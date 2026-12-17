@@ -74,6 +74,9 @@
   .result.ok { color: #9fd39f; } .result.bad { color: #f08080; }
   .info { background: #1b1b1b; border: 1px solid #2c2c2c; border-radius: 8px; padding: 10px 12px; font-size: 13px; color: #ccc; }
   .info p { margin: 6px 0; }
+  .info .code { background: #000; color: #9fd39f; font: 12px ui-monospace, monospace; padding: 8px; border-radius: 6px; white-space: pre-wrap; word-break: break-all; user-select: all; }
+  details.adv { margin-top: 18px; }
+  details.adv summary { cursor: pointer; margin-bottom: 8px; }
   .title .grow { flex: 1; }
   .title button { background: #2f6feb; color: #fff; border: 0; border-radius: 6px; padding: 4px 10px; font-size: 13px; cursor: pointer; }
   body.voice .side { display: none; }
@@ -142,9 +145,40 @@
         <div class="row"><button class="btn alt" id="test">Test</button><button class="btn" id="save">Save and use</button></div>
         <div class="result" id="result"></div>
 
+        <h3>Voice</h3>
+        <div class="info" id="voiceInfo"></div>
+
         <h3>Language</h3>
         <select id="lang"></select>
         <div class="hint">The language the agent answers in, the microphone listens for, and answers are read aloud in.</div>
+
+        <details class="adv">
+          <summary><b>Advanced</b> (for developers)</summary>
+          <div class="info">
+            <p><b>This browser's DevTools address</b> (any CDP client: Playwright, Puppeteer, an agent):</p>
+            <div class="code" id="advCdp"></div>
+            <p><b>Drive it from Claude Code</b> (Playwright's MCP server), then ask in plain words:</p>
+            <div class="code" id="advClaude"></div>
+            <p><b>From Codex:</b></p>
+            <div class="code" id="advCodex"></div>
+            <p><b>From your own code</b> (Python, Playwright):</p>
+            <div class="code" id="advPy"></div>
+            <p><b>Other ways to start a browser</b> (in a terminal):</p>
+            <div class="code">kern browser web --open                         # a named browser, its screen opened
+kern browser web --open --port 9222             # a fixed DevTools port (set an MCP client once)
+kern browser --egress-allow wikipedia.org,wikimedia.org   # this window, those sites only
+kern browser --profile work                     # keep cookies and logins between runs
+kern browser ls                                 # what runs, with its links
+kern browser rm web                             # end one</div>
+            <p><b>Choose the model from the terminal</b> (wins over these settings):</p>
+            <div class="code">KERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser
+KERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=&lt;model&gt; KERN_AGENT_KEY=&lt;key&gt; kern browser
+KERN_AGENT_VISION=1 kern browser                # say the model sees images</div>
+            <p><b>Voice on this computer</b> (<a href="https://github.com/ggml-org/whisper.cpp" target="_blank" rel="noopener">whisper.cpp</a>; found by itself on port 8178), or <code>KERN_WHISPER_URL</code> for another server:</p>
+            <div class="code">whisper-server -m ggml-small.bin --port 8178 --inference-path /v1/audio/transcriptions</div>
+            <p><b>Settings file:</b> <code id="advFile"></code> (mode 0600).</p>
+          </div>
+        </details>
 
         <h3>What is this?</h3>
         <div class="info">
@@ -169,6 +203,11 @@ $("screen").src = CFG.desktop;
 $("reach").textContent = "reaches: " + CFG.reach;
 $("reach2").textContent = CFG.reach;
 $("keyFile").textContent = CFG.keyFile;
+$("advFile").textContent = CFG.keyFile;
+$("advCdp").textContent = CFG.cdp;
+$("advClaude").textContent = "claude mcp add kern-browser -- npx -y @playwright/mcp --cdp-endpoint " + CFG.cdp;
+$("advCodex").textContent = "codex mcp add kern-browser -- npx -y @playwright/mcp --cdp-endpoint " + CFG.cdp;
+$("advPy").textContent = 'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n    page = p.chromium.connect_over_cdp("' + CFG.cdp + '").contexts[0].pages[0]\n    page.goto("https://example.com")\n    print(page.title())';
 let MODEL = CFG.settings; // {provider, api, base, model, label, vision, hasKey} or null
 
 // ---------------------------------------------------------------- language
@@ -187,6 +226,43 @@ $("lang").onchange = () => {
   if ($("lang").value) localStorage.setItem("kern-lang", $("lang").value);
   else localStorage.removeItem("kern-lang");
 };
+
+// A provider's error as one plain sentence and, where there is one, the page that fixes it; the
+// raw text stays behind "details".
+function explain(raw) {
+  const t = String(raw || "");
+  const cases = [
+    [/credit balance is too low/i, "Your Anthropic account has no API credit. Add credit (from $5), then press Test again.", "https://platform.claude.com/buy_credits", "Add credit"],
+    [/insufficient_quota|exceeded your current quota/i, "Your OpenAI account has no API credit left. Add credit, then try again.", "https://platform.openai.com/settings/organization/billing", "Add credit"],
+    [/HTTP 401|authentication_error|invalid x-api-key|incorrect api key|invalid api key|API key not valid/i, "This key was refused. Check that you copied the whole key, or make a new one.", null, null],
+    [/HTTP 429|rate_limit|rate limit|too many requests/i, "Too many requests right now. Wait a minute, then try again.", null, null],
+    [/HTTP 404|not_found_error|model.*(not found|does not exist)|unknown model/i, "This service does not know that model name. Choose another model.", null, null],
+    [/HTTP 5\d\d|overloaded/i, "The AI service is busy or down for a moment. Try again shortly.", null, null],
+    [/could not reach|Connection refused|timed out/i, "The AI could not be reached. Check that it is running (for a model on this computer) or that you are online.", null, null],
+  ];
+  for (const [re, msg, link, linkText] of cases) if (re.test(t)) return { msg, link, linkText, raw: t };
+  return { msg: t, link: null, linkText: null, raw: "" };
+}
+function explained(el, raw, prefix) {
+  const x = explain(raw);
+  el.textContent = (prefix || "") + x.msg + " ";
+  if (x.link) {
+    const a = document.createElement("a");
+    a.href = x.link; a.target = "_blank"; a.rel = "noopener"; a.textContent = x.linkText;
+    el.appendChild(a);
+  }
+  if (x.raw) {
+    const d = document.createElement("details");
+    const sm = document.createElement("summary");
+    sm.textContent = "details";
+    const pre = document.createElement("div");
+    pre.style.cssText = "font:12px ui-monospace,monospace;white-space:pre-wrap;word-break:break-all;color:#bbb;margin-top:4px";
+    pre.textContent = x.raw;
+    d.appendChild(sm); d.appendChild(pre);
+    el.appendChild(d);
+  }
+  return el;
+}
 
 function add(kind, text) {
   mirror(kind, text);
@@ -295,6 +371,9 @@ welcome();
 
 // ---------------------------------------------------------------- settings
 const PROVIDERS = [
+  { id: "claudecode", name: "Claude Code", by: "your subscription", noKey: true,
+    note: "Uses the Claude Code on this computer and your Claude plan: no key, no extra cost. It can only use this browser, nothing else on your computer.",
+    models: [["default", "Your plan's default model"], ["sonnet", "Sonnet (fast)"], ["opus", "Opus (strongest)"]] },
   { id: "anthropic", name: "Claude", by: "Anthropic", note: "Very good at using a browser; sees the screen.",
     keyUrl: "https://console.anthropic.com/settings/keys", keyBy: "Anthropic",
     models: [["claude-opus-5-5", "Claude Opus 5.5 (best)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (faster, cheaper)"], ["claude-haiku-5-5", "Claude Haiku 5.5 (fastest, cheapest)"]] },
@@ -302,6 +381,8 @@ const PROVIDERS = [
     keyUrl: "https://platform.openai.com/api-keys", keyBy: "OpenAI", models: [["gpt-4.1-mini", "gpt-4.1-mini"]], free: true },
   { id: "google", name: "Gemini", by: "Google", note: "Sees the screen.",
     keyUrl: "https://aistudio.google.com/apikey", keyBy: "Google", models: [["gemini-2.5-flash", "gemini-2.5-flash"]], free: true },
+  { id: "zai", name: "Z.ai", by: "GLM models", note: "GLM-4.5V sees the screen.",
+    keyUrl: "https://z.ai/manage-apikey/apikey-list", keyBy: "Z.ai", models: [["glm-4.5v", "glm-4.5v"]], free: true },
   { id: "openrouter", name: "OpenRouter", by: "many models with one key", note: "Write the model's name as OpenRouter lists it.",
     keyUrl: "https://openrouter.ai/keys", keyBy: "OpenRouter", models: [], free: true },
   { id: "local", name: "On this computer", by: "free and private", note: "Ollama, LM Studio or llama-server running here." },
@@ -309,20 +390,45 @@ const PROVIDERS = [
 ];
 let chosen = null;
 let localList = [];
+let claudeCodeHere = false;
 async function loadSettings() {
   const r = await api("/api/settings");
   if (r.ok) {
     MODEL = r.data.current;
     localList = r.data.local || [];
+    claudeCodeHere = !!r.data.claudeCode;
   }
-  chosen = chosen || (MODEL ? MODEL.provider : (localList.length ? "local" : "anthropic"));
+  VOICE = r.ok ? r.data.voice : VOICE;
+  $("voiceInfo").innerHTML = VOICE
+    ? "<p>🎤 turns speech into text with <b>" + VOICE.replace(/[<&]/g, "") + "</b>.</p>"
+    : "<p>🎤 uses your browser's own speech recognition (good in Chrome and Edge; Firefox may download a large voice model). " +
+      "For voice that works in every browser and stays on this computer, run a Whisper server here:</p>" +
+      '<div class="code" style="background:#000;color:#9fd39f;padding:8px;border-radius:6px;font:12px ui-monospace,monospace">whisper-server -m ggml-small.bin --port 8178 --inference-path /v1/audio/transcriptions</div>' +
+      '<p>(<a href="https://github.com/ggml-org/whisper.cpp" target="_blank" rel="noopener">whisper.cpp</a>; kern finds it by itself.)</p>';
+  chosen = chosen || (MODEL ? MODEL.provider : (claudeCodeHere ? "claudecode" : localList.length ? "local" : "anthropic"));
   if (chosen === "env") chosen = "custom";
   drawChoices();
 }
+const GROUPS = [
+  ["Already on this computer: no key", ["claudecode", "local"]],
+  ["With a key (paste it once)", ["anthropic", "openai", "google", "zai", "openrouter"]],
+  ["Other", ["custom"]],
+];
 function drawChoices() {
   const box = $("choices");
   box.textContent = "";
-  for (const p of PROVIDERS) {
+  for (const [title, ids] of GROUPS) {
+    const h = document.createElement("div");
+    h.className = "hint";
+    h.style.cssText = "margin:12px 0 2px;text-transform:uppercase;letter-spacing:.04em";
+    h.textContent = title;
+    box.appendChild(h);
+    for (const p of PROVIDERS.filter((x) => ids.includes(x.id))) drawChoice(box, p);
+  }
+  drawFields();
+}
+function drawChoice(box, p) {
+  {
     const c = document.createElement("div");
     c.className = "choice" + (p.id === chosen ? " on" : "");
     const b = document.createElement("b");
@@ -330,13 +436,14 @@ function drawChoices() {
     const s = document.createElement("span");
     s.textContent = p.id === "local"
       ? (localList.length ? localList.length + " found here. " + p.note : "None found here. " + p.note)
-      : p.note;
+      : p.id === "claudecode" && !claudeCodeHere
+        ? "Not found on this computer. Install Claude Code (claude.com/code) and sign in, then come back."
+        : p.note;
     c.appendChild(b);
     c.appendChild(s);
     c.onclick = () => { chosen = p.id; $("result").textContent = ""; drawChoices(); };
     box.appendChild(c);
   }
-  drawFields();
 }
 function field(label, input, hintHTML) {
   const wrap = document.createElement("div");
@@ -387,6 +494,29 @@ function drawFields() {
     f.appendChild(field("Model", sel));
     return;
   }
+  if (chosen === "claudecode") {
+    if (!claudeCodeHere) {
+      const d = document.createElement("div");
+      d.className = "info";
+      d.innerHTML = '<p>Claude Code is not on this computer yet. Install it from <a href="https://claude.com/code" target="_blank" rel="noopener">claude.com/code</a>, sign in once, then press Look again.</p>';
+      f.appendChild(d);
+      const again = document.createElement("button");
+      again.className = "btn alt"; again.textContent = "Look again"; again.style.marginTop = "8px";
+      again.onclick = loadSettings;
+      f.appendChild(again);
+      return;
+    }
+    const sel = document.createElement("select");
+    sel.id = "fModel";
+    for (const [id, name] of p.models) {
+      const o = document.createElement("option");
+      o.value = id; o.textContent = name;
+      if (same && MODEL.model === id) o.selected = true;
+      sel.appendChild(o);
+    }
+    f.appendChild(field("Model", sel, "Claude Code uses your Claude plan's limits. It sees the screen and can play games."));
+    return;
+  }
   if (chosen === "custom") {
     const base = document.createElement("input");
     base.type = "text"; base.id = "fBase"; base.placeholder = "https://... or http://192.168.1.10:11434/v1";
@@ -396,9 +526,11 @@ function drawFields() {
   const key = document.createElement("input");
   key.type = "password"; key.id = "fKey"; key.autocomplete = "off";
   key.placeholder = same && MODEL.hasKey ? "kept (leave empty to keep it)" : "paste your key here";
-  const keyHint = p.keyUrl
+  const subscription = { anthropic: "A Claude subscription (Pro, Max, Claude Code) does not cover the API: it is billed separately, as credit you add.",
+    openai: "A ChatGPT subscription does not cover the API: it is billed separately." }[chosen] || "";
+  const keyHint = (p.keyUrl
     ? 'No key yet? <a href="' + p.keyUrl + '" target="_blank" rel="noopener">Get one from ' + p.keyBy + "</a>."
-    : "Leave empty if the server needs none.";
+    : "Leave empty if the server needs none.") + (subscription ? "<br>" + subscription : "");
   f.appendChild(field("API key", key, keyHint));
   let modelInput;
   if (p.models && p.models.length && !p.free) {
@@ -442,13 +574,20 @@ $("test").onclick = async () => {
   result("Asking the AI…", true);
   const r = await api("/api/test", body);
   if (r.data.ok) result("It works. The AI answered: " + r.data.said, true);
-  else result("It did not work: " + (r.data.error || "error " + r.status), false);
+  else {
+    $("result").className = "result bad";
+    explained($("result"), r.data.error || "error " + r.status, "It did not work. ");
+  }
 };
 $("save").onclick = async () => {
   const body = settingsBody();
   if (!body) return result("Choose a model first.", false);
   const r = await api("/api/settings", body);
-  if (!r.ok) return result("Not saved: " + (r.data.error || "error " + r.status), false);
+  if (!r.ok) {
+    $("result").className = "result bad";
+    explained($("result"), r.data.error || "error " + r.status, "Not saved. ");
+    return;
+  }
   MODEL = r.data.current;
   localList = r.data.local || [];
   result("Saved. The chat now uses " + MODEL.label + ".", true);
@@ -882,6 +1021,7 @@ function stopNow() {
   if (!running) return;
   stopAsked = true;
   if (inFlight) inFlight.abort();
+  if (MODEL && MODEL.api === "claudecode") api("/api/agent/stop", {}).catch(() => {});
 }
 $("stop").onclick = stopNow;
 const STOP_WORDS = /^(stop|stopp?a|basta|fermati|ferma|halt|cancel|annulla)[.! ]*$/i;
@@ -894,7 +1034,47 @@ async function observe(text) {
     return { text };
   }
 }
+// Claude Code drives the browser itself (kern runs it with only this browser's tools); the page
+// shows its steps and its answer as they come.
+async function runAgent(goal) {
+  add("you", goal);
+  const thinking = add("think", "Claude Code is starting");
+  try {
+    const r = await api("/api/agent/start", { goal, language: langName() });
+    if (!r.ok) throw new Error(r.data.error || "Claude Code did not start (" + r.status + ")");
+    let seen = 0;
+    let n = 0;
+    for (;;) {
+      await sleep(500);
+      const e = await api("/api/agent/events?since=" + seen);
+      if (!e.ok) throw new Error("lost Claude Code's progress (" + e.status + ")");
+      for (const ev of e.data.events || []) {
+        seen++;
+        if (ev.kind === "step") {
+          add("step", "› " + ev.text);
+          n++;
+          thinking.textContent = "working (step " + n + ")";
+          log.appendChild(thinking);
+          if (voiceMode) setStatus(ev.text, true);
+        } else if (ev.kind === "answer") {
+          add("ai", ev.text);
+          say(ev.text);
+        } else {
+          explained(add("err", ""), ev.text, "");
+        }
+      }
+      if (e.data.done) return;
+      if (stopAsked) { await api("/api/agent/stop", {}); }
+    }
+  } catch (e) {
+    explained(add("err", ""), e.message, "");
+  } finally {
+    thinking.remove();
+  }
+}
+
 async function run(goal) {
+  if (MODEL.api === "claudecode") return runAgent(goal);
   add("you", goal);
   const thinking = add("think", "connecting to the browser");
   try {
@@ -966,7 +1146,7 @@ async function run(goal) {
     }
     add("ai", "I stopped after 25 steps. Tell me how to go on, or try saying it another way.");
   } catch (e) {
-    add("err", "Something went wrong: " + e.message);
+    explained(add("err", ""), e.message, "");
   } finally {
     thinking.remove();
   }
@@ -985,6 +1165,11 @@ async function submit(text) {
   stopAsked = false;
   busy(true);
   await run(goal);
+  // Claude Code reads a message only between runs: what was written meanwhile goes next.
+  while (MODEL && MODEL.api === "claudecode" && notes.length && !stopAsked) {
+    const more = notes.splice(0).join(" / ");
+    await run(more);
+  }
   busy(false);
   $("q").focus();
 }
@@ -1007,12 +1192,119 @@ function say(text) {
 const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null;
 let micError = "";
-// Listen once: what is heard goes to the input (or the voice bubble) as it is said, and is sent
-// when the sentence ends.
+// ---------------------------------------------------------------- voice through Whisper
+// When kern has a Whisper (on this computer, or OpenAI's with your key), the page records the
+// microphone itself, as 16 kHz WAV, in every browser, and kern turns it into text. The recording
+// ends by itself after a short silence, on a second press, or after 15 s.
+let VOICE = null;
+api("/api/settings").then((r) => { if (r.ok) VOICE = r.data.voice; }).catch(() => {});
+let recording = null;
+function voiceStatus(text, busy) {
+  $("q").placeholder = text || "Type here, e.g. find the year Alan Turing was born";
+  if (voiceMode) setStatus(text, busy);
+}
+function micOn(on) {
+  $("mic").className = on ? "icon on" : "icon";
+  $("voMic").className = on ? "vmic on" : "vmic";
+}
+async function recordAndTranscribe() {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  } catch (e) {
+    add("err", "The microphone did not start: " + (e.name === "NotAllowedError"
+      ? "it is not allowed for this page; allow it in the address bar, then try again."
+      : e.message));
+    return;
+  }
+  const ctx = new AudioContext();
+  const src = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  const chunks = [];
+  const t0 = performance.now();
+  let lastVoice = 0;
+  let spoke = false;
+  recording = { stop: null };
+  const finish = async (why) => {
+    if (!recording) return;
+    recording = null;
+    proc.disconnect(); src.disconnect();
+    stream.getTracks().forEach((t) => t.stop());
+    const rate = ctx.sampleRate;
+    ctx.close();
+    micOn(false);
+    if (!spoke || why === "nothing") {
+      voiceStatus("", false);
+      add("think idle", "I heard nothing. Press 🎤 and speak.");
+      return;
+    }
+    voiceStatus("turning speech into text…", true);
+    const wav = toWav(chunks, rate, 16000);
+    try {
+      // Automatic: Whisper tells the language by itself (given one, it would translate into it).
+      const chosenLang = (localStorage.getItem("kern-lang") || "").slice(0, 2);
+      const r = await fetch("/api/transcribe?lang=" + encodeURIComponent(chosenLang), {
+        method: "POST", headers: { "X-Kern-Token": CFG.token, "Content-Type": "audio/wav" }, body: wav,
+      });
+      const d = await r.json().catch(() => ({}));
+      voiceStatus("", false);
+      if (!r.ok) { add("err", "Speech to text did not work: " + (d.error || r.status)); return; }
+      const said = String(d.text || "").trim();
+      if (!said) { add("think idle", "I heard nothing clear. Press 🎤 and speak again."); return; }
+      if (voiceMode) $("voYou").textContent = said;
+      submit(said);
+    } catch (e) {
+      voiceStatus("", false);
+      add("err", "Speech to text did not work: " + e.message);
+    }
+  };
+  recording.stop = () => finish("press");
+  proc.onaudioprocess = (e) => {
+    if (!recording) return;
+    const d = e.inputBuffer.getChannelData(0);
+    chunks.push(new Float32Array(d));
+    let sum = 0;
+    for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
+    const now = performance.now();
+    if (Math.sqrt(sum / d.length) > 0.02) { spoke = true; lastVoice = now; }
+    if (spoke && now - lastVoice > 1800) finish("silence");
+    else if (!spoke && now - t0 > 7000) finish("nothing");
+    else if (now - t0 > 15000) finish("long");
+  };
+  src.connect(proc);
+  proc.connect(ctx.destination);
+  micOn(true);
+  voiceStatus("Listening… speak now (it stops when you stop)", true);
+}
+// Mono float chunks at `from` Hz, as a 16-bit PCM WAV at `to` Hz.
+function toWav(chunks, from, to) {
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const all = new Float32Array(total);
+  let off = 0;
+  for (const c of chunks) { all.set(c, off); off += c.length; }
+  const ratio = from / to;
+  const n = Math.floor(total / ratio);
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, to, true); v.setUint32(28, to * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) {
+    const x = Math.max(-1, Math.min(1, all[Math.floor(i * ratio)] || 0));
+    v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+  }
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+// Listen once: through Whisper when kern has one, else the browser's own speech recognition.
 function listen() {
   if (!MODEL) return tab("set");
+  if (recording) { recording.stop(); return; }
+  if (VOICE && navigator.mediaDevices && window.AudioContext) { recordAndTranscribe(); return; }
   if (!Rec) {
-    add("err", "This browser cannot turn speech into text. Type instead, or use Chrome or Edge.");
+    add("err", "No speech-to-text here yet: start a Whisper server on this computer (see ⚙ Settings), or type instead.");
     return;
   }
   if (rec) { rec.stop(); return; }
@@ -1068,9 +1360,9 @@ function listen() {
     add("err", "The microphone did not start: " + err.message);
   }
 }
-if (Rec) {
+if (Rec || (navigator.mediaDevices && window.AudioContext)) {
   $("mic").hidden = false;
-  $("mic").title = "Speak. The first time, your browser may download its voice model (about 750 MB).";
+  $("mic").title = "Speak: it stops when you stop.";
 }
 $("mic").onclick = listen;
 $("voMic").onclick = listen;
