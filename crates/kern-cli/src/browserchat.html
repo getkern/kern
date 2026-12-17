@@ -358,6 +358,10 @@
         <div id="engines"></div>
         <div class="hint">Where the agent looks things up when it does not know the address.</div>
 
+        <h3>When it opens</h3>
+        <div id="starts" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+        <div class="hint" id="startHint"></div>
+
         <h3>Language</h3>
         <select id="lang"></select>
         <div class="hint">The language the agent answers in, the microphone listens for, and answers are read aloud in.</div>
@@ -565,11 +569,28 @@ function drawEngines() {
     const b = document.createElement("button");
     b.className = "btn" + (engine()[0] === id ? "" : " alt");
     b.textContent = name;
-    b.onclick = () => { PREFS.search = id; savePrefs(); drawEngines(); };
+    b.onclick = () => { PREFS.search = id; savePrefs(); drawEngines(); drawStarts(); };
     box.appendChild(b);
   }
 }
 drawEngines();
+// The page the isolated browser opens on, next time it starts.
+function drawStarts() {
+  const box = $("starts");
+  box.textContent = "";
+  const cur = PREFS.start === "blank" ? "blank" : "engine";
+  for (const [id, name] of [["engine", "🔍 " + engine()[1].split(" (")[0] + "'s page"], ["blank", "⬜ A blank page (about:blank)"]]) {
+    const b = document.createElement("button");
+    b.className = "btn" + (cur === id ? "" : " alt");
+    b.textContent = name;
+    b.onclick = () => { PREFS.start = id; savePrefs(); drawStarts(); };
+    box.appendChild(b);
+  }
+  $("startHint").textContent = cur === "blank"
+    ? "From the next start. On a blank page Ctrl+C / Ctrl+V cannot cross between the browser and this computer until you open a site."
+    : "From the next start.";
+}
+drawStarts();
 
 // ---------------------------------------------------------------- screen protection (off unless chosen)
 function applyGuard() {
@@ -2192,6 +2213,7 @@ async function refreshModel() {
     if (r.data.prefs && JSON.stringify(r.data.prefs) !== JSON.stringify(PREFS)) {
       PREFS = r.data.prefs;
       applyGuard();
+      drawStarts();
       soundOn = PREFS.sound !== "off";
       soundButton();
       applyDock();

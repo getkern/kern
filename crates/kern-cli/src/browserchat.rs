@@ -445,6 +445,34 @@ fn chat_window_alive() -> bool {
     })
 }
 
+/// The page the chat browser opens on, from the saved prefs.
+fn start_page() -> String {
+    let prefs = kern_common::json::parse(&load_prefs()).ok();
+    let get = |k: &str| {
+        prefs
+            .as_ref()
+            .and_then(|v| v.get(k).and_then(|x| x.as_str()).map(str::to_string))
+            .unwrap_or_default()
+    };
+    if get("start") == "blank" {
+        return "about:blank".into();
+    }
+    engine_home(&get("search")).to_string()
+}
+
+/// The home page of an engine the page offers; DuckDuckGo's when none was chosen.
+fn engine_home(id: &str) -> &'static str {
+    match id {
+        "google" => "https://www.google.com/",
+        "bing" => "https://www.bing.com/",
+        "brave" => "https://search.brave.com/",
+        "startpage" => "https://www.startpage.com/",
+        "ecosia" => "https://www.ecosia.org/",
+        "qwant" => "https://www.qwant.com/",
+        _ => "https://duckduckgo.com/",
+    }
+}
+
 /// A size for the browser's screen from this computer's largest monitor: three quarters of its
 /// width (the chat panel takes the side) and four fifths of its height. `None` where Linux lists
 /// no monitor (WSL, a VM, a server): the browser's own default then.
@@ -489,13 +517,10 @@ struct BrowserUp {
 fn start_browser(v: &crate::browsercli::Verb, origin: &str) -> Result<Option<BrowserUp>, Error> {
     let exe = std::env::current_exe()
         .map_err(|e| Error::Sandbox(format!("locating this kern binary: {e}")))?;
-    // The browser's own new tab page first, not a site: the window opens on nothing until you
-    // ask. MEASURED: about:blank has no clipboard (Ctrl+C there cannot reach this computer), this
-    // page has.
-    let start = v
-        .url
-        .clone()
-        .unwrap_or_else(|| "chrome://new-tab-page".to_string());
+    // Where it opens, as Settings say: the home page of the chosen search engine (the default),
+    // or a blank page. MEASURED: about:blank has no clipboard (Ctrl+C there cannot reach this
+    // computer); the engines' pages, https, have.
+    let start = v.url.clone().unwrap_or_else(start_page);
     let mut argv: Vec<String> = vec!["browser".into(), CHAT_BROWSER.into(), start];
     argv.extend([
         "--desktop".into(),
@@ -662,6 +687,8 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("input", &|c| c.is_ascii_lowercase()),
         // The isolated browser's sound on this computer: "on" or "off".
         ok("sound", &|c| c.is_ascii_lowercase()),
+        // Where the browser opens: "engine" (the search engine's page) or "blank".
+        ok("start", &|c| c.is_ascii_lowercase()),
         // The voice's model on OpenRouter ("openai/gpt-6.3-astra") and a speech server's address.
         ok_len("voicemodel", 80, &|c| {
             c.is_ascii_lowercase() || c.is_ascii_digit() || "/.-_:".contains(c)
