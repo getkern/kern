@@ -1069,11 +1069,16 @@ pub struct Voice {
     pub key: Option<String>,
     /// What the settings say about it.
     pub label: String,
+    /// Gemini's own API (`generateContent` with the audio inline), not `/audio/transcriptions`.
+    pub gemini: bool,
 }
 
 /// The ports a Whisper server on this computer answers on: kern's habit for whisper.cpp's
 /// `whisper-server` (8178), and the one speaches and faster-whisper-server take by default (8000).
 const LOCAL_WHISPER_PORTS: [u16; 2] = [8178, 8000];
+/// Gemini's own API, and the model that turns speech into text there (fast, and it hears audio).
+const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
+const GEMINI_STT_MODEL: &str = "gemini-3.5-flash-lite";
 
 /// The speech-to-text: `KERN_WHISPER_URL` when set, else a Whisper server on this computer, else
 /// OpenAI when the chosen model is OpenAI's (its key does both). `None`: the browser's own.
@@ -1083,6 +1088,7 @@ fn find_voice(model: Option<&Model>) -> Option<Voice> {
             base: base.trim_end_matches('/').to_string(),
             key: env_value("KERN_WHISPER_KEY"),
             label: "Whisper at the address you set".into(),
+            gemini: false,
         });
     }
     for port in LOCAL_WHISPER_PORTS {
@@ -1092,16 +1098,26 @@ fn find_voice(model: Option<&Model>) -> Option<Voice> {
                 base: format!("http://127.0.0.1:{port}/v1"),
                 key: None,
                 label: "Whisper on this computer".into(),
+                gemini: false,
             });
         }
     }
-    model
-        .filter(|m| m.provider == "openai" && m.key.is_some())
-        .map(|m| Voice {
+    let m = model.filter(|m| m.key.is_some())?;
+    match m.provider.as_str() {
+        "openai" => Some(Voice {
             base: m.base.clone(),
             key: m.key.clone(),
             label: "OpenAI (with your key)".into(),
-        })
+            gemini: false,
+        }),
+        "google" => Some(Voice {
+            base: GEMINI_BASE.into(),
+            key: m.key.clone(),
+            label: "Gemini (with your key)".into(),
+            gemini: true,
+        }),
+        _ => None,
+    }
 }
 
 /// The body of one `/audio/transcriptions` request: the WAV the page recorded and the language.
@@ -1146,6 +1162,9 @@ fn transcribe(v: &Voice, wav: &[u8], language: &str) -> Result<String, String> {
         .take(3)
         .collect::<String>()
         .to_ascii_lowercase();
+    if v.gemini {
+        return transcribe_gemini(v, wav, &language);
+    }
     let boundary = format!("kern{}", random_token().map_err(|e| e.to_string())?);
     let form = transcription_form(&boundary, wav, &language);
     let kind = format!("multipart/form-data; boundary={boundary}");
@@ -1383,6 +1402,50 @@ fn agent_events(line: &str) -> Vec<AgentEvent> {
         _ => {}
     }
     out
+}
+
+/// Speech to text with Gemini: the WAV inline, asked for its words only.
+fn transcribe_gemini(v: &Voice, wav: &[u8], language: &str) -> Result<String, String> {
+    let ask = if language.is_empty() {
+        "Transcribe this audio exactly, in the language it is spoken in. Reply with the words only."
+            .to_string()
+    } else {
+        format!("Transcribe this audio exactly; it is in the language with code {language}. Reply with the words only.")
+    };
+    let body = format!(
+        "{{\"contents\":[{{\"parts\":[{{\"text\":{}}},{{\"inline_data\":{{\"mime_type\":\"audio/wav\",\"data\":\"{}\"}}}}]}}]}}",
+        kern_common::json_str(&ask),
+        kern_common::registry_auth::b64_encode(wav)
+    );
+    let headers: Vec<String> = v
+        .key
+        .iter()
+        .map(|k| format!("x-goog-api-key: {k}"))
+        .collect();
+    let answer = https_post(
+        &format!("{}/models/{GEMINI_STT_MODEL}:generateContent", v.base),
+        &headers,
+        &body,
+    )?;
+    let parsed = kern_common::json::parse(&answer)
+        .map_err(|_| format!("Gemini's answer was not JSON: {}", clip(&answer)))?;
+    parsed
+        .get("candidates")
+        .and_then(|c| c.as_array())
+        .and_then(|c| c.first())
+        .and_then(|c| c.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(|p| p.as_array())
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join("")
+                .trim()
+                .to_string()
+        })
+        .ok_or_else(|| format!("Gemini's answer has no text: {}", clip(&answer)))
 }
 
 /// One request from the page.

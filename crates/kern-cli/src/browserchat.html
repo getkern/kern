@@ -422,7 +422,7 @@ const PROVIDERS = [
   { id: "openai", name: "ChatGPT", by: "OpenAI", note: "Sees the screen.",
     keyUrl: "https://platform.openai.com/api-keys", keyBy: "OpenAI", models: [["gpt-4.1-mini", "gpt-4.1-mini"]], free: true },
   { id: "google", name: "Gemini", by: "Google", note: "Sees the screen.",
-    keyUrl: "https://aistudio.google.com/apikey", keyBy: "Google", models: [["gemini-2.5-flash", "gemini-2.5-flash"]], free: true },
+    keyUrl: "https://aistudio.google.com/apikey", keyBy: "Google", models: [["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]], free: true },
   { id: "zai", name: "Z.ai", by: "GLM models", note: "GLM-4.5V sees the screen.",
     keyUrl: "https://z.ai/manage-apikey/apikey-list", keyBy: "Z.ai", models: [["glm-4.5v", "glm-4.5v"]], free: true },
   { id: "openrouter", name: "OpenRouter", by: "many models with one key", note: "Write the model's name as OpenRouter lists it.",
@@ -648,6 +648,10 @@ $("save").onclick = async () => {
 // ---------------------------------------------------------------- the DevTools connection
 let ws = null;
 let nextId = 1;
+// A page's HTML5 drag and drop does not start from mouse events sent over DevTools: Chromium hands
+// the drag to us instead (Input.setInterceptDrags), and we drop it where the mouse goes, as
+// Playwright does.
+let dragData = null;
 const waiting = new Map();
 let currentTab = null;
 const seenTabs = new Set();
@@ -658,6 +662,10 @@ async function pages() {
 }
 async function connect(target) {
   if (!target && ws && ws.readyState === WebSocket.OPEN) return;
+  await connectSocket(target);
+  await cdp("Input.setInterceptDrags", { enabled: true }).catch(() => {});
+}
+async function connectSocket(target) {
   const list = await pages();
   const page = target || list.find((t) => t.id === currentTab) || list[0];
   if (!page) throw new Error("the browser has no page open");
@@ -677,6 +685,7 @@ async function connect(target) {
     };
     ws.onmessage = (m) => {
       const d = JSON.parse(m.data);
+      if (d.method === "Input.dragIntercepted") { dragData = d.params.data; return; }
       const w = d.id && waiting.get(d.id);
       if (!w) return;
       waiting.delete(d.id);
@@ -798,11 +807,19 @@ async function click(x, y) {
 }
 async function drag(x1, y1, x2, y2) {
   await evaluate(showMark, x1, y1).catch(() => {});
+  dragData = null;
   await mouse("mouseMoved", x1, y1, 0);
   await mouse("mousePressed", x1, y1, 1);
   for (let i = 1; i <= 12; i++) {
     await mouse("mouseMoved", x1 + ((x2 - x1) * i) / 12, y1 + ((y2 - y1) * i) / 12, 1);
     await sleep(25);
+  }
+  if (dragData) {
+    // An HTML5 drag the page started: carried to the target and dropped there.
+    for (const type of ["dragEnter", "dragOver", "drop"]) {
+      await cdp("Input.dispatchDragEvent", { type, x: x2, y: y2, data: dragData }).catch(() => {});
+    }
+    dragData = null;
   }
   await mouse("mouseReleased", x2, y2, 0);
   await evaluate(showMark, x2, y2).catch(() => {});
@@ -912,7 +929,7 @@ async function actOnce(step) {
     if (y2 === undefined) return "drag needs \"x1,y1,x2,y2\"";
     await drag(x1, y1, x2, y2);
     await sleep(600);
-    return "dragged from " + x1 + "," + y1 + " to " + x2 + "," + y2;
+    return "dragged from " + x1 + "," + y1 + " to " + x2 + "," + y2 + "; look at the new screenshot to see whether the move was accepted";
   }
   if (a === "type") {
     const field = await evaluate(focusField, arg);
@@ -1044,7 +1061,9 @@ async function ask(history) {
   if (!r.ok) throw new Error(errorText(r.data, r.status));
   const text = String(replyText(r.data) || "");
   const m = text.match(/\{[\s\S]*\}/);
-  if (!m) return { action: "done", arg: text.trim() };
+  // A garbled action (it names an "arg" but is not one JSON object) is asked again, not taken as
+  // the answer.
+  if (!m) return /"(arg|action)"\s*:/.test(text) ? { action: "invalid", arg: text.slice(0, 200) } : { action: "done", arg: text.trim() };
   try {
     return JSON.parse(m[0]);
   } catch (e) {
@@ -1200,9 +1219,24 @@ async function run(goal) {
     thinking.remove();
   }
 }
+// The settings as kern has them now (saved from another window, or since this page was loaded).
+async function refreshModel() {
+  try {
+    const r = await api("/api/settings");
+    if (!r.ok) return;
+    const changed = JSON.stringify(MODEL) !== JSON.stringify(r.data.current);
+    MODEL = r.data.current;
+    VOICE = r.data.voice;
+    if (changed) { showModel(); voiceHow(); }
+  } catch (e) { /* keep what the page has */ }
+}
+refreshModel();
+
 async function submit(text) {
   const goal = String(text || "").trim();
-  if (!goal || !MODEL) return;
+  if (!goal) return;
+  if (!running) await refreshModel();
+  if (!MODEL) return;
   $("q").value = "";
   if (running) {
     add("you", goal);
@@ -1347,7 +1381,10 @@ async function recordAndTranscribe(quiet) {
   proc.onaudioprocess = (e) => {
     if (!recording) return;
     const tnow = performance.now();
-    if (spoke && !partialBusy && tnow - lastPartial > 1500) { lastPartial = tnow; partial(); }
+    // Live words only from a Whisper on this computer: an online service would bill (and limit) a
+    // request every 1.5 s.
+    const local = /this computer/.test(VOICE || "");
+    if (local && spoke && !partialBusy && tnow - lastPartial > 1500) { lastPartial = tnow; partial(); }
     const d = e.inputBuffer.getChannelData(0);
     chunks.push(new Float32Array(d));
     let sum = 0;
