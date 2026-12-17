@@ -66,7 +66,7 @@ RUN apt-get update \
  && for d in novnc_*.deb python3-websockify_*.deb; do dpkg -x "$d" /; done \
  && rm -f /tmp/*.deb \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* \
- && rm -f /usr/lib/*-linux-gnu/libLLVM.so.* /usr/lib/*-linux-gnu/libgallium-*.so \
+ && rm -f /usr/lib/*-linux-gnu/libLLVM* /usr/lib/*-linux-gnu/libgallium-*.so \
         /usr/lib/*-linux-gnu/libz3.so.* /usr/lib/*-linux-gnu/libGLX_mesa.so.* \
         /usr/lib/chromium/libVkLayer_khronos_validation.so \
  && rm -rf /usr/lib/*-linux-gnu/dri \
