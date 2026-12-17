@@ -93,6 +93,8 @@ pub struct Verb {
     pub name: String,
     pub url: Option<String>,
     pub desktop: bool,
+    /// `--open`: the desktop (implied), opened in this machine's own browser once it is up.
+    pub open: bool,
     pub image: Option<String>,
     pub memory: Option<String>,
     pub cpus: Option<String>,
@@ -227,7 +229,7 @@ fn ca_env(b64: &str) -> Vec<String> {
 
 const USAGE: &str =
     "browser ls [--json] | browser rm NAME... | browser profile ls [--json] | browser profile copy SRC \
-     DST | browser profile rm NAME... | browser NAME [URL] [--desktop] [--desktop-ttl DURATION] \
+     DST | browser profile rm NAME... | browser NAME [URL] [--desktop] [--open] [--desktop-ttl DURATION] \
      [--profile P [--profile-readonly]] [--ca FILE]... [--image I] [--memory M] [--cpus N] [--pids-limit N] \
      [--network MODE] [--egress-allow HOST]... [-e K=V]... [-v SRC:DST]... [--port P] \
      [--desktop-port P] [--size WxH] [--close-with PID] [--json]";
@@ -345,6 +347,10 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
         let a = rest.get(i).copied().unwrap_or_default();
         match a {
             "--desktop" => v.desktop = true,
+            "--open" => {
+                v.open = true;
+                v.desktop = true;
+            }
             "--json" => v.json = true,
             "--image" => v.image = Some(value(&mut i, a)?),
             "--memory" | "-m" => v.memory = Some(value(&mut i, a)?),
@@ -1611,7 +1617,34 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
         }
     }
     print_up(v, &up, t0.elapsed().as_millis());
+    if v.open {
+        if let Some(url) = &up.desktop {
+            if !open_in_browser(url) {
+                eprintln!("kern: could not open a browser here; open the Desktop link above");
+            }
+        }
+    }
     Ok(0)
+}
+
+/// Open `url` in this machine's own browser, not waiting for it: `wslview` or Windows' `explorer.exe`
+/// under WSL (the browser is Windows'), `xdg-open` elsewhere. Whether one of them started.
+fn open_in_browser(url: &str) -> bool {
+    let wsl = crate::global_env("WSL_DISTRO_NAME").is_some();
+    let openers: &[&str] = if wsl {
+        &["wslview", "explorer.exe"]
+    } else {
+        &["xdg-open"]
+    };
+    openers.iter().any(|o| {
+        Command::new(o)
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    })
 }
 
 /// Start the `--close-with` watcher, detached: a session of its own (a signal to the caller's process
@@ -1722,6 +1755,15 @@ fn print_up(v: &Verb, up: &Up, ms: u128) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--open` asks for the desktop too: there is nothing to open without it.
+    #[test]
+    fn open_implies_the_desktop() {
+        let v = parse(&["web", "--open"]).expect("parses");
+        assert!(v.open && v.desktop);
+        let v = parse(&["web", "--desktop"]).expect("parses");
+        assert!(v.desktop && !v.open);
+    }
 
     #[test]
     fn the_flags_parse_and_a_wrong_shape_is_refused() {
