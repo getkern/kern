@@ -137,7 +137,7 @@ impl Model {
             });
             return match model {
                 Some(m) if !m.is_empty() => format!("Claude Code · {m}, your subscription"),
-                _ => "Claude Code, your subscription".to_string(),
+                _ => "Claude Code · your plan's default, your subscription".to_string(),
             };
         }
         let short = self
@@ -2229,7 +2229,7 @@ mod tests {
         m.api = Api::ClaudeCode;
         assert_eq!(m.label(), "Claude Code · Opus 5.5, your subscription");
         m.name = "default".into();
-        assert_eq!(m.label(), "Claude Code, your subscription");
+        assert_eq!(m.label(), "Claude Code · your plan's default, your subscription");
     }
 
     #[test]
