@@ -1007,7 +1007,9 @@ async function openSwitcher() {
     openai: ["gpt-4.1-mini", "gpt-4.1-mini"], openrouter: ["OpenRouter · claude-sonnet-5.5", "anthropic/claude-sonnet-5.5"], zai: ["GLM-4.5V", "glm-4.5v"] };
   // OpenRouter: a few strong models that see the screen, from different makers, one click each
   // (checked on OpenRouter's public list; any other one is typed in Settings).
-  const openRouterPicks = ["openai/gpt-6.3-astra", "google/gemini-4-neon", "x-ai/grok-4.7", "qwen/qwen4-max", "anthropic/claude-sonnet-5.5"];
+  const openRouterPicks = ["openai/gpt-6.3-astra", "openai/gpt-6.2-astra-pro", "google/gemini-4-neon", "google/gemini-4-hydrogen",
+    "anthropic/claude-sonnet-5.5", "anthropic/claude-fable-5.2", "x-ai/grok-4.7", "qwen/qwen4-max", "qwen/qwen3.8-max-prime",
+    "z-ai/glm-5.4", "meta-llama/llama-4-maverick"];
   if ((d.savedKeys || {}).openrouter) {
     const cur = d.current && d.current.provider === "openrouter" ? d.current.model : null;
     const list = cur && !openRouterPicks.includes(cur) ? [cur].concat(openRouterPicks) : openRouterPicks;
