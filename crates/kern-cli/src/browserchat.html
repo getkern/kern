@@ -188,8 +188,9 @@ KERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern brow
 KERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=&lt;model&gt; KERN_AGENT_KEY=&lt;key&gt; kern browser
 # say the model sees images
 KERN_AGENT_VISION=1 kern browser</div>
-            <p><b>Voice on this computer</b> (<a href="https://github.com/ggml-org/whisper.cpp" target="_blank" rel="noopener">whisper.cpp</a>; found by itself on port 8178), or <code>KERN_WHISPER_URL</code> for another server:</p>
-            <div class="code">whisper-server -m ggml-small.bin --port 8178 --inference-path /v1/audio/transcriptions</div>
+            <p><b>Voice on this computer instead</b> (a Whisper server, used only when you name it):</p>
+            <div class="code"># e.g. whisper.cpp's server, then
+KERN_WHISPER_URL=http://127.0.0.1:8178/v1 kern browser</div>
             <p><b>Settings file:</b> <code id="advFile"></code> (mode 0600).</p>
             <p><b>More:</b> <a href="https://getkern.dev" target="_blank" rel="noopener">getkern.dev</a> · <a href="https://github.com/getkern/kern" target="_blank" rel="noopener">github.com/getkern/kern</a> · <a href="https://github.com/getkern/kern/blob/main/docs/BROWSER.md" target="_blank" rel="noopener">Kern Browser docs</a></p>
           </div>
@@ -446,11 +447,9 @@ async function loadSettings() {
   VOICE = r.ok ? r.data.voice : VOICE;
   $("voiceInfo").innerHTML = VOICE
     ? "<p>🎤 turns speech into text with <b>" + VOICE.replace(/[<&]/g, "") + "</b>.</p>" +
-      (/Whisper/.test(VOICE) ? "<p>Whisper is free and private but less accurate. Save a Gemini or OpenAI key (above) and the voice uses it instead, whichever AI drives the browser.</p>" : "")
-    : "<p>🎤 uses your browser's own speech recognition (good in Chrome and Edge; Firefox may download a large voice model). " +
-      "For voice that works in every browser and stays on this computer, run a Whisper server here:</p>" +
-      '<div class="code" style="background:#000;color:#9fd39f;padding:8px;border-radius:6px;font:12px ui-monospace,monospace">whisper-server -m ggml-small.bin --port 8178 --inference-path /v1/audio/transcriptions</div>' +
-      '<p>(<a href="https://github.com/ggml-org/whisper.cpp" target="_blank" rel="noopener">whisper.cpp</a>; kern finds it by itself.)</p>';
+      ""
+    : "<p>🎤 uses your browser's own speech recognition. For the best voice, save a <b>Gemini</b> or <b>OpenAI</b> key above: " +
+      "the voice then uses it, whichever AI drives the browser (with Gemini chosen, answers are read in its own voice too).</p>";
   chosen = chosen || (MODEL ? MODEL.provider : (claudeCodeHere ? "claudecode" : localList.length ? "local" : "anthropic"));
   if (chosen === "env") chosen = "custom";
   drawChoices();

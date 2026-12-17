@@ -1156,18 +1156,18 @@ pub struct Voice {
     pub gemini: bool,
 }
 
-/// The ports a Whisper server on this computer answers on: kern's habit for whisper.cpp's
-/// `whisper-server` (8178), and the one speaches and faster-whisper-server take by default (8000).
-const LOCAL_WHISPER_PORTS: [u16; 2] = [8178, 8000];
 /// Gemini's own API, and the model that turns speech into text there (fast, and it hears audio).
 const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 const GEMINI_STT_MODEL: &str = "gemini-3.5-flash-lite";
 
-/// The speech-to-text: `KERN_WHISPER_URL` when set; else the chosen model's own service when it
-/// hears audio (Gemini, OpenAI); else a frontier model whose key is saved (Gemini first), even when
-/// another model drives the browser; else a Whisper server on this computer, the last choice:
-/// free and private, but MEASURED worse (whisper.cpp small on the CPU turned a fan into "*BEEP*"
-/// and an English sentence into Italian). `None`: the browser's own.
+/// The speech-to-text: `KERN_WHISPER_URL` when set (a Whisper server, opted into by name); else the
+/// chosen model's own service when it hears audio (Gemini, OpenAI); else a frontier model whose
+/// key is saved (Gemini first), even when another model drives the browser. `None`: the browser's
+/// own speech recognition.
+///
+/// WHISPER IS NEVER PICKED BY ITSELF. MEASURED here (whisper.cpp small, CPU): a fan's noise came
+/// back as "*BEEP*" and an English sentence in Italian; the frontier models heard both right. The
+/// other agents of this kind keep a local Whisper as an option and use cloud speech by default.
 fn find_voice(model: Option<&Model>, keys: &[(String, String)]) -> Option<Voice> {
     if let Some(base) = env_value("KERN_WHISPER_URL") {
         return Some(Voice {
@@ -1214,17 +1214,6 @@ fn find_voice(model: Option<&Model>, keys: &[(String, String)]) -> Option<Voice>
             label: "OpenAI (with your saved key)".into(),
             gemini: false,
         });
-    }
-    for port in LOCAL_WHISPER_PORTS {
-        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-        if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
-            return Some(Voice {
-                base: format!("http://127.0.0.1:{port}/v1"),
-                key: None,
-                label: "Whisper on this computer".into(),
-                gemini: false,
-            });
-        }
     }
     None
 }
