@@ -323,6 +323,7 @@
         <button type="button" class="icon" id="mic" hidden>🎤</button>
         <button type="button" class="icon" id="attach" title="Attach an image or a screenshot (or paste one with Ctrl+V)">📎</button>
         <input type="file" id="attachFile" accept="image/*" multiple hidden>
+        <button type="button" class="icon" id="hushBtn" hidden title="Stop reading the answer aloud (Esc)">🔇</button>
         <button type="button" class="icon" id="loopBtn" title="">🔁</button>
         <button type="button" class="icon" id="guardBtn" title="Protect the screen while the agent works (a ✋ Take over button gives it back)">🛡</button>
         <button type="button" class="icon" id="popOut" title="Float the chat over the browser (move it, dock it, resize it); press again to bring it back here">🗗</button>
@@ -1402,7 +1403,6 @@ async function connectSocket(target) {
   if (!page) throw new Error("the browser has no page open");
   for (const t of list) seenTabs.add(t.id);
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
-  soundTapped = null;
   currentTab = page.id;
   // The tab the agent works in is the one in front, so it is the one you see.
   fetch("/api/activate", { method: "POST", headers: { "X-Kern-Token": CFG.token }, body: page.id }).catch(() => {});
@@ -1414,13 +1414,10 @@ async function connectSocket(target) {
       for (const [, w] of waiting) w.reject(new Error("the browser closed the connection"));
       waiting.clear();
       ws = null;
-      soundTapped = null;
     };
     ws.onmessage = (m) => {
       const d = JSON.parse(m.data);
       if (d.method === "Input.dragIntercepted") { dragData = d.params.data; return; }
-      if (d.method === "Runtime.bindingCalled" && d.params.name === "__kernSound") { playSound(d.params.payload); return; }
-      if (d.method === "Target.attachedToTarget") { tapFrame(d.params); return; }
       const w = d.id && waiting.get(d.id);
       if (!w) return;
       waiting.delete(d.id);
@@ -1439,7 +1436,7 @@ function newBrowser(desktop) {
   $("screen").src = desktop + (/[?&]reconnect=/.test(desktop) ? "" : (desktop.includes("?") ? "&" : "?") + "reconnect=true&reconnect_delay=1500");
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   currentTab = null;
-  soundTapped = null;
+  if (soundWs) { soundWs.onclose = null; soundWs.close(); soundWs = null; soundSessions.clear(); }
   add("think idle", "The last tab was closed, so the isolated browser ended; a new one is open.");
 }
 setInterval(async () => {
@@ -1601,7 +1598,6 @@ const SOUND_TAP = `(() => {
 let soundOn = true;
 let soundCtx = null;
 let soundAt = 0;
-let soundTapped = null; // the tab the tap is in
 function soundButton() {
   const b = $("soundBtn");
   const waiting = soundOn && (!soundCtx || soundCtx.state !== "running");
@@ -1637,40 +1633,69 @@ function playSound(b64) {
   src.start(soundAt);
   soundAt += buf.duration;
 }
+// EVERY TAB, the ones opened later included (an agent opens a game in a new tab): one DevTools
+// link to the whole browser finds each page as it appears and taps it, and each frame of another
+// site inside it, through a session of its own.
+let soundWs = null;
+let soundNext = 1;
+const soundWait = new Map();
+const soundSessions = new Set();
+function soundSend(method, params = {}, sessionId) {
+  return new Promise((resolve) => {
+    if (!soundWs || soundWs.readyState !== WebSocket.OPEN) return resolve(null);
+    const id = soundNext++;
+    soundWait.set(id, resolve);
+    soundWs.send(JSON.stringify(sessionId ? { id, sessionId, method, params } : { id, method, params }));
+    setTimeout(() => { if (soundWait.delete(id)) resolve(null); }, 5000);
+  });
+}
+function tapSession(sessionId) {
+  soundSessions.add(sessionId);
+  soundSend("Runtime.enable", {}, sessionId);
+  // MEASURED: without Page.enable the script is not run in the pages opened afterwards.
+  soundSend("Page.enable", {}, sessionId);
+  soundSend("Runtime.addBinding", { name: "__kernSound" }, sessionId);
+  soundSend("Page.addScriptToEvaluateOnNewDocument", { source: SOUND_TAP }, sessionId);
+  soundSend("Runtime.evaluate", { expression: SOUND_TAP }, sessionId);
+  // Frames of other sites (a game on itch.io, a video embedded from another site) run in a
+  // process of their own: each comes as a target of its own and is tapped the same way.
+  soundSend("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
+}
+async function soundLink() {
+  if (soundWs && soundWs.readyState <= WebSocket.OPEN) return;
+  const r = await fetch("/api/browserws", { headers: { "X-Kern-Token": CFG.token } }).catch(() => null);
+  if (!r || !r.ok) return;
+  const v = await r.json().catch(() => ({}));
+  if (!v.webSocketDebuggerUrl) return;
+  soundSessions.clear();
+  soundWs = new WebSocket(v.webSocketDebuggerUrl);
+  soundWs.onmessage = (m) => {
+    const d = JSON.parse(m.data);
+    if (d.id && soundWait.has(d.id)) { const w = soundWait.get(d.id); soundWait.delete(d.id); w(d.result || null); return; }
+    if (d.method === "Runtime.bindingCalled" && d.params.name === "__kernSound") { playSound(d.params.payload); return; }
+    if (d.method === "Target.targetCreated" && d.params.targetInfo.type === "page") {
+      soundSend("Target.attachToTarget", { targetId: d.params.targetInfo.targetId, flatten: true });
+      return;
+    }
+    if (d.method === "Target.attachedToTarget" && ["page", "iframe"].includes(d.params.targetInfo.type)) { tapSession(d.params.sessionId); return; }
+    if (d.method === "Target.detachedFromTarget") soundSessions.delete(d.params.sessionId);
+  };
+  soundWs.onclose = () => { soundWs = null; soundSessions.clear(); };
+  soundWs.onopen = () => soundSend("Target.setDiscoverTargets", { discover: true });
+}
 async function soundTap() {
   if (!soundOn) return;
   try {
-    await connect();
-    if (soundTapped !== currentTab) {
-      // MEASURED: without Page.enable the script is not run in the pages opened afterwards.
-      await cdp("Page.enable");
-      await cdp("Runtime.enable");
-      await cdp("Runtime.addBinding", { name: "__kernSound" });
-      await cdp("Page.addScriptToEvaluateOnNewDocument", { source: SOUND_TAP });
-      await cdp("Runtime.evaluate", { expression: SOUND_TAP });
-      // Frames of other sites (a game on itch.io, a video embedded from another site) run in a
-      // process of their own: each is reached as a target of its own and tapped the same way.
-      await cdp("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
-      soundTapped = currentTab;
-    }
-    // A user gesture lets a page do more (open a window, for one): it is lent only when a sound
+    await soundLink();
+    // A user gesture lets a page do more (open a window, for one): it is lent only where a sound
     // waits for it.
-    const need = await cdp("Runtime.evaluate", { expression: "!!(window.__kernSoundNeeds && window.__kernSoundNeeds())", returnByValue: true });
-    if (need.result && need.result.value === true) {
-      await cdp("Runtime.evaluate", { expression: "window.__kernSoundResume()", userGesture: true });
+    for (const sid of soundSessions) {
+      const need = await soundSend("Runtime.evaluate", { expression: "!!(window.__kernSoundNeeds && window.__kernSoundNeeds())", returnByValue: true }, sid);
+      if (need && need.result && need.result.value === true) {
+        await soundSend("Runtime.evaluate", { expression: "window.__kernSoundResume()", userGesture: true }, sid);
+      }
     }
-  } catch (e) { soundTapped = null; }
-}
-// One frame of another site: the same binding and tap, through its own session.
-function tapFrame(p) {
-  if (!ws || !p || !p.sessionId || !p.targetInfo || p.targetInfo.type !== "iframe") return;
-  const send = (method, params = {}) => ws && ws.send(JSON.stringify({ id: nextId++, sessionId: p.sessionId, method, params }));
-  send("Runtime.enable");
-  send("Page.enable");
-  send("Runtime.addBinding", { name: "__kernSound" });
-  send("Page.addScriptToEvaluateOnNewDocument", { source: SOUND_TAP });
-  send("Runtime.evaluate", { expression: SOUND_TAP });
-  send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+  } catch (e) { /* tried again in 2 s */ }
 }
 $("soundBtn").onclick = () => {
   if (soundOn && soundCtx && soundCtx.state === "running") { soundOn = false; PREFS.sound = "off"; }
@@ -2401,9 +2426,25 @@ async function sayGemini(text) {
   for (let i = 0; i < n * 2; i++) v.setUint8(44 + i, bin.charCodeAt(i));
   const audio = new Audio(URL.createObjectURL(new Blob([buf], { type: "audio/wav" })));
   speaking = true;
-  audio.onended = audio.onerror = () => { speaking = false; setTimeout(voiceLoop, 250); };
+  speakingNow(true);
+  sayAudio = audio;
+  audio.onended = audio.onerror = () => { speaking = false; sayAudio = null; speakingNow(false); setTimeout(voiceLoop, 250); };
   await audio.play();
 }
+// ---------------------------------------------------------------- interrupting the voice
+// A long answer is cut at once: 🔇 (shown while it speaks), Esc, or 🎤 (which then listens).
+let sayAudio = null;
+function speakingNow(on) {
+  $("hushBtn").hidden = !on;
+}
+function hush() {
+  if (sayAudio) { sayAudio.pause(); sayAudio = null; }
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  speaking = false;
+  speakingNow(false);
+}
+$("hushBtn").onclick = () => { hush(); setTimeout(voiceLoop, 250); };
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && speaking) { hush(); setTimeout(voiceLoop, 250); } });
 function say(text) {
   if (!(voiceMode || talking || $("speak").checked)) return;
   if (/Gemini/.test(VOICE || "")) {
@@ -2434,7 +2475,21 @@ function saySystem(text) {
   const v = answerVoice();
   if (v) u.voice = v;
   speaking = true;
-  u.onend = u.onerror = () => { speaking = false; setTimeout(voiceLoop, 250); };
+  speakingNow(true);
+  // CHROME'S LONG-ANSWER BUG: its voice stops by itself after about 15 s and never says it ended,
+  // which left the conversation waiting for ever. A pause and resume every 10 s keeps it going,
+  // and an answer that runs past its expected length counts as ended.
+  const keep = setInterval(() => { if (speechSynthesis.speaking) { speechSynthesis.pause(); speechSynthesis.resume(); } }, 10000);
+  const done = () => {
+    clearInterval(keep);
+    clearTimeout(guard);
+    if (!speaking) return;
+    speaking = false;
+    speakingNow(false);
+    setTimeout(voiceLoop, 250);
+  };
+  const guard = setTimeout(done, 4000 + text.length * 90);
+  u.onend = u.onerror = done;
   speechSynthesis.cancel();
   speechSynthesis.speak(u);
 }
@@ -2711,6 +2766,14 @@ $("voSetup").onclick = openVoiceSetup;
 $("voHow").onclick = () => openSwitcher();
 $("voMic").onclick = () => {
   if (!MODEL) return tab("set");
+  // While it reads an answer aloud, 🎤 cuts it and listens to you.
+  if (speaking) {
+    hush();
+    talking = true;
+    micOn(false);
+    voiceLoop();
+    return;
+  }
   talking = !talking;
   micOn(false);
   if (talking) {

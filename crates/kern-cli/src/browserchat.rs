@@ -2329,6 +2329,13 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 ),
             )
         }
+        // The whole browser's DevTools link: the page taps the sound of every tab through it.
+        ("GET", "/api/browserws") if header_ok => {
+            match crate::browsercli::http_get(ctx.cdp_port.load(std::sync::atomic::Ordering::Relaxed), "/json/version") {
+                Some(body) => respond(&mut s, "200 OK", json, &body),
+                None => respond(&mut s, "502 Bad Gateway", json, &error_json("the browser did not answer")),
+            }
+        }
         ("GET", "/api/targets") if header_ok => {
             match crate::browsercli::http_get(ctx.cdp_port.load(std::sync::atomic::Ordering::Relaxed), "/json/list") {
                 Some(body) => respond(&mut s, "200 OK", json, &body),
