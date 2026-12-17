@@ -517,6 +517,34 @@ fn keep_browser(ctx: &Ctx, v: &crate::browsercli::Verb, origin: &str) {
     }
 }
 
+/// The Chrome-family browser kern can open the chat in, if this computer has one (not in WSL, where
+/// Windows' browser opens it).
+fn chrome_here() -> Option<std::path::PathBuf> {
+    if crate::global_env("WSL_DISTRO_NAME").is_some() {
+        return None;
+    }
+    let path = env_value("PATH")?;
+    let exec = |p: &std::path::Path| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    [
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "microsoft-edge",
+        "brave-browser",
+    ]
+    .iter()
+    .find_map(|name| {
+        path.split(':')
+            .filter(|d| !d.is_empty())
+            .map(|d| std::path::Path::new(d).join(name))
+            .find(|p| exec(p))
+    })
+}
+
 /// Open the chat in a Chrome-family browser when this computer has one, as a tab (the default) or
 /// as an app window (no tabs, no address bar): natural voices for the answers ("Google italiano"; Firefox on Linux has only
 /// espeak's), clipboard access without a Paste button, and the window looks like a program.
@@ -1573,12 +1601,13 @@ fn settings_view(ctx: &Ctx) -> String {
     let voice = find_voice(model.as_ref(), &ctx.keys(), &ctx.voice_pref())
         .map_or_else(|| "null".to_string(), |v| kern_common::json_str(&v.label));
     format!(
-        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"speaker\":{},\"geminiVoice\":{},\"claudeCode\":{},\"prefs\":{},\"savedKeys\":{{{}}}}}",
+        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"chromeHere\":{},\"speaker\":{},\"geminiVoice\":{},\"claudeCode\":{},\"prefs\":{},\"savedKeys\":{{{}}}}}",
         model
             .as_ref()
             .map_or_else(|| "null".to_string(), Model::view_json),
         local.join(","),
         voice,
+        chrome_here().is_some(),
         match speakers(ctx).first() {
             Some(Speaker::OpenRouter(_)) => {
                 let m = ctx.voice_pref().speaker;

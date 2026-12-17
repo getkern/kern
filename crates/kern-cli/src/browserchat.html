@@ -397,9 +397,11 @@
           <div class="hint" id="ttsHint"></div></div>
         <div class="row"><button class="btn" id="voiceTest">🎤 Test voice</button><span class="hint" id="voiceTestOut"></span></div>
 
+        <div id="openSection">
         <h3>Open Kern Browser in</h3>
         <div id="openChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px"></div>
         <p class="hint">From the next start. Chrome (or Chromium, Edge, Brave, when installed) has natural voices and lets Ctrl+V reach the isolated browser; Firefox on Linux has only robotic voices and asks before every paste.</p>
+        </div>
 
         <h3>Where you type</h3>
         <div id="inputChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px"></div>
@@ -2487,6 +2489,8 @@ async function refreshModel() {
     GEMINI_TTS = !!r.data.geminiVoice;
     SPEAKER = r.data.speaker || null;
     savedKeys = r.data.savedKeys || savedKeys;
+    // Only where kern can open a Chrome-family browser (not in a VM like the Mac's, not in WSL).
+    if ($("openSection")) $("openSection").hidden = r.data.chromeHere === false;
     // Compared key by key: kern sends the keys in its own order, and a plain comparison saw a
     // change every 5 s, redrawing the page (the box blinked, the history jumped to the top).
     if (r.data.prefs && samePrefs(r.data.prefs, PREFS) === false) {
