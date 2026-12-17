@@ -448,9 +448,14 @@ fn chat_window_alive() -> bool {
 /// Open the chat as an app window (no tabs, no address bar) of a Chrome-family browser when this
 /// computer has one: natural voices for the answers ("Google italiano"; Firefox on Linux has only
 /// espeak's), clipboard access without a Paste button, and the window looks like a program.
-/// KERN_BROWSER_OPEN=default keeps the default browser. False when none was started.
+/// Settings' "my default browser" (or KERN_BROWSER_OPEN=default) keeps the default browser. False
+/// when none was started.
 fn open_chat_window(url: &str) -> bool {
+    let chosen = kern_common::json::parse(&load_prefs())
+        .ok()
+        .and_then(|v| v.get("openin").and_then(|x| x.as_str()).map(str::to_string));
     if env_value("KERN_BROWSER_OPEN").is_some_and(|v| v == "default")
+        || chosen.as_deref() == Some("default")
         || crate::global_env("WSL_DISTRO_NAME").is_some()
     {
         return false;
@@ -737,6 +742,8 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("sound", &|c| c.is_ascii_lowercase()),
         // Where the browser opens: "engine" (the search engine's page) or "blank".
         ok("start", &|c| c.is_ascii_lowercase()),
+        // Where the chat opens: "app" (a Chrome-family window) or "default".
+        ok("openin", &|c| c.is_ascii_lowercase()),
         // The voice's model on OpenRouter ("openai/gpt-6.3-astra") and a speech server's address.
         ok_len("voicemodel", 80, &|c| {
             c.is_ascii_lowercase() || c.is_ascii_digit() || "/.-_:".contains(c)
