@@ -445,6 +445,39 @@ fn chat_window_alive() -> bool {
     })
 }
 
+/// A size for the browser's screen from this computer's largest monitor: three quarters of its
+/// width (the chat panel takes the side) and four fifths of its height. `None` where Linux lists
+/// no monitor (WSL, a VM, a server): the browser's own default then.
+fn screen_fit() -> Option<String> {
+    let mut best: Option<(u32, u32)> = None;
+    for entry in std::fs::read_dir("/sys/class/drm").ok()?.flatten() {
+        let dir = entry.path();
+        let connected = std::fs::read_to_string(dir.join("status"))
+            .is_ok_and(|st| st.trim() == "connected");
+        if !connected {
+            continue;
+        }
+        let Ok(modes) = std::fs::read_to_string(dir.join("modes")) else {
+            continue;
+        };
+        let Some((w, h)) = modes.lines().next().and_then(|m| m.split_once('x')) else {
+            continue;
+        };
+        // "2560x1440" or "1920x1080i"
+        let digits = |t: &str| t.chars().take_while(char::is_ascii_digit).collect::<String>();
+        if let (Ok(w), Ok(h)) = (digits(w).parse::<u32>(), digits(h).parse::<u32>()) {
+            if best.is_none_or(|(bw, bh)| w * h > bw * bh) {
+                best = Some((w, h));
+            }
+        }
+    }
+    let (w, h) = best?;
+    let even = |x: u32| x - x % 2;
+    let w = even((w * 3 / 4).clamp(1280, 2560));
+    let h = even((h * 4 / 5).clamp(800, 1600));
+    Some(format!("{w}x{h}"))
+}
+
 /// The browser's addresses, as `kern browser --json` prints them.
 struct BrowserUp {
     cdp: String,
@@ -489,6 +522,11 @@ fn start_browser(v: &crate::browsercli::Verb, origin: &str) -> Result<Option<Bro
     }
     if v.profile_readonly {
         argv.push("--profile-readonly".into());
+    }
+    // The browser's screen near the size it is shown at, so the page shows it almost one to one
+    // (sharp, the whole area) instead of a small 1280x800 in the middle of a big monitor.
+    if let Some(size) = v.size.clone().or_else(screen_fit) {
+        argv.extend(["--size".into(), size]);
     }
     if let Some(p) =
         env_value("KERN_BROWSER_DESKTOP_PORT").filter(|p| p.parse::<u16>().is_ok_and(|n| n > 0))
