@@ -236,6 +236,8 @@
   /* The browser's frame takes the screen's own proportions, at the top: no dark band above it. */
   .browser { align-items: flex-start; background: #1b1b1b; }
   .browser iframe#screen { flex: none; }
+  .vstate { font: 12px ui-monospace, monospace; color: #fff; background: #3a1f24; border: 1px solid #e5484d88; border-radius: 999px; padding: 3px 10px; margin-right: 6px; white-space: nowrap; }
+  .vstate.hear { background: #1f3a2a; border-color: #3ddc8488; }
   .formbar { order: 9; flex: 1 1 100%; display: flex; justify-content: center; margin-top: 2px; }
   .formbar .pill { font-size: 12px; padding: 3px 10px 3px 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vo form.chat { flex-wrap: wrap; }
@@ -546,6 +548,11 @@ function savePrefs() { api("/api/prefs", PREFS).catch(() => {}); }
 (() => {
   const bar = document.createElement("div");
   bar.className = "formbar";
+  const vs = document.createElement("span");
+  vs.id = "voiceState";
+  vs.className = "vstate";
+  vs.hidden = true;
+  bar.appendChild(vs);
   bar.appendChild($("modelPill"));
   $("form").appendChild(bar);
   for (const id of ["soundBtn", "sideBtn", "voiceBtn"]) {
@@ -1618,13 +1625,18 @@ const SOUND_TAP = `(() => {
   function send(input, rate) {
     const a = input.getChannelData(0);
     const b = input.numberOfChannels > 1 ? input.getChannelData(1) : a;
-    const n = Math.floor(a.length * 24000 / rate);
+    // 32 kHz, linearly interpolated (the nearest sample made it harsh), and every block that is
+    // not pure silence: dropping the quiet ones left holes in soft passages.
+    const n = Math.floor(a.length * 32000 / rate);
     const pcm = new Int16Array(n);
     let loud = false;
     for (let i = 0; i < n; i++) {
-      const j = Math.min(a.length - 1, Math.floor(i * rate / 24000));
-      const x = Math.max(-1, Math.min(1, (a[j] + b[j]) / 2));
-      if (x > 0.0005 || x < -0.0005) loud = true;
+      const pos = i * rate / 32000;
+      const j = Math.min(a.length - 2, Math.floor(pos));
+      const f = pos - j;
+      const x0 = (a[j] + b[j]) / 2, x1 = (a[j + 1] + b[j + 1]) / 2;
+      const x = Math.max(-1, Math.min(1, x0 + (x1 - x0) * f));
+      if (x > 0.00001 || x < -0.00001) loud = true;
       pcm[i] = x * 32767;
     }
     if (!loud || typeof window.__kernSound !== "function") return;
@@ -1639,7 +1651,7 @@ const SOUND_TAP = `(() => {
   function listenerFor(c) {
     let l = listeners.get(c);
     if (l) return l;
-    l = c.createScriptProcessor(4096, 2, 1);
+    l = c.createScriptProcessor(2048, 2, 1);
     l.onaudioprocess = (e) => send(e.inputBuffer, c.sampleRate);
     plainConnect.call(l, c.destination);
     listeners.set(c, l);
@@ -1656,8 +1668,8 @@ const SOUND_TAP = `(() => {
   };
   function start() {
     if (ctx) return;
-    ctx = new AudioContext({ sampleRate: 24000 });
-    mix = ctx.createScriptProcessor(4096, 2, 1);
+    ctx = new AudioContext({ sampleRate: 32000 });
+    mix = ctx.createScriptProcessor(2048, 2, 1);
     mix.onaudioprocess = (e) => send(e.inputBuffer, ctx.sampleRate);
     plainConnect.call(mix, ctx.destination);
   }
@@ -1700,7 +1712,7 @@ function playSound(b64) {
   if (!soundCtx || soundCtx.state !== "running") { soundButton(); return; }
   const bin = atob(b64);
   const n = bin.length >> 1;
-  const buf = soundCtx.createBuffer(1, n, 24000);
+  const buf = soundCtx.createBuffer(1, n, 32000);
   const ch = buf.getChannelData(0);
   for (let i = 0; i < n; i++) {
     let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
@@ -1711,8 +1723,9 @@ function playSound(b64) {
   src.buffer = buf;
   src.connect(soundCtx.destination);
   const now = soundCtx.currentTime;
-  // A small cushion against the gaps of the trip; too far behind (a pause), start again close.
-  if (soundAt < now + 0.03 || soundAt > now + 1.2) soundAt = now + 0.2;
+  // A cushion against the trip's jitter: small blocks (about 43 ms) and 0.18 s ahead, a balance
+  // between holes and delay; after a pause, start again close.
+  if (soundAt < now + 0.01 || soundAt > now + 1.0) soundAt = now + 0.18;
   src.start(soundAt);
   soundAt += buf.duration;
 }
@@ -1798,6 +1811,8 @@ $("soundBtn").onclick = () => {
   soundButton();
 };
 document.addEventListener("pointerdown", soundUnlock, true);
+// Any click or key wakes a microphone engine the browser put to sleep.
+for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, () => { if (micCtx && micCtx.state !== "running") micCtx.resume().catch(() => {}); }, true);
 document.addEventListener("keydown", soundUnlock, true);
 setInterval(soundTap, 2000);
 function cdp(method, params = {}) {
@@ -2543,12 +2558,12 @@ async function bargeIn() {
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
   catch (e) { return; }
-  const ctx = new AudioContext();
+  const ctx = micContext();
   const src = ctx.createMediaStreamSource(stream);
   const proc = ctx.createScriptProcessor(2048, 1, 1);
   const t0 = performance.now();
   let floor = 0, n = 0, loudMs = 0;
-  const end = () => { proc.disconnect(); src.disconnect(); stream.getTracks().forEach((t) => t.stop()); ctx.close().catch(() => {}); };
+  const end = () => { proc.disconnect(); src.disconnect(); stream.getTracks().forEach((t) => t.stop()); };
   proc.onaudioprocess = (e) => {
     if (!speaking) { end(); return; }
     const d = e.inputBuffer.getChannelData(0);
@@ -2688,12 +2703,29 @@ function micOn(on) {
     tabEl.textContent = "💬 Chat";
   }
 }
+function showVoiceState(text, hear) {
+  const el = $("voiceState");
+  if (!el) return;
+  el.hidden = !text;
+  el.textContent = text || "";
+  el.className = "vstate" + (hear ? " hear" : "");
+}
+// ONE AUDIO ENGINE FOR THE MICROPHONE, made at your first press of 🎤 and kept: one made later,
+// when the conversation listens again by itself, is born suspended (the browser starts audio only
+// after a click or a key), so it heard nothing until you touched the page.
+let micCtx = null;
+function micContext() {
+  if (!micCtx) micCtx = new AudioContext();
+  if (micCtx.state !== "running") micCtx.resume().catch(() => {});
+  return micCtx;
+}
 // THE CONVERSATION NEVER STALLS: whatever happened (a sentence not understood while the agent
 // worked, a voice that never said it ended), while 🎤 is on it is listening or speaking.
 setInterval(() => {
   if (talking && !recording && !speaking && MODEL) voiceLoop();
   micOn(!!recording);
-}, 2000);
+  if (!recording) showVoiceState(speaking ? "🔊 Speaking · talk to cut it" : talking ? "🎙 Listening" : "", false);
+}, 700);
 async function recordAndTranscribe(quiet, onText) {
   let stream;
   try {
@@ -2704,7 +2736,7 @@ async function recordAndTranscribe(quiet, onText) {
       : e.message));
     return;
   }
-  const ctx = new AudioContext();
+  const ctx = micContext();
   const src = ctx.createMediaStreamSource(stream);
   const proc = ctx.createScriptProcessor(4096, 1, 1);
   const chunks = [];
@@ -2718,6 +2750,8 @@ async function recordAndTranscribe(quiet, onText) {
   let loudMs = 0;
   let peak = 0;
   let meter = "";
+  let lastBars = 0;
+  let bars = "";
   recording = { stop: null };
   const finish = async (why) => {
     if (!recording) return;
@@ -2727,7 +2761,6 @@ async function recordAndTranscribe(quiet, onText) {
     $("mic").style.animation = "";
     stream.getTracks().forEach((t) => t.stop());
     const rate = ctx.sampleRate;
-    ctx.close();
     micOn(false);
     if (!spoke || why === "nothing") {
       voiceStatus("", false);
@@ -2739,6 +2772,7 @@ async function recordAndTranscribe(quiet, onText) {
       return;
     }
     voiceStatus("turning speech into text…", true);
+    showVoiceState("💭 Turning it into text…", true);
     const wav = toWav(chunks, rate, 16000);
     try {
       // Automatic: Whisper tells the language by itself (given one, it would translate into it).
@@ -2813,9 +2847,15 @@ async function recordAndTranscribe(quiet, onText) {
     const level = Math.min(1, rms / 0.08);
     $("mic").style.animation = "none";
     $("mic").style.boxShadow = "0 0 0 " + (3 + level * 14).toFixed(0) + "px rgba(229, 72, 77, " + (0.25 + level * 0.4).toFixed(2) + ")";
-    // The box says only what changes (listening, then hearing you): the level is the glow.
+    // The box says only what changes (listening, then hearing you); the chip under it shows the
+    // level as small bars, always in sight.
     const state = spoke ? "🗣 I hear you…" : "Listening… speak now";
     if (state !== meter) { meter = state; voiceStatus(state, true); }
+    if (now - lastBars > 150) {
+      lastBars = now;
+      bars = (bars + "▁▂▃▄▅▆▇█"[Math.min(7, Math.floor(level * 8))]).slice(-8);
+      showVoiceState((spoke ? "🗣 Hearing you " : "🎙 Listening ") + bars, spoke);
+    }
     // A laptop's microphone, with noise suppression on, can speak at 0.01: the bar is low, and
     // three times the room's own noise.
     if (rms > Math.max(0.006, floor * 3)) {
@@ -2940,6 +2980,7 @@ $("voSetup").onclick = openVoiceSetup;
 $("voHow").onclick = () => openSwitcher();
 $("voMic").onclick = () => {
   if (!MODEL) return tab("set");
+  micContext();
   // While it reads an answer aloud, 🎤 cuts it and listens to you.
   if (speaking) {
     hush();
