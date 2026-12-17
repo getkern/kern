@@ -977,12 +977,14 @@ async function remoteClip() {
   } catch (e) { /* no clipboard on this page */ }
   return "";
 }
+// Typed in as the browser's own edit, so Ctrl+Z takes it back (setting the value wiped the undo).
 function putInBox(text) {
   const q = $("q");
+  q.focus();
+  if (document.execCommand && document.execCommand("insertText", false, text)) return;
   const at = q.selectionStart ?? q.value.length, end = q.selectionEnd ?? q.value.length;
   q.value = q.value.slice(0, at) + text + q.value.slice(end);
   q.selectionStart = q.selectionEnd = at + text.length;
-  q.focus();
 }
 $("attachFile").onchange = () => { for (const f of $("attachFile").files) addImage(f); $("attachFile").value = ""; };
 // Ctrl+V in the box: what you copied last, wherever you copied it. The isolated browser's clipboard
