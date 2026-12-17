@@ -1495,7 +1495,10 @@ fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), S
         } else {
             format!("{AGENT_RULES} Answer in {language}.")
         })
-        .args(model_flag(m));
+        .args(model_flag(m))
+        // Said, not left to the person's own Claude Code settings: browsing is many short steps,
+        // and medium keeps each one quick. The model list in the page names it.
+        .args(["--effort", "medium"]);
     if let Some(sid) = session {
         cmd.args(["--resume", &sid]);
     }

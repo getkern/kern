@@ -755,7 +755,7 @@ welcome();
 const PROVIDERS = [
   { id: "claudecode", name: "Claude Code", by: "your subscription", noKey: true,
     note: "Uses the Claude Code on this computer and your Claude plan: no key, no extra cost. It can only use this browser, nothing else on your computer.",
-    models: [["default", "Your plan's default model"], ["claude-opus-5-5", "Claude Opus 5.5 (strongest)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (fast)"]] },
+    models: [["default", "Your plan's default model"], ["claude-opus-5-5", "Claude Opus 5.5 (the most capable, effort medium)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (quicker, effort medium)"]] },
   { id: "anthropic", name: "Claude", by: "Anthropic", note: "Very good at using a browser; sees the screen.",
     keyUrl: "https://console.anthropic.com/settings/keys", keyBy: "Anthropic",
     models: [["claude-opus-5-5", "Claude Opus 5.5 (best)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (faster, cheaper)"], ["claude-haiku-5-5", "Claude Haiku 5.5 (fastest, cheapest)"]] },
@@ -1080,8 +1080,8 @@ async function openSwitcher() {
   const items = [];
   for (const m of d.local || []) items.push(["🖥 On this computer · free, private, nothing leaves it", m.label.split(",")[0], m.vision ? "sees the screen" : "reads the page", { provider: "local", model: m.model, base: m.base }]);
   if (d.claudeCode) {
-    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Opus 5.5", "strongest · sees the screen", { provider: "claudecode", model: "claude-opus-5-5" }]);
-    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Sonnet 5.5", "faster · sees the screen", { provider: "claudecode", model: "claude-sonnet-5-5" }]);
+    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Opus 5.5", "the most capable · effort medium · sees the screen", { provider: "claudecode", model: "claude-opus-5-5" }]);
+    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Sonnet 5.5", "quicker, a little less capable · effort medium · sees the screen", { provider: "claudecode", model: "claude-sonnet-5-5" }]);
   }
   const keyed = { anthropic: ["Claude Opus 5.5 (API)", "claude-opus-5-5"], google: ["Gemini 3.5 flash-lite", "gemini-3.5-flash-lite"],
     openai: ["gpt-4.1-mini", "gpt-4.1-mini"], openrouter: ["OpenRouter · claude-sonnet-5.5", "anthropic/claude-sonnet-5.5"], zai: ["GLM-4.5V", "glm-4.5v"] };
