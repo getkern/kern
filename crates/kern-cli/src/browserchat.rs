@@ -2179,6 +2179,8 @@ struct Request {
     method: String,
     path: String,
     token: Option<String>,
+    /// The page's key from its cookie: the address bar shows no key after the first load.
+    cookie_token: Option<String>,
     body: Vec<u8>,
 }
 
@@ -2207,6 +2209,7 @@ fn read_request(s: &mut TcpStream) -> Option<Request> {
     let path = first.next()?.to_string();
     let mut length = 0usize;
     let mut token = None;
+    let mut cookie_token = None;
     for l in lines {
         let Some((k, val)) = l.split_once(':') else {
             continue;
@@ -2214,6 +2217,12 @@ fn read_request(s: &mut TcpStream) -> Option<Request> {
         match k.trim().to_ascii_lowercase().as_str() {
             "content-length" => length = val.trim().parse().ok()?,
             "x-kern-token" => token = Some(val.trim().to_string()),
+            "cookie" => {
+                cookie_token = val
+                    .split(';')
+                    .find_map(|c| c.trim().strip_prefix("kern_t="))
+                    .map(str::to_string);
+            }
             _ => {}
         }
     }
@@ -2233,6 +2242,7 @@ fn read_request(s: &mut TcpStream) -> Option<Request> {
         method,
         path,
         token,
+        cookie_token,
         body,
     })
 }
@@ -2271,8 +2281,25 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
     let json = "application/json";
     match (req.method.as_str(), route) {
         ("GET", "/") => {
-            if query_token(&req.path).is_some_and(|t| same_secret(t, &ctx.token)) {
-                respond(&mut s, "200 OK", "text/html; charset=utf-8", &ctx.page)
+            // The key comes once in the link `kern browser` opened; the page keeps it in a cookie
+            // of this address only (HttpOnly, SameSite=Strict) and drops it from the address bar,
+            // so a reload still works and the bar shows no key.
+            let by_link = query_token(&req.path).is_some_and(|t| same_secret(t, &ctx.token));
+            let by_cookie = req
+                .cookie_token
+                .as_deref()
+                .is_some_and(|t| same_secret(t, &ctx.token));
+            if by_link || by_cookie {
+                let body = &ctx.page;
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
+                     Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
+                     Set-Cookie: kern_t={}; Path=/; HttpOnly; SameSite=Strict\r\nConnection: close\r\n\r\n",
+                    body.len(),
+                    ctx.token
+                );
+                s.write_all(head.as_bytes())?;
+                s.write_all(body.as_bytes())
             } else {
                 respond(
                     &mut s,
