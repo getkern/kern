@@ -142,10 +142,10 @@ impl Model {
         format!("{short}, {place}")
     }
 
-    /// The settings the page may see: everything but the key, which is only said to be there.
+    /// The settings the page may see: everything but the key, which is only shown masked.
     fn view_json(&self) -> String {
         format!(
-            "{{\"provider\":{},\"api\":{},\"base\":{},\"model\":{},\"label\":{},\"vision\":{},\"hasKey\":{}}}",
+            "{{\"provider\":{},\"api\":{},\"base\":{},\"model\":{},\"label\":{},\"vision\":{},\"hasKey\":{},\"keyHint\":{}}}",
             kern_common::json_str(&self.provider),
             kern_common::json_str(self.api.word()),
             kern_common::json_str(&self.base),
@@ -153,13 +153,20 @@ impl Model {
             kern_common::json_str(&self.label()),
             self.vision,
             self.key.is_some(),
+            self.key
+                .as_deref()
+                .map_or_else(|| "null".to_string(), |k| kern_common::json_str(&key_hint(k))),
         )
     }
 
-    /// The file form, key included (the file is mode 0600).
-    fn file_json(&self) -> String {
+    /// The file form, the model's key and every other provider's key included (mode 0600).
+    fn file_json(&self, keys: &[(String, String)]) -> String {
+        let kept: Vec<String> = keys
+            .iter()
+            .map(|(p, k)| format!("{}:{}", kern_common::json_str(p), kern_common::json_str(k)))
+            .collect();
         format!(
-            "{{\"provider\":{},\"api\":{},\"base\":{},\"model\":{},\"key\":{},\"vision\":{}}}\n",
+            "{{\"provider\":{},\"api\":{},\"base\":{},\"model\":{},\"key\":{},\"vision\":{},\"keys\":{{{}}}}}\n",
             kern_common::json_str(&self.provider),
             kern_common::json_str(self.api.word()),
             kern_common::json_str(&self.base),
@@ -168,6 +175,7 @@ impl Model {
                 .as_deref()
                 .map_or_else(|| "null".to_string(), kern_common::json_str),
             self.vision,
+            kept.join(","),
         )
     }
 
@@ -199,6 +207,8 @@ struct Ctx {
     model: RwLock<Option<Model>>,
     /// The Claude Code run, when that is the model (see [`start_agent`]).
     agent: Arc<std::sync::Mutex<AgentRun>>,
+    /// The key kept for each provider, so changing provider and back keeps it.
+    keys: RwLock<Vec<(String, String)>>,
 }
 
 /// One Claude Code run and what it said so far, as events the page reads.
@@ -220,6 +230,20 @@ fn lock_agent(a: &std::sync::Mutex<AgentRun>) -> std::sync::MutexGuard<'_, Agent
 }
 
 impl Ctx {
+    fn keys(&self) -> Vec<(String, String)> {
+        match self.keys.read() {
+            Ok(g) => g.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    fn set_keys(&self, k: Vec<(String, String)>) {
+        match self.keys.write() {
+            Ok(mut g) => *g = k,
+            Err(poisoned) => *poisoned.into_inner() = k,
+        }
+    }
+
     fn model(&self) -> Option<Model> {
         match self.model.read() {
             Ok(g) => g.clone(),
@@ -302,6 +326,7 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         cdp_port,
         model: RwLock::new(model.clone()),
         agent: Arc::new(std::sync::Mutex::new(AgentRun::default())),
+        keys: RwLock::new(load_keys()),
     });
 
     let url = format!("{origin}/?t={token}");
@@ -467,6 +492,45 @@ fn split_http(url: &str) -> Option<(String, u16, String)> {
 
 fn is_loopback_base(base: &str) -> bool {
     split_http(base).is_some_and(|(h, _, _)| h == "127.0.0.1" || h == "localhost" || h == "::1")
+}
+
+/// A key as the page shows it: its first and last four characters, never the rest.
+fn key_hint(k: &str) -> String {
+    let chars: Vec<char> = k.chars().collect();
+    if chars.len() < 12 {
+        return "…".into();
+    }
+    let head: String = chars.iter().take(4).collect();
+    let tail: String = chars.iter().skip(chars.len() - 4).collect();
+    format!("{head}…{tail}")
+}
+
+/// The keys kept per provider in the settings file.
+fn load_keys() -> Vec<(String, String)> {
+    let Some(text) = settings_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
+        return Vec::new();
+    };
+    let Ok(v) = kern_common::json::parse(&text) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<(String, String)> = v
+        .get("keys")
+        .and_then(|k| k.as_object())
+        .map(|o| {
+            o.iter()
+                .filter_map(|(p, k)| k.as_str().map(|k| (p.clone(), k.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    // A file from before the per-provider keys: its one key belongs to its provider.
+    if let Some(m) = Model::from_file_json(&text) {
+        if let Some(k) = m.key {
+            if !keys.iter().any(|(p, _)| *p == m.provider) {
+                keys.push((m.provider, k));
+            }
+        }
+    }
+    keys
 }
 
 /// Where the page's settings are kept: `~/.config/kern/browser-agent.json`.
@@ -938,7 +1002,7 @@ fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
 }
 
 /// Save the settings, key included, as a file of mode 0600 (written beside, then renamed).
-fn save_settings(m: &Model) -> Result<(), String> {
+fn save_settings(m: &Model, keys: &[(String, String)]) -> Result<(), String> {
     let path = settings_path().ok_or("no home directory to keep the settings in")?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -947,7 +1011,7 @@ fn save_settings(m: &Model) -> Result<(), String> {
         "json.{}",
         random_token().map_err(|e| e.to_string())?
     ));
-    write_private(&tmp, &m.file_json())?;
+    write_private(&tmp, &m.file_json(keys))?;
     std::fs::rename(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {e}", path.display())
@@ -956,7 +1020,11 @@ fn save_settings(m: &Model) -> Result<(), String> {
 
 /// The model the page's settings describe. A key left empty keeps the one already kept for the
 /// same provider.
-fn model_from_settings(body: &str, current: Option<&Model>) -> Result<Model, String> {
+fn model_from_settings(
+    body: &str,
+    current: Option<&Model>,
+    keys: &[(String, String)],
+) -> Result<Model, String> {
     let v = kern_common::json::parse(body).map_err(|_| "the settings were not JSON".to_string())?;
     let s = |k: &str| {
         v.get(k)
@@ -967,9 +1035,15 @@ fn model_from_settings(body: &str, current: Option<&Model>) -> Result<Model, Str
     };
     let provider = s("provider").ok_or("choose where the AI runs")?;
     let name = s("model").ok_or("choose a model")?;
-    let kept = current
-        .filter(|c| c.provider == provider)
-        .and_then(|c| c.key.clone());
+    let kept = keys
+        .iter()
+        .find(|(p, _)| *p == provider)
+        .map(|(_, k)| k.clone())
+        .or_else(|| {
+            current
+                .filter(|c| c.provider == provider)
+                .and_then(|c| c.key.clone())
+        });
     let key = s("key").or(kept);
     let (api, base, vision) = match provider.as_str() {
         "local" => {
@@ -1050,13 +1124,22 @@ fn settings_view(ctx: &Ctx) -> String {
     let voice = find_voice(model.as_ref())
         .map_or_else(|| "null".to_string(), |v| kern_common::json_str(&v.label));
     format!(
-        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"claudeCode\":{}}}",
+        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"claudeCode\":{},\"savedKeys\":{{{}}}}}",
         model
             .as_ref()
             .map_or_else(|| "null".to_string(), Model::view_json),
         local.join(","),
         voice,
-        find_claude_code().is_some()
+        find_claude_code().is_some(),
+        ctx.keys()
+            .iter()
+            .map(|(p, k)| format!(
+                "{}:{}",
+                kern_common::json_str(p),
+                kern_common::json_str(&key_hint(k))
+            ))
+            .collect::<Vec<_>>()
+            .join(",")
     )
 }
 
@@ -1080,8 +1163,9 @@ const LOCAL_WHISPER_PORTS: [u16; 2] = [8178, 8000];
 const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 const GEMINI_STT_MODEL: &str = "gemini-3.5-flash-lite";
 
-/// The speech-to-text: `KERN_WHISPER_URL` when set, else a Whisper server on this computer, else
-/// OpenAI when the chosen model is OpenAI's (its key does both). `None`: the browser's own.
+/// The speech-to-text, following the chosen model: `KERN_WHISPER_URL` when set; else the chosen
+/// model's own service when it hears audio (Gemini, OpenAI: the voice goes where the model is);
+/// else a Whisper server on this computer. `None`: the browser's own.
 fn find_voice(model: Option<&Model>) -> Option<Voice> {
     if let Some(base) = env_value("KERN_WHISPER_URL") {
         return Some(Voice {
@@ -1090,6 +1174,27 @@ fn find_voice(model: Option<&Model>) -> Option<Voice> {
             label: "Whisper at the address you set".into(),
             gemini: false,
         });
+    }
+    if let Some(m) = model.filter(|m| m.key.is_some()) {
+        match m.provider.as_str() {
+            "google" => {
+                return Some(Voice {
+                    base: GEMINI_BASE.into(),
+                    key: m.key.clone(),
+                    label: "Gemini (with your key)".into(),
+                    gemini: true,
+                })
+            }
+            "openai" => {
+                return Some(Voice {
+                    base: m.base.clone(),
+                    key: m.key.clone(),
+                    label: "OpenAI (with your key)".into(),
+                    gemini: false,
+                })
+            }
+            _ => {}
+        }
     }
     for port in LOCAL_WHISPER_PORTS {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -1102,22 +1207,7 @@ fn find_voice(model: Option<&Model>) -> Option<Voice> {
             });
         }
     }
-    let m = model.filter(|m| m.key.is_some())?;
-    match m.provider.as_str() {
-        "openai" => Some(Voice {
-            base: m.base.clone(),
-            key: m.key.clone(),
-            label: "OpenAI (with your key)".into(),
-            gemini: false,
-        }),
-        "google" => Some(Voice {
-            base: GEMINI_BASE.into(),
-            key: m.key.clone(),
-            label: "Gemini (with your key)".into(),
-            gemini: true,
-        }),
-        _ => None,
-    }
+    None
 }
 
 /// The body of one `/audio/transcriptions` request: the WAV the page recorded and the language.
@@ -1198,8 +1288,36 @@ fn transcribe(v: &Voice, wav: &[u8], language: &str) -> Result<String, String> {
     parsed
         .get("text")
         .and_then(|t| t.as_str())
-        .map(|t| t.trim().to_string())
+        .map(spoken_words)
         .ok_or_else(|| format!("Whisper's answer has no text: {}", clip(&answer)))
+}
+
+/// The words in a transcription, without what Whisper writes for sounds that are not speech
+/// (`*BEEP*`, `[BLANK_AUDIO]`, `(music)`, `[Music]`). MEASURED: a fan's noise came back as
+/// "*BEEP* *BEEP* *BEEP*" and went to the agent as a request. Empty when nothing was said.
+pub fn spoken_words(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut close: Option<char> = None;
+    for c in text.chars() {
+        match close {
+            Some(end) if c == end => close = None,
+            Some(_) => {}
+            None => match c {
+                '[' => close = Some(']'),
+                '(' => close = Some(')'),
+                '*' => close = Some('*'),
+                '♪' => {}
+                _ => out.push(c),
+            },
+        }
+    }
+    let words = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Punctuation alone (" . ", "...") is not something said.
+    if words.chars().any(char::is_alphanumeric) {
+        words
+    } else {
+        String::new()
+    }
 }
 
 /// Where Claude Code runs: an empty directory of its own, so no project's files, settings or
@@ -1442,9 +1560,8 @@ fn transcribe_gemini(v: &Voice, wav: &[u8], language: &str) -> Result<String, St
                 .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
                 .collect::<Vec<_>>()
                 .join("")
-                .trim()
-                .to_string()
         })
+        .map(|t| spoken_words(&t))
         .ok_or_else(|| format!("Gemini's answer has no text: {}", clip(&answer)))
 }
 
@@ -1676,11 +1793,15 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         }
         ("POST", "/api/settings" | "/api/test") if header_ok => {
             let current = ctx.model();
-            let model =
-                match model_from_settings(&String::from_utf8_lossy(&req.body), current.as_ref()) {
-                    Ok(m) => m,
-                    Err(e) => return respond(&mut s, "400 Bad Request", json, &error_json(&e)),
-                };
+            let mut keys = ctx.keys();
+            let model = match model_from_settings(
+                &String::from_utf8_lossy(&req.body),
+                current.as_ref(),
+                &keys,
+            ) {
+                Ok(m) => m,
+                Err(e) => return respond(&mut s, "400 Bad Request", json, &error_json(&e)),
+            };
             if route == "/api/test" {
                 return match test_model(&model) {
                     Ok(said) => respond(
@@ -1692,9 +1813,14 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                     Err(e) => respond(&mut s, "200 OK", json, &error_json(&e)),
                 };
             }
-            if let Err(e) = save_settings(&model) {
+            if let Some(k) = &model.key {
+                keys.retain(|(p, _)| *p != model.provider);
+                keys.push((model.provider.clone(), k.clone()));
+            }
+            if let Err(e) = save_settings(&model, &keys) {
                 return respond(&mut s, "500 Internal Server Error", json, &error_json(&e));
             }
+            ctx.set_keys(keys);
             ctx.set_model(model);
             respond(&mut s, "200 OK", json, &settings_view(ctx))
         }
@@ -1769,7 +1895,7 @@ mod tests {
         let view = m.view_json();
         assert!(!view.contains("sk-secret"), "{view}");
         assert!(view.contains("\"hasKey\":true"));
-        let back = Model::from_file_json(&m.file_json()).expect("reads back");
+        let back = Model::from_file_json(&m.file_json(&[])).expect("reads back");
         assert_eq!(back, m);
     }
 
@@ -1811,27 +1937,27 @@ mod tests {
     fn settings_need_a_key_online_and_keep_the_kept_one() {
         let claude = r#"{"provider":"anthropic","model":"claude-opus-5-5"}"#;
         assert!(
-            model_from_settings(claude, None).is_err(),
+            model_from_settings(claude, None, &[]).is_err(),
             "no key, no model"
         );
         let with = r#"{"provider":"anthropic","model":"claude-opus-5-5","key":"sk-1"}"#;
-        let m = model_from_settings(with, None).expect("with a key");
+        let m = model_from_settings(with, None, &[]).expect("with a key");
         assert_eq!(m.api, Api::Anthropic);
         assert!(m.vision);
-        let again = model_from_settings(claude, Some(&m)).expect("the kept key");
+        let again = model_from_settings(claude, Some(&m), &[]).expect("the kept key");
         assert_eq!(again.key.as_deref(), Some("sk-1"));
         let other = r#"{"provider":"openai","model":"gpt-4.1-mini"}"#;
         assert!(
-            model_from_settings(other, Some(&m)).is_err(),
+            model_from_settings(other, Some(&m), &[]).is_err(),
             "a key is kept for its own provider only"
         );
         let far = r#"{"provider":"local","model":"x","base":"http://192.168.1.9:8080/v1"}"#;
         assert!(
-            model_from_settings(far, None).is_err(),
+            model_from_settings(far, None, &[]).is_err(),
             "local means this computer"
         );
         let near = r#"{"provider":"local","model":"x","base":"http://127.0.0.1:8080/v1"}"#;
-        assert!(model_from_settings(near, None).is_ok());
+        assert!(model_from_settings(near, None, &[]).is_ok());
     }
 
     #[test]
@@ -1864,6 +1990,38 @@ mod tests {
             matches!(agent_events(done).as_slice(), [AgentEvent::Show("answer", t)] if t == "Born in 1912.")
         );
         assert!(agent_events("not json").is_empty());
+    }
+
+    #[test]
+    fn keys_are_kept_per_provider_and_shown_masked() {
+        let keys = vec![(
+            "google".to_string(),
+            "AIzaSyD6po0vsJk9EXAMPLEFHRc".to_string(),
+        )];
+        let gem = r#"{"provider":"google","model":"gemini-3.5-flash-lite"}"#;
+        let m = model_from_settings(gem, None, &keys).expect("the kept Gemini key");
+        assert_eq!(m.key.as_deref(), Some("AIzaSyD6po0vsJk9EXAMPLEFHRc"));
+        assert_eq!(key_hint("AIzaSyD6po0vsJk9EXAMPLEFHRc"), "AIza…FHRc");
+        assert_eq!(key_hint("short"), "…");
+        let view = m.view_json();
+        assert!(
+            view.contains("AIza…FHRc") && !view.contains("EXAMPLE"),
+            "{view}"
+        );
+        let file = m.file_json(&keys);
+        assert!(file.contains("\"keys\":{\"google\":"), "{file}");
+    }
+
+    #[test]
+    fn sounds_that_are_not_speech_are_dropped() {
+        assert_eq!(spoken_words("*BEEP*\n *BEEP*\n *BEEP*"), "");
+        assert_eq!(spoken_words(" [BLANK_AUDIO] "), "");
+        assert_eq!(spoken_words("(music) ♪ ..."), "");
+        assert_eq!(spoken_words(" Open [Music] Wikipedia "), "Open Wikipedia");
+        assert_eq!(
+            spoken_words("Ask not what your country can do."),
+            "Ask not what your country can do."
+        );
     }
 
     #[test]

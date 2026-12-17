@@ -140,6 +140,7 @@
 
     <div class="pane" id="paneSet">
       <div class="set">
+        <div class="info" id="nowUsing" style="margin-bottom:12px"></div>
         <h3>Which AI drives the browser?</h3>
         <div id="choices"></div>
         <div id="fields"></div>
@@ -433,12 +434,14 @@ const PROVIDERS = [
 let chosen = null;
 let localList = [];
 let claudeCodeHere = false;
+let savedKeys = {}; // provider -> the key masked ("AIza…FHRc")
 async function loadSettings() {
   const r = await api("/api/settings");
   if (r.ok) {
     MODEL = r.data.current;
     localList = r.data.local || [];
     claudeCodeHere = !!r.data.claudeCode;
+    savedKeys = r.data.savedKeys || {};
   }
   VOICE = r.ok ? r.data.voice : VOICE;
   $("voiceInfo").innerHTML = VOICE
@@ -459,6 +462,14 @@ const GROUPS = [
 function drawChoices() {
   const box = $("choices");
   box.textContent = "";
+  $("nowUsing").innerHTML = "";
+  const now = document.createElement("b");
+  now.textContent = MODEL ? "Now using: " + MODEL.label : "No AI chosen yet";
+  $("nowUsing").appendChild(now);
+  const ear = document.createElement("div");
+  ear.className = "hint";
+  ear.textContent = "Voice: " + (VOICE || "your browser's speech recognition");
+  $("nowUsing").appendChild(ear);
   for (const [title, ids] of GROUPS) {
     const h = document.createElement("div");
     h.className = "hint";
@@ -480,15 +491,23 @@ function drawChoice(box, p) {
       ? (localList.length ? localList.length + " found here. " + p.note : "None found here. " + p.note)
       : p.id === "claudecode" && !claudeCodeHere
         ? "Not found on this computer. Install Claude Code (claude.com/code) and sign in, then come back."
-        : p.note;
+        : p.note + (savedKeys[p.id] ? "  ✓ key saved" : "");
     c.appendChild(b);
     c.appendChild(s);
     c.onclick = async () => {
       chosen = p.id;
       $("result").textContent = "";
       drawChoices();
-      // Nothing to paste: the choice is used at once (a key's choice waits for Save and use).
-      if ((p.id === "claudecode" && claudeCodeHere) || (p.id === "local" && localList.length)) $("save").click();
+      // Nothing to paste (or the key is kept already): the choice is used at once. Otherwise the
+      // key field asks for the key.
+      const keptKey = !!savedKeys[p.id] || (MODEL && MODEL.provider === p.id && MODEL.hasKey);
+      if ((p.id === "claudecode" && claudeCodeHere) || (p.id === "local" && localList.length) || keptKey) {
+        $("save").click();
+      } else if ($("fKey")) {
+        $("fKey").focus();
+        $("fKey").style.outline = "2px solid #2f6feb";
+        result("Paste your " + p.name + " key in the box above, then press Save and use.", true);
+      }
     };
     box.appendChild(c);
   }
@@ -573,7 +592,8 @@ function drawFields() {
   }
   const key = document.createElement("input");
   key.type = "password"; key.id = "fKey"; key.autocomplete = "off";
-  key.placeholder = same && MODEL.hasKey ? "kept (leave empty to keep it)" : "paste your key here";
+  const hint = savedKeys[chosen] || (same && MODEL.keyHint);
+  key.placeholder = hint ? "Saved: " + hint + " (leave empty to keep it)" : "paste your key here";
   const subscription = { anthropic: "A Claude subscription (Pro, Max, Claude Code) does not cover the API: it is billed separately, as credit you add.",
     openai: "A ChatGPT subscription does not cover the API: it is billed separately." }[chosen] || "";
   const keyHint = (p.keyUrl
@@ -638,7 +658,10 @@ $("save").onclick = async () => {
   }
   MODEL = r.data.current;
   localList = r.data.local || [];
-  result("Saved. The chat now uses " + MODEL.label + ".", true);
+  VOICE = r.data.voice;
+  savedKeys = r.data.savedKeys || savedKeys;
+  result("Saved. The chat now uses " + MODEL.label + (VOICE ? "; voice: " + VOICE : "") + ".", true);
+  drawChoices();
   voiceHow();
   showModel();
   welcome();
@@ -1322,6 +1345,11 @@ async function recordAndTranscribe(quiet) {
   const t0 = performance.now();
   let lastVoice = 0;
   let spoke = false;
+  // The room's own noise is measured for the first 400 ms; speech is clearly above it, for at
+  // least 300 ms in all (a fan or a click is not someone talking).
+  let floor = 0;
+  let floorN = 0;
+  let loudMs = 0;
   recording = { stop: null };
   const finish = async (why) => {
     if (!recording) return;
@@ -1349,7 +1377,11 @@ async function recordAndTranscribe(quiet) {
       voiceStatus("", false);
       if (!r.ok) { add("err", "Speech to text did not work: " + (d.error || r.status)); return; }
       const said = String(d.text || "").trim();
-      if (!said) { add("think idle", "I heard nothing clear. Press 🎤 and speak again."); return; }
+      if (!said) {
+        if (quiet && voiceMode) { setTimeout(voiceLoop, 150); return; }
+        add("think idle", "I heard nothing clear. Press 🎤 and speak again.");
+        return;
+      }
       if (voiceMode) $("voYou").textContent = said;
       submit(said);
       setTimeout(voiceLoop, 300);
@@ -1371,7 +1403,7 @@ async function recordAndTranscribe(quiet) {
         method: "POST", headers: { "X-Kern-Token": CFG.token, "Content-Type": "audio/wav" }, body: toWav(chunks, ctx.sampleRate, 16000),
       });
       const d = await r.json().catch(() => ({}));
-      if (recording && d.text) {
+      if (recording && d.text && /[A-Za-z0-9À-ÿ]/.test(d.text)) {
         $("q").value = d.text + " …";
         if (voiceMode) $("voYou").textContent = d.text + " …";
       }
@@ -1390,7 +1422,13 @@ async function recordAndTranscribe(quiet) {
     let sum = 0;
     for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
     const now = performance.now();
-    if (Math.sqrt(sum / d.length) > 0.02) { spoke = true; lastVoice = now; }
+    const rms = Math.sqrt(sum / d.length);
+    if (now - t0 < 400) { floor = (floor * floorN + rms) / (floorN + 1); floorN++; return; }
+    if (rms > Math.max(0.02, floor * 3)) {
+      loudMs += (d.length / ctx.sampleRate) * 1000;
+      if (loudMs >= 300) spoke = true;
+      lastVoice = now;
+    }
     if (spoke && now - lastVoice > 1800) finish("silence");
     else if (!spoke && now - t0 > 7000) finish("nothing");
     else if (now - t0 > 15000) finish("long");
