@@ -2807,6 +2807,8 @@ async function recordAndTranscribe(quiet, onText) {
   let floorN = 0;
   let loudMs = 0;
   let peak = 0;
+  let softVoice = false;
+  let lastSoft = 0;
   let meter = "";
   let lastBars = 0;
   recording = { stop: null };
@@ -2820,7 +2822,10 @@ async function recordAndTranscribe(quiet, onText) {
     const rate = ctx.sampleRate;
     micOn(false);
     showVoiceState(talking ? "🎙 Listening" : "", false, 0);
-    if (!spoke || why === "nothing") {
+    // A sentence you asked for with 🎤 goes to be written down even if the level never said
+    // "speaking" (a soft microphone), unless it was true silence; the conversation keeps the bar.
+    const asked = !quiet && peak >= 0.003;
+    if ((!spoke || why === "nothing") && !asked) {
       voiceStatus("", false);
       if (onText) { onText(""); return; }
       if (quiet && talking) { setTimeout(voiceLoop, 150); return; }
@@ -2905,7 +2910,7 @@ async function recordAndTranscribe(quiet, onText) {
     peak = Math.max(peak, rms);
     // LIVE FEEDBACK: the microphone glows with your voice, the box shows a small meter, and says
     // when it knows you are talking.
-    const level = Math.min(1, rms / 0.08);
+    const level = Math.min(1, rms / 0.03);
     $("mic").style.animation = "none";
     $("mic").style.boxShadow = "0 0 0 " + (3 + level * 14).toFixed(0) + "px rgba(229, 72, 77, " + (0.25 + level * 0.4).toFixed(2) + ")";
     // The box says only what changes (listening, then hearing you); the chip under it shows the
@@ -2918,12 +2923,17 @@ async function recordAndTranscribe(quiet, onText) {
     }
     // A laptop's microphone, with noise suppression on, can speak at 0.01: the bar is low, and
     // three times the room's own noise.
-    if (rms > Math.max(0.01, floor * 4)) {
+    // MEASURED by its owner: at 0.01 and four times the room his microphone was never "speaking".
+    if (rms > Math.max(0.006, floor * 3)) {
       loudMs += (d.length / ctx.sampleRate) * 1000;
-      if (loudMs >= 400) spoke = true;
+      if (loudMs >= 300) spoke = true;
       lastVoice = now;
     }
+    // A sentence asked for with 🎤 also ends 1.8 s after a softer voice (twice the room): a quiet
+    // microphone is not left listening for 7 s.
+    if (!quiet && rms > Math.max(0.003, floor * 2)) { softVoice = true; lastSoft = now; }
     if (spoke && now - lastVoice > 1800) finish("silence");
+    else if (!spoke && softVoice && now - lastSoft > 1800) finish("silence");
     else if (!spoke && now - t0 > 7000) finish("nothing");
     else if (now - t0 > 15000) finish("long");
   };
