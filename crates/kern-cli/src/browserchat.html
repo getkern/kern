@@ -227,9 +227,15 @@
   /* NO TOP BAR: its parts live where they are used. The model and voice under the chat box, the
      sound, panel and full screen buttons in its row, the logo at the top of the side panel. */
   .title { display: none !important; }
-  .brand { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12px; color: #9fb0c8; border-bottom: 1px solid #2c2c2c; flex: none; }
-  .brand b { color: #fff; }
-  .brand .lock { color: #8fd18f; }
+  /* The side panel's header: Kern Browser, with its logo, and where it runs. */
+  .brand { display: flex; align-items: center; gap: 10px; padding: 10px 14px; flex: none; flex-wrap: wrap;
+           background: linear-gradient(135deg, #1d2433, #161616 70%); border-bottom: 1px solid #2c3446; }
+  .brand img { height: 28px !important; width: 28px !important; border-radius: 7px; }
+  .brand b { color: #fff; font-size: 16px; letter-spacing: .2px; }
+  .brand .lock { color: #8fd18f; font-size: 11px; flex-basis: 100%; margin-left: 38px; margin-top: -6px; }
+  /* The browser's frame takes the screen's own proportions, at the top: no dark band above it. */
+  .browser { align-items: flex-start; background: #1b1b1b; }
+  .browser iframe#screen { flex: none; }
   .formbar { order: 9; flex: 1 1 100%; display: flex; justify-content: center; margin-top: 2px; }
   .formbar .pill { font-size: 12px; padding: 3px 10px 3px 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vo form.chat { flex-wrap: wrap; }
@@ -555,6 +561,26 @@ function savePrefs() { api("/api/prefs", PREFS).catch(() => {}); }
   for (const el of [title.querySelector("a"), title.querySelector("b"), title.querySelector(".lock")]) if (el) brand.appendChild(el);
   document.querySelector(".side").prepend(brand);
 })();
+
+// ---------------------------------------------------------------- the frame fits the screen
+// The isolated browser's screen has a fixed size; noVNC scales it into the frame and centres it,
+// which left a dark band above it. The frame takes the screen's proportions instead, at the top.
+function fitScreen() {
+  const [w, h] = String(CFG.size || "1280x800").split("x").map(Number);
+  const frame = $("screen");
+  const area = frame.parentElement.getBoundingClientRect();
+  if (!w || !h || !area.width || !area.height) return;
+  const ratio = h / w;
+  if (area.width * ratio <= area.height) {
+    frame.style.width = area.width + "px";
+    frame.style.height = Math.round(area.width * ratio) + "px";
+  } else {
+    frame.style.width = Math.round(area.height / ratio) + "px";
+    frame.style.height = area.height + "px";
+  }
+}
+new ResizeObserver(fitScreen).observe($("screen").parentElement);
+fitScreen();
 
 // ---------------------------------------------------------------- where the island sits
 // Five docks, or "free": where you dragged it, at the size you gave it (kept as x_y_w_h in px).

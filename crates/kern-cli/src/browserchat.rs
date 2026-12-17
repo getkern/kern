@@ -376,8 +376,15 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         v.egress_allow.join(", ")
     };
     let config = format!(
-        "{{\"desktop\":{},\"cdp\":{},\"token\":{},\"reach\":{},\"settings\":{},\"keyFile\":{}}}",
+        "{{\"desktop\":{},\"size\":{},\"cdp\":{},\"token\":{},\"reach\":{},\"settings\":{},\"keyFile\":{}}}",
         kern_common::json_str(&up.desktop),
+        // The browser's screen, as started (see start_browser): the page fits its frame to it.
+        kern_common::json_str(
+            &v.size
+                .clone()
+                .or_else(screen_fit)
+                .unwrap_or_else(|| "1280x800".to_string())
+        ),
         kern_common::json_str(&up.cdp),
         kern_common::json_str(&token),
         kern_common::json_str(&reach),
