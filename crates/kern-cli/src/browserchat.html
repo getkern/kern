@@ -99,8 +99,7 @@
   body.voice .side { display: none; }
   .vo { display: none; position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); width: min(720px, 92%);
         flex-direction: column; align-items: center; gap: 10px; pointer-events: none; }
-  .vo { display: flex; }
-  body:not(.voice) .vlast { display: none; }
+  body:not(.voice) .vo { display: none !important; }
   .vo #voMic, .vo #voText, .vo #voStop, .vo #voBack { display: none !important; }
   .vo form.chat { flex: 1; max-width: 820px; border: 0; gap: 8px; align-items: center; }
   .vo form.chat input { background: #0f1319; border: 1.5px solid #3a4c66; border-radius: 999px; padding: 13px 18px; font-size: 16px; color: #fff; }
@@ -129,7 +128,7 @@
   /* Full screen: the browser takes the window, the chat docks in a bar under it (never over it). */
   .browser { display: flex; flex-direction: column; }
   .browser iframe { flex: 1; height: auto; min-height: 0; }
-  .vo { display: flex; position: static; transform: none; width: 100%; left: auto; bottom: auto; background: #151515;
+  .vo { display: none; position: static; transform: none; width: 100%; left: auto; bottom: auto; background: #151515;
         border-top: 1px solid #2c2c2c; padding: 10px 16px 12px; flex-direction: column; align-items: stretch; gap: 8px; flex: none; }
   body.voice .vo { display: flex; }
   .vlast { display: flex; flex-direction: column; gap: 6px; max-height: 30vh; overflow: auto; }
@@ -235,6 +234,11 @@ KERN_AGENT_VISION=1 kern browser</div>
             <p><b>Voice on this computer instead</b> (a Whisper server, used only when you name it):</p>
             <div class="code"># e.g. whisper.cpp's server, then
 KERN_WHISPER_URL=http://127.0.0.1:8178/v1 kern browser</div>
+            <p><b>From another computer</b> (the window stays on this one's loopback): fixed ports, then an SSH tunnel:</p>
+            <div class="code"># on this computer
+KERN_BROWSER_CHAT_PORT=7800 KERN_BROWSER_DESKTOP_PORT=7801 kern browser
+# on the other one, then open the printed link there
+ssh -L 7800:127.0.0.1:7800 -L 7801:127.0.0.1:7801 user@this-computer</div>
             <p><b>Settings file:</b> <code id="advFile"></code> (mode 0600).</p>
             <p><b>More:</b> <a href="https://getkern.dev" target="_blank" rel="noopener">getkern.dev</a> · <a href="https://github.com/getkern/kern" target="_blank" rel="noopener">github.com/getkern/kern</a> · <a href="https://github.com/getkern/kern/blob/main/docs/BROWSER.md" target="_blank" rel="noopener">Kern Browser docs</a></p>
           </div>
@@ -268,9 +272,12 @@ $("advCdp").textContent = CFG.cdp;
 $("advClaude").textContent = "claude mcp add kern-browser -- npx -y @playwright/mcp --cdp-endpoint " + CFG.cdp;
 $("advCodex").textContent = "codex mcp add kern-browser -- npx -y @playwright/mcp --cdp-endpoint " + CFG.cdp;
 $("advPy").textContent = 'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n    page = p.chromium.connect_over_cdp("' + CFG.cdp + '").contexts[0].pages[0]\n    page.goto("https://example.com")\n    print(page.title())';
-// ONE place to write, always in sight: the chat's input lives in the bar under the browser, in
-// both layouts; the side panel shows the conversation and the settings.
-document.querySelector(".vo .vrow").insertBefore($("form"), $("voText"));
+// ONE input, where you look: in the side panel normally, in the bar under the browser in full
+// screen (it moves with the layout).
+function placeInput() {
+  if (voiceMode) document.querySelector(".vo .vrow").insertBefore($("form"), $("voText"));
+  else $("paneChat").insertBefore($("form"), document.querySelector("#paneChat .foot"));
+}
 let MODEL = CFG.settings; // {provider, api, base, model, label, vision, hasKey} or null
 let VOICE = null; // where speech becomes text, as kern says (null: the browser's own)
 let PREFS = {}; // {lang, search}, kept by kern for the next window
@@ -1749,6 +1756,7 @@ $("voText").onkeydown = (e) => {
 function setVoice(on) {
   voiceMode = on;
   document.body.classList.toggle("voice", on);
+  placeInput();
   $("voiceBtn").textContent = on ? "☰ Side chat" : "⛶ Full screen";
   if (on) {
     $("voYou").textContent = "";

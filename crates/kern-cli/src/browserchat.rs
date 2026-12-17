@@ -275,8 +275,17 @@ impl Ctx {
 
 /// Start the browser, serve the page, open it, and serve until this process is stopped.
 pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .map_err(|e| Error::Sandbox(format!("browser: cannot open the page's port: {e}")))?;
+    // FIXED PORTS ON ASK, for a window used through an SSH tunnel (`ssh -L P:127.0.0.1:P` for the
+    // page and for the desktop): KERN_BROWSER_CHAT_PORT and KERN_BROWSER_DESKTOP_PORT. Still this
+    // host's loopback only.
+    let fixed = |k: &str| {
+        env_value(k)
+            .and_then(|p| p.parse::<u16>().ok())
+            .filter(|p| *p > 0)
+    };
+    let listener =
+        TcpListener::bind(("127.0.0.1", fixed("KERN_BROWSER_CHAT_PORT").unwrap_or(0)))
+            .map_err(|e| Error::Sandbox(format!("browser: cannot open the page's port: {e}")))?;
     let page_port = listener
         .local_addr()
         .map_err(|e| Error::Sandbox(format!("browser: the page's port: {e}")))?
@@ -435,6 +444,11 @@ fn start_browser(v: &crate::browsercli::Verb, origin: &str) -> Result<Option<Bro
     }
     if v.profile_readonly {
         argv.push("--profile-readonly".into());
+    }
+    if let Some(p) =
+        env_value("KERN_BROWSER_DESKTOP_PORT").filter(|p| p.parse::<u16>().is_ok_and(|n| n > 0))
+    {
+        argv.extend(["--desktop-port".into(), p]);
     }
     let out = Command::new(exe)
         .args(&argv)
