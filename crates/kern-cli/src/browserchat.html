@@ -907,6 +907,7 @@ function explained(el, raw, prefix) {
 
 function add(kind, text) {
   mirror(kind, text);
+  if (kind === "thought" && running) sayLive(String(text).replace(/^💭\s*/, ""));
   // Once a request goes with an AI chosen, the "choose the AI" card has done its job.
   if (kind === "you" && MODEL) log.querySelectorAll(".warn, .warn + .think").forEach((el) => el.remove());
   const e = document.createElement("div");
@@ -2643,7 +2644,8 @@ async function sayGemini(text, turn) {
       speaking = false;
       sayAudio = null;
       speakingNow(false);
-      setTimeout(voiceLoop, 250);
+      if (liveQueue.length) setTimeout(sayNextLive, 50);
+      else setTimeout(voiceLoop, 250);
     }
   }
 }
@@ -2707,8 +2709,22 @@ function isStopWords(said) {
     words.every((w) => /^(basta|stop|fermo|ferma|fermati|fermatevi|zitto|zitta|silenzio|smettila|stai|taci|ok|okay|enough|quiet|shut|up|halt)$/.test(w)) &&
     words.some((w) => /^(basta|stop|fermo|ferma|fermati|zitto|zitta|silenzio|smettila|taci|enough|quiet|halt)$/.test(w));
 }
-function say(text) {
+// LIVE COMMENTARY (its owner's ask): while the agent works, its thoughts ("I draw from the deck",
+// "the jack of hearts came out") are read one after another; only the last two wait, so the
+// commentary keeps up with the game. A final answer goes first.
+let liveQueue = [];
+function sayLive(text) {
+  if (PREFS.speaker === "off" || !(voiceMode || talking || $("speak").checked)) return;
+  if (!speaking) { say(text, true); return; }
+  liveQueue.push(text);
+  if (liveQueue.length > 2) liveQueue.shift();
+}
+function sayNextLive() {
+  if (!speaking && liveQueue.length) say(liveQueue.shift(), true);
+}
+function say(text, live) {
   if (PREFS.speaker === "off") return;
+  if (!live) liveQueue = [];
   if (speaking) hush();
   // A sentence being recorded now would hold the answer's own voice: it is dropped.
   if (recording && recording.cancel) recording.cancel();
@@ -2762,7 +2778,8 @@ function saySystem(text) {
     if (!speaking) return;
     speaking = false;
     speakingNow(false);
-    setTimeout(voiceLoop, 250);
+    if (liveQueue.length) setTimeout(sayNextLive, 50);
+    else setTimeout(voiceLoop, 250);
   };
   const guard = setTimeout(done, 4000 + text.length * 90);
   u.onend = u.onerror = done;
