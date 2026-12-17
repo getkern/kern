@@ -142,6 +142,10 @@
         <div class="row"><button class="btn alt" id="test">Test</button><button class="btn" id="save">Save and use</button></div>
         <div class="result" id="result"></div>
 
+        <h3>Language</h3>
+        <select id="lang"></select>
+        <div class="hint">The language the agent answers in, the microphone listens for, and answers are read aloud in.</div>
+
         <h3>What is this?</h3>
         <div class="info">
           <p><b>The browser on the left is isolated.</b> It runs in a kern container on this computer, apart from your files, your own browser and your logins. It can reach: <span id="reach2"></span>.</p>
@@ -166,6 +170,23 @@ $("reach").textContent = "reaches: " + CFG.reach;
 $("reach2").textContent = CFG.reach;
 $("keyFile").textContent = CFG.keyFile;
 let MODEL = CFG.settings; // {provider, api, base, model, label, vision, hasKey} or null
+
+// ---------------------------------------------------------------- language
+const LANGS = [["", "Automatic (your browser's)"], ["it-IT", "Italiano"], ["en-US", "English"], ["es-ES", "Español"],
+  ["fr-FR", "Français"], ["de-DE", "Deutsch"], ["pt-PT", "Português"]];
+const LANG_NAMES = { it: "Italian", en: "English", es: "Spanish", fr: "French", de: "German", pt: "Portuguese" };
+function lang() { return localStorage.getItem("kern-lang") || navigator.language || "en-US"; }
+function langName() { return LANG_NAMES[lang().slice(0, 2)] || "the user's language"; }
+for (const [code, name] of LANGS) {
+  const o = document.createElement("option");
+  o.value = code; o.textContent = name;
+  if ((localStorage.getItem("kern-lang") || "") === code) o.selected = true;
+  $("lang").appendChild(o);
+}
+$("lang").onchange = () => {
+  if ($("lang").value) localStorage.setItem("kern-lang", $("lang").value);
+  else localStorage.removeItem("kern-lang");
+};
 
 function add(kind, text) {
   mirror(kind, text);
@@ -653,7 +674,20 @@ async function act(step) {
   return said;
 }
 
+// An address given to search or click means "go there": small models mix the actions up.
+const looksLikeUrl = (x) => /^(https?:\/\/|www\.)\S+$/i.test(String(x).trim()) || /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(String(x).trim());
+
 async function actOnce(step) {
+  if ((step.action === "search" || step.action === "click") && looksLikeUrl(step.arg)) {
+    step = { ...step, action: "goto", arg: String(step.arg).trim() };
+  }
+  // Coordinates given to click mean click_at; an address given to type means goto.
+  if (step.action === "click" && /^\s*\d+(\.\d+)?\s*,\s*\d+(\.\d+)?\s*$/.test(String(step.arg))) {
+    step = { ...step, action: "click_at" };
+  }
+  if (step.action === "type" && (looksLikeUrl(step.text) || (!step.text && looksLikeUrl(step.arg)))) {
+    step = { action: "goto", arg: String(step.text || step.arg).trim() };
+  }
   const a = String(step.action || "");
   const arg = String(step.arg ?? "");
   if (a === "goto") {
@@ -669,7 +703,11 @@ async function actOnce(step) {
   }
   if (a === "click") {
     const hit = await evaluate(findClickable, arg);
-    if (!hit) return "no link or button with the text '" + arg + "' on this page; read the page, or try other words";
+    if (!hit) {
+      return "no link or button with the text '" + arg + "' on this page" + (MODEL.vision
+        ? "; cards, pieces and pictures have no text: use click_at \"x,y\" or drag \"x1,y1,x2,y2\" with the screenshot's coordinates"
+        : "; read the page, or try other words");
+    }
     await click(hit.x, hit.y);
     await settle();
     return "clicked '" + hit.label + "'; now at " + (await where());
@@ -741,7 +779,28 @@ Do one step at a time and use the observation you get back. As soon as the goal 
 If the message is a greeting, small talk, or a question you can answer without the browser (for example "hi", "ciao", "who are you?"), reply at once with done and a short friendly answer, without any other action.
 Never invent: an answer about a page must contain only what you actually read or saw. If you have not, read or look first.
 Never type the user's request into the search box of the site you happen to be on (YouTube, a shop, ...) unless the user asked to search that site: to go somewhere use goto, to look something up use search.`;
-const systemPrompt = () => SYSTEM_BASE + (MODEL.vision ? SYSTEM_VISION : "") + SYSTEM_RULES;
+// A model that sees gets the pointer actions first, with an example: small models follow examples
+// more than rules, and a game's cards and pieces have no text to click by.
+const SYSTEM_SEEING = `You control a web browser to reach the user's goal. You see a screenshot after every step.
+Reply with ONE JSON object and nothing else, for example:
+{"action": "click_at", "arg": "412,305"}
+{"action": "drag", "arg": "140,520,610,380"}
+Actions:
+- click_at: arg = "x,y", a point in the latest screenshot, in its pixels (use it for cards, pieces, pictures, icons, anything)
+- drag: arg = "x1,y1,x2,y2": press at the first point, move, release at the second (to move a card or a piece)
+- key: arg = a key: Enter, Escape, Tab, Space, ArrowLeft, ArrowRight, ArrowUp, ArrowDown
+- goto: arg = a full URL; to open a site the user names, go to its address
+- search: arg = words to look up on the web
+- click: arg = the exact visible words of a link or button (only for written links and buttons)
+- type: arg = the label or placeholder of a text field, text = the words to type (Enter is pressed for you)
+- read: returns the page's text
+- scroll: scrolls down
+- back: goes back one page
+- look: shows you the screen again
+- done: arg = your final answer to the user, in the user's language
+In a game, look at the screenshot, choose one legal move, and make it with click_at or drag; then look at the new screenshot and go on.`;
+const systemPrompt = () => (MODEL.vision ? SYSTEM_SEEING : SYSTEM_BASE) + SYSTEM_RULES +
+  "\nAlways write done's answer in " + langName() + ".";
 
 // The history: [{role, text, image?}], image = {data, w, h}. Only the latest image is sent.
 function chatBody(history) {
@@ -893,8 +952,8 @@ async function run(goal) {
       // Actions that take no argument are the same step whatever comment the model adds.
       const bare = ["back", "scroll", "read", "look"].includes(step.action);
       const k = JSON.stringify({ a: step.action, g: bare ? "" : step.arg, t: step.text });
-      sameRow = step.action === lastAction ? sameRow + 1 : 1;
-      lastAction = step.action;
+      sameRow = k === lastAction ? sameRow + 1 : 1;
+      lastAction = k;
       if (sameRow >= 4) {
         add("ai", "I am going round in circles (" + step.action + " " + sameRow + " times), so I stopped here: " + (await where()) +
           ". Tell me more precisely what to do, or choose a stronger AI in Settings.");
@@ -941,7 +1000,7 @@ $("form").onsubmit = (e) => {
 function say(text) {
   if (!(voiceMode || $("speak").checked) || !("speechSynthesis" in window)) return;
   const u = new SpeechSynthesisUtterance(text);
-  u.lang = navigator.language || "en-US";
+  u.lang = lang();
   speechSynthesis.cancel();
   speechSynthesis.speak(u);
 }
@@ -958,7 +1017,7 @@ function listen() {
   }
   if (rec) { rec.stop(); return; }
   rec = new Rec();
-  rec.lang = navigator.language || "en-US";
+  rec.lang = lang();
   rec.interimResults = true;
   let heard = false;
   const before = $("q").placeholder;
