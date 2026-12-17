@@ -102,7 +102,7 @@
   .vstop { background: #b33; color: #fff; border: 0; border-radius: 999px; padding: 8px 12px; font-size: 13px; cursor: pointer; }
 </style>
 
-<div class="title"><b>Kern Browser</b><span class="lock">isolated: runs in a kern container</span><span class="grow"></span><button id="voiceBtn" title="Talk to the agent; the browser takes the whole window">🎙 Voice mode</button></div>
+<div class="title"><b>Kern Browser</b><span class="lock">isolated: runs in a kern container</span><span class="grow"></span><a href="https://getkern.dev" target="_blank" rel="noopener" style="color:#9ab;font-size:12px">getkern.dev</a><a href="https://github.com/getkern/kern" target="_blank" rel="noopener" style="color:#9ab;font-size:12px">GitHub</a><button id="voiceBtn" title="Talk to the agent; the browser takes the whole window">🎙 Voice mode</button></div>
 <div class="main">
   <div class="browser">
     <iframe id="screen" title="The agent's browser" allow="clipboard-read; clipboard-write"></iframe>
@@ -111,6 +111,7 @@
       <div class="vb you" id="voYou"></div>
       <div class="vs" id="voStatus"></div>
       <div class="vb ans" id="voAns"></div>
+      <div class="vs" id="voHow" style="background:rgba(0,0,0,.45);font-size:12px"></div>
       <div class="vrow">
         <button class="vback" id="voBack">☰ Show chat</button>
         <button class="vmic" id="voMic" title="Press and speak">🎤</button>
@@ -148,6 +149,10 @@
         <h3>Voice</h3>
         <div class="info" id="voiceInfo"></div>
 
+        <h3>Search engine</h3>
+        <div id="engines"></div>
+        <div class="hint">Where the agent looks things up when it does not know the address.</div>
+
         <h3>Language</h3>
         <select id="lang"></select>
         <div class="hint">The language the agent answers in, the microphone listens for, and answers are read aloud in.</div>
@@ -164,19 +169,28 @@
             <p><b>From your own code</b> (Python, Playwright):</p>
             <div class="code" id="advPy"></div>
             <p><b>Other ways to start a browser</b> (in a terminal):</p>
-            <div class="code">kern browser web --open                         # a named browser, its screen opened
-kern browser web --open --port 9222             # a fixed DevTools port (set an MCP client once)
-kern browser --egress-allow wikipedia.org,wikimedia.org   # this window, those sites only
-kern browser --profile work                     # keep cookies and logins between runs
-kern browser ls                                 # what runs, with its links
-kern browser rm web                             # end one</div>
+            <div class="code"># a named browser, its screen opened
+kern browser web --open
+# a fixed DevTools port (set an MCP client once)
+kern browser web --open --port 9222
+# this window, those sites only
+kern browser --egress-allow wikipedia.org,wikimedia.org
+# keep cookies and logins between runs
+kern browser --profile work
+# what runs, with its links; end one
+kern browser ls
+kern browser rm web</div>
             <p><b>Choose the model from the terminal</b> (wins over these settings):</p>
-            <div class="code">KERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser
+            <div class="code"># a local Ollama model
+KERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser
+# any OpenAI-compatible service
 KERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=&lt;model&gt; KERN_AGENT_KEY=&lt;key&gt; kern browser
-KERN_AGENT_VISION=1 kern browser                # say the model sees images</div>
+# say the model sees images
+KERN_AGENT_VISION=1 kern browser</div>
             <p><b>Voice on this computer</b> (<a href="https://github.com/ggml-org/whisper.cpp" target="_blank" rel="noopener">whisper.cpp</a>; found by itself on port 8178), or <code>KERN_WHISPER_URL</code> for another server:</p>
             <div class="code">whisper-server -m ggml-small.bin --port 8178 --inference-path /v1/audio/transcriptions</div>
             <p><b>Settings file:</b> <code id="advFile"></code> (mode 0600).</p>
+            <p><b>More:</b> <a href="https://getkern.dev" target="_blank" rel="noopener">getkern.dev</a> · <a href="https://github.com/getkern/kern" target="_blank" rel="noopener">github.com/getkern/kern</a> · <a href="https://github.com/getkern/kern/blob/main/docs/BROWSER.md" target="_blank" rel="noopener">Kern Browser docs</a></p>
           </div>
         </details>
 
@@ -209,6 +223,34 @@ $("advClaude").textContent = "claude mcp add kern-browser -- npx -y @playwright/
 $("advCodex").textContent = "codex mcp add kern-browser -- npx -y @playwright/mcp --cdp-endpoint " + CFG.cdp;
 $("advPy").textContent = 'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n    page = p.chromium.connect_over_cdp("' + CFG.cdp + '").contexts[0].pages[0]\n    page.goto("https://example.com")\n    print(page.title())';
 let MODEL = CFG.settings; // {provider, api, base, model, label, vision, hasKey} or null
+
+// ---------------------------------------------------------------- search engine
+const ENGINES = [
+  ["duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q="],
+  ["google", "Google (may ask you to prove you are human)", "https://www.google.com/search?q="],
+  ["bing", "Bing", "https://www.bing.com/search?q="],
+  ["brave", "Brave Search", "https://search.brave.com/search?q="],
+  ["startpage", "Startpage", "https://www.startpage.com/do/search?q="],
+  ["ecosia", "Ecosia (may block automated browsing)", "https://www.ecosia.org/search?q="],
+  ["qwant", "Qwant", "https://www.qwant.com/?q="],
+];
+function engine() {
+  const id = localStorage.getItem("kern-search") || "duckduckgo";
+  return ENGINES.find((e) => e[0] === id) || ENGINES[0];
+}
+function drawEngines() {
+  const box = $("engines");
+  box.textContent = "";
+  box.style.cssText = "display:flex;flex-wrap:wrap;gap:6px";
+  for (const [id, name] of ENGINES) {
+    const b = document.createElement("button");
+    b.className = "btn" + (engine()[0] === id ? "" : " alt");
+    b.textContent = name;
+    b.onclick = () => { localStorage.setItem("kern-search", id); drawEngines(); };
+    box.appendChild(b);
+  }
+}
+drawEngines();
 
 // ---------------------------------------------------------------- language
 const LANGS = [["", "Automatic (your browser's)"], ["it-IT", "Italiano"], ["en-US", "English"], ["es-ES", "Español"],
@@ -441,7 +483,13 @@ function drawChoice(box, p) {
         : p.note;
     c.appendChild(b);
     c.appendChild(s);
-    c.onclick = () => { chosen = p.id; $("result").textContent = ""; drawChoices(); };
+    c.onclick = async () => {
+      chosen = p.id;
+      $("result").textContent = "";
+      drawChoices();
+      // Nothing to paste: the choice is used at once (a key's choice waits for Save and use).
+      if ((p.id === "claudecode" && claudeCodeHere) || (p.id === "local" && localList.length)) $("save").click();
+    };
     box.appendChild(c);
   }
 }
@@ -591,6 +639,7 @@ $("save").onclick = async () => {
   MODEL = r.data.current;
   localList = r.data.local || [];
   result("Saved. The chat now uses " + MODEL.label + ".", true);
+  voiceHow();
   showModel();
   welcome();
   setTimeout(() => tab("chat"), 700);
@@ -836,9 +885,9 @@ async function actOnce(step) {
     return "now at " + (await where());
   }
   if (a === "search") {
-    await cdp("Page.navigate", { url: "https://duckduckgo.com/?q=" + encodeURIComponent(arg) });
+    await cdp("Page.navigate", { url: engine()[2] + encodeURIComponent(arg) });
     await settle();
-    return "searched the web for '" + arg + "'; read the results, then click one";
+    return "searched " + engine()[1] + " for '" + arg + "'; read the results, then click one";
   }
   if (a === "click") {
     const hit = await evaluate(findClickable, arg);
@@ -900,7 +949,7 @@ const SYSTEM_BASE = `You control a web browser to reach the user's goal. Reply w
 {"action": "...", "arg": "...", "text": "..."}
 Actions:
 - goto: arg = a full URL; to open a site the user names, go to its address (for example "xxn.it" is https://xxn.it)
-- search: arg = words to look up on the web (a search engine); use it to find something whose address you do not know
+- search: arg = words to look up on the web (the user's search engine); use it to find something whose address you do not know
 - click: arg = the visible text of a link or button on the page
 - type: arg = the label or placeholder of a text field, text = the words to type (do not write "Enter": the Enter key is pressed for you)
 - read: returns the page's text
@@ -1172,6 +1221,7 @@ async function submit(text) {
   }
   busy(false);
   $("q").focus();
+  if (voiceMode && !speaking) setTimeout(voiceLoop, 400);
 }
 $("form").onsubmit = (e) => {
   e.preventDefault();
@@ -1186,6 +1236,8 @@ function say(text) {
   if (!(voiceMode || $("speak").checked) || !("speechSynthesis" in window)) return;
   const u = new SpeechSynthesisUtterance(text);
   u.lang = lang();
+  speaking = true;
+  u.onend = u.onerror = () => { speaking = false; setTimeout(voiceLoop, 250); };
   speechSynthesis.cancel();
   speechSynthesis.speak(u);
 }
@@ -1199,15 +1251,27 @@ let micError = "";
 let VOICE = null;
 api("/api/settings").then((r) => { if (r.ok) VOICE = r.data.voice; }).catch(() => {});
 let recording = null;
+let speaking = false;
+let talking = false; // voice mode's conversation: on with the first press of 🎤, off with the next
+// Voice mode listens by itself: after it hears you and after it has read its answer aloud.
+function voiceLoop() {
+  if (!voiceMode || !talking || recording || speaking || !MODEL) return;
+  if (VOICE && navigator.mediaDevices && window.AudioContext) recordAndTranscribe(true);
+  else if (Rec && !rec) listen();
+}
+function voiceHow() {
+  const ear = VOICE ? VOICE : (Rec ? "your browser's speech recognition" : "typing");
+  $("voHow").textContent = MODEL ? "you speak → " + ear + " → " + MODEL.label.split(",")[0] + " acts" : "";
+}
 function voiceStatus(text, busy) {
   $("q").placeholder = text || "Type here, e.g. find the year Alan Turing was born";
   if (voiceMode) setStatus(text, busy);
 }
 function micOn(on) {
   $("mic").className = on ? "icon on" : "icon";
-  $("voMic").className = on ? "vmic on" : "vmic";
+  $("voMic").className = on || talking ? "vmic on" : "vmic";
 }
-async function recordAndTranscribe() {
+async function recordAndTranscribe(quiet) {
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
@@ -1235,6 +1299,7 @@ async function recordAndTranscribe() {
     micOn(false);
     if (!spoke || why === "nothing") {
       voiceStatus("", false);
+      if (quiet && voiceMode) { setTimeout(voiceLoop, 150); return; }
       add("think idle", "I heard nothing. Press 🎤 and speak.");
       return;
     }
@@ -1253,14 +1318,36 @@ async function recordAndTranscribe() {
       if (!said) { add("think idle", "I heard nothing clear. Press 🎤 and speak again."); return; }
       if (voiceMode) $("voYou").textContent = said;
       submit(said);
+      setTimeout(voiceLoop, 300);
     } catch (e) {
       voiceStatus("", false);
       add("err", "Speech to text did not work: " + e.message);
     }
   };
   recording.stop = () => finish("press");
+  let partialBusy = false;
+  let lastPartial = 0;
+  const partial = async () => {
+    // What has been said so far, transcribed while you speak (Whisper is not streaming: the
+    // recording so far is sent again every 1.5 s, and only shown, never sent to the agent).
+    partialBusy = true;
+    try {
+      const chosenLang = (localStorage.getItem("kern-lang") || "").slice(0, 2);
+      const r = await fetch("/api/transcribe?lang=" + encodeURIComponent(chosenLang), {
+        method: "POST", headers: { "X-Kern-Token": CFG.token, "Content-Type": "audio/wav" }, body: toWav(chunks, ctx.sampleRate, 16000),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (recording && d.text) {
+        $("q").value = d.text + " …";
+        if (voiceMode) $("voYou").textContent = d.text + " …";
+      }
+    } catch (e) { /* the final transcription says what went wrong, if anything */ }
+    partialBusy = false;
+  };
   proc.onaudioprocess = (e) => {
     if (!recording) return;
+    const tnow = performance.now();
+    if (spoke && !partialBusy && tnow - lastPartial > 1500) { lastPartial = tnow; partial(); }
     const d = e.inputBuffer.getChannelData(0);
     chunks.push(new Float32Array(d));
     let sum = 0;
@@ -1365,7 +1452,25 @@ if (Rec || (navigator.mediaDevices && window.AudioContext)) {
   $("mic").title = "Speak: it stops when you stop.";
 }
 $("mic").onclick = listen;
-$("voMic").onclick = listen;
+// The big button turns the conversation on (it then listens, acts, answers and listens again by
+// itself) and off.
+$("voMic").onclick = () => {
+  if (!MODEL) return tab("set");
+  talking = !talking;
+  if (talking) {
+    $("voAns").textContent = "I am listening. Just speak.";
+    voiceLoop();
+  } else {
+    if (recording) recording.stop();
+    if (rec) rec.stop();
+    speechSynthesis && speechSynthesis.cancel && speechSynthesis.cancel();
+    micOn(false);
+    setStatus("", false);
+    $("voAns").textContent = "Paused. Press 🎤 to talk again.";
+    // A transcription already on its way may land after this: the pause is said again after it.
+    setTimeout(() => { if (!talking && !running) $("voAns").textContent = "Paused. Press 🎤 to talk again."; }, 2500);
+  }
+};
 $("voStop").onclick = stopNow;
 $("voText").onkeydown = (e) => {
   if (e.key === "Enter" && $("voText").value.trim()) { submit($("voText").value); $("voText").value = ""; }
@@ -1380,6 +1485,12 @@ function setVoice(on) {
     $("voAns").className = "vb ans";
     setStatus("", false);
     $("voText").hidden = false;
+    voiceHow();
+    talking = false;
+    $("voAns").textContent = MODEL ? "Press 🎤 and talk: after that it keeps listening by itself. Press it again to stop." : "First choose an AI in Settings.";
+  } else {
+    talking = false;
+    if (recording) recording.stop();
   }
 }
 $("voiceBtn").onclick = () => setVoice(!voiceMode);
