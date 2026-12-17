@@ -245,6 +245,7 @@
   .dockmenu button { background: none; border: 0; color: #dde4ee; text-align: left; padding: 7px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; white-space: nowrap; }
   .dockmenu button:hover, .dockmenu button.on { background: #2a3346; }
   form.chat button#takeover2 { background: #f59e0b; color: #111; font-weight: 700; }
+  form.chat button#loopBtn.on { background: #1f6f43; box-shadow: 0 0 0 2px #2fbf71aa; }
   form.chat button#guardBtn.on { background: #1f6f43; box-shadow: 0 0 0 2px #2fbf71aa; }
   .guard div { font-size: 12px; padding: 5px 12px; }
 </style>
@@ -319,6 +320,7 @@
         <button type="button" class="icon" id="mic" hidden>🎤</button>
         <button type="button" class="icon" id="attach" title="Attach an image or a screenshot (or paste one with Ctrl+V)">📎</button>
         <input type="file" id="attachFile" accept="image/*" multiple hidden>
+        <button type="button" class="icon" id="loopBtn" title="">🔁</button>
         <button type="button" class="icon" id="guardBtn" title="Protect the screen while the agent works (a ✋ Take over button gives it back)">🛡</button>
         <button type="button" class="icon" id="popOut" title="Float the chat over the browser (move it, dock it, resize it); press again to bring it back here">🗗</button>
         <textarea id="q" rows="1" autocomplete="off" placeholder="What should the agent do?"></textarea>
@@ -567,6 +569,7 @@ window.addEventListener("resize", () => { if (PREFS.dock === "free") applyDock()
 drawInputChoices();
 drawOpenChoices();
 applyDock();
+drawLoop();
 
 // ---------------------------------------------------------------- search engine
 const ENGINES = [
@@ -1422,12 +1425,29 @@ async function connectSocket(target) {
 // A window left open after kern browser ended (or was started again, which opens a new window)
 // says so plainly, instead of noVNC's "cannot connect".
 let goneSince = 0;
+let browserEpoch = 0;
+// A new isolated browser (the last tab was closed, and kern opened another): the screen and the
+// DevTools link move to it.
+function newBrowser(desktop) {
+  $("screen").src = desktop + (/[?&]reconnect=/.test(desktop) ? "" : (desktop.includes("?") ? "&" : "?") + "reconnect=true&reconnect_delay=1500");
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  currentTab = null;
+  soundTapped = null;
+  add("think idle", "The last tab was closed, so the isolated browser ended; a new one is open.");
+}
 setInterval(async () => {
   let state = "ok";
   try {
     const r = await fetch("/api/alive", { headers: { "X-Kern-Token": CFG.token }, cache: "no-store" });
     if (r.status === 403) state = "replaced";
     else if (!r.ok) state = "down";
+    else {
+      const d = await r.json().catch(() => ({}));
+      if (typeof d.epoch === "number" && d.epoch !== browserEpoch) {
+        browserEpoch = d.epoch;
+        if (d.desktop) newBrowser(d.desktop);
+      }
+    }
   } catch (e) { state = "down"; }
   if (state === "ok") { goneSince = 0; $("goneBox").classList.remove("on"); return; }
   if (!goneSince) goneSince = Date.now();
@@ -2262,6 +2282,7 @@ async function refreshModel() {
     if (r.data.prefs && JSON.stringify(r.data.prefs) !== JSON.stringify(PREFS)) {
       PREFS = r.data.prefs;
       applyGuard();
+      drawLoop();
       drawStarts();
       soundOn = PREFS.sound !== "off";
       soundButton();
@@ -2323,7 +2344,7 @@ async function submit(text) {
   }
   busy(false);
   $("q").focus();
-  if (voiceMode && !speaking) setTimeout(voiceLoop, 400);
+  if (talking && !speaking) setTimeout(voiceLoop, 400);
 }
 // Enter sends, Shift+Enter starts a new line; the box grows with what is written (to 6 lines).
 function fitBox() { const q = $("q"); q.style.height = "auto"; q.style.height = Math.min(q.scrollHeight, 160) + "px"; }
@@ -2377,7 +2398,7 @@ async function sayGemini(text) {
   await audio.play();
 }
 function say(text) {
-  if (!(voiceMode || $("speak").checked)) return;
+  if (!(voiceMode || talking || $("speak").checked)) return;
   if (/Gemini/.test(VOICE || "")) {
     speaking = true;
     sayGemini(text).catch(() => { speaking = false; saySystem(text); });
@@ -2422,8 +2443,10 @@ let recording = null;
 let speaking = false;
 let talking = false; // voice mode's conversation: on with the first press of 🎤, off with the next
 // Voice mode listens by itself: after it hears you and after it has read its answer aloud.
+// The conversation (🎤 pressed once) listens again by itself after each answer, in full screen and
+// in the side panel or the island alike: a question from the agent is answered just by speaking.
 function voiceLoop() {
-  if (!voiceMode || !talking || recording || speaking || !MODEL) return;
+  if (!talking || recording || speaking || !MODEL) return;
   if (VOICE && navigator.mediaDevices && window.AudioContext) recordAndTranscribe(true);
   else if (Rec && !rec) listen();
 }
@@ -2432,6 +2455,7 @@ function voiceLoop() {
 function showMics() {
   const ok = !!VOICE && !!MODEL;
   $("mic").hidden = !ok;
+  $("loopBtn").hidden = !ok;
   $("voMic").hidden = !ok;
   $("voSetup").hidden = ok;
 }
@@ -2449,7 +2473,7 @@ function voiceStatus(text, busy) {
   if (voiceMode) setStatus(text, busy);
 }
 function micOn(on) {
-  $("mic").className = on || (voiceMode && talking) ? "icon on" : "icon";
+  $("mic").className = on || talking ? "icon on" : "icon";
   $("voMic").className = on || talking ? "vmic on" : "vmic";
 }
 async function recordAndTranscribe(quiet, onText) {
@@ -2487,7 +2511,7 @@ async function recordAndTranscribe(quiet, onText) {
     if (!spoke || why === "nothing") {
       voiceStatus("", false);
       if (onText) { onText(""); return; }
-      if (quiet && voiceMode) { setTimeout(voiceLoop, 150); return; }
+      if (quiet && talking) { setTimeout(voiceLoop, 150); return; }
       add("think idle", peak < 0.006
         ? "I heard nothing: the microphone stayed silent. Check in your system's sound settings that the right microphone is chosen and not muted, then press 🎤."
         : "I heard nothing. Press 🎤 and speak.");
@@ -2507,7 +2531,7 @@ async function recordAndTranscribe(quiet, onText) {
       const said = String(d.text || "").trim();
       if (!said) {
         if (onText) { onText(""); return; }
-        if (quiet && voiceMode) { setTimeout(voiceLoop, 150); return; }
+        if (quiet && talking) { setTimeout(voiceLoop, 150); return; }
         add("think idle", "I heard nothing clear. Press 🎤 and speak again.");
         return;
       }
@@ -2657,7 +2681,22 @@ function listen() {
   }
 }
 $("mic").title = "Speak: it stops when you stop.";
-$("mic").onclick = () => (voiceMode ? $("voMic").onclick() : listen());
+// The same conversation from the small 🎤: once on, it keeps listening after every answer.
+$("mic").onclick = () => (PREFS.listen === "off" && !voiceMode ? listen() : $("voMic").onclick());
+// 🔁 on (green): one press of 🎤 starts a conversation that listens again after every answer.
+function drawLoop() {
+  const on = PREFS.listen !== "off";
+  $("loopBtn").classList.toggle("on", on);
+  $("loopBtn").title = on
+    ? "Keep listening is on: press 🎤 once, and it listens again by itself after every answer until you press 🎤 again. Click to turn off."
+    : "Keep listening is off: each 🎤 hears one sentence. Click to keep listening.";
+}
+$("loopBtn").onclick = () => {
+  PREFS.listen = PREFS.listen === "off" ? "on" : "off";
+  savePrefs();
+  drawLoop();
+  if (PREFS.listen === "off" && talking && !voiceMode) $("voMic").onclick();
+};
 // The big button turns the conversation on (it then listens, acts, answers and listens again by
 // itself) and off.
 $("voSetup").onclick = openVoiceSetup;

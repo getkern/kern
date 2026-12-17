@@ -59,7 +59,7 @@ const POSTURE: &[&str] = &[
 ];
 
 /// What `kern browser` was asked to do.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum Action {
     /// `kern browser NAME [URL]`: start one.
     #[default]
@@ -83,7 +83,7 @@ pub enum Action {
 
 /// What `--close-with` hands its watcher: the browser, its box and the process it lives as long as,
 /// each by pid AND kernel start time, so a pid reused meanwhile is never taken for either.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Watch {
     name: String,
     owner: (i32, u64),
@@ -91,7 +91,7 @@ pub struct Watch {
 }
 
 /// `kern browser NAME [URL] [flags]`.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Verb {
     pub name: String,
     pub url: Option<String>,

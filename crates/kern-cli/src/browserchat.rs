@@ -218,7 +218,11 @@ impl Model {
 struct Ctx {
     token: String,
     page: String,
-    cdp_port: u16,
+    /// The browser's DevTools port, the desktop page it is seen through, and how many times it was
+    /// started again (a closed last tab ends it; [`keep_browser`] opens a new one).
+    cdp_port: std::sync::atomic::AtomicU16,
+    desktop: RwLock<String>,
+    epoch: std::sync::atomic::AtomicU32,
     /// Changed by the page's settings; read for every request.
     model: RwLock<Option<Model>>,
     /// The Claude Code run, when that is the model (see [`start_agent`]).
@@ -381,12 +385,21 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     let ctx = Arc::new(Ctx {
         token: token.clone(),
         page,
-        cdp_port,
+        cdp_port: std::sync::atomic::AtomicU16::new(cdp_port),
+        desktop: RwLock::new(up.desktop.clone()),
+        epoch: std::sync::atomic::AtomicU32::new(0),
         model: RwLock::new(model.clone()),
         agent: Arc::new(std::sync::Mutex::new(AgentRun::default())),
         keys: RwLock::new(load_keys()),
         prefs: RwLock::new(load_prefs()),
     });
+
+    {
+        let ctx = Arc::clone(&ctx);
+        let v = v.clone();
+        let origin = origin.clone();
+        std::thread::spawn(move || keep_browser(&ctx, &v, &origin));
+    }
 
     let url = format!("{origin}/?t={token}");
     println!("Kern Browser is open in your browser: {url}");
@@ -443,6 +456,43 @@ fn chat_window_alive() -> bool {
             _ => false,
         })
     })
+}
+
+/// The browser ends when its last tab is closed (Chromium quits, and the box with it): a new one
+/// is started, and the page, which asks /api/alive every few seconds, sees the new desktop and
+/// connects to it.
+fn keep_browser(ctx: &Ctx, v: &crate::browsercli::Verb, origin: &str) {
+    use std::sync::atomic::Ordering;
+    let mut misses = 0;
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        let port = ctx.cdp_port.load(Ordering::Relaxed);
+        if crate::browsercli::http_get(port, "/json/version").is_some() {
+            misses = 0;
+            continue;
+        }
+        misses += 1;
+        // Two misses in a row, and the box itself gone: a busy browser is not an ended one.
+        if misses < 2 || crate::registry::find(CHAT_BROWSER).is_some_and(|b| crate::registry::is_alive(b.pid, b.starttime)) {
+            continue;
+        }
+        crate::browsercli::forget_ended(CHAT_BROWSER);
+        match start_browser(v, origin) {
+            Ok(Some(up)) => {
+                if let Some(p) = port_of(&up.cdp) {
+                    ctx.cdp_port.store(p, Ordering::Relaxed);
+                }
+                match ctx.desktop.write() {
+                    Ok(mut d) => *d = up.desktop,
+                    Err(poisoned) => *poisoned.into_inner() = up.desktop,
+                }
+                ctx.epoch.fetch_add(1, Ordering::Relaxed);
+                misses = 0;
+            }
+            // It said why on stderr; tried again in a moment.
+            Ok(None) | Err(_) => std::thread::sleep(Duration::from_secs(5)),
+        }
+    }
 }
 
 /// Open the chat as an app window (no tabs, no address bar) of a Chrome-family browser when this
@@ -744,6 +794,8 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("start", &|c| c.is_ascii_lowercase()),
         // Where the chat opens: "app" (a Chrome-family window) or "default".
         ok("openin", &|c| c.is_ascii_lowercase()),
+        // The voice conversation: "on" (keeps listening after each answer) or "off".
+        ok("listen", &|c| c.is_ascii_lowercase()),
         // The voice's model on OpenRouter ("openai/gpt-6.3-astra") and a speech server's address.
         ok_len("voicemodel", 80, &|c| {
             c.is_ascii_lowercase() || c.is_ascii_digit() || "/.-_:".contains(c)
@@ -1715,7 +1767,7 @@ fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), S
     stop_agent(&ctx.agent);
     let mcp = format!(
         "{{\"mcpServers\":{{\"kern-browser\":{{\"command\":\"npx\",\"args\":[\"-y\",\"@playwright/mcp\",\"--cdp-endpoint\",\"http://127.0.0.1:{}\"]}}}}}}",
-        ctx.cdp_port
+        ctx.cdp_port.load(std::sync::atomic::Ordering::Relaxed)
     );
     let session = lock_agent(&ctx.agent).session.clone();
     let mut cmd = Command::new(&m.base);
@@ -2171,9 +2223,24 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 Err(e) => respond(&mut s, "502 Bad Gateway", json, &error_json(&e)),
             }
         }
-        ("GET", "/api/alive") if header_ok => respond(&mut s, "200 OK", json, "{\"ok\":true}"),
+        ("GET", "/api/alive") if header_ok => {
+            let desktop = match ctx.desktop.read() {
+                Ok(d) => d.clone(),
+                Err(p) => p.into_inner().clone(),
+            };
+            respond(
+                &mut s,
+                "200 OK",
+                json,
+                &format!(
+                    "{{\"ok\":true,\"epoch\":{},\"desktop\":{}}}",
+                    ctx.epoch.load(std::sync::atomic::Ordering::Relaxed),
+                    kern_common::json_str(&desktop)
+                ),
+            )
+        }
         ("GET", "/api/targets") if header_ok => {
-            match crate::browsercli::http_get(ctx.cdp_port, "/json/list") {
+            match crate::browsercli::http_get(ctx.cdp_port.load(std::sync::atomic::Ordering::Relaxed), "/json/list") {
                 Some(body) => respond(&mut s, "200 OK", json, &body),
                 None => respond(
                     &mut s,
@@ -2203,7 +2270,7 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
             if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
                 return respond(&mut s, "400 Bad Request", json, &error_json("not a tab id"));
             }
-            match crate::browsercli::http_get(ctx.cdp_port, &format!("/json/activate/{id}")) {
+            match crate::browsercli::http_get(ctx.cdp_port.load(std::sync::atomic::Ordering::Relaxed), &format!("/json/activate/{id}")) {
                 Some(_) => respond(&mut s, "200 OK", json, "{\"ok\":true}"),
                 None => respond(
                     &mut s,
