@@ -1081,7 +1081,18 @@ async function ask(history) {
     signal: inFlight.signal,
   }).then(async (x) => ({ ok: x.ok, status: x.status, data: await x.json().catch(() => ({})) }))
     .finally(() => { inFlight = null; });
-  if (!r.ok) throw new Error(errorText(r.data, r.status));
+  if (!r.ok) {
+    const why = errorText(r.data, r.status);
+    // A model that does not read images after all (a local one without its vision part): it goes
+    // on with the page's text, and the screen is no longer sent to it.
+    if (MODEL.vision && /image input is not supported|does not support image|image_url|vision/i.test(why)) {
+      MODEL.vision = false;
+      showModel();
+      for (const m of history) delete m.image;
+      return ask(history);
+    }
+    throw new Error(why);
+  }
   const text = String(replyText(r.data) || "");
   const m = text.match(/\{[\s\S]*\}/);
   // A garbled action (it names an "arg" but is not one JSON object) is asked again, not taken as
@@ -1254,6 +1265,7 @@ async function refreshModel() {
   } catch (e) { /* keep what the page has */ }
 }
 refreshModel();
+setInterval(() => { if (!running) refreshModel(); }, 5000);
 
 async function submit(text) {
   const goal = String(text || "").trim();
