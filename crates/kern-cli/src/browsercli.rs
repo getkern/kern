@@ -1747,6 +1747,12 @@ fn print_up(v: &Verb, up: &Up, ms: u128) {
         }
     }
     println!("  Playwright chromium.connectOverCDP(\"{}\")", up.cdp);
+    // THE LINE AN AGENT NEEDS, the port filled in: Claude Code (or any MCP client) drives this
+    // browser through Playwright's MCP server over its DevTools address.
+    println!(
+        "  Claude     claude mcp add kern-browser -- npx -y @playwright/mcp --cdp-endpoint {}",
+        up.cdp
+    );
     // ONE VERB TO END IT: with a kept profile it stops the browser first, so Chromium writes its
     // cookies; `kern rm -f` alone kills, and what it had not written yet (about the last 30 s) is lost.
     println!("  Stop       kern browser rm {}", v.name);
