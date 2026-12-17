@@ -2683,13 +2683,14 @@ function drawTtsVoices() {
   for (const v of all) {
     const o = document.createElement("option");
     o.value = v.name;
-    o.textContent = v.name + (v.localService ? "" : " · online");
+    // "online" only for the voices that are (espeak's variants report not local too).
+    o.textContent = v.name + (/google|natural|online/i.test(v.name) && !v.localService ? " · natural" : "");
     if (cur && v.name === cur.name) o.selected = true;
     sel.appendChild(o);
   }
-  $("ttsHint").textContent = all.some((v) => !/espeak/i.test(v.name))
+  $("ttsHint").textContent = all.some((v) => /google|natural|online/i.test(v.name))
     ? "The first ones sound the most natural."
-    : "This browser only has robotic voices. Google Chrome and Microsoft Edge bring natural ones; a Gemini key gives Gemini's own voice.";
+    : "This browser only has robotic voices (Firefox on Linux has espeak's). Open Kern Browser in Google Chrome or Microsoft Edge for natural ones (kern does when one is installed), or use Gemini's own voice.";
 }
 $("ttsVoice").onchange = () => { PREFS.ttsvoice = $("ttsVoice").value; savePrefs(); };
 $("ttsTry").onclick = () => {

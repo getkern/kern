@@ -401,7 +401,7 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     }
     println!("Ctrl-C closes it.");
     let _ = std::io::stdout().flush();
-    if !crate::browsercli::open_in_browser(&url) {
+    if !open_chat_window(&url) && !crate::browsercli::open_in_browser(&url) {
         eprintln!("kern: could not open a browser here; open the link above");
     }
 
@@ -443,6 +443,54 @@ fn chat_window_alive() -> bool {
             _ => false,
         })
     })
+}
+
+/// Open the chat as an app window (no tabs, no address bar) of a Chrome-family browser when this
+/// computer has one: natural voices for the answers ("Google italiano"; Firefox on Linux has only
+/// espeak's), clipboard access without a Paste button, and the window looks like a program.
+/// KERN_BROWSER_OPEN=default keeps the default browser. False when none was started.
+fn open_chat_window(url: &str) -> bool {
+    if env_value("KERN_BROWSER_OPEN").is_some_and(|v| v == "default")
+        || crate::global_env("WSL_DISTRO_NAME").is_some()
+    {
+        return false;
+    }
+    let Some(path) = env_value("PATH") else {
+        return false;
+    };
+    let exec = |p: &std::path::Path| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    for name in [
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "microsoft-edge",
+        "brave-browser",
+    ] {
+        let Some(bin) = path
+            .split(':')
+            .filter(|d| !d.is_empty())
+            .map(|d| std::path::Path::new(d).join(name))
+            .find(|p| exec(p))
+        else {
+            continue;
+        };
+        let started = Command::new(bin)
+            .arg(format!("--app={url}"))
+            .arg("--start-maximized")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok();
+        if started {
+            return true;
+        }
+    }
+    false
 }
 
 /// The page the chat browser opens on, from the saved prefs.
