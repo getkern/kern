@@ -1121,7 +1121,7 @@ fn settings_view(ctx: &Ctx) -> String {
         })
         .collect();
     let model = ctx.model();
-    let voice = find_voice(model.as_ref())
+    let voice = find_voice(model.as_ref(), &ctx.keys())
         .map_or_else(|| "null".to_string(), |v| kern_common::json_str(&v.label));
     format!(
         "{{\"current\":{},\"local\":[{}],\"voice\":{},\"claudeCode\":{},\"savedKeys\":{{{}}}}}",
@@ -1163,10 +1163,12 @@ const LOCAL_WHISPER_PORTS: [u16; 2] = [8178, 8000];
 const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 const GEMINI_STT_MODEL: &str = "gemini-3.5-flash-lite";
 
-/// The speech-to-text, following the chosen model: `KERN_WHISPER_URL` when set; else the chosen
-/// model's own service when it hears audio (Gemini, OpenAI: the voice goes where the model is);
-/// else a Whisper server on this computer. `None`: the browser's own.
-fn find_voice(model: Option<&Model>) -> Option<Voice> {
+/// The speech-to-text: `KERN_WHISPER_URL` when set; else the chosen model's own service when it
+/// hears audio (Gemini, OpenAI); else a frontier model whose key is saved (Gemini first), even when
+/// another model drives the browser; else a Whisper server on this computer, the last choice:
+/// free and private, but MEASURED worse (whisper.cpp small on the CPU turned a fan into "*BEEP*"
+/// and an English sentence into Italian). `None`: the browser's own.
+fn find_voice(model: Option<&Model>, keys: &[(String, String)]) -> Option<Voice> {
     if let Some(base) = env_value("KERN_WHISPER_URL") {
         return Some(Voice {
             base: base.trim_end_matches('/').to_string(),
@@ -1195,6 +1197,23 @@ fn find_voice(model: Option<&Model>) -> Option<Voice> {
             }
             _ => {}
         }
+    }
+    let saved = |p: &str| keys.iter().find(|(q, _)| q == p).map(|(_, k)| k.clone());
+    if let Some(k) = saved("google") {
+        return Some(Voice {
+            base: GEMINI_BASE.into(),
+            key: Some(k),
+            label: "Gemini (with your saved key)".into(),
+            gemini: true,
+        });
+    }
+    if let Some(k) = saved("openai") {
+        return Some(Voice {
+            base: "https://api.openai.com/v1".into(),
+            key: Some(k),
+            label: "OpenAI (with your saved key)".into(),
+            gemini: false,
+        });
     }
     for port in LOCAL_WHISPER_PORTS {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -1758,7 +1777,7 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         }
         // Speech to text: the page's WAV, the language in the query (`?lang=it`).
         ("POST", "/api/transcribe") if header_ok => {
-            let Some(voice) = find_voice(ctx.model().as_ref()) else {
+            let Some(voice) = find_voice(ctx.model().as_ref(), &ctx.keys()) else {
                 return respond(
                     &mut s,
                     "503 Service Unavailable",
