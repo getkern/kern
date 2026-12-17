@@ -1565,6 +1565,48 @@ fn transcribe_gemini(v: &Voice, wav: &[u8], language: &str) -> Result<String, St
         .ok_or_else(|| format!("Gemini's answer has no text: {}", clip(&answer)))
 }
 
+/// Gemini's speech model: a natural voice for the answers, when Gemini is the chosen model.
+const GEMINI_TTS_MODEL: &str = "gemini-3.1-flash-tts-preview";
+
+/// `text` spoken by Gemini: `(base64 of 16-bit PCM, sample rate)`, for the page to play.
+fn speak_gemini(key: &str, text: &str) -> Result<(String, u32), String> {
+    let body = format!(
+        "{{\"contents\":[{{\"parts\":[{{\"text\":{}}}]}}],\"generationConfig\":{{\"responseModalities\":[\"AUDIO\"],\"speechConfig\":{{\"voiceConfig\":{{\"prebuiltVoiceConfig\":{{\"voiceName\":\"Kore\"}}}}}}}}}}",
+        kern_common::json_str(text)
+    );
+    let answer = https_post(
+        &format!("{GEMINI_BASE}/models/{GEMINI_TTS_MODEL}:generateContent"),
+        &[format!("x-goog-api-key: {key}")],
+        &body,
+    )?;
+    let parsed = kern_common::json::parse(&answer)
+        .map_err(|_| format!("Gemini's voice answer was not JSON: {}", clip(&answer)))?;
+    let data = parsed
+        .get("candidates")
+        .and_then(|c| c.as_array())
+        .and_then(|c| c.first())
+        .and_then(|c| c.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(|p| p.as_array())
+        .and_then(|p| p.first())
+        .and_then(|p| p.get("inlineData"))
+        .ok_or_else(|| format!("Gemini gave no audio: {}", clip(&answer)))?;
+    let pcm = data
+        .get("data")
+        .and_then(|d| d.as_str())
+        .ok_or("Gemini's audio has no data")?
+        .to_string();
+    // "audio/l16; rate=24000; channels=1"
+    let rate = data
+        .get("mimeType")
+        .and_then(|m| m.as_str())
+        .and_then(|m| m.split("rate=").nth(1))
+        .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(24000);
+    Ok((pcm, rate))
+}
+
 /// One request from the page.
 struct Request {
     method: String,
@@ -1787,6 +1829,29 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         ("POST", "/api/agent/stop") if header_ok => {
             stop_agent(&ctx.agent);
             respond(&mut s, "200 OK", json, "{\"ok\":true}")
+        }
+        // The answer in Gemini's own voice, when Gemini is the chosen model.
+        ("POST", "/api/speak") if header_ok => {
+            let Some(key) = ctx
+                .model()
+                .filter(|m| m.provider == "google")
+                .and_then(|m| m.key)
+            else {
+                return respond(&mut s, "409 Conflict", json, &error_json("not Gemini"));
+            };
+            let text: String = String::from_utf8_lossy(&req.body)
+                .chars()
+                .take(2000)
+                .collect();
+            match speak_gemini(&key, &text) {
+                Ok((pcm, rate)) => respond(
+                    &mut s,
+                    "200 OK",
+                    json,
+                    &format!("{{\"pcm\":\"{pcm}\",\"rate\":{rate}}}"),
+                ),
+                Err(e) => respond(&mut s, "502 Bad Gateway", json, &error_json(&e)),
+            }
         }
         ("GET", "/api/settings") if header_ok => {
             respond(&mut s, "200 OK", json, &settings_view(ctx))

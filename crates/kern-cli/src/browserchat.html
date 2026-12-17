@@ -1289,8 +1289,38 @@ $("form").onsubmit = (e) => {
 // Speaking uses the browser's own speech recognition (Chrome and Edge); the first time, the
 // browser may download its voice model, and only when 🎤 is pressed. Reading answers aloud uses
 // the system's voices.
+// With Gemini chosen, answers are read in Gemini's own voice (natural, from Google); the system's
+// voices (robotic on most Linux desktops) are the fallback.
+async function sayGemini(text) {
+  const r = await fetch("/api/speak", { method: "POST", headers: { "X-Kern-Token": CFG.token }, body: text });
+  if (!r.ok) throw new Error("no Gemini voice");
+  const d = await r.json();
+  const bin = atob(d.pcm);
+  const n = bin.length >> 1;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, d.rate, true); v.setUint32(28, d.rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n * 2; i++) v.setUint8(44 + i, bin.charCodeAt(i));
+  const audio = new Audio(URL.createObjectURL(new Blob([buf], { type: "audio/wav" })));
+  speaking = true;
+  audio.onended = audio.onerror = () => { speaking = false; setTimeout(voiceLoop, 250); };
+  await audio.play();
+}
 function say(text) {
-  if (!(voiceMode || $("speak").checked) || !("speechSynthesis" in window)) return;
+  if (!(voiceMode || $("speak").checked)) return;
+  if (MODEL && MODEL.provider === "google") {
+    speaking = true;
+    sayGemini(text).catch(() => { speaking = false; saySystem(text); });
+    return;
+  }
+  saySystem(text);
+}
+function saySystem(text) {
+  if (!("speechSynthesis" in window)) return;
   const u = new SpeechSynthesisUtterance(text);
   u.lang = lang();
   speaking = true;
