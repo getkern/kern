@@ -210,6 +210,11 @@
           background: linear-gradient(135deg, #6d5dfc, #2f8cff); color: #fff; border: 0; border-radius: 999px; padding: 8px 16px;
           font-weight: 600; cursor: pointer; box-shadow: 0 6px 20px #2f6feb66; }
   body.isl .vo.tucked ~ .vtab { display: block; }
+  .vtab.live { background: linear-gradient(135deg, #e5484d, #b4236b); box-shadow: 0 6px 24px #e5484d66; }
+  .vtab .bars { display: inline-flex; gap: 2px; align-items: flex-end; height: 14px; vertical-align: -2px; }
+  .vtab .bars i { width: 3px; background: #fff; border-radius: 2px; animation: bar 0.9s ease-in-out infinite; }
+  .vtab .bars i:nth-child(2) { animation-delay: .15s; } .vtab .bars i:nth-child(3) { animation-delay: .3s; } .vtab .bars i:nth-child(4) { animation-delay: .45s; }
+  @keyframes bar { 0%, 100% { height: 4px; } 50% { height: 14px; } }
   /* The chat in the island: the side panel steps aside (the browser takes the width) until ◧ Panel. */
   body.isl:not(.voice):not(.sideopen) .side { display: none; }
   .gone { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; z-index: 20;
@@ -2537,7 +2542,22 @@ function voiceStatus(text, busy) {
 function micOn(on) {
   $("mic").className = on || talking ? "icon on" : "icon";
   $("voMic").className = on || talking ? "vmic on" : "vmic";
+  // The tab of a hidden chat shows the conversation: listening (moving bars) or speaking.
+  const tabEl = $("voTab");
+  if (talking || speaking) {
+    tabEl.classList.add("live");
+    tabEl.innerHTML = '<span class="bars"><i></i><i></i><i></i><i></i></span> ' + (speaking ? "Speaking" : "Listening");
+  } else {
+    tabEl.classList.remove("live");
+    tabEl.textContent = "💬 Chat";
+  }
 }
+// THE CONVERSATION NEVER STALLS: whatever happened (a sentence not understood while the agent
+// worked, a voice that never said it ended), while 🎤 is on it is listening or speaking.
+setInterval(() => {
+  if (talking && !recording && !speaking && MODEL) voiceLoop();
+  micOn(!!recording);
+}, 2000);
 async function recordAndTranscribe(quiet, onText) {
   let stream;
   try {
