@@ -1133,7 +1133,7 @@ welcome();
 const PROVIDERS = [
   { id: "claudecode", name: "Claude Code", by: "your subscription", noKey: true,
     note: "Uses the Claude Code on this computer and your Claude plan: no key, no extra cost. It can only use this browser, nothing else on your computer.",
-    models: [["default", "Your plan's default model"], ["claude-opus-5-5", "Claude Opus 5.5 (the most capable, effort medium)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (quicker, effort medium)"]] },
+    models: [["default", "Your plan's default model"], ["claude-fable-5-2", "Claude Fable 5.2 (Anthropic's most capable, effort medium)"], ["claude-opus-5-5", "Claude Opus 5.5 (very capable, effort medium)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (quicker, effort medium)"], ["claude-haiku-5-5", "Claude Haiku 5.5 (the quickest)"]] },
   { id: "anthropic", name: "Claude", by: "Anthropic", note: "Very good at using a browser; sees the screen.",
     keyUrl: "https://console.anthropic.com/settings/keys", keyBy: "Anthropic",
     models: [["claude-opus-5-5", "Claude Opus 5.5 (best)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (faster, cheaper)"], ["claude-haiku-5-5", "Claude Haiku 5.5 (fastest, cheapest)"]] },
@@ -1309,15 +1309,21 @@ function drawFields() {
       f.appendChild(again);
       return;
     }
-    const sel = document.createElement("select");
+    // Pick from the list or write another model's name (claude-…): a box with suggestions.
+    const sel = document.createElement("input");
+    sel.type = "text";
     sel.id = "fModel";
+    sel.setAttribute("list", "fModelList");
+    const dl = document.createElement("datalist");
+    dl.id = "fModelList";
     for (const [id, name] of p.models) {
       const o = document.createElement("option");
-      o.value = id; o.textContent = name;
-      if (same && MODEL.model === id) o.selected = true;
-      sel.appendChild(o);
+      o.value = id; o.label = name; o.textContent = name;
+      dl.appendChild(o);
     }
-    f.appendChild(field("Model", sel, "Claude Code uses your Claude plan's limits. It sees the screen and can play games."));
+    sel.value = same && MODEL.model ? MODEL.model : p.models[0][0];
+    f.appendChild(dl);
+    f.appendChild(field("Model", sel, "Pick one or write another Claude model's name. Claude Code uses your Claude plan's limits; it sees the screen and can play games."));
     return;
   }
   if (chosen === "custom") {
@@ -1338,13 +1344,20 @@ function drawFields() {
   f.appendChild(field("API key", key, keyHint));
   let modelInput;
   if (p.models && p.models.length && !p.free) {
-    modelInput = document.createElement("select");
+    // Pick from the list or write another name: a box with suggestions, not a closed list.
+    modelInput = document.createElement("input");
+    modelInput.type = "text";
+    modelInput.setAttribute("list", "fModelList");
+    const dl = document.createElement("datalist");
+    dl.id = "fModelList";
     for (const [id, name] of p.models) {
       const o = document.createElement("option");
-      o.value = id; o.textContent = name;
-      if (same && MODEL.model === id) o.selected = true;
-      modelInput.appendChild(o);
+      o.value = id; o.label = name; o.textContent = name;
+      dl.appendChild(o);
     }
+    modelInput.value = same && MODEL.model ? MODEL.model : p.models[0][0];
+    modelInput.placeholder = p.models[0][0];
+    f.appendChild(dl);
   } else {
     modelInput = document.createElement("input");
     modelInput.type = "text";
@@ -1508,8 +1521,10 @@ async function openSwitcher() {
   const items = [];
   for (const m of d.local || []) items.push(["🖥 On this computer · free, private, nothing leaves it", m.label.split(",")[0], m.vision ? "sees the screen" : "reads the page", { provider: "local", model: m.model, base: m.base }]);
   if (d.claudeCode) {
-    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Opus 5.5", "the most capable · effort medium · sees the screen", { provider: "claudecode", model: "claude-opus-5-5" }]);
+    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Fable 5.2", "Anthropic's most capable · effort medium · sees the screen", { provider: "claudecode", model: "claude-fable-5-2" }]);
+    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Opus 5.5", "very capable · effort medium · sees the screen", { provider: "claudecode", model: "claude-opus-5-5" }]);
     items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Sonnet 5.5", "quicker, a little less capable · effort medium · sees the screen", { provider: "claudecode", model: "claude-sonnet-5-5" }]);
+    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Haiku 5.5", "the quickest · sees the screen", { provider: "claudecode", model: "claude-haiku-5-5" }]);
   }
   const keyed = { anthropic: ["Claude Opus 5.5 (API)", "claude-opus-5-5"], google: ["Gemini 3.5 flash-lite", "gemini-3.5-flash-lite"],
     openai: ["gpt-4.1-mini", "gpt-4.1-mini"], openrouter: ["OpenRouter · claude-sonnet-5.5", "anthropic/claude-sonnet-5.5"], zai: ["GLM-4.5V", "glm-4.5v"] };

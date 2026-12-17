@@ -1410,6 +1410,23 @@ fn model_from_settings(
     };
     let provider = s("provider").ok_or("choose where the AI runs")?;
     let name = s("model").ok_or("choose a model")?;
+    // A model's name, typed or picked, and nothing else. For Claude Code it becomes an argument of
+    // a program (--model): no leading dash, no spaces or quotes. Elsewhere it only travels inside
+    // a request's JSON (a local file's name may hold a space): no leading dash, no control bytes.
+    let name = name.trim().to_string();
+    if provider != "claudecode" {
+        if name.starts_with('-') || name.len() > 300 || name.chars().any(char::is_control) {
+            return Err("that is not a model's name".into());
+        }
+    } else if name.is_empty()
+        || name.starts_with('-')
+        || name.len() > 120
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._:/-@+".contains(c))
+    {
+        return Err("that is not a model's name (letters, digits and . _ : / - @ + only)".into());
+    }
     let kept = keys
         .iter()
         .find(|(p, _)| *p == provider)
@@ -2944,6 +2961,15 @@ mod tests {
             matches!(agent_events(done).as_slice(), [AgentEvent::Show("answer", t)] if t == "Born in 1912.")
         );
         assert!(agent_events("not json").is_empty());
+    }
+
+    #[test]
+    fn a_typed_model_name_cannot_become_a_flag() {
+        let keys: Vec<(String, String)> = Vec::new();
+        for bad in ["--dangerously-skip-permissions", "-p", "a b", "x\"y", ""] {
+            let body = format!("{{\"provider\":\"claudecode\",\"model\":{}}}", kern_common::json_str(bad));
+            assert!(model_from_settings(&body, None, &keys).is_err(), "{bad:?} was taken");
+        }
     }
 
     #[test]
