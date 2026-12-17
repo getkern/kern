@@ -239,8 +239,11 @@
      (a horizontal scroll bar) when the panel came back. */
   .browser iframe#screen { flex: none; max-width: 100%; max-height: 100%; }
   html, body { overflow: hidden; }
-  .vstate { font: 12px ui-monospace, monospace; color: #fff; background: #3a1f24; border: 1px solid #e5484d88; border-radius: 999px; padding: 3px 10px; margin-right: 6px; white-space: nowrap; }
+  .vstate { display: inline-flex; align-items: center; gap: 8px; width: 190px; box-sizing: border-box; font-size: 12px; color: #fff;
+            background: #3a1f24; border: 1px solid #e5484d88; border-radius: 999px; padding: 3px 10px; margin-right: 6px; white-space: nowrap; }
   .vstate.hear { background: #1f3a2a; border-color: #3ddc8488; }
+  .vstate .lvl { flex: 1; height: 6px; border-radius: 3px; background: #ffffff22; overflow: hidden; }
+  .vstate .lvl i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #3ddc84, #e5e54d, #e5484d); transition: width .15s linear; }
   .formbar { order: 9; flex: 1 1 100%; display: flex; justify-content: center; margin-top: 2px; }
   .formbar .pill { font-size: 12px; padding: 3px 10px 3px 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vo form.chat { flex-wrap: wrap; }
@@ -283,7 +286,7 @@
   .dockmenu button:hover, .dockmenu button.on { background: #2a3346; }
   form.chat button#takeover2 { background: #f59e0b; color: #111; font-weight: 700; }
   /* The microphone, while it listens: red, with a pulse, in the side panel and the island alike. */
-  form.chat button#mic.on { background: #d33 !important; animation: micpulse 1.2s infinite; }
+  form.chat button#mic.on { background: #d33 !important; box-shadow: 0 0 0 3px #d3333355; }
   @keyframes micpulse { 0%, 100% { box-shadow: 0 0 0 3px #d3333366; } 50% { box-shadow: 0 0 0 8px #d3333322; } }
   form.chat button#loopBtn.on { background: #1f6f43; box-shadow: 0 0 0 2px #2fbf71aa; }
   form.chat button#guardBtn.on { background: #1f6f43; box-shadow: 0 0 0 2px #2fbf71aa; }
@@ -529,6 +532,11 @@ function placeInput() {
   $("popOut").hidden = voiceMode;
   $("popOut").textContent = islandOn() ? "☰" : "🗗";
   $("popOut").title = islandOn() ? "Bring the chat back to the side panel" : "Float the chat over the browser (move it, dock it, resize it)";
+  // Moved only when it is not already there: a move resets the history's scroll and the box's
+  // focus, which looked like blinking.
+  const where = islandOn() ? $("vo") : $("paneChat");
+  if ($("form").closest("#vo, #paneChat") === where && $("log").parentElement === where) return;
+  const focused = document.activeElement === $("q");
   if (islandOn()) {
     document.querySelector(".vo .vrow").insertBefore($("form"), $("voText"));
     $("vo").insertBefore($("log"), document.querySelector(".vo .vlast"));
@@ -537,7 +545,9 @@ function placeInput() {
     $("paneChat").insertBefore($("log"), $("form"));
   }
   log.scrollTop = log.scrollHeight;
+  if (focused) $("q").focus();
 }
+let geminiVoiceOut = false; // Gemini's free voice used up today (a 429): the computer's voice reads
 let GEMINI_TTS = false; // a Gemini key is at hand: answers are read in Gemini's natural voice
 let MODEL = CFG.settings; // {provider, api, base, model, label, vision, hasKey} or null
 let VOICE = null; // where speech becomes text, as kern says (null: the browser's own)
@@ -555,6 +565,7 @@ function savePrefs() { api("/api/prefs", PREFS).catch(() => {}); }
   vs.id = "voiceState";
   vs.className = "vstate";
   vs.hidden = true;
+  vs.innerHTML = '<span class="lab"></span><span class="lvl"><i></i></span>';
   bar.appendChild(vs);
   bar.appendChild($("modelPill"));
   $("form").appendChild(bar);
@@ -1118,7 +1129,10 @@ async function loadSettings() {
   const hears = /Gemini/.test(VOICE || "") ? "Gemini · gemini-3.5-flash-lite"
     : /OpenAI/.test(VOICE || "") ? "OpenAI · whisper-1"
     : (VOICE || "").replace(/[<&]/g, "");
-  const speaks = GEMINI_TTS || /Gemini/.test(VOICE || "") ? "Gemini's voice (voice Kore; the next Gemini voice model when one has used its free answers)" : "this computer's own voice";
+  const speaks = (GEMINI_TTS || /Gemini/.test(VOICE || "")) && !geminiVoiceOut
+    ? "Gemini's voice (voice Kore; the next Gemini voice model when one has used its free answers). OpenRouter has no voice that speaks."
+    : geminiVoiceOut ? "this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)"
+    : "this computer's own voice";
   const drives = MODEL ? MODEL.label.replace(/[<&]/g, "") : "no AI chosen yet";
   $("voiceInfo").innerHTML = VOICE
     ? "<p>👂 <b>Hears you with:</b> " + hears + "</p><p>🔊 <b>Speaks the answer with:</b> " + speaks + "</p>" +
@@ -1753,7 +1767,12 @@ function soundSend(method, params = {}, sessionId) {
 // Settings. The agent's own DuckDuckGo fallback (after a CAPTCHA) carries kern=1 and stays.
 function engineRedirect() {
   if (engine()[0] === "duckduckgo") return "";
-  return "(() => { try { if (location.hostname === 'duckduckgo.com' && location.pathname === '/') { const p = new URLSearchParams(location.search); const q = p.get('q'); if (q && !p.has('kern')) location.replace(" + JSON.stringify(engine()[2]) + " + encodeURIComponent(q)); } } catch (e) {} })();";
+  // A new tab's page (+) lands on DuckDuckGo's home too: it goes to the chosen engine's home, when
+  // nothing led there (no page before it, no link).
+  const home = new URL(engine()[2]).origin + "/";
+  return "(() => { try { if (/^(start\\.)?duckduckgo\\.com$/.test(location.hostname) && location.pathname === '/') { const p = new URLSearchParams(location.search); const q = p.get('q'); " +
+    "if (q && !p.has('kern')) location.replace(" + JSON.stringify(engine()[2]) + " + encodeURIComponent(q)); " +
+    "else if (!q && history.length <= 1 && !document.referrer) location.replace(" + JSON.stringify(home) + "); } } catch (e) {} })();";
 }
 function tapSession(sessionId) {
   soundSessions.add(sessionId);
@@ -2419,6 +2438,10 @@ async function run(goal, quietYou) {
   }
 }
 // The settings as kern has them now (saved from another window, or since this page was loaded).
+function samePrefs(a, b) {
+  const canon = (o) => JSON.stringify(Object.keys(o || {}).sort().map((k) => [k, o[k]]));
+  return canon(a) === canon(b);
+}
 async function refreshModel() {
   try {
     const r = await api("/api/settings");
@@ -2426,7 +2449,9 @@ async function refreshModel() {
     const changed = JSON.stringify(MODEL) !== JSON.stringify(r.data.current);
     MODEL = r.data.current;
     VOICE = r.data.voice;
-    if (r.data.prefs && JSON.stringify(r.data.prefs) !== JSON.stringify(PREFS)) {
+    // Compared key by key: kern sends the keys in its own order, and a plain comparison saw a
+    // change every 5 s, redrawing the page (the box blinked, the history jumped to the top).
+    if (r.data.prefs && samePrefs(r.data.prefs, PREFS) === false) {
       PREFS = r.data.prefs;
       applyGuard();
       drawLoop();
@@ -2516,7 +2541,6 @@ $("form").onsubmit = (e) => {
 // voices (robotic on most Linux desktops) are the fallback.
 // Gemini's free voice reads about 10 answers a day; past that, this computer's voice reads them,
 // and the chat says so once instead of changing voice in silence.
-let geminiVoiceOut = false;
 async function sayGemini(text) {
   if (geminiVoiceOut) throw new Error("Gemini's voice is out for today");
   const r = await fetch("/api/speak", { method: "POST", headers: { "X-Kern-Token": CFG.token }, body: text });
@@ -2524,7 +2548,8 @@ async function sayGemini(text) {
     const why = await r.text().catch(() => "");
     if (/429|quota|RESOURCE_EXHAUSTED/.test(why)) {
       geminiVoiceOut = true;
-      add("err", "Gemini's voice has used today's free answers (about 10 a day), so this computer's voice reads them until tomorrow. Gemini still hears you. A Gemini key with billing on has no such limit.");
+      add("err", "The voice that reads the answers (Gemini's, the only natural one with your keys: OpenRouter has no voice that speaks) has used today's free answers, so this computer's voice reads them until tomorrow. Hearing you is not touched. A Gemini key with billing on has no such limit.");
+      if (typeof loadSettings === "function") loadSettings();
     }
     throw new Error("no Gemini voice");
   }
@@ -2689,8 +2714,8 @@ function voiceHow() {
   showMics();
   $("voHow").textContent = MODEL && VOICE ? "you speak → " + VOICE + " → " + MODEL.label.split(",")[0] + " acts" : "";
 }
+// The box stays as it is (it jumped with every change); the chip under it tells the voice's state.
 function voiceStatus(text, busy) {
-  $("q").placeholder = text || "What should the agent do?";
   if (voiceMode) setStatus(text, busy);
 }
 function micOn(on) {
@@ -2706,12 +2731,16 @@ function micOn(on) {
     tabEl.textContent = "💬 Chat";
   }
 }
-function showVoiceState(text, hear) {
+// Calm: the words change only with the state; the level is a bar that grows and shrinks.
+function showVoiceState(text, hear, level) {
   const el = $("voiceState");
   if (!el) return;
-  el.hidden = !text;
-  el.textContent = text || "";
-  el.className = "vstate" + (hear ? " hear" : "");
+  if (el.hidden !== !text) el.hidden = !text;
+  const lab = el.querySelector(".lab");
+  if (text && lab.textContent !== text) lab.textContent = text;
+  const cls = "vstate" + (hear ? " hear" : "");
+  if (el.className !== cls) el.className = cls;
+  el.querySelector(".lvl i").style.width = Math.round((level || 0) * 100) + "%";
 }
 // ONE AUDIO ENGINE FOR THE MICROPHONE, made at your first press of 🎤 and kept: one made later,
 // when the conversation listens again by itself, is born suspended (the browser starts audio only
@@ -2727,8 +2756,23 @@ function micContext() {
 setInterval(() => {
   if (talking && !recording && !speaking && !micStarting && MODEL) voiceLoop();
   micOn(!!recording || micStarting);
-  if (!recording) showVoiceState(speaking ? "🔊 Speaking · talk to cut it" : talking ? "🎙 Listening" : "", false);
+  if (!recording && !micStarting) showVoiceState(speaking ? "🔊 Speaking" : talking ? "🎙 Listening" : "", false, 0);
 }, 700);
+// MADE-UP SENTENCES, MEASURED by its owner with the conversation on: "Dime, dime, dime, dime.",
+// "嗯，喂喂喂。", "Vedi vedi.", "Oui oui oui." came from noise or the computer's own voice, each one
+// sent to the agent as a note. What is dropped: a short bit (under 0.7 s of voice, at most two
+// words), one word said over and over, a script the person's language does not use, and, while the
+// agent works, anything under a second of full voice.
+function madeUp(said, loudMs) {
+  const words = said.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, " ").split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  if (loudMs < 700 && words.length <= 2) return true;
+  if (words.length >= 2 && new Set(words).size === 1) return true;
+  const latin = /^(it|en|es|fr|de|pt)/.test(lang());
+  if (latin && /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff]/.test(said)) return true;
+  if (running && loudMs < 1000) return true;
+  return false;
+}
 // One microphone start at a time: while the browser opens it (the first time it asks for the
 // permission), the 0.7 s watch started more and they trod on each other.
 let micStarting = false;
@@ -2763,7 +2807,6 @@ async function recordAndTranscribe(quiet, onText) {
   let peak = 0;
   let meter = "";
   let lastBars = 0;
-  let bars = "";
   recording = { stop: null };
   const finish = async (why) => {
     if (!recording) return;
@@ -2799,7 +2842,7 @@ async function recordAndTranscribe(quiet, onText) {
       // MADE-UP WORDS: on a noise or a breath the voice models write a word nobody said (MEASURED:
       // gpt-6.3-astra "No", gemini-3.5-flash-lite "Sì", mimo "嗯", perceptron "you"). One such word
       // over less than 0.7 s of voice is dropped; said with a full voice, it stays.
-      if (loudMs < 700 && /^(no|sì|si|you|thank you|thanks|grazie|peace|ok|okay|mm+|hmm+|嗯|ah|eh|oh)[.!?…]*$/i.test(said)) said = "";
+      if (madeUp(said, loudMs)) said = "";
       // The same note again while the agent works (an echo of the last one) is not sent twice.
       if (said && running && said === lastNote && Date.now() - lastNoteAt < 15000) said = "";
       if (said && running) { lastNote = said; lastNoteAt = Date.now(); }
@@ -2863,14 +2906,13 @@ async function recordAndTranscribe(quiet, onText) {
     // level as small bars, always in sight.
     const state = spoke ? "🗣 I hear you…" : "Listening… speak now";
     if (state !== meter) { meter = state; voiceStatus(state, true); }
-    if (now - lastBars > 150) {
+    if (now - lastBars > 120) {
       lastBars = now;
-      bars = (bars + "▁▂▃▄▅▆▇█"[Math.min(7, Math.floor(level * 8))]).slice(-8);
-      showVoiceState((spoke ? "🗣 Hearing you " : "🎙 Listening ") + bars, spoke);
+      showVoiceState(spoke ? "🗣 Hearing you" : "🎙 Listening", spoke, level);
     }
     // A laptop's microphone, with noise suppression on, can speak at 0.01: the bar is low, and
     // three times the room's own noise.
-    if (rms > Math.max(0.006, floor * 3)) {
+    if (rms > Math.max(0.01, floor * 4)) {
       loudMs += (d.length / ctx.sampleRate) * 1000;
       if (loudMs >= 400) spoke = true;
       lastVoice = now;
