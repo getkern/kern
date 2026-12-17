@@ -128,8 +128,10 @@
   /* Full screen: the browser takes the window, the chat docks in a bar under it (never over it). */
   .browser { display: flex; flex-direction: column; }
   .browser iframe { flex: 1; height: auto; min-height: 0; }
-  .vo { display: none; position: static; transform: none; width: 100%; left: auto; bottom: auto; background: #151515;
-        border-top: 1px solid #2c2c2c; padding: 10px 16px 12px; flex-direction: column; align-items: stretch; gap: 8px; flex: none; }
+  /* Full screen: a floating island over the page, centred near the bottom. */
+  .vo { display: none; position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); width: min(860px, 94%);
+        background: rgba(18, 20, 26, .88); backdrop-filter: blur(10px); border: 1px solid #2f3b4e; border-radius: 22px;
+        box-shadow: 0 12px 40px rgba(0, 0, 0, .55); padding: 12px 14px; flex-direction: column; align-items: stretch; gap: 8px; }
   body.voice .vo { display: flex; }
   .vlast { display: flex; flex-direction: column; gap: 6px; max-height: 30vh; overflow: auto; }
   .vb { font-size: 15px; padding: 8px 12px; box-shadow: none; }
