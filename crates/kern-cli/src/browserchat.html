@@ -307,10 +307,11 @@
       <div class="log" id="log"></div>
       <form class="chat" id="form">
         <button type="button" class="icon" id="mic" hidden>🎤</button>
-        <button type="button" class="icon" id="grab" title="Copy from the browser: the text you selected in the isolated browser comes into this box (then Ctrl+C works)">📋</button>
+        <button type="button" class="icon" id="grab" title="Bring in what you copied (Ctrl+C) or selected in the isolated browser">📋</button>
         <button type="button" class="icon" id="put" title="Type into the browser: this box's text goes into the field you clicked in the isolated browser (the way to paste into it)">⌨️</button>
         <button type="button" class="icon" id="attach" title="Attach an image or a screenshot (or paste one with Ctrl+V)">📎</button>
         <input type="file" id="attachFile" accept="image/*" multiple hidden>
+        <button type="button" class="icon" id="popOut" title="Float the chat over the browser (move it, dock it, resize it); press again to bring it back here">🗗</button>
         <textarea id="q" rows="1" autocomplete="off" placeholder="What should the agent do?"></textarea>
         <button id="go">Go</button>
         <button type="button" id="takeover2" hidden title="Use the mouse in the isolated browser yourself (the agent stops)">✋ Take over</button>
@@ -442,6 +443,10 @@ function drawInputChoices() {
 }
 function placeInput() {
   document.body.classList.toggle("isl", islandOn());
+  // The same button floats the chat and brings it back; in full screen it stays floating.
+  $("popOut").hidden = voiceMode;
+  $("popOut").textContent = islandOn() ? "☰" : "🗗";
+  $("popOut").title = islandOn() ? "Bring the chat back to the side panel" : "Float the chat over the browser (move it, dock it, resize it)";
   if (islandOn()) {
     document.querySelector(".vo .vrow").insertBefore($("form"), $("voText"));
     $("vo").insertBefore($("log"), document.querySelector(".vo .vlast"));
@@ -518,6 +523,7 @@ function islandDrag(handle, resize) {
     handle.addEventListener("pointerup", up);
   });
 }
+$("popOut").onclick = () => { PREFS.input = islandOn() ? "side" : "island"; savePrefs(); drawInputChoices(); placeInput(); $("q").focus(); };
 $("islBack").onclick = (e) => { e.preventDefault(); PREFS.input = "side"; savePrefs(); drawInputChoices(); placeInput(); };
 islandDrag($("voMove"), false);
 islandDrag($("voGrip"), true);
