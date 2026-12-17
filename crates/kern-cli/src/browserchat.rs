@@ -146,8 +146,12 @@ impl Model {
             .next()
             .unwrap_or(&self.name)
             .trim_end_matches(".gguf");
+        // MEASURED on W11: Qwen on the same PC, reached from WSL at the Windows host's address,
+        // read "online". An address of the home network says so.
         let place = if is_loopback_base(&self.base) {
             "on this computer"
+        } else if is_private_base(&self.base) {
+            "on your computer or network"
         } else {
             "online"
         };
@@ -517,6 +521,15 @@ fn split_http(url: &str) -> Option<(String, u16, String)> {
         port,
         path.trim_end_matches('/').to_string(),
     ))
+}
+
+/// A plain-HTTP base on a private network (10/8, 172.16/12, 192.168/16, a `.local` name).
+fn is_private_base(base: &str) -> bool {
+    split_http(base).is_some_and(|(h, _, _)| {
+        h.ends_with(".local")
+            || h.parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|ip| ip.is_private() || ip.is_link_local())
+    })
 }
 
 fn is_loopback_base(base: &str) -> bool {
@@ -2166,6 +2179,15 @@ mod tests {
             Some("{}")
         );
         assert!(clean_prefs("nope").is_none());
+    }
+
+    #[test]
+    fn a_model_on_the_home_network_is_not_called_online() {
+        let mut m = local("qwen2.5:7b");
+        m.base = "http://172.28.0.1:11434/v1".into();
+        assert_eq!(m.label(), "qwen2.5:7b, on your computer or network");
+        m.base = "https://openrouter.ai/api/v1".into();
+        assert_eq!(m.label(), "qwen2.5:7b, online");
     }
 
     #[test]

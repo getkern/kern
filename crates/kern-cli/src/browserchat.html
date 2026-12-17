@@ -159,6 +159,13 @@
   .vo #log .you, .vo #log .ai, .vo #log .err { font-size: 13px; padding: 6px 10px; margin-top: 4px; margin-bottom: 4px; }
   body.voice .vo .vlast { display: none; }
   .vtoggle { align-self: center; background: none; border: 0; color: #9fb0c8; font-size: 12px; cursor: pointer; padding: 0 6px; }
+  /* Side panel: the box takes the whole width; the small buttons go on a row under it. */
+  #paneChat form.chat { flex-wrap: wrap; padding: 8px 10px 4px; gap: 6px; border-top: 1px solid #333; background: #161616; }
+  #paneChat form.chat input { order: 0; flex: 1 1 100%; border: 1.5px solid #3a4c66; border-radius: 12px; padding: 11px 12px; background: #0f1319; }
+  #paneChat form.chat input:focus { border-color: #4a8cff; box-shadow: 0 0 0 3px #4a8cff33; }
+  #paneChat form.chat button { order: 1; height: 34px; border-radius: 999px; }
+  #paneChat form.chat button.icon { width: 34px; padding: 0; font-size: 15px; background: #262b36; }
+  #paneChat form.chat #go { margin-left: auto; padding: 0 18px; }
 </style>
 
 <div class="title"><b>Kern Browser</b><span class="lock">isolated: runs in a kern container</span><span class="grow"></span><span class="pill none" id="modelPill" title="Change in Settings"><span class="dot"></span><span id="pillText">no AI chosen</span><span class="ear" id="pillEar"></span></span><a class="lnk" href="https://getkern.dev" target="_blank" rel="noopener">getkern.dev</a><a class="lnk" href="https://github.com/getkern/kern" target="_blank" rel="noopener">GitHub</a><button class="cta" id="voiceBtn" title="The browser takes the window; the chat docks under it">⛶ Full screen</button></div>
@@ -480,9 +487,28 @@ $("grab").onclick = async () => {
   }
 };
 $("attachFile").onchange = () => { for (const f of $("attachFile").files) addImage(f); $("attachFile").value = ""; };
-document.addEventListener("paste", (e) => {
+// Where the last click was: in the isolated browser, a paste into the box takes what is selected
+// there (its own clipboard does not cross to this computer).
+let lastClickInBrowser = false;
+window.addEventListener("blur", () => { setTimeout(() => { if (document.activeElement === $("screen")) lastClickInBrowser = true; }, 0); });
+document.addEventListener("mousedown", () => { lastClickInBrowser = false; }, true);
+document.addEventListener("paste", async (e) => {
   for (const item of (e.clipboardData && e.clipboardData.items) || []) {
-    if (item.type.startsWith("image/")) { addImage(item.getAsFile()); e.preventDefault(); }
+    if (item.type.startsWith("image/")) { addImage(item.getAsFile()); e.preventDefault(); return; }
+  }
+  if (lastClickInBrowser && e.target === $("q")) {
+    e.preventDefault();
+    const own = (e.clipboardData && e.clipboardData.getData("text")) || "";
+    let sel = "";
+    try {
+      await connect();
+      sel = await evaluate(() => String(window.getSelection ? window.getSelection() : ""));
+    } catch (err) { /* fall back to this computer's clipboard */ }
+    const text = sel.trim() || own;
+    const q = $("q");
+    q.value = q.value.slice(0, q.selectionStart) + text + q.value.slice(q.selectionEnd);
+    lastClickInBrowser = false;
+    if (!sel.trim()) add("think idle", "Text copied in the isolated browser's address bar cannot cross over; select it on the page, or use 📋.");
   }
 });
 
@@ -955,10 +981,14 @@ async function where() {
   try {
     const w = await evaluate(() => {
       // Chromium's own error page (no such site, connection refused, blocked): said in words.
-      const err = document.querySelector("#main-frame-error, .neterror, #error-information-popup-content");
+      const captcha = !!document.querySelector("iframe[src*='recaptcha'], iframe[src*='hcaptcha'], iframe[src*='challenges.cloudflare'], #captcha-form, .g-recaptcha, .h-captcha") ||
+        /unusual traffic|not a robot|verify you are human|are you a robot/i.test((document.body && document.body.innerText || "").slice(0, 3000));
       const code = (document.body && (document.body.innerText.match(/ERR_[A-Z_]+/) || [])[0]) || "";
-      return { url: location.href, title: document.title, err: !!err || location.protocol === "chrome-error:", code };
+      return { url: location.href, title: document.title, err: !!err || location.protocol === "chrome-error:", code, captcha };
     });
+    if (w.captcha) {
+      return w.url + " - A CAPTCHA (\"prove you are human\") is on this page. You cannot solve it: answer with done and ask the user to solve it in the browser, then to tell you to go on.";
+    }
     if (w.err) {
       return w.url + " - THIS SITE COULD NOT BE REACHED" + (w.code ? " (" + w.code + ")" : "") +
         ": it may not exist, or it is not allowed. Do not guess another address: use search to find the right one.";
@@ -1135,7 +1165,15 @@ async function actOnce(step) {
   if (a === "search") {
     await cdp("Page.navigate", { url: engine()[2] + encodeURIComponent(arg) });
     await settle();
-    return "searched " + engine()[1] + " for '" + arg + "'; read the results, then click one";
+    // A search engine that answers with a CAPTCHA (Google does, to automated browsing): the same
+    // search on DuckDuckGo instead, said in the chat.
+    if (/CAPTCHA/.test(await where()) && engine()[0] !== "duckduckgo") {
+      add("step", "› " + engine()[1].split(" (")[0] + " asked to prove you are human; searching DuckDuckGo instead");
+      await cdp("Page.navigate", { url: "https://duckduckgo.com/?q=" + encodeURIComponent(arg) });
+      await settle();
+      return "searched DuckDuckGo for '" + arg + "' (" + engine()[1].split(" (")[0] + " showed a CAPTCHA); read the results, then click one";
+    }
+    return "searched " + engine()[1].split(" (")[0] + " for '" + arg + "'; read the results, then click one";
   }
   if (a === "click") {
     const hit = await evaluate(findClickable, arg);
@@ -1330,6 +1368,7 @@ async function ask(history) {
 let running = false;
 let stopAsked = false;
 let pendingAttach = [];
+let noteAbort = false;
 const notes = []; // what the person writes while the agent works, given to it at its next step
 function busy(on) {
   running = on;
@@ -1434,6 +1473,7 @@ async function run(goal, quietYou) {
         step = await ask(history);
       } catch (e) {
         if (stopAsked) { add("ai", "Stopped."); return; }
+        if (noteAbort) { noteAbort = false; n--; continue; }
         throw e;
       }
       if (stopAsked) { add("ai", "Stopped."); return; }
@@ -1450,8 +1490,8 @@ async function run(goal, quietYou) {
         say(answer || "Done.");
         return;
       }
-      if (step.text && step.action !== "type" && step.action !== "invalid") add("thought", "💭 " + String(step.text).slice(0, 300));
-      if (step.why) add("thought", "💭 " + String(step.why).slice(0, 300));
+      const why = step.why || (step.action !== "type" && step.action !== "invalid" ? step.text : "");
+      if (why) add("thought", "💭 " + String(why).slice(0, 300));
       const withArg = ["goto", "search", "click", "type", "click_at", "drag", "key"].includes(step.action);
       if (step.action !== "invalid") add("step", "› " + step.action + (withArg && step.arg ? " " + step.arg : "") + (step.action === "type" && step.text ? " → " + step.text : ""));
       thinking.textContent = "doing it";
@@ -1516,9 +1556,13 @@ async function submit(text) {
     add("you", goal);
     if (STOP_WORDS.test(goal)) { stopNow(); return; }
     notes.push(goal);
+    add("think idle", "✓ got it");
     // Claude Code reads nothing while it works: it is stopped at once and goes on, in the same
     // conversation, with what you just wrote.
     if (MODEL && MODEL.api === "claudecode") api("/api/agent/stop", {}).catch(() => {});
+    // The other models: the question in flight is dropped and asked again with the note in it, so
+    // it is read now, not after a slow model's step.
+    else if (inFlight) { noteAbort = true; inFlight.abort(); }
     return;
   }
   notes.length = 0;
