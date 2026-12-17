@@ -675,7 +675,9 @@ fn open_chat_window(url: &str) -> bool {
         // own (two bars, MEASURED by its owner as ugly and useless). A "tab" saved before is
         // taken as a window too.
         let mut cmd = Command::new(bin);
-        cmd.arg(format!("--app={url}")).arg("--start-maximized");
+        // Not maximized: the page itself puts the window where it was last (or centred, 85% of
+        // the screen, the first time).
+        cmd.arg(format!("--app={url}"));
         let started = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -935,6 +937,8 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("start", &|c| c.is_ascii_lowercase()),
         // Where the chat opens: "tab" (a Chrome-family tab), "app" (its own window) or "default".
         ok("openin", &|c| c.is_ascii_lowercase()),
+        // The window's place and size, "x_y_w_h", to open it there again.
+        ok("win", &|c| c.is_ascii_digit() || c == '_' || c == '-'),
         // The voice conversation: "on" (keeps listening after each answer) or "off".
         ok("listen", &|c| c.is_ascii_lowercase()),
         // The side panel while the chat floats: "open" or "closed".
