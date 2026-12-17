@@ -180,7 +180,8 @@
      gives it back at once. */
   .guard { position: absolute; inset: 0; display: none; align-items: flex-start; justify-content: center; padding-top: 14px;
            background: rgba(0, 0, 0, .04); cursor: not-allowed; z-index: 5; }
-  body.working .guard { display: flex; }
+  body.working.guardon .guard { display: flex; }
+  body:not(.guardon) #takeover2 { display: none !important; }
   body.working.takeover .guard { display: none; }
   .guard div { background: rgba(20, 24, 32, .85); color: #fff; border-radius: 999px; padding: 6px 8px 6px 14px; font-size: 13px;
                display: flex; align-items: center; gap: 10px; box-shadow: 0 4px 16px rgba(0,0,0,.4); cursor: default; }
@@ -294,7 +295,13 @@
         <div class="result" id="result"></div>
 
         <h3>Voice</h3>
+        <div id="voiceChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"></div>
         <div class="info" id="voiceInfo"></div>
+        <div class="row"><button class="btn" id="voiceTest">🎤 Test voice</button><span class="hint" id="voiceTestOut"></span></div>
+
+        <h3>While the agent works</h3>
+        <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="checkbox" id="guardOpt" style="margin-top:4px">
+          <span>Protect the screen: your mouse does not reach the browser while the agent works (your moves and its own would mix), with a ✋ Take over button to get it back.</span></label>
 
         <h3>Search engine</h3>
         <div id="engines"></div>
@@ -423,6 +430,45 @@ function drawEngines() {
   }
 }
 drawEngines();
+
+// ---------------------------------------------------------------- screen protection (off unless chosen)
+function applyGuard() {
+  const on = PREFS.guard === "on";
+  document.body.classList.toggle("guardon", on);
+  if ($("guardOpt")) $("guardOpt").checked = on;
+}
+$("guardOpt").onchange = () => { PREFS.guard = $("guardOpt").checked ? "on" : "off"; savePrefs(); applyGuard(); };
+
+// ---------------------------------------------------------------- voice choice and test
+function drawVoiceChoices() {
+  const box = $("voiceChoices");
+  if (!box) return;
+  box.textContent = "";
+  const opts = [["auto", "Automatic (the best available)"]];
+  if (savedKeys.google) opts.push(["google", "Gemini"]);
+  if (savedKeys.openai) opts.push(["openai", "OpenAI"]);
+  opts.push(["browser", "Browser's own"]);
+  const cur = PREFS.voice || "auto";
+  for (const [id, name] of opts) {
+    const b = document.createElement("button");
+    b.className = "btn" + (cur === id ? "" : " alt");
+    b.textContent = name;
+    b.onclick = async () => { PREFS.voice = id; await api("/api/prefs", PREFS); await refreshModel(); drawVoiceChoices(); loadSettings(); };
+    box.appendChild(b);
+  }
+}
+// Test: you speak, it says back what it heard, in the voice the answers are read with.
+$("voiceTest").onclick = () => {
+  if (!VOICE) { $("voiceTestOut").textContent = "Voice is not set up: save a Gemini or OpenAI key above."; return; }
+  $("voiceTestOut").textContent = "Speak now…";
+  recordAndTranscribe(false, (said) => {
+    $("voiceTestOut").textContent = said ? "I heard: " + said : "I heard nothing.";
+    const was = $("speak").checked;
+    $("speak").checked = true;
+    say(said ? "I heard: " + said : "I heard nothing. Try again, a little closer to the microphone.");
+    $("speak").checked = was;
+  });
+};
 
 // ---------------------------------------------------------------- language
 const LANGS = [["", "Automatic (your browser's)"], ["it-IT", "Italiano"], ["en-US", "English"], ["es-ES", "Español"],
@@ -732,6 +778,7 @@ async function loadSettings() {
     savedKeys = r.data.savedKeys || {};
   }
   VOICE = r.ok ? r.data.voice : VOICE;
+  setTimeout(drawVoiceChoices, 0);
   $("voiceInfo").innerHTML = VOICE
     ? "<p>🎤 turns speech into text with <b>" + VOICE.replace(/[<&]/g, "") + "</b>.</p>" +
       ""
@@ -1706,6 +1753,7 @@ async function refreshModel() {
     VOICE = r.data.voice;
     if (r.data.prefs && JSON.stringify(r.data.prefs) !== JSON.stringify(PREFS)) {
       PREFS = r.data.prefs;
+      applyGuard();
       drawEngines();
       $("lang").value = PREFS.lang || "";
     }
@@ -1804,7 +1852,7 @@ async function sayGemini(text) {
 }
 function say(text) {
   if (!(voiceMode || $("speak").checked)) return;
-  if (MODEL && MODEL.provider === "google") {
+  if (/Gemini/.test(VOICE || "")) {
     speaking = true;
     sayGemini(text).catch(() => { speaking = false; saySystem(text); });
     return;
@@ -1862,7 +1910,7 @@ function micOn(on) {
   $("mic").className = on || (voiceMode && talking) ? "icon on" : "icon";
   $("voMic").className = on || talking ? "vmic on" : "vmic";
 }
-async function recordAndTranscribe(quiet) {
+async function recordAndTranscribe(quiet, onText) {
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
@@ -1895,6 +1943,7 @@ async function recordAndTranscribe(quiet) {
     micOn(false);
     if (!spoke || why === "nothing") {
       voiceStatus("", false);
+      if (onText) { onText(""); return; }
       if (quiet && voiceMode) { setTimeout(voiceLoop, 150); return; }
       add("think idle", "I heard nothing. Press 🎤 and speak.");
       return;
@@ -1912,10 +1961,12 @@ async function recordAndTranscribe(quiet) {
       if (!r.ok) { add("err", "Speech to text did not work: " + (d.error || r.status)); return; }
       const said = String(d.text || "").trim();
       if (!said) {
+        if (onText) { onText(""); return; }
         if (quiet && voiceMode) { setTimeout(voiceLoop, 150); return; }
         add("think idle", "I heard nothing clear. Press 🎤 and speak again.");
         return;
       }
+      if (onText) { onText(said); return; }
       if (voiceMode) $("voYou").textContent = said;
       submit(said);
       setTimeout(voiceLoop, 300);

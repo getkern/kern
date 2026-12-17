@@ -248,6 +248,18 @@ fn lock_agent(a: &std::sync::Mutex<AgentRun>) -> std::sync::MutexGuard<'_, Agent
 }
 
 impl Ctx {
+    /// The voice chosen in Settings: `auto`, `google`, `openai` or `browser`.
+    fn voice_pref(&self) -> String {
+        let prefs = match self.prefs.read() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        };
+        kern_common::json::parse(&prefs)
+            .ok()
+            .and_then(|v| v.get("voice").and_then(|x| x.as_str()).map(str::to_string))
+            .unwrap_or_else(|| "auto".into())
+    }
+
     fn keys(&self) -> Vec<(String, String)> {
         match self.keys.read() {
             Ok(g) => g.clone(),
@@ -573,6 +585,8 @@ fn clean_prefs(text: &str) -> Option<String> {
     let parts: Vec<String> = [
         ok("lang", &|c| c.is_ascii_alphabetic() || c == '-'),
         ok("search", &|c| c.is_ascii_lowercase()),
+        ok("voice", &|c| c.is_ascii_lowercase()),
+        ok("guard", &|c| c.is_ascii_lowercase()),
     ]
     .into_iter()
     .flatten()
@@ -1196,7 +1210,7 @@ fn settings_view(ctx: &Ctx) -> String {
         })
         .collect();
     let model = ctx.model();
-    let voice = find_voice(model.as_ref(), &ctx.keys())
+    let voice = find_voice(model.as_ref(), &ctx.keys(), &ctx.voice_pref())
         .map_or_else(|| "null".to_string(), |v| kern_common::json_str(&v.label));
     format!(
         "{{\"current\":{},\"local\":[{}],\"voice\":{},\"claudeCode\":{},\"prefs\":{},\"savedKeys\":{{{}}}}}",
@@ -1247,7 +1261,7 @@ const GEMINI_STT_MODEL: &str = "gemini-3.5-flash-lite";
 /// WHISPER IS NEVER PICKED BY ITSELF. MEASURED here (whisper.cpp small, CPU): a fan's noise came
 /// back as "*BEEP*" and an English sentence in Italian; the frontier models heard both right. The
 /// other agents of this kind keep a local Whisper as an option and use cloud speech by default.
-fn find_voice(model: Option<&Model>, keys: &[(String, String)]) -> Option<Voice> {
+fn find_voice(model: Option<&Model>, keys: &[(String, String)], pref: &str) -> Option<Voice> {
     if let Some(base) = env_value("KERN_WHISPER_URL") {
         return Some(Voice {
             base: base.trim_end_matches('/').to_string(),
@@ -1255,6 +1269,34 @@ fn find_voice(model: Option<&Model>, keys: &[(String, String)]) -> Option<Voice>
             label: "Whisper at the address you set".into(),
             gemini: false,
         });
+    }
+    let saved = |p: &str| keys.iter().find(|(q, _)| q == p).map(|(_, k)| k.clone());
+    let gemini = |k: String, label: &str| Voice {
+        base: GEMINI_BASE.into(),
+        key: Some(k),
+        label: label.into(),
+        gemini: true,
+    };
+    let openai = |k: String, label: &str| Voice {
+        base: "https://api.openai.com/v1".into(),
+        key: Some(k),
+        label: label.into(),
+        gemini: false,
+    };
+    // THE PERSON'S CHOICE in Settings, when it can be honoured: one service, or the browser's own.
+    match pref {
+        "browser" => return None,
+        "google" => {
+            if let Some(k) = saved("google") {
+                return Some(gemini(k, "Gemini (with your saved key)"));
+            }
+        }
+        "openai" => {
+            if let Some(k) = saved("openai") {
+                return Some(openai(k, "OpenAI (with your saved key)"));
+            }
+        }
+        _ => {}
     }
     if let Some(m) = model.filter(|m| m.key.is_some()) {
         match m.provider.as_str() {
@@ -1277,22 +1319,11 @@ fn find_voice(model: Option<&Model>, keys: &[(String, String)]) -> Option<Voice>
             _ => {}
         }
     }
-    let saved = |p: &str| keys.iter().find(|(q, _)| q == p).map(|(_, k)| k.clone());
     if let Some(k) = saved("google") {
-        return Some(Voice {
-            base: GEMINI_BASE.into(),
-            key: Some(k),
-            label: "Gemini (with your saved key)".into(),
-            gemini: true,
-        });
+        return Some(gemini(k, "Gemini (with your saved key)"));
     }
     if let Some(k) = saved("openai") {
-        return Some(Voice {
-            base: "https://api.openai.com/v1".into(),
-            key: Some(k),
-            label: "OpenAI (with your saved key)".into(),
-            gemini: false,
-        });
+        return Some(openai(k, "OpenAI (with your saved key)"));
     }
     None
 }
@@ -1853,7 +1884,8 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         }
         // Speech to text: the page's WAV, the language in the query (`?lang=it`).
         ("POST", "/api/transcribe") if header_ok => {
-            let Some(voice) = find_voice(ctx.model().as_ref(), &ctx.keys()) else {
+            let Some(voice) = find_voice(ctx.model().as_ref(), &ctx.keys(), &ctx.voice_pref())
+            else {
                 return respond(
                     &mut s,
                     "503 Service Unavailable",
@@ -1927,10 +1959,11 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         }
         // The answer in Gemini's own voice, when Gemini is the chosen model.
         ("POST", "/api/speak") if header_ok => {
-            let Some(key) = ctx
-                .model()
-                .filter(|m| m.provider == "google")
-                .and_then(|m| m.key)
+            // Gemini's voice whenever speech goes through Gemini (the answer read by the same
+            // service that heard the question).
+            let Some(key) = find_voice(ctx.model().as_ref(), &ctx.keys(), &ctx.voice_pref())
+                .filter(|v| v.gemini)
+                .and_then(|v| v.key)
             else {
                 return respond(&mut s, "409 Conflict", json, &error_json("not Gemini"));
             };
