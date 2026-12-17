@@ -1448,6 +1448,15 @@ fn model_from_settings(
     })
 }
 
+/// A Gemini key: the one saved for Google, or the chat model's when that is Gemini.
+fn gemini_key(ctx: &Ctx) -> Option<String> {
+    ctx.keys()
+        .iter()
+        .find(|(p, _)| p == "google")
+        .map(|(_, k)| k.clone())
+        .or_else(|| ctx.model().filter(|m| m.provider == "google").and_then(|m| m.key))
+}
+
 /// What the settings screen shows: the current model (no key) and the models on this computer.
 fn settings_view(ctx: &Ctx) -> String {
     let local: Vec<String> = local_models()
@@ -1466,12 +1475,13 @@ fn settings_view(ctx: &Ctx) -> String {
     let voice = find_voice(model.as_ref(), &ctx.keys(), &ctx.voice_pref())
         .map_or_else(|| "null".to_string(), |v| kern_common::json_str(&v.label));
     format!(
-        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"claudeCode\":{},\"prefs\":{},\"savedKeys\":{{{}}}}}",
+        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"geminiVoice\":{},\"claudeCode\":{},\"prefs\":{},\"savedKeys\":{{{}}}}}",
         model
             .as_ref()
             .map_or_else(|| "null".to_string(), Model::view_json),
         local.join(","),
         voice,
+        gemini_key(ctx).is_some(),
         find_claude_code().is_some(),
         match ctx.prefs.read() {
             Ok(g) => g.clone(),
@@ -2139,17 +2149,35 @@ fn transcribe_gemini(v: &Voice, wav: &[u8], language: &str) -> Result<String, St
         .ok_or_else(|| format!("Gemini's answer has no text: {}", clip(&answer)))
 }
 
-/// Gemini's speech model: a natural voice for the answers, when Gemini is the chosen model.
-const GEMINI_TTS_MODEL: &str = "gemini-3.1-flash-tts-preview";
+/// Gemini's speech models, tried in this order: each has a daily free allowance of its own
+/// (MEASURED on 17/12: with the first one used up, gemini-2.5-flash-preview-tts still spoke, 2.6 s).
+const GEMINI_TTS_MODELS: [&str; 3] = [
+    "gemini-3.1-flash-tts-preview",
+    "gemini-2.5-flash-preview-tts",
+    "gemini-2.5-pro-preview-tts",
+];
 
-/// `text` spoken by Gemini: `(base64 of 16-bit PCM, sample rate)`, for the page to play.
+/// `text` spoken by Gemini: `(base64 of 16-bit PCM, sample rate)`, for the page to play. A model
+/// whose allowance is used up (429) hands over to the next.
 fn speak_gemini(key: &str, text: &str) -> Result<(String, u32), String> {
+    let mut last = String::new();
+    for model in GEMINI_TTS_MODELS {
+        match speak_gemini_with(key, text, model) {
+            Ok(v) => return Ok(v),
+            Err(e) if e.contains("429") || e.contains("RESOURCE_EXHAUSTED") => last = e,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
+fn speak_gemini_with(key: &str, text: &str, model: &str) -> Result<(String, u32), String> {
     let body = format!(
         "{{\"contents\":[{{\"parts\":[{{\"text\":{}}}]}}],\"generationConfig\":{{\"responseModalities\":[\"AUDIO\"],\"speechConfig\":{{\"voiceConfig\":{{\"prebuiltVoiceConfig\":{{\"voiceName\":\"Kore\"}}}}}}}}}}",
         kern_common::json_str(text)
     );
     let answer = https_post(
-        &format!("{GEMINI_BASE}/models/{GEMINI_TTS_MODEL}:generateContent"),
+        &format!("{GEMINI_BASE}/models/{model}:generateContent"),
         &[format!("x-goog-api-key: {key}")],
         &body,
     )?;
@@ -2515,12 +2543,9 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         }
         // The answer in Gemini's own voice, when Gemini is the chosen model.
         ("POST", "/api/speak") if header_ok => {
-            // Gemini's voice whenever speech goes through Gemini (the answer read by the same
-            // service that heard the question).
-            let Some(key) = find_voice(ctx.model().as_ref(), &ctx.keys(), &ctx.voice_pref())
-                .filter(|v| v.gemini)
-                .and_then(|v| v.key)
-            else {
+            // Gemini's natural voice whenever a Gemini key is at hand, whichever service hears:
+            // the computer's own voice (espeak on Linux) is the last resort.
+            let Some(key) = gemini_key(ctx) else {
                 return respond(&mut s, "409 Conflict", json, &error_json("not Gemini"));
             };
             let text: String = String::from_utf8_lossy(&req.body)

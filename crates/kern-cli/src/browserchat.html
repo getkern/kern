@@ -533,6 +533,7 @@ function placeInput() {
   }
   log.scrollTop = log.scrollHeight;
 }
+let GEMINI_TTS = false; // a Gemini key is at hand: answers are read in Gemini's natural voice
 let MODEL = CFG.settings; // {provider, api, base, model, label, vision, hasKey} or null
 let VOICE = null; // where speech becomes text, as kern says (null: the browser's own)
 let PREFS = {}; // {lang, search}, kept by kern for the next window
@@ -1096,6 +1097,7 @@ async function loadSettings() {
     localList = r.data.local || [];
     claudeCodeHere = !!r.data.claudeCode;
     savedKeys = r.data.savedKeys || {};
+    GEMINI_TTS = !!r.data.geminiVoice;
   }
   VOICE = r.ok ? r.data.voice : VOICE;
   setTimeout(drawVoiceChoices, 0);
@@ -1105,7 +1107,7 @@ async function loadSettings() {
   const hears = /Gemini/.test(VOICE || "") ? "Gemini · gemini-3.5-flash-lite"
     : /OpenAI/.test(VOICE || "") ? "OpenAI · whisper-1"
     : (VOICE || "").replace(/[<&]/g, "");
-  const speaks = /Gemini/.test(VOICE || "") ? "Gemini's voice · gemini-3.1-flash-tts-preview (voice Kore)" : "this computer's own voice";
+  const speaks = GEMINI_TTS || /Gemini/.test(VOICE || "") ? "Gemini's voice (voice Kore; the next Gemini voice model when one has used its free answers)" : "this computer's own voice";
   const drives = MODEL ? MODEL.label.replace(/[<&]/g, "") : "no AI chosen yet";
   $("voiceInfo").innerHTML = VOICE
     ? "<p>👂 <b>Hears you with:</b> " + hears + "</p><p>🔊 <b>Speaks the answer with:</b> " + speaks + "</p>" +
@@ -1374,6 +1376,7 @@ $("save").onclick = async () => {
   localList = r.data.local || [];
   VOICE = r.data.voice;
   savedKeys = r.data.savedKeys || savedKeys;
+  if (typeof r.data.geminiVoice === "boolean") GEMINI_TTS = r.data.geminiVoice;
   result("✓ Saved: the chat now uses " + MODEL.label + (VOICE ? "; voice: " + VOICE : "") + ". It stays for the next window too.", true);
   drawChoices();
   voiceHow();
@@ -2568,7 +2571,7 @@ function say(text) {
     .replace(/\s+/g, " ")
     .trim();
   if (!text) return;
-  if (/Gemini/.test(VOICE || "")) {
+  if (GEMINI_TTS || /Gemini/.test(VOICE || "")) {
     speaking = true;
     sayGemini(text).catch(() => { speaking = false; saySystem(text); });
     return;
@@ -2623,6 +2626,8 @@ let micError = "";
 // ends by itself after a short silence, on a second press, or after 15 s.
 api("/api/settings").then((r) => { if (r.ok) VOICE = r.data.voice; }).catch(() => {});
 let recording = null;
+let lastNote = "";
+let lastNoteAt = 0;
 let speaking = false;
 let talking = false; // voice mode's conversation: on with the first press of 🎤, off with the next
 // Voice mode listens by itself: after it hears you and after it has read its answer aloud.
@@ -2697,7 +2702,6 @@ async function recordAndTranscribe(quiet, onText) {
   let floorN = 0;
   let loudMs = 0;
   let peak = 0;
-  let lastMeter = 0;
   let meter = "";
   recording = { stop: null };
   const finish = async (why) => {
@@ -2730,7 +2734,14 @@ async function recordAndTranscribe(quiet, onText) {
       const d = await r.json().catch(() => ({}));
       voiceStatus("", false);
       if (!r.ok) { add("err", "Speech to text did not work: " + (d.error || r.status)); return; }
-      const said = String(d.text || "").trim();
+      let said = String(d.text || "").trim();
+      // MADE-UP WORDS: on a noise or a breath the voice models write a word nobody said (MEASURED:
+      // gpt-6.3-astra "No", gemini-3.5-flash-lite "Sì", mimo "嗯", perceptron "you"). One such word
+      // over less than 0.7 s of voice is dropped; said with a full voice, it stays.
+      if (loudMs < 700 && /^(no|sì|si|you|thank you|thanks|grazie|peace|ok|okay|mm+|hmm+|嗯|ah|eh|oh)[.!?…]*$/i.test(said)) said = "";
+      // The same note again while the agent works (an echo of the last one) is not sent twice.
+      if (said && running && said === lastNote && Date.now() - lastNoteAt < 15000) said = "";
+      if (said && running) { lastNote = said; lastNoteAt = Date.now(); }
       if (d.via) add("think idle", "The usual voice service did not answer (" + String(d.failed || "").slice(0, 160) + "), so " + d.via + " heard you.");
       if (!said) {
         if (onText) { onText(""); return; }
@@ -2787,17 +2798,14 @@ async function recordAndTranscribe(quiet, onText) {
     const level = Math.min(1, rms / 0.08);
     $("mic").style.animation = "none";
     $("mic").style.boxShadow = "0 0 0 " + (3 + level * 14).toFixed(0) + "px rgba(229, 72, 77, " + (0.25 + level * 0.4).toFixed(2) + ")";
-    if (now - lastMeter > 120) {
-      lastMeter = now;
-      const bars = "▁▂▃▄▅▆▇█";
-      meter = (meter + bars[Math.min(7, Math.floor(level * 8))]).slice(-12);
-      voiceStatus((spoke ? "🗣 I hear you… " : "Listening… speak now ") + meter, true);
-    }
+    // The box says only what changes (listening, then hearing you): the level is the glow.
+    const state = spoke ? "🗣 I hear you…" : "Listening… speak now";
+    if (state !== meter) { meter = state; voiceStatus(state, true); }
     // A laptop's microphone, with noise suppression on, can speak at 0.01: the bar is low, and
     // three times the room's own noise.
     if (rms > Math.max(0.006, floor * 3)) {
       loudMs += (d.length / ctx.sampleRate) * 1000;
-      if (loudMs >= 300) spoke = true;
+      if (loudMs >= 400) spoke = true;
       lastVoice = now;
     }
     if (spoke && now - lastVoice > 1800) finish("silence");
@@ -2994,7 +3002,7 @@ function voicesOrHide() {
 function drawTtsVoices() {
   const row = $("ttsRow");
   const all = rankedVoices();
-  row.hidden = /Gemini/.test(VOICE || "") || !all.length;
+  row.hidden = GEMINI_TTS || /Gemini/.test(VOICE || "") || !all.length;
   if (row.hidden) return;
   const sel = $("ttsVoice");
   const cur = answerVoice();
