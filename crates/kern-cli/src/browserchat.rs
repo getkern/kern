@@ -347,8 +347,8 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     crate::browsercli::forget_ended(CHAT_BROWSER);
     // A WINDOW STILL OPEN elsewhere keeps its browser; one whose window is gone (a terminal closed,
     // its watcher gone with it) left a browser nobody drives, which is removed and started again.
-    if crate::registry::find(CHAT_BROWSER).is_some() {
-        if chat_window_alive() {
+    if let Some(existing) = crate::registry::find(CHAT_BROWSER) {
+        if chat_window_alive(existing.pid) {
             eprintln!(
                 "kern: Kern Browser is already open in another terminal; close it there with Ctrl-C, \
                  then run `kern browser` again"
@@ -439,9 +439,11 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     Ok(0)
 }
 
-/// Whether a chat window drives [`CHAT_BROWSER`] now: the `--close-with` watcher it left
-/// (`kern browser __watch kern-browser OWNER_PID OWNER_START ...`) runs, and its owner is alive.
-fn chat_window_alive() -> bool {
+/// Whether a chat window drives [`CHAT_BROWSER`] (the box of pid `box_pid`) now: the `--close-with`
+/// watcher it left (`kern browser __watch kern-browser OWNER_PID OWNER_START BOX_PID ...`) runs,
+/// for THIS box, and its owner is alive. A Kern Browser of another runtime directory (another
+/// user, a test) has a box of its own and is not this one.
+fn chat_window_alive(box_pid: i32) -> bool {
     let Ok(dir) = std::fs::read_dir("/proc") else {
         return false;
     };
@@ -450,9 +452,12 @@ fn chat_window_alive() -> bool {
             return false;
         };
         let args: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
-        args.windows(4).any(|w| match w {
-            [watch, name, pid, start]
-                if *watch == b"__watch" && *name == CHAT_BROWSER.as_bytes() =>
+        args.windows(5).any(|w| match w {
+            [watch, name, pid, start, watched]
+                if *watch == b"__watch"
+                    && *name == CHAT_BROWSER.as_bytes()
+                    && std::str::from_utf8(watched).ok().and_then(|p| p.parse::<i32>().ok())
+                        == Some(box_pid) =>
             {
                 let pid = std::str::from_utf8(pid)
                     .ok()
