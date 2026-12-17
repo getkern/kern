@@ -123,9 +123,21 @@ impl Model {
     /// What the page shows: the file name of a local model (llama-server lists the path), and where.
     fn label(&self) -> String {
         if self.api == Api::ClaudeCode {
-            return match self.name.as_str() {
-                "default" => "Claude Code, your subscription".to_string(),
-                n => format!("Claude Code ({n}), your subscription"),
+            let model = self.name.strip_prefix("claude-").map(|n| {
+                // claude-opus-5-5 -> Opus 5.5
+                let mut parts = n.splitn(2, '-');
+                let family = parts.next().unwrap_or_default();
+                let version = parts.next().unwrap_or_default().replace('-', ".");
+                let mut f = family.chars();
+                let family = f
+                    .next()
+                    .map(|c| c.to_uppercase().collect::<String>() + f.as_str())
+                    .unwrap_or_default();
+                format!("{family} {version}").trim().to_string()
+            });
+            return match model {
+                Some(m) if !m.is_empty() => format!("Claude Code · {m}, your subscription"),
+                _ => "Claude Code, your subscription".to_string(),
             };
         }
         let short = self
@@ -209,6 +221,8 @@ struct Ctx {
     agent: Arc<std::sync::Mutex<AgentRun>>,
     /// The key kept for each provider, so changing provider and back keeps it.
     keys: RwLock<Vec<(String, String)>>,
+    /// The page's language and search engine, as JSON (see [`clean_prefs`]).
+    prefs: RwLock<String>,
 }
 
 /// One Claude Code run and what it said so far, as events the page reads.
@@ -327,6 +341,7 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         model: RwLock::new(model.clone()),
         agent: Arc::new(std::sync::Mutex::new(AgentRun::default())),
         keys: RwLock::new(load_keys()),
+        prefs: RwLock::new(load_prefs()),
     });
 
     let url = format!("{origin}/?t={token}");
@@ -503,6 +518,39 @@ fn key_hint(k: &str) -> String {
     let head: String = chars.iter().take(4).collect();
     let tail: String = chars.iter().skip(chars.len() - 4).collect();
     format!("{head}…{tail}")
+}
+
+/// The page's own choices (language, search engine), kept beside the settings so the next window
+/// has them: the page's address changes at every start, and a browser keeps its storage per address.
+fn prefs_path() -> Option<std::path::PathBuf> {
+    crate::kern_xdg_root("XDG_CONFIG_HOME", ".config").map(|d| d.join("browser-prefs.json"))
+}
+
+/// `{"lang":"it-IT","search":"duckduckgo"}` as kept, or `{}`.
+fn load_prefs() -> String {
+    prefs_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| clean_prefs(&t))
+        .unwrap_or_else(|| "{}".into())
+}
+
+/// The prefs the page sent, each value checked (a language tag, a search engine's id), as JSON.
+fn clean_prefs(text: &str) -> Option<String> {
+    let v = kern_common::json::parse(text).ok()?;
+    let ok = |k: &str, allowed: &dyn Fn(char) -> bool| {
+        v.get(k)
+            .and_then(|x| x.as_str())
+            .filter(|x| x.len() <= 16 && x.chars().all(allowed))
+            .map(|x| format!("{}:{}", kern_common::json_str(k), kern_common::json_str(x)))
+    };
+    let parts: Vec<String> = [
+        ok("lang", &|c| c.is_ascii_alphabetic() || c == '-'),
+        ok("search", &|c| c.is_ascii_lowercase()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    Some(format!("{{{}}}", parts.join(",")))
 }
 
 /// The keys kept per provider in the settings file.
@@ -1124,13 +1172,17 @@ fn settings_view(ctx: &Ctx) -> String {
     let voice = find_voice(model.as_ref(), &ctx.keys())
         .map_or_else(|| "null".to_string(), |v| kern_common::json_str(&v.label));
     format!(
-        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"claudeCode\":{},\"savedKeys\":{{{}}}}}",
+        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"claudeCode\":{},\"prefs\":{},\"savedKeys\":{{{}}}}}",
         model
             .as_ref()
             .map_or_else(|| "null".to_string(), Model::view_json),
         local.join(","),
         voice,
         find_claude_code().is_some(),
+        match ctx.prefs.read() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        },
         ctx.keys()
             .iter()
             .map(|(p, k)| format!(
@@ -1861,6 +1913,22 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 Err(e) => respond(&mut s, "502 Bad Gateway", json, &error_json(&e)),
             }
         }
+        ("POST", "/api/prefs") if header_ok => {
+            let Some(prefs) = clean_prefs(&String::from_utf8_lossy(&req.body)) else {
+                return respond(&mut s, "400 Bad Request", json, &error_json("not prefs"));
+            };
+            if let Some(path) = prefs_path() {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(&path, format!("{prefs}\n"));
+            }
+            match ctx.prefs.write() {
+                Ok(mut g) => *g = prefs,
+                Err(p) => *p.into_inner() = prefs,
+            }
+            respond(&mut s, "200 OK", json, "{\"ok\":true}")
+        }
         ("GET", "/api/settings") if header_ok => {
             respond(&mut s, "200 OK", json, &settings_view(ctx))
         }
@@ -2063,6 +2131,28 @@ mod tests {
             matches!(agent_events(done).as_slice(), [AgentEvent::Show("answer", t)] if t == "Born in 1912.")
         );
         assert!(agent_events("not json").is_empty());
+    }
+
+    #[test]
+    fn prefs_keep_only_a_language_tag_and_an_engine_id() {
+        assert_eq!(
+            clean_prefs(r#"{"lang":"it-IT","search":"brave","x":"y"}"#).as_deref(),
+            Some(r#"{"lang":"it-IT","search":"brave"}"#)
+        );
+        assert_eq!(
+            clean_prefs(r#"{"lang":"<script>","search":"Brave!"}"#).as_deref(),
+            Some("{}")
+        );
+        assert!(clean_prefs("nope").is_none());
+    }
+
+    #[test]
+    fn claude_code_names_its_model() {
+        let mut m = local("claude-opus-5-5");
+        m.api = Api::ClaudeCode;
+        assert_eq!(m.label(), "Claude Code · Opus 5.5, your subscription");
+        m.name = "default".into();
+        assert_eq!(m.label(), "Claude Code, your subscription");
     }
 
     #[test]

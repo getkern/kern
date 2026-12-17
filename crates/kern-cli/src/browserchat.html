@@ -99,7 +99,16 @@
   body.voice .side { display: none; }
   .vo { display: none; position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); width: min(720px, 92%);
         flex-direction: column; align-items: center; gap: 10px; pointer-events: none; }
-  body.voice .vo { display: flex; }
+  .vo { display: flex; }
+  body:not(.voice) .vlast { display: none; }
+  .vo #voMic, .vo #voText, .vo #voStop, .vo #voBack { display: none !important; }
+  .vo form.chat { flex: 1; max-width: 820px; border: 0; gap: 8px; align-items: center; }
+  .vo form.chat input { background: #0f1319; border: 1.5px solid #3a4c66; border-radius: 999px; padding: 13px 18px; font-size: 16px; color: #fff; }
+  .vo form.chat input::placeholder { color: #9aa8b8; }
+  .vo form.chat input:focus { border-color: #4a8cff; box-shadow: 0 0 0 3px #4a8cff33; }
+  .vo form.chat button { border-radius: 999px; height: 46px; padding: 0 18px; }
+  .vo form.chat button.icon { width: 46px; padding: 0; font-size: 19px; background: #2a3346; }
+  .vo form.chat button.icon.on { background: #d33; box-shadow: 0 0 0 6px #d3333333; }
   body.voice .badge { display: none; }
   .vo > * { pointer-events: auto; }
   .vb { max-width: 100%; padding: 12px 16px; border-radius: 16px; font-size: 18px; line-height: 1.35; box-shadow: 0 6px 24px rgba(0,0,0,.45); }
@@ -120,7 +129,7 @@
   /* Full screen: the browser takes the window, the chat docks in a bar under it (never over it). */
   .browser { display: flex; flex-direction: column; }
   .browser iframe { flex: 1; height: auto; min-height: 0; }
-  .vo { display: none; position: static; transform: none; width: 100%; left: auto; bottom: auto; background: #151515;
+  .vo { display: flex; position: static; transform: none; width: 100%; left: auto; bottom: auto; background: #151515;
         border-top: 1px solid #2c2c2c; padding: 10px 16px 12px; flex-direction: column; align-items: stretch; gap: 8px; flex: none; }
   body.voice .vo { display: flex; }
   .vlast { display: flex; flex-direction: column; gap: 6px; max-height: 30vh; overflow: auto; }
@@ -137,6 +146,7 @@
     <iframe id="screen" title="The agent's browser" allow="clipboard-read; clipboard-write"></iframe>
     <div class="badge">This is the agent's browser. Click in it to take over.</div>
     <div class="vo" id="vo">
+      <div id="thumbs" style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"></div>
       <div class="vlast">
         <div class="vb you" id="voYou"></div>
         <div class="vs" id="voStatus"></div>
@@ -163,6 +173,8 @@
       <div class="log" id="log"></div>
       <form class="chat" id="form">
         <button type="button" class="icon" id="mic" hidden>🎤</button>
+        <button type="button" class="icon" id="attach" title="Attach an image or a screenshot (or paste one with Ctrl+V)">📎</button>
+        <input type="file" id="attachFile" accept="image/*" multiple hidden>
         <input id="q" autocomplete="off" placeholder="Type here, e.g. find the year Alan Turing was born">
         <button id="go">Go</button>
         <button type="button" class="stop" id="stop" hidden title="Stop the agent now">■ Stop</button>
@@ -256,8 +268,13 @@ $("advCdp").textContent = CFG.cdp;
 $("advClaude").textContent = "claude mcp add kern-browser -- npx -y @playwright/mcp --cdp-endpoint " + CFG.cdp;
 $("advCodex").textContent = "codex mcp add kern-browser -- npx -y @playwright/mcp --cdp-endpoint " + CFG.cdp;
 $("advPy").textContent = 'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n    page = p.chromium.connect_over_cdp("' + CFG.cdp + '").contexts[0].pages[0]\n    page.goto("https://example.com")\n    print(page.title())';
+// ONE place to write, always in sight: the chat's input lives in the bar under the browser, in
+// both layouts; the side panel shows the conversation and the settings.
+document.querySelector(".vo .vrow").insertBefore($("form"), $("voText"));
 let MODEL = CFG.settings; // {provider, api, base, model, label, vision, hasKey} or null
 let VOICE = null; // where speech becomes text, as kern says (null: the browser's own)
+let PREFS = {}; // {lang, search}, kept by kern for the next window
+function savePrefs() { api("/api/prefs", PREFS).catch(() => {}); }
 
 // ---------------------------------------------------------------- search engine
 const ENGINES = [
@@ -270,7 +287,7 @@ const ENGINES = [
   ["qwant", "Qwant", "https://www.qwant.com/?q="],
 ];
 function engine() {
-  const id = localStorage.getItem("kern-search") || "duckduckgo";
+  const id = PREFS.search || "duckduckgo";
   return ENGINES.find((e) => e[0] === id) || ENGINES[0];
 }
 function drawEngines() {
@@ -281,7 +298,7 @@ function drawEngines() {
     const b = document.createElement("button");
     b.className = "btn" + (engine()[0] === id ? "" : " alt");
     b.textContent = name;
-    b.onclick = () => { localStorage.setItem("kern-search", id); drawEngines(); };
+    b.onclick = () => { PREFS.search = id; savePrefs(); drawEngines(); };
     box.appendChild(b);
   }
 }
@@ -291,17 +308,18 @@ drawEngines();
 const LANGS = [["", "Automatic (your browser's)"], ["it-IT", "Italiano"], ["en-US", "English"], ["es-ES", "Español"],
   ["fr-FR", "Français"], ["de-DE", "Deutsch"], ["pt-PT", "Português"]];
 const LANG_NAMES = { it: "Italian", en: "English", es: "Spanish", fr: "French", de: "German", pt: "Portuguese" };
-function lang() { return localStorage.getItem("kern-lang") || navigator.language || "en-US"; }
+function lang() { return PREFS.lang || navigator.language || "en-US"; }
 function langName() { return LANG_NAMES[lang().slice(0, 2)] || "the user's language"; }
 for (const [code, name] of LANGS) {
   const o = document.createElement("option");
   o.value = code; o.textContent = name;
-  if ((localStorage.getItem("kern-lang") || "") === code) o.selected = true;
+  if ((PREFS.lang || "") === code) o.selected = true;
   $("lang").appendChild(o);
 }
 $("lang").onchange = () => {
-  if ($("lang").value) localStorage.setItem("kern-lang", $("lang").value);
-  else localStorage.removeItem("kern-lang");
+  if ($("lang").value) PREFS.lang = $("lang").value;
+  else delete PREFS.lang;
+  savePrefs();
 };
 
 // A provider's error as one plain sentence and, where there is one, the page that fixes it; the
@@ -351,6 +369,48 @@ function add(kind, text) {
   return e;
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------------------------------------------------------------- images you attach
+// A picture or a screenshot (📎, or Ctrl+V into the box) goes with your next request, for a model
+// that sees images; made a JPEG of at most 1600 px on its longest side.
+let attached = []; // [{data (base64 JPEG), w, h, url}]
+function addImage(file) {
+  if (!file || !file.type.startsWith("image/")) return;
+  const img = new Image();
+  img.onload = () => {
+    const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const url = c.toDataURL("image/jpeg", 0.85);
+    attached.push({ data: url.split(",")[1], w: c.width, h: c.height, url });
+    drawThumbs();
+    URL.revokeObjectURL(img.src);
+  };
+  img.src = URL.createObjectURL(file);
+}
+function drawThumbs() {
+  const box = $("thumbs");
+  box.textContent = "";
+  attached.forEach((a, i) => {
+    const w = document.createElement("div");
+    w.style.cssText = "position:relative";
+    const im = document.createElement("img");
+    im.src = a.url; im.style.cssText = "height:56px;border-radius:8px;border:1px solid #3a4c66;display:block";
+    const x = document.createElement("button");
+    x.textContent = "×"; x.title = "Remove";
+    x.style.cssText = "position:absolute;top:-8px;right:-8px;width:22px;height:22px;border-radius:50%;border:0;background:#b33;color:#fff;cursor:pointer;padding:0";
+    x.onclick = () => { attached.splice(i, 1); drawThumbs(); };
+    w.appendChild(im); w.appendChild(x); box.appendChild(w);
+  });
+}
+$("attach").onclick = () => $("attachFile").click();
+$("attachFile").onchange = () => { for (const f of $("attachFile").files) addImage(f); $("attachFile").value = ""; };
+document.addEventListener("paste", (e) => {
+  for (const item of (e.clipboardData && e.clipboardData.items) || []) {
+    if (item.type.startsWith("image/")) { addImage(item.getAsFile()); e.preventDefault(); }
+  }
+});
 
 // ---------------------------------------------------------------- voice mode's overlay
 // The same conversation, shown over the browser: what you said, what the agent is doing, and its
@@ -459,7 +519,7 @@ welcome();
 const PROVIDERS = [
   { id: "claudecode", name: "Claude Code", by: "your subscription", noKey: true,
     note: "Uses the Claude Code on this computer and your Claude plan: no key, no extra cost. It can only use this browser, nothing else on your computer.",
-    models: [["default", "Your plan's default model"], ["sonnet", "Sonnet (fast)"], ["opus", "Opus (strongest)"]] },
+    models: [["default", "Your plan's default model"], ["claude-opus-5-5", "Claude Opus 5.5 (strongest)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (fast)"]] },
   { id: "anthropic", name: "Claude", by: "Anthropic", note: "Very good at using a browser; sees the screen.",
     keyUrl: "https://console.anthropic.com/settings/keys", keyBy: "Anthropic",
     models: [["claude-opus-5-5", "Claude Opus 5.5 (best)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (faster, cheaper)"], ["claude-haiku-5-5", "Claude Haiku 5.5 (fastest, cheapest)"]] },
@@ -1079,6 +1139,9 @@ function chatBody(history) {
   if (MODEL.api === "anthropic") {
     const messages = history.map((m, i) => {
       const content = [{ type: "text", text: m.text }];
+      for (const a of m.attach || []) {
+        content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: a.data } });
+      }
       if (m.image && i === lastImage) {
         content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: m.image.data } });
       }
@@ -1091,6 +1154,12 @@ function chatBody(history) {
     return body;
   }
   const messages = [{ role: "system", content: systemPrompt() }].concat(history.map((m, i) => {
+    if ((m.attach && m.attach.length) || (m.image && i === lastImage)) {
+      const parts = [{ type: "text", text: m.text }];
+      for (const a of m.attach || []) parts.push({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + a.data } });
+      if (m.image && i === lastImage) parts.push({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + m.image.data } });
+      return { role: m.role, content: parts };
+    }
     if (m.image && i === lastImage) {
       return { role: m.role, content: [
         { type: "text", text: m.text },
@@ -1131,7 +1200,7 @@ async function ask(history) {
     if (MODEL.vision && /image input is not supported|does not support image|image_url|vision/i.test(why)) {
       MODEL.vision = false;
       showModel();
-      for (const m of history) delete m.image;
+      for (const m of history) { delete m.image; delete m.attach; }
       return ask(history);
     }
     throw new Error(why);
@@ -1140,7 +1209,11 @@ async function ask(history) {
   const m = text.match(/\{[\s\S]*\}/);
   // A garbled action (it names an "arg" but is not one JSON object) is asked again, not taken as
   // the answer.
-  if (!m) return /"(arg|action)"\s*:/.test(text) ? { action: "invalid", arg: text.slice(0, 200) } : { action: "done", arg: text.trim() };
+  if (!m) {
+    if (/"(arg|action)"\s*:/.test(text)) return { action: "invalid", arg: text.slice(0, 200) };
+    // A plain answer, sometimes written as `done "Ciao!"`: the words only.
+    return { action: "done", arg: text.trim().replace(/^done\s*:?\s*/i, "").replace(/^["']|["']$/g, "").trim() };
+  }
   try {
     return JSON.parse(m[0]);
   } catch (e) {
@@ -1151,6 +1224,7 @@ async function ask(history) {
 // ---------------------------------------------------------------- one goal
 let running = false;
 let stopAsked = false;
+let pendingAttach = [];
 const notes = []; // what the person writes while the agent works, given to it at its next step
 function busy(on) {
   running = on;
@@ -1226,8 +1300,9 @@ async function run(goal, quietYou) {
   try {
     await connect();
     await clearBanners();
-    const first = await observe("Goal: " + goal + "\nThe browser shows " + (await where()));
-    const history = [{ role: "user", ...first }];
+    const first = await observe("Goal: " + goal + "\nThe browser shows " + (await where()) +
+      (pendingAttach.length ? "\nThe user attached " + pendingAttach.length + " image(s): look at them, they are part of the request." : ""));
+    const history = [{ role: "user", ...first, attach: pendingAttach }];
     const tried = new Map();
     let emptyDone = 0;
     let sameRow = 0;
@@ -1305,6 +1380,11 @@ async function refreshModel() {
     const changed = JSON.stringify(MODEL) !== JSON.stringify(r.data.current);
     MODEL = r.data.current;
     VOICE = r.data.voice;
+    if (r.data.prefs && JSON.stringify(r.data.prefs) !== JSON.stringify(PREFS)) {
+      PREFS = r.data.prefs;
+      drawEngines();
+      $("lang").value = PREFS.lang || "";
+    }
     if (changed) { showModel(); voiceHow(); }
     showPill();
     showMics();
@@ -1330,6 +1410,18 @@ async function submit(text) {
   }
   notes.length = 0;
   stopAsked = false;
+  pendingAttach = attached.splice(0);
+  drawThumbs();
+  if (pendingAttach.length) {
+    add("you", "📎 " + pendingAttach.length + " image(s) attached");
+    if (MODEL.api === "claudecode") {
+      add("think idle", "Claude Code cannot receive images here yet (it has no access to your files, on purpose): your text goes without them. Gemini, ChatGPT or Claude with a key see them.");
+      pendingAttach = [];
+    } else if (!MODEL.vision) {
+      add("think idle", "This model does not see images: your text goes without them.");
+      pendingAttach = [];
+    }
+  }
   busy(true);
   await run(goal);
   // Claude Code reads a message only between runs: what was written meanwhile goes next.
@@ -1429,7 +1521,7 @@ function voiceStatus(text, busy) {
   if (voiceMode) setStatus(text, busy);
 }
 function micOn(on) {
-  $("mic").className = on ? "icon on" : "icon";
+  $("mic").className = on || (voiceMode && talking) ? "icon on" : "icon";
   $("voMic").className = on || talking ? "vmic on" : "vmic";
 }
 async function recordAndTranscribe(quiet) {
@@ -1473,7 +1565,7 @@ async function recordAndTranscribe(quiet) {
     const wav = toWav(chunks, rate, 16000);
     try {
       // Automatic: Whisper tells the language by itself (given one, it would translate into it).
-      const chosenLang = (localStorage.getItem("kern-lang") || "").slice(0, 2);
+      const chosenLang = (PREFS.lang || "").slice(0, 2);
       const r = await fetch("/api/transcribe?lang=" + encodeURIComponent(chosenLang), {
         method: "POST", headers: { "X-Kern-Token": CFG.token, "Content-Type": "audio/wav" }, body: wav,
       });
@@ -1502,7 +1594,7 @@ async function recordAndTranscribe(quiet) {
     // recording so far is sent again every 1.5 s, and only shown, never sent to the agent).
     partialBusy = true;
     try {
-      const chosenLang = (localStorage.getItem("kern-lang") || "").slice(0, 2);
+      const chosenLang = (PREFS.lang || "").slice(0, 2);
       const r = await fetch("/api/transcribe?lang=" + encodeURIComponent(chosenLang), {
         method: "POST", headers: { "X-Kern-Token": CFG.token, "Content-Type": "audio/wav" }, body: toWav(chunks, ctx.sampleRate, 16000),
       });
@@ -1628,13 +1720,14 @@ function listen() {
   }
 }
 $("mic").title = "Speak: it stops when you stop.";
-$("mic").onclick = listen;
+$("mic").onclick = () => (voiceMode ? $("voMic").onclick() : listen());
 // The big button turns the conversation on (it then listens, acts, answers and listens again by
 // itself) and off.
 $("voSetup").onclick = openVoiceSetup;
 $("voMic").onclick = () => {
   if (!MODEL) return tab("set");
   talking = !talking;
+  micOn(false);
   if (talking) {
     $("voAns").textContent = "I am listening. Just speak.";
     voiceLoop();
