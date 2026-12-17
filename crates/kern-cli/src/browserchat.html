@@ -352,7 +352,7 @@
 
         <h3>Open Kern Browser in</h3>
         <div id="openChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px"></div>
-        <p class="hint">From the next start. In Chrome (or Chromium, Edge, Brave) it opens as a window of its own, with natural voices and Ctrl+V into the isolated browser; Firefox on Linux has only robotic voices and asks before every paste.</p>
+        <p class="hint">From the next start. Chrome (or Chromium, Edge, Brave, when installed) has natural voices and lets Ctrl+V reach the isolated browser; Firefox on Linux has only robotic voices and asks before every paste.</p>
 
         <h3>Where you type</h3>
         <div id="inputChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px"></div>
@@ -457,9 +457,9 @@ function islandOn() { return voiceMode || PREFS.input === "island"; }
 function drawOpenChoices() {
   const box = $("openChoices");
   box.textContent = "";
-  for (const [id, name] of [["app", "🪟 A Chrome window, when installed"], ["default", "🌐 My default browser"]]) {
+  for (const [id, name] of [["tab", "🗂 A Chrome tab"], ["app", "🪟 A Chrome window of its own"], ["default", "🌐 My default browser"]]) {
     const b = document.createElement("button");
-    b.className = "btn" + ((PREFS.openin || "app") === id ? "" : " alt");
+    b.className = "btn" + ((PREFS.openin || "tab") === id ? "" : " alt");
     b.textContent = name;
     b.onclick = () => { PREFS.openin = id; savePrefs(); drawOpenChoices(); };
     box.appendChild(b);

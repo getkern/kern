@@ -504,8 +504,8 @@ fn keep_browser(ctx: &Ctx, v: &crate::browsercli::Verb, origin: &str) {
     }
 }
 
-/// Open the chat as an app window (no tabs, no address bar) of a Chrome-family browser when this
-/// computer has one: natural voices for the answers ("Google italiano"; Firefox on Linux has only
+/// Open the chat in a Chrome-family browser when this computer has one, as a tab (the default) or
+/// as an app window (no tabs, no address bar): natural voices for the answers ("Google italiano"; Firefox on Linux has only
 /// espeak's), clipboard access without a Paste button, and the window looks like a program.
 /// Settings' "my default browser" (or KERN_BROWSER_OPEN=default) keeps the default browser. False
 /// when none was started.
@@ -542,9 +542,14 @@ fn open_chat_window(url: &str) -> bool {
         else {
             continue;
         };
-        let started = Command::new(bin)
-            .arg(format!("--app={url}"))
-            .arg("--start-maximized")
+        // A tab (the default) or a window of its own ("app": no tabs, no address bar).
+        let mut cmd = Command::new(bin);
+        if chosen.as_deref() == Some("app") {
+            cmd.arg(format!("--app={url}")).arg("--start-maximized");
+        } else {
+            cmd.arg(url);
+        }
+        let started = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -801,7 +806,7 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("sound", &|c| c.is_ascii_lowercase()),
         // Where the browser opens: "engine" (the search engine's page) or "blank".
         ok("start", &|c| c.is_ascii_lowercase()),
-        // Where the chat opens: "app" (a Chrome-family window) or "default".
+        // Where the chat opens: "tab" (a Chrome-family tab), "app" (its own window) or "default".
         ok("openin", &|c| c.is_ascii_lowercase()),
         // The voice conversation: "on" (keeps listening after each answer) or "off".
         ok("listen", &|c| c.is_ascii_lowercase()),
