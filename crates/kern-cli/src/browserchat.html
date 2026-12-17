@@ -242,6 +242,7 @@
   .vstate { display: inline-flex; align-items: center; gap: 8px; width: 190px; box-sizing: border-box; font-size: 12px; color: #fff;
             background: #3a1f24; border: 1px solid #e5484d88; border-radius: 999px; padding: 3px 10px; margin-right: 6px; white-space: nowrap; }
   .vstate.hear { background: #1f3a2a; border-color: #3ddc8488; }
+  .vstate[hidden] { display: none; }
   .vstate .lvl { flex: 1; height: 6px; border-radius: 3px; background: #ffffff22; overflow: hidden; }
   .vstate .lvl i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #3ddc84, #e5e54d, #e5484d); transition: width .15s linear; }
   .formbar { order: 9; flex: 1 1 100%; display: flex; justify-content: center; margin-top: 2px; }
@@ -905,6 +906,8 @@ function explained(el, raw, prefix) {
 
 function add(kind, text) {
   mirror(kind, text);
+  // Once a request goes with an AI chosen, the "choose the AI" card has done its job.
+  if (kind === "you" && MODEL) log.querySelectorAll(".warn, .warn + .think").forEach((el) => el.remove());
   const e = document.createElement("div");
   e.className = kind;
   e.textContent = text;
