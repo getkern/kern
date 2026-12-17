@@ -2556,10 +2556,13 @@ async function bargeIn() {
     for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
     const rms = Math.sqrt(sum / d.length);
     if (performance.now() - t0 < 300) { floor = (floor * n + rms) / (n + 1); n++; return; }
-    // MEASURED by its owner: "basta" over the answer did not cut it at 0.06 and 450 ms.
-    if (rms > Math.max(0.03, floor * 2.5)) loudMs += (d.length / ctx.sampleRate) * 1000;
-    else loudMs = Math.max(0, loudMs - 30);
-    if (loudMs >= 300) { end(); hush(); setTimeout(voiceLoop, 100); }
+    // MEASURED by its owner: "basta" over the answer did not cut it at 0.06 then 0.03. The echo
+    // canceller lowers the voice a lot while the speakers play, so the bar follows what comes in
+    // meanwhile (a slow average of it) and a voice clearly above it, even a soft one, cuts.
+    floor = floor * 0.995 + Math.min(rms, floor * 3 + 0.002) * 0.005;
+    if (rms > Math.max(0.012, floor * 2.2)) loudMs += (d.length / ctx.sampleRate) * 1000;
+    else loudMs = Math.max(0, loudMs - 25);
+    if (loudMs >= 250) { end(); hush(); setTimeout(voiceLoop, 100); }
   };
   src.connect(proc);
   proc.connect(ctx.destination);
