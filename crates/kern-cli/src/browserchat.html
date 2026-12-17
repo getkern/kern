@@ -1412,35 +1412,49 @@ setInterval(async () => {
 let lastHostClip = null;
 // Only where reading the clipboard is already allowed: Firefox shows its own "Paste" button for
 // every read (and has no such permission to ask about), so there it is not tried.
-// Chrome asks once (its own permission bubble), then remembers.
-let clipAsked = false;
-async function hostClipAllowed() {
-  let state;
-  try { state = (await navigator.permissions.query({ name: "clipboard-read" })).state; }
-  catch (e) { return false; }
-  if (state === "granted") return true;
-  if (state === "prompt" && !clipAsked) { clipAsked = true; return true; }
-  return false;
+// Chrome asks once, at your first click or key in this page (a permission bubble), then remembers.
+// Firefox has no such permission (it shows a Paste button at every read): there nothing is read.
+async function clipState() {
+  try { return (await navigator.permissions.query({ name: "clipboard-read" })).state; }
+  catch (e) { return "none"; }
 }
+let clipAsked = false;
+async function askClipOnce() {
+  if (clipAsked || !navigator.clipboard || !navigator.clipboard.readText) return;
+  clipAsked = true;
+  if ((await clipState()) !== "prompt") return;
+  navigator.clipboard.readText().then((t) => { lastHostClip = null; pushHostClip(); }, () => {});
+}
+document.addEventListener("pointerdown", askClipOnce, true);
+document.addEventListener("keydown", askClipOnce, true);
 // A slow answer (the browser busy with the agent's step) never holds up what you type.
 function within(ms, promise, fallback) {
   return Promise.race([promise, new Promise((r) => setTimeout(() => r(fallback), ms))]);
 }
-$("screen").addEventListener("mouseenter", async () => {
-  if (!document.hasFocus() || !navigator.clipboard || !navigator.clipboard.readText) return;
-  if (!(await hostClipAllowed())) return;
-  let text = "";
-  try { text = await navigator.clipboard.readText(); } catch (e) { return; }
-  if (!text || text === lastHostClip) return;
-  lastHostClip = text;
+// MEASURED: with the permission given, the page reads this computer's clipboard also while the
+// isolated browser has the focus; so it is looked at every 0.8 s while this window is in front,
+// and what you copied anywhere is in the isolated browser's clipboard by the time you press Ctrl+V.
+let pushing = false;
+async function pushHostClip() {
+  if (pushing || !document.hasFocus() || !navigator.clipboard || !navigator.clipboard.readText) return;
+  if ((await clipState()) !== "granted") return;
+  pushing = true;
   try {
-    await connect();
-    await cdp("Browser.grantPermissions", { permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] }).catch(() => {});
-    await cdp("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
-    await cdp("Runtime.evaluate", { expression: "navigator.clipboard && navigator.clipboard.writeText(" + JSON.stringify(text) + ")", awaitPromise: true, userGesture: true });
-    lastRemoteClip = text;
-  } catch (e) { /* a page with no clipboard (about:blank): Ctrl+V there keeps its own */ }
-});
+    const text = await navigator.clipboard.readText();
+    if (text && text !== lastHostClip) {
+      await connect();
+      await cdp("Browser.grantPermissions", { permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] }).catch(() => {});
+      await cdp("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+      const r = await cdp("Runtime.evaluate", { expression: "navigator.clipboard ? navigator.clipboard.writeText(" + JSON.stringify(text) + ").then(() => true) : false", awaitPromise: true, userGesture: true, returnByValue: true });
+      // Remembered only once it is there: a page with no clipboard (about:blank) is tried again
+      // when you open a site.
+      if (r && r.result && r.result.value === true) { lastHostClip = text; lastRemoteClip = text; }
+    }
+  } catch (e) { /* tried again in a moment */ }
+  pushing = false;
+}
+$("screen").addEventListener("mouseenter", pushHostClip);
+setInterval(pushHostClip, 800);
 window.addEventListener("focus", async () => {
   const theirs = await within(1500, remoteClip(), "");
   if (!theirs || theirs === lastRemoteClip) return;
