@@ -1066,7 +1066,12 @@ function showPill() {
   if (!pill) return;
   pill.className = MODEL ? "pill" : "pill none";
   $("pillText").textContent = (MODEL ? MODEL.label.split(",")[0] : "no AI chosen") + " ▾";
-  $("pillEar").textContent = MODEL ? "· voice: " + (VOICE ? VOICE.split(" (")[0] : "off") : "";
+  // Who hears and who reads, apart: "🔇 silent" when the answers are not read aloud.
+  const hears = VOICE ? VOICE.split(" (")[0].replace(/^OpenRouter · (\w+\/)?/, "") : "no voice";
+  const reads = PREFS.speaker === "off" ? "🔇 silent"
+    : SPEAKER ? "🔊 " + SPEAKER.split(" (")[0].replace(/^OpenRouter · (\w+\/)?/, "")
+    : "🔊 computer voice";
+  $("pillEar").textContent = MODEL ? "· 👂 " + hears + " · " + reads : "";
 }
 function showModel() {
   showPill();
