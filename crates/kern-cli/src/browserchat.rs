@@ -671,14 +671,11 @@ fn open_chat_window(url: &str) -> bool {
         else {
             continue;
         };
-        // A window of its own (the default: in a tab, Chrome's bar sat over the isolated
-        // browser's own, two bars, MEASURED by its owner as useless) or a tab, when chosen.
+        // Always a window of its own: in a tab, Chrome's bar sat over the isolated browser's
+        // own (two bars, MEASURED by its owner as ugly and useless). A "tab" saved before is
+        // taken as a window too.
         let mut cmd = Command::new(bin);
-        if chosen.as_deref() != Some("tab") {
-            cmd.arg(format!("--app={url}")).arg("--start-maximized");
-        } else {
-            cmd.arg(url);
-        }
+        cmd.arg(format!("--app={url}")).arg("--start-maximized");
         let started = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())

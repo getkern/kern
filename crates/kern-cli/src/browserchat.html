@@ -511,9 +511,9 @@ function islandOn() { return voiceMode || PREFS.input === "island"; }
 function drawOpenChoices() {
   const box = $("openChoices");
   box.textContent = "";
-  for (const [id, name] of [["app", "🪟 A window of its own (one address bar)"], ["tab", "🗂 A Chrome tab"], ["default", "🌐 My default browser"]]) {
+  for (const [id, name] of [["app", "🪟 A window of its own (one address bar)"], ["default", "🌐 My default browser"]]) {
     const b = document.createElement("button");
-    b.className = "btn" + ((PREFS.openin || "app") === id ? "" : " alt");
+    b.className = "btn" + ((PREFS.openin === "default" ? "default" : "app") === id ? "" : " alt");
     b.textContent = name;
     b.onclick = () => { PREFS.openin = id; savePrefs(); drawOpenChoices(); };
     box.appendChild(b);
