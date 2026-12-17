@@ -219,6 +219,21 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     // A WINDOW CLOSED THE HARD WAY leaves its browser ended under the same name, and the start
     // would refuse the name: what a person did last time is not theirs to clean up.
     crate::browsercli::forget_ended(CHAT_BROWSER);
+    // A WINDOW STILL OPEN elsewhere keeps its browser; one whose window is gone (a terminal closed,
+    // its watcher gone with it) left a browser nobody drives, which is removed and started again.
+    if crate::registry::find(CHAT_BROWSER).is_some() {
+        if chat_window_alive() {
+            eprintln!(
+                "kern: Kern Browser is already open in another terminal; close it there with Ctrl-C, \
+                 then run `kern browser` again"
+            );
+            return Ok(1);
+        }
+        let _ = crate::browsercli::run(&crate::browsercli::Verb {
+            action: crate::browsercli::Action::Rm(vec![CHAT_BROWSER.to_string()]),
+            ..crate::browsercli::Verb::default()
+        });
+    }
     let Some(up) = start_browser(v, &origin)? else {
         // The start said why on stderr (a browser of that name running, no user namespace, ...).
         return Ok(1);
@@ -278,6 +293,34 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         });
     }
     Ok(0)
+}
+
+/// Whether a chat window drives [`CHAT_BROWSER`] now: the `--close-with` watcher it left
+/// (`kern browser __watch kern-browser OWNER_PID OWNER_START ...`) runs, and its owner is alive.
+fn chat_window_alive() -> bool {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    dir.filter_map(Result::ok).any(|e| {
+        let Ok(raw) = std::fs::read(e.path().join("cmdline")) else {
+            return false;
+        };
+        let args: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
+        args.windows(4).any(|w| match w {
+            [watch, name, pid, start]
+                if *watch == b"__watch" && *name == CHAT_BROWSER.as_bytes() =>
+            {
+                let pid = std::str::from_utf8(pid)
+                    .ok()
+                    .and_then(|p| p.parse::<i32>().ok());
+                let start = std::str::from_utf8(start)
+                    .ok()
+                    .and_then(|p| p.parse::<u64>().ok());
+                matches!((pid, start), (Some(p), Some(st)) if crate::registry::is_alive(p, st))
+            }
+            _ => false,
+        })
+    })
 }
 
 /// The browser's addresses, as `kern browser --json` prints them.
