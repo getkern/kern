@@ -15,8 +15,13 @@
   .browser iframe { width: 100%; height: 100%; border: 0; display: block; }
   .badge { position: absolute; left: 12px; bottom: 12px; background: rgba(0,0,0,.72); color: #fff; font-size: 12px;
            padding: 6px 10px; border-radius: 6px; pointer-events: none; }
-  .side { width: 380px; background: #161616; display: flex; flex-direction: column; border-left: 1px solid #333; flex: none; }
-  .head { padding: 14px; border-bottom: 1px solid #333; }
+  .side { width: 390px; background: #161616; display: flex; flex-direction: column; border-left: 1px solid #333; flex: none; min-height: 0; }
+  .tabs { display: flex; border-bottom: 1px solid #333; flex: none; }
+  .tabs button { flex: 1; background: none; border: 0; color: #aaa; padding: 11px; font-size: 14px; cursor: pointer; border-bottom: 2px solid transparent; }
+  .tabs button.on { color: #fff; border-bottom-color: #2f6feb; }
+  .pane { display: none; flex: 1; flex-direction: column; min-height: 0; }
+  .pane.on { display: flex; }
+  .head { padding: 12px 14px; border-bottom: 1px solid #333; }
   .head b { font-size: 16px; }
   .head .m { margin-top: 6px; font-size: 13px; color: #9fd39f; }
   .head .m.none { color: #e0b060; }
@@ -31,18 +36,34 @@
         padding: 9px 11px; border-radius: 8px; margin: 6px 0; cursor: pointer; font-size: 14px; }
   .ex:hover { border-color: #2f6feb; }
   .warn { background: #3a2f12; border: 1px solid #6b5521; padding: 12px; border-radius: 10px; line-height: 1.45; }
-  .warn a { color: #8ab4ff; }
-  .code { background: #000; color: #9fd39f; font: 12px ui-monospace, monospace; padding: 8px; border-radius: 6px; margin-top: 6px; word-break: break-all; user-select: all; }
-  form { display: flex; border-top: 1px solid #333; flex: none; }
-  input { flex: 1; min-width: 0; padding: 15px; border: 0; background: #1c1c1c; color: #fff; font-size: 15px; outline: 0; }
-  input:disabled { color: #777; }
-  form button { padding: 0 14px; border: 0; background: #2f6feb; color: #fff; font-size: 15px; cursor: pointer; }
-  form button.stop { background: #b33; }
-  form button.icon { background: #262626; font-size: 18px; }
-  form button.icon.on { background: #b33; }
-  form button:disabled { background: #333; color: #777; cursor: default; }
+  .warn button, .btn { background: #2f6feb; color: #fff; border: 0; padding: 8px 14px; border-radius: 6px; font-size: 14px; cursor: pointer; }
+  .btn.alt { background: #333; }
+  a { color: #8ab4ff; }
+  form.chat { display: flex; border-top: 1px solid #333; flex: none; }
+  form.chat input { flex: 1; min-width: 0; padding: 15px; border: 0; background: #1c1c1c; color: #fff; font-size: 15px; outline: 0; }
+  form.chat input:disabled { color: #777; }
+  form.chat button { padding: 0 14px; border: 0; background: #2f6feb; color: #fff; font-size: 15px; cursor: pointer; }
+  form.chat button.stop { background: #b33; }
+  form.chat button.icon { background: #262626; font-size: 18px; }
+  form.chat button.icon.on { background: #b33; }
+  form.chat button:disabled { background: #333; color: #777; cursor: default; }
   .foot { display: flex; justify-content: space-between; font-size: 12px; color: #888; padding: 6px 10px; flex: none; }
   .foot label { cursor: pointer; }
+  .set { flex: 1; overflow: auto; padding: 14px; line-height: 1.45; }
+  .set h3 { margin: 18px 0 8px; font-size: 15px; }
+  .set h3:first-child { margin-top: 0; }
+  .choice { display: block; background: #202020; border: 1px solid #333; border-radius: 8px; padding: 9px 11px; margin: 6px 0; cursor: pointer; }
+  .choice.on { border-color: #2f6feb; background: #1d2a40; }
+  .choice b { display: block; }
+  .choice span { font-size: 13px; color: #aaa; }
+  .set label.f { display: block; font-size: 13px; color: #bbb; margin: 12px 0 4px; }
+  .set input[type=text], .set input[type=password], .set select { width: 100%; padding: 9px; background: #0e0e0e; color: #fff; border: 1px solid #333; border-radius: 6px; font-size: 14px; }
+  .hint { font-size: 12px; color: #999; margin-top: 4px; }
+  .row { display: flex; gap: 8px; margin-top: 14px; align-items: center; }
+  .result { font-size: 13px; margin-top: 10px; }
+  .result.ok { color: #9fd39f; } .result.bad { color: #f08080; }
+  .info { background: #1b1b1b; border: 1px solid #2c2c2c; border-radius: 8px; padding: 10px 12px; font-size: 13px; color: #ccc; }
+  .info p { margin: 6px 0; }
 </style>
 
 <div class="title"><b>Kern Browser</b><span class="lock">isolated: runs in a kern container</span></div>
@@ -52,16 +73,40 @@
     <div class="badge">This is the agent's browser. Click in it to take over.</div>
   </div>
   <div class="side">
-    <div class="head"><b>What should the agent do?</b>
-      <div class="m" id="model"></div>
-      <div class="s" id="reach"></div></div>
-    <div class="log" id="log"></div>
-    <form id="form">
-      <button type="button" class="icon" id="mic" title="Speak" hidden>🎤</button>
-      <input id="q" autocomplete="off" placeholder="Type here, e.g. find the year Alan Turing was born">
-      <button id="go">Go</button>
-    </form>
-    <div class="foot"><label><input type="checkbox" id="speak"> read answers aloud</label><span>Ctrl-C in the terminal closes it</span></div>
+    <div class="tabs"><button id="tabChat" class="on">Chat</button><button id="tabSet">⚙ Settings</button></div>
+
+    <div class="pane on" id="paneChat">
+      <div class="head"><b>What should the agent do?</b>
+        <div class="m" id="model"></div>
+        <div class="s" id="reach"></div></div>
+      <div class="log" id="log"></div>
+      <form class="chat" id="form">
+        <button type="button" class="icon" id="mic" hidden>🎤</button>
+        <input id="q" autocomplete="off" placeholder="Type here, e.g. find the year Alan Turing was born">
+        <button id="go">Go</button>
+      </form>
+      <div class="foot"><label><input type="checkbox" id="speak"> read answers aloud</label><span>Ctrl-C in the terminal closes it</span></div>
+    </div>
+
+    <div class="pane" id="paneSet">
+      <div class="set">
+        <h3>Which AI drives the browser?</h3>
+        <div id="choices"></div>
+        <div id="fields"></div>
+        <div class="row"><button class="btn alt" id="test">Test</button><button class="btn" id="save">Save and use</button></div>
+        <div class="result" id="result"></div>
+
+        <h3>What is this?</h3>
+        <div class="info">
+          <p><b>The browser on the left is isolated.</b> It runs in a kern container on this computer, apart from your files, your own browser and your logins. It can reach: <span id="reach2"></span>.</p>
+          <p><b>The AI only drives it.</b> It reads the page (or looks at it, if it can see images), then clicks and types, one step at a time. You see every step in the chat and can take over by clicking in the browser.</p>
+          <p><b>Your key stays on this computer</b>, in <code id="keyFile"></code>, readable only by you. It is sent only to the company you chose, never to this page or to any site.</p>
+          <p><b>Online AIs bill you per use</b> on your account with them. An AI on this computer is free and private.</p>
+          <p><b>The microphone</b> uses your browser's own speech recognition: the first time, your browser may download its voice model (about 750 MB). Nothing is downloaded unless you press 🎤.</p>
+          <p><b>To stop:</b> Ctrl-C in the terminal where you typed <code>kern browser</code>. The browser goes away with it.</p>
+        </div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -72,6 +117,9 @@ const $ = (id) => document.getElementById(id);
 const log = $("log");
 $("screen").src = CFG.desktop;
 $("reach").textContent = "reaches: " + CFG.reach;
+$("reach2").textContent = CFG.reach;
+$("keyFile").textContent = CFG.keyFile;
+let MODEL = CFG.settings; // {provider, api, base, model, label, vision, hasKey} or null
 
 function add(kind, text) {
   const e = document.createElement("div");
@@ -81,48 +129,241 @@ function add(kind, text) {
   log.scrollTop = log.scrollHeight;
   return e;
 }
-function addHTML(html) {
-  const e = document.createElement("div");
-  e.innerHTML = html;
-  log.appendChild(e);
-  log.scrollTop = log.scrollHeight;
-  return e;
-}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const api = (path, body) => fetch(path, {
+  method: body === undefined ? "GET" : "POST",
+  headers: { "X-Kern-Token": CFG.token, "Content-Type": "application/json" },
+  body: body === undefined ? undefined : JSON.stringify(body),
+}).then(async (r) => ({ ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) }));
 
-// ---------------------------------------------------------------- the first screen
-const EXAMPLES = [
+// ---------------------------------------------------------------- tabs
+function tab(which) {
+  $("tabChat").className = which === "chat" ? "on" : "";
+  $("tabSet").className = which === "set" ? "on" : "";
+  $("paneChat").className = "pane" + (which === "chat" ? " on" : "");
+  $("paneSet").className = "pane" + (which === "set" ? " on" : "");
+  if (which === "set") loadSettings();
+}
+$("tabChat").onclick = () => tab("chat");
+$("tabSet").onclick = () => tab("set");
+
+// ---------------------------------------------------------------- the chat's first screen
+const EXAMPLES_TEXT = [
   "Find on Wikipedia the year Alan Turing was born",
   "Open Hacker News and tell me the title of the top story",
   "On Wikipedia, find who invented the World Wide Web",
 ];
-if (CFG.model) {
-  $("model").textContent = "● " + CFG.modelLabel;
+const EXAMPLES_VISION = [
+  "Open https://jonv11.github.io/jonv11-solitaire-onepager/ and play solitaire",
+  "Find on Wikipedia the year Alan Turing was born",
+  "Open Hacker News and tell me the title of the top story",
+];
+function showModel() {
+  const m = $("model");
+  if (MODEL) {
+    m.textContent = "● " + MODEL.label + (MODEL.vision ? " · sees the screen" : " · reads the page");
+    m.className = "m";
+  } else {
+    m.textContent = "○ no AI chosen yet";
+    m.className = "m none";
+  }
+  $("q").disabled = !MODEL;
+  $("go").disabled = !MODEL;
+}
+function welcome() {
+  log.textContent = "";
+  if (!MODEL) {
+    const w = document.createElement("div");
+    w.className = "warn";
+    w.innerHTML = "<b>Choose the AI that drives this browser.</b><br><br>" +
+      "• <b>Claude, ChatGPT or Gemini</b>: paste your key, it works at once and can play games.<br>" +
+      "• <b>An AI on this computer</b>: free and private, with Ollama or LM Studio.<br><br>";
+    const b = document.createElement("button");
+    b.textContent = "Open the settings";
+    b.onclick = () => tab("set");
+    w.appendChild(b);
+    log.appendChild(w);
+    const p = document.createElement("div");
+    p.className = "think";
+    p.textContent = "Meanwhile you can use the browser yourself, on the left.";
+    log.appendChild(p);
+    return;
+  }
   add("ai", "Hi! Tell me what to do in this browser, in your own words. Try one:");
-  for (const ex of EXAMPLES) {
+  for (const ex of (MODEL.vision ? EXAMPLES_VISION : EXAMPLES_TEXT)) {
     const b = document.createElement("button");
     b.className = "ex";
     b.textContent = ex;
     b.onclick = () => submit(ex);
     log.appendChild(b);
   }
-} else {
-  $("model").textContent = "○ no AI model found";
-  $("model").className = "m none";
-  $("q").disabled = true;
-  $("go").disabled = true;
-  addHTML(
-    '<div class="warn"><b>To let an AI drive this browser, pick one:</b><br><br>' +
-    "<b>A. A free AI on this computer</b> (private, no account)<br>" +
-    '1. Install Ollama from <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download</a><br>' +
-    "2. In a terminal, download a model:" +
-    '<div class="code">ollama pull qwen2.5:7b</div>' +
-    "3. Close this window (Ctrl-C) and run <code>kern browser</code> again.<br><br>" +
-    "<b>B. Claude Code or Codex</b>, through Playwright MCP: start a named browser with " +
-    "<code>kern browser web --open</code>, it prints the one line to run.<br><br>" +
-    "You can already use the browser yourself, on the left.</div>"
-  );
 }
+showModel();
+welcome();
+
+// ---------------------------------------------------------------- settings
+const PROVIDERS = [
+  { id: "anthropic", name: "Claude", by: "Anthropic", note: "Very good at using a browser; sees the screen.",
+    keyUrl: "https://console.anthropic.com/settings/keys", keyBy: "Anthropic",
+    models: [["claude-opus-5-5", "Claude Opus 5.5 (best)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (faster, cheaper)"], ["claude-haiku-5-5", "Claude Haiku 5.5 (fastest, cheapest)"]] },
+  { id: "openai", name: "ChatGPT", by: "OpenAI", note: "Sees the screen.",
+    keyUrl: "https://platform.openai.com/api-keys", keyBy: "OpenAI", models: [["gpt-4.1-mini", "gpt-4.1-mini"]], free: true },
+  { id: "google", name: "Gemini", by: "Google", note: "Sees the screen.",
+    keyUrl: "https://aistudio.google.com/apikey", keyBy: "Google", models: [["gemini-2.5-flash", "gemini-2.5-flash"]], free: true },
+  { id: "openrouter", name: "OpenRouter", by: "many models with one key", note: "Write the model's name as OpenRouter lists it.",
+    keyUrl: "https://openrouter.ai/keys", keyBy: "OpenRouter", models: [], free: true },
+  { id: "local", name: "On this computer", by: "free and private", note: "Ollama, LM Studio or llama-server running here." },
+  { id: "custom", name: "Another server", by: "any OpenAI-compatible address", note: "For a server on your network or a company gateway." },
+];
+let chosen = null;
+let localList = [];
+async function loadSettings() {
+  const r = await api("/api/settings");
+  if (r.ok) {
+    MODEL = r.data.current;
+    localList = r.data.local || [];
+  }
+  chosen = chosen || (MODEL ? MODEL.provider : (localList.length ? "local" : "anthropic"));
+  if (chosen === "env") chosen = "custom";
+  drawChoices();
+}
+function drawChoices() {
+  const box = $("choices");
+  box.textContent = "";
+  for (const p of PROVIDERS) {
+    const c = document.createElement("div");
+    c.className = "choice" + (p.id === chosen ? " on" : "");
+    const b = document.createElement("b");
+    b.textContent = p.name + " · " + p.by;
+    const s = document.createElement("span");
+    s.textContent = p.id === "local"
+      ? (localList.length ? localList.length + " found here. " + p.note : "None found here. " + p.note)
+      : p.note;
+    c.appendChild(b);
+    c.appendChild(s);
+    c.onclick = () => { chosen = p.id; $("result").textContent = ""; drawChoices(); };
+    box.appendChild(c);
+  }
+  drawFields();
+}
+function field(label, input, hintHTML) {
+  const wrap = document.createElement("div");
+  const l = document.createElement("label");
+  l.className = "f";
+  l.textContent = label;
+  wrap.appendChild(l);
+  wrap.appendChild(input);
+  if (hintHTML) {
+    const h = document.createElement("div");
+    h.className = "hint";
+    h.innerHTML = hintHTML;
+    wrap.appendChild(h);
+  }
+  return wrap;
+}
+function drawFields() {
+  const f = $("fields");
+  f.textContent = "";
+  const p = PROVIDERS.find((x) => x.id === chosen);
+  const same = MODEL && MODEL.provider === chosen;
+  if (chosen === "local") {
+    if (!localList.length) {
+      const d = document.createElement("div");
+      d.className = "info";
+      d.innerHTML = "<p>No AI is running on this computer yet. The simplest way:</p>" +
+        '<p>1. Install <a href="https://ollama.com/download" target="_blank" rel="noopener">Ollama</a>.</p>' +
+        "<p>2. In a terminal: <code>ollama pull qwen2.5vl:7b</code> (sees the screen, about 6 GB) or <code>ollama pull qwen2.5:7b</code> (reads only, about 5 GB).</p>" +
+        "<p>3. Come back here and press Look again.</p>";
+      f.appendChild(d);
+      const again = document.createElement("button");
+      again.className = "btn alt";
+      again.textContent = "Look again";
+      again.style.marginTop = "8px";
+      again.onclick = loadSettings;
+      f.appendChild(again);
+      return;
+    }
+    const sel = document.createElement("select");
+    sel.id = "fModel";
+    for (const m of localList) {
+      const o = document.createElement("option");
+      o.value = JSON.stringify({ base: m.base, model: m.model });
+      o.textContent = m.label + (m.vision ? " (sees the screen)" : " (reads the page)");
+      if (same && MODEL.model === m.model) o.selected = true;
+      sel.appendChild(o);
+    }
+    f.appendChild(field("Model", sel));
+    return;
+  }
+  if (chosen === "custom") {
+    const base = document.createElement("input");
+    base.type = "text"; base.id = "fBase"; base.placeholder = "https://... or http://192.168.1.10:11434/v1";
+    if (same) base.value = MODEL.base;
+    f.appendChild(field("Server address", base, "Ends in /v1 for most servers."));
+  }
+  const key = document.createElement("input");
+  key.type = "password"; key.id = "fKey"; key.autocomplete = "off";
+  key.placeholder = same && MODEL.hasKey ? "kept (leave empty to keep it)" : "paste your key here";
+  const keyHint = p.keyUrl
+    ? 'No key yet? <a href="' + p.keyUrl + '" target="_blank" rel="noopener">Get one from ' + p.keyBy + "</a>."
+    : "Leave empty if the server needs none.";
+  f.appendChild(field("API key", key, keyHint));
+  let modelInput;
+  if (p.models && p.models.length && !p.free) {
+    modelInput = document.createElement("select");
+    for (const [id, name] of p.models) {
+      const o = document.createElement("option");
+      o.value = id; o.textContent = name;
+      if (same && MODEL.model === id) o.selected = true;
+      modelInput.appendChild(o);
+    }
+  } else {
+    modelInput = document.createElement("input");
+    modelInput.type = "text";
+    modelInput.placeholder = p.models && p.models[0] ? p.models[0][0] : "the model's name";
+    modelInput.value = same ? MODEL.model : (p.models && p.models[0] ? p.models[0][0] : "");
+  }
+  modelInput.id = "fModel";
+  f.appendChild(field("Model", modelInput, p.free ? "You can write any model name this service offers." : ""));
+}
+function settingsBody() {
+  const m = $("fModel");
+  if (!m) return null;
+  const body = { provider: chosen };
+  if (chosen === "local") {
+    const v = JSON.parse(m.value);
+    body.base = v.base; body.model = v.model;
+  } else {
+    body.model = m.value.trim();
+  }
+  if ($("fBase")) body.base = $("fBase").value.trim();
+  if ($("fKey") && $("fKey").value.trim()) body.key = $("fKey").value.trim();
+  return body;
+}
+function result(text, ok) {
+  $("result").textContent = text;
+  $("result").className = "result " + (ok ? "ok" : "bad");
+}
+$("test").onclick = async () => {
+  const body = settingsBody();
+  if (!body) return result("Choose a model first.", false);
+  result("Asking the AI…", true);
+  const r = await api("/api/test", body);
+  if (r.data.ok) result("It works. The AI answered: " + r.data.said, true);
+  else result("It did not work: " + (r.data.error || "error " + r.status), false);
+};
+$("save").onclick = async () => {
+  const body = settingsBody();
+  if (!body) return result("Choose a model first.", false);
+  const r = await api("/api/settings", body);
+  if (!r.ok) return result("Not saved: " + (r.data.error || "error " + r.status), false);
+  MODEL = r.data.current;
+  localList = r.data.local || [];
+  result("Saved. The chat now uses " + MODEL.label + ".", true);
+  showModel();
+  welcome();
+  setTimeout(() => tab("chat"), 700);
+};
 
 // ---------------------------------------------------------------- the DevTools connection
 let ws = null;
@@ -187,16 +428,21 @@ async function where() {
     return "a page that is loading";
   }
 }
+async function screenshot() {
+  const size = await evaluate(() => [innerWidth, innerHeight]);
+  const shot = await cdp("Page.captureScreenshot", { format: "jpeg", quality: 60 });
+  return { data: shot.data, w: size[0], h: size[1] };
+}
 
 // ---------------------------------------------------------------- what the agent can do
-// Each runs in the agent's page. They find things by what a person sees: the visible text of a
+// These run in the agent's page. They find things by what a person sees: the visible text of a
 // link or button, the label or placeholder of a field.
 function findClickable(text) {
   const want = text.trim().toLowerCase();
   const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 2 && r.height > 2; };
   const label = (el) => (el.innerText || el.value || el.getAttribute("aria-label") || el.title || "").trim();
   const sel = "a,button,input[type=submit],input[type=button],[role=button],[role=link],[role=tab],[role=menuitem],summary,label,[onclick]";
-  let els = [...document.querySelectorAll(sel)].filter(seen);
+  const els = [...document.querySelectorAll(sel)].filter(seen);
   let hit = els.find((el) => label(el).toLowerCase() === want)
          || els.find((el) => label(el).toLowerCase().includes(want));
   if (!hit) {
@@ -226,15 +472,49 @@ function focusField(name) {
 }
 function readPage() {
   const root = document.querySelector("main, article, [role=main], #content") || document.body;
-  const parts = [...root.querySelectorAll("h1,h2,h3,p,li,td,th,a.storylink,.titleline")]
+  const parts = [...root.querySelectorAll("h1,h2,h3,p,li,td,th,.titleline")]
     .map((e) => (e.innerText || "").trim()).filter((t) => t.length > 2);
   const text = parts.length ? parts.join("\n") : (document.body.innerText || "");
   return text.replace(/\n{2,}/g, "\n").slice(0, 3500);
 }
+function showMark(x, y) {
+  // A red ring where the agent clicks, drawn over the page for a moment, so you see it act.
+  const d = document.createElement("div");
+  d.style.cssText = "position:fixed;left:" + (x - 14) + "px;top:" + (y - 14) + "px;width:22px;height:22px;" +
+    "border:3px solid #ff3b3b;border-radius:50%;z-index:2147483647;pointer-events:none;transition:opacity .9s";
+  document.documentElement.appendChild(d);
+  setTimeout(() => { d.style.opacity = "0"; }, 500);
+  setTimeout(() => d.remove(), 1500);
+}
 
+async function mouse(type, x, y, buttons) {
+  await cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: 1 });
+}
 async function click(x, y) {
-  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
-    await cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  await evaluate(showMark, x, y).catch(() => {});
+  await mouse("mouseMoved", x, y, 0);
+  await mouse("mousePressed", x, y, 1);
+  await mouse("mouseReleased", x, y, 0);
+}
+async function drag(x1, y1, x2, y2) {
+  await evaluate(showMark, x1, y1).catch(() => {});
+  await mouse("mouseMoved", x1, y1, 0);
+  await mouse("mousePressed", x1, y1, 1);
+  for (let i = 1; i <= 12; i++) {
+    await mouse("mouseMoved", x1 + ((x2 - x1) * i) / 12, y1 + ((y2 - y1) * i) / 12, 1);
+    await sleep(25);
+  }
+  await mouse("mouseReleased", x2, y2, 0);
+  await evaluate(showMark, x2, y2).catch(() => {});
+}
+const numbers = (s) => (String(s).match(/-?\d+(\.\d+)?/g) || []).map(Number);
+const KEYS = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Space: 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PageDown: 34, PageUp: 33 };
+async function key(name) {
+  const k = Object.keys(KEYS).find((x) => x.toLowerCase() === String(name).toLowerCase()) || "Enter";
+  const code = KEYS[k];
+  for (const type of ["keyDown", "keyUp"]) {
+    await cdp("Input.dispatchKeyEvent", { type, key: k === "Space" ? " " : k, code: k === "Space" ? "Space" : k,
+      windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, text: type === "keyDown" && k === "Enter" ? "\r" : undefined });
   }
 }
 
@@ -254,17 +534,37 @@ async function act(step) {
     await settle();
     return "clicked '" + hit.label + "'; now at " + (await where());
   }
+  if (a === "click_at") {
+    const [x, y] = numbers(arg);
+    if (x === undefined || y === undefined) return "click_at needs \"x,y\"";
+    await click(x, y);
+    await sleep(600);
+    return "clicked at " + x + "," + y;
+  }
+  if (a === "drag") {
+    const [x1, y1, x2, y2] = numbers(arg);
+    if (y2 === undefined) return "drag needs \"x1,y1,x2,y2\"";
+    await drag(x1, y1, x2, y2);
+    await sleep(600);
+    return "dragged from " + x1 + "," + y1 + " to " + x2 + "," + y2;
+  }
   if (a === "type") {
     const field = await evaluate(focusField, arg);
     if (!field) return "no text field on this page";
-    await cdp("Input.insertText", { text: String(step.text ?? "") });
-    for (const type of ["keyDown", "keyUp"]) {
-      await cdp("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: type === "keyDown" ? "\r" : undefined });
-    }
+    // A model that writes the key's name means the key: it is pressed below, not typed.
+    const words = String(step.text ?? "").replace(/\s*(\{enter\}|\[enter\]|<enter>|\benter\b|\n)\s*$/i, "");
+    if (words) await cdp("Input.insertText", { text: words });
+    await key("Enter");
     await settle();
     return "typed into " + field + " and pressed Enter; now at " + (await where());
   }
+  if (a === "key") {
+    await key(arg || "Enter");
+    await sleep(400);
+    return "pressed " + (arg || "Enter");
+  }
   if (a === "read") return (await where()) + "\n" + (await evaluate(readPage));
+  if (a === "look") return "here is the screen";
   if (a === "scroll") {
     await evaluate(() => window.scrollBy(0, Math.round(innerHeight * 0.8)));
     return "scrolled down";
@@ -275,31 +575,76 @@ async function act(step) {
     return "went back; now at " + (await where());
   }
   if (a === "invalid") return "that reply was not one valid JSON object; reply with exactly one, in double quotes";
-  return "there is no action '" + a + "'; use goto, click, type, read, scroll, back or done";
+  return "there is no action '" + a + "'";
 }
 
 // ---------------------------------------------------------------- the model
-const SYSTEM = `You control a web browser to reach the user's goal. Reply with ONE JSON object and nothing else:
+const SYSTEM_BASE = `You control a web browser to reach the user's goal. Reply with ONE JSON object and nothing else:
 {"action": "...", "arg": "...", "text": "..."}
 Actions:
 - goto: arg = a full URL
 - click: arg = the visible text of a link or button on the page
-- type: arg = the label or placeholder of a text field, text = what to type (Enter is pressed after)
+- type: arg = the label or placeholder of a text field, text = the words to type (do not write "Enter": the Enter key is pressed for you)
 - read: returns the page's text
 - scroll: scrolls down
 - back: goes back one page
-- done: arg = your final answer to the user, in the user's language
-Do one step at a time and use the observation you get back. As soon as an observation answers the goal, reply with done.`;
+- done: arg = your final answer to the user, in the user's language`;
+const SYSTEM_VISION = `
+- look: shows you the screen again
+- click_at: arg = "x,y", a point in the latest screenshot, in its pixels
+- drag: arg = "x1,y1,x2,y2": press at the first point, move, release at the second (to move a card or a piece)
+- key: arg = a key: Enter, Escape, Tab, Space, ArrowLeft, ArrowRight, ArrowUp, ArrowDown
+Every observation comes with a screenshot of the page. Use click_at and drag for games and for anything that has no text.`;
+const SYSTEM_RULES = `
+Do one step at a time and use the observation you get back. As soon as the goal is reached, reply with done.
+If the message is a greeting, small talk, or a question you can answer without the browser (for example "hi", "ciao", "who are you?"), reply at once with done and a short friendly answer, without any other action.
+Never invent: an answer about a page must contain only what you actually read or saw. If you have not, read or look first.`;
+const systemPrompt = () => SYSTEM_BASE + (MODEL.vision ? SYSTEM_VISION : "") + SYSTEM_RULES;
 
-async function ask(messages) {
-  const r = await fetch("/api/chat", {
-    method: "POST",
-    headers: { "X-Kern-Token": CFG.token, "Content-Type": "application/json" },
-    body: JSON.stringify({ model: CFG.model, messages, temperature: 0 }),
-  });
-  const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.error || "the model did not answer (" + r.status + ")");
-  const text = (((body.choices || [])[0] || {}).message || {}).content || "";
+// The history: [{role, text, image?}], image = {data, w, h}. Only the latest image is sent.
+function chatBody(history) {
+  const lastImage = history.reduce((last, m, i) => (m.image ? i : last), -1);
+  if (MODEL.api === "anthropic") {
+    const messages = history.map((m, i) => {
+      const content = [{ type: "text", text: m.text }];
+      if (m.image && i === lastImage) {
+        content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: m.image.data } });
+      }
+      return { role: m.role, content };
+    });
+    const body = { model: MODEL.model, max_tokens: 4096, system: systemPrompt(), messages };
+    // A declined request is answered by another Claude model instead of failing (server-side
+    // fallback; Haiku has none).
+    if (/^claude-(opus|sonnet|fable)/.test(MODEL.model)) body.fallbacks = "default";
+    return body;
+  }
+  const messages = [{ role: "system", content: systemPrompt() }].concat(history.map((m, i) => {
+    if (m.image && i === lastImage) {
+      return { role: m.role, content: [
+        { type: "text", text: m.text },
+        { type: "image_url", image_url: { url: "data:image/jpeg;base64," + m.image.data } },
+      ] };
+    }
+    return { role: m.role, content: m.text };
+  }));
+  return { model: MODEL.model, messages, temperature: 0 };
+}
+function replyText(body) {
+  if (MODEL.api === "anthropic") {
+    if (body.stop_reason === "refusal") throw new Error("the model declined this request");
+    return (body.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
+  }
+  return (((body.choices || [])[0] || {}).message || {}).content || "";
+}
+function errorText(data, status) {
+  const e = data && data.error;
+  if (!e) return "the model did not answer (" + status + ")";
+  return typeof e === "string" ? e : (e.message || JSON.stringify(e));
+}
+async function ask(history) {
+  const r = await api("/api/chat", chatBody(history));
+  if (!r.ok) throw new Error(errorText(r.data, r.status));
+  const text = String(replyText(r.data) || "");
   const m = text.match(/\{[\s\S]*\}/);
   if (!m) return { action: "done", arg: text.trim() };
   try {
@@ -316,22 +661,29 @@ function busy(on) {
   running = on;
   $("go").textContent = on ? "Stop" : "Go";
   $("go").className = on ? "stop" : "";
-  $("q").disabled = on;
+  $("q").disabled = on || !MODEL;
+}
+async function observe(text) {
+  if (!MODEL.vision) return { text };
+  try {
+    const image = await screenshot();
+    return { text: text + "\n(The screenshot is " + image.w + "x" + image.h + " pixels.)", image };
+  } catch (e) {
+    return { text };
+  }
 }
 async function run(goal) {
   add("you", goal);
   const thinking = add("think", "connecting to the browser…");
   try {
     await connect();
-    const messages = [
-      { role: "system", content: SYSTEM },
-      { role: "user", content: "Goal: " + goal + "\nThe browser shows " + (await where()) },
-    ];
-    let last = "";
-    for (let n = 1; n <= 15; n++) {
+    const first = await observe("Goal: " + goal + "\nThe browser shows " + (await where()));
+    const history = [{ role: "user", ...first }];
+    const tried = new Map();
+    for (let n = 1; n <= 25; n++) {
       if (stopAsked) { add("ai", "Stopped."); return; }
       thinking.textContent = "thinking… (step " + n + ")";
-      const step = await ask(messages);
+      const step = await ask(history);
       if (stopAsked) { add("ai", "Stopped."); return; }
       if (step.action === "done") {
         const answer = String(step.arg ?? "").trim() || "Done.";
@@ -347,12 +699,13 @@ async function run(goal) {
         obs = "error: " + e.message;
         if (!ws) await connect().catch(() => {});
       }
-      const key = JSON.stringify(step);
-      if (key === last) obs += " (you already did exactly this step; try something else, or answer with done)";
-      last = key;
-      messages.push({ role: "assistant", content: key }, { role: "user", content: "Observation: " + obs });
+      const k = JSON.stringify({ a: step.action, g: step.arg, t: step.text });
+      const times = (tried.get(k) || 0) + 1;
+      tried.set(k, times);
+      if (times > 1) obs += " (you have done exactly this step " + times + " times; it does not work, do something different, or answer with done and say what you found)";
+      history.push({ role: "assistant", text: JSON.stringify(step) }, { role: "user", ...(await observe("Observation: " + obs)) });
     }
-    add("ai", "I stopped after 15 steps without an answer. Try saying it another way.");
+    add("ai", "I stopped after 25 steps. Tell me how to go on, or try saying it another way.");
   } catch (e) {
     add("err", "Something went wrong: " + e.message);
   } finally {
@@ -361,7 +714,7 @@ async function run(goal) {
 }
 async function submit(text) {
   const goal = String(text || "").trim();
-  if (!goal || running || !CFG.model) return;
+  if (!goal || running || !MODEL) return;
   $("q").value = "";
   stopAsked = false;
   busy(true);
@@ -376,8 +729,9 @@ $("form").onsubmit = (e) => {
 };
 
 // ---------------------------------------------------------------- voice
-// Speaking uses the browser's own speech recognition (Chrome and Edge; it is their online service).
-// Reading answers aloud uses the system's voices, on this computer.
+// Speaking uses the browser's own speech recognition (Chrome and Edge); the first time, the
+// browser may download its voice model, and only when 🎤 is pressed. Reading answers aloud uses
+// the system's voices.
 function say(text) {
   if (!$("speak").checked || !("speechSynthesis" in window)) return;
   const u = new SpeechSynthesisUtterance(text);
@@ -386,12 +740,13 @@ function say(text) {
   speechSynthesis.speak(u);
 }
 const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-if (Rec && CFG.model) {
+if (Rec) {
   const mic = $("mic");
   mic.hidden = false;
-  mic.title = "Speak (uses your browser's speech recognition)";
+  mic.title = "Speak. The first time, your browser may download its voice model (about 750 MB).";
   let rec = null;
   mic.onclick = () => {
+    if (!MODEL) return tab("set");
     if (rec) { rec.stop(); return; }
     rec = new Rec();
     rec.lang = navigator.language || "en-US";
