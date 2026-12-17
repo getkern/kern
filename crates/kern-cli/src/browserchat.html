@@ -608,8 +608,8 @@ const PROVIDERS = [
     keyUrl: "https://aistudio.google.com/apikey", keyBy: "Google", models: [["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]], free: true },
   { id: "zai", name: "Z.ai", by: "GLM models", note: "GLM-4.5V sees the screen.",
     keyUrl: "https://z.ai/manage-apikey/apikey-list", keyBy: "Z.ai", models: [["glm-4.5v", "glm-4.5v"]], free: true },
-  { id: "openrouter", name: "OpenRouter", by: "many models with one key", note: "Write the model's name as OpenRouter lists it.",
-    keyUrl: "https://openrouter.ai/keys", keyBy: "OpenRouter", models: [], free: true },
+  { id: "openrouter", name: "OpenRouter", by: "many models with one key", note: "Hundreds of models with one key; pick one from the list as you type.",
+    keyUrl: "https://openrouter.ai/keys", keyBy: "OpenRouter", models: [["anthropic/claude-sonnet-5.5", "anthropic/claude-sonnet-5.5"]], free: true },
   { id: "local", name: "On this computer", by: "free and private", note: "Ollama, LM Studio or llama-server running here." },
   { id: "custom", name: "Another server", by: "any OpenAI-compatible address", note: "For a server on your network or a company gateway." },
 ];
@@ -798,7 +798,28 @@ function drawFields() {
     modelInput.value = same ? MODEL.model : (p.models && p.models[0] ? p.models[0][0] : "");
   }
   modelInput.id = "fModel";
-  f.appendChild(field("Model", modelInput, p.free ? "You can write any model name this service offers." : ""));
+  f.appendChild(field("Model", modelInput, p.id === "openrouter"
+    ? "Start typing (claude, gpt, gemini, qwen...): the list shows OpenRouter's models that see the screen."
+    : p.free ? "You can write any model name this service offers." : ""));
+  if (p.id === "openrouter") openRouterList(modelInput);
+}
+// OpenRouter's own public list (no key needed), the models that take images, as suggestions.
+let openRouterModels = null;
+async function openRouterList(input) {
+  try {
+    if (!openRouterModels) {
+      const r = await fetch("https://openrouter.ai/api/v1/models");
+      const d = await r.json();
+      openRouterModels = (d.data || [])
+        .filter((m) => ((m.architecture || {}).input_modalities || []).includes("image") && !m.id.includes(":"))
+        .map((m) => m.id).sort();
+    }
+    let dl = $("orModels");
+    if (!dl) { dl = document.createElement("datalist"); dl.id = "orModels"; document.body.appendChild(dl); }
+    dl.textContent = "";
+    for (const id of openRouterModels) { const o = document.createElement("option"); o.value = id; dl.appendChild(o); }
+    input.setAttribute("list", "orModels");
+  } catch (e) { /* the box still takes any name */ }
 }
 function settingsBody() {
   const m = $("fModel");
