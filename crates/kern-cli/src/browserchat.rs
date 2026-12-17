@@ -248,7 +248,7 @@ fn lock_agent(a: &std::sync::Mutex<AgentRun>) -> std::sync::MutexGuard<'_, Agent
 }
 
 impl Ctx {
-    /// The voice chosen in Settings: `auto`, `google`, `openai` or `browser`.
+    /// The voice chosen in Settings: `auto`, `google` or `openai` (anything else counts as `auto`).
     fn voice_pref(&self) -> String {
         let prefs = match self.prefs.read() {
             Ok(g) => g.clone(),
@@ -1283,9 +1283,8 @@ fn find_voice(model: Option<&Model>, keys: &[(String, String)], pref: &str) -> O
         label: label.into(),
         gemini: false,
     };
-    // THE PERSON'S CHOICE in Settings, when it can be honoured: one service, or the browser's own.
+    // THE PERSON'S CHOICE in Settings, when it can be honoured: one service; anything else is automatic.
     match pref {
-        "browser" => return None,
         "google" => {
             if let Some(k) = saved("google") {
                 return Some(gemini(k, "Gemini (with your saved key)"));

@@ -298,6 +298,7 @@
         <div class="result" id="result"></div>
 
         <h3>Voice</h3>
+        <p class="hint">Only for talking instead of typing: it writes down what you say and reads the answer aloud. It does not change the AI above, which still drives the browser.</p>
         <div id="voiceChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"></div>
         <div class="info" id="voiceInfo"></div>
         <div class="row"><button class="btn" id="voiceTest">🎤 Test voice</button><span class="hint" id="voiceTestOut"></span></div>
@@ -448,10 +449,11 @@ function drawVoiceChoices() {
   if (!box) return;
   box.textContent = "";
   const opts = [["auto", "Automatic (the best available)"]];
-  if (savedKeys.google) opts.push(["google", "Gemini"]);
-  if (savedKeys.openai) opts.push(["openai", "OpenAI"]);
-  opts.push(["browser", "Browser's own"]);
-  const cur = PREFS.voice || "auto";
+  if (savedKeys.google) opts.push(["google", "Gemini (your saved key)"]);
+  if (savedKeys.openai) opts.push(["openai", "OpenAI (your saved key)"]);
+  // No "browser's own" choice: most browsers have no speech recognition of their own, so it only
+  // switched the microphone off. A choice saved before falls back to automatic.
+  const cur = opts.some(([id]) => id === PREFS.voice) ? PREFS.voice : "auto";
   for (const [id, name] of opts) {
     const b = document.createElement("button");
     b.className = "btn" + (cur === id ? "" : " alt");
