@@ -2766,7 +2766,9 @@ setInterval(() => {
 function madeUp(said, loudMs) {
   const words = said.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, " ").split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  if (loudMs < 700 && words.length <= 2) return true;
+  // MEASURED: "ciao" said quickly was dropped by a plain "short" rule; now only the words the
+  // models make up on silence, when short.
+  if (loudMs < 700 && words.length <= 2 && words.every((w) => /^(no|sì|si|you|thank|thanks|grazie|peace|ok|okay|mm+|hmm+|ah|eh|oh|uh|um)$/.test(w))) return true;
   if (words.length >= 2 && new Set(words).size === 1) return true;
   const latin = /^(it|en|es|fr|de|pt)/.test(lang());
   if (latin && /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff]/.test(said)) return true;
@@ -2817,6 +2819,7 @@ async function recordAndTranscribe(quiet, onText) {
     stream.getTracks().forEach((t) => t.stop());
     const rate = ctx.sampleRate;
     micOn(false);
+    showVoiceState(talking ? "🎙 Listening" : "", false, 0);
     if (!spoke || why === "nothing") {
       voiceStatus("", false);
       if (onText) { onText(""); return; }
@@ -2837,12 +2840,14 @@ async function recordAndTranscribe(quiet, onText) {
       });
       const d = await r.json().catch(() => ({}));
       voiceStatus("", false);
-      if (!r.ok) { add("err", "Speech to text did not work: " + (d.error || r.status)); return; }
+      if (!r.ok) { showVoiceState(talking ? "🎙 Listening" : "", false, 0); add("err", "Speech to text did not work: " + (d.error || r.status)); return; }
       let said = String(d.text || "").trim();
+      showVoiceState(talking ? "🎙 Listening" : "", false, 0);
       // MADE-UP WORDS: on a noise or a breath the voice models write a word nobody said (MEASURED:
       // gpt-6.3-astra "No", gemini-3.5-flash-lite "Sì", mimo "嗯", perceptron "you"). One such word
       // over less than 0.7 s of voice is dropped; said with a full voice, it stays.
-      if (madeUp(said, loudMs)) said = "";
+      // Only in the conversation (it listens by itself): a sentence you asked for with 🎤 is yours.
+      if (quiet && madeUp(said, loudMs)) said = "";
       // The same note again while the agent works (an echo of the last one) is not sent twice.
       if (said && running && said === lastNote && Date.now() - lastNoteAt < 15000) said = "";
       if (said && running) { lastNote = said; lastNoteAt = Date.now(); }
@@ -2859,6 +2864,7 @@ async function recordAndTranscribe(quiet, onText) {
       setTimeout(voiceLoop, 300);
     } catch (e) {
       voiceStatus("", false);
+      showVoiceState(talking ? "🎙 Listening" : "", false, 0);
       add("err", "Speech to text did not work: " + e.message);
     }
   };
