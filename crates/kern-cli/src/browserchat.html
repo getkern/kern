@@ -166,8 +166,39 @@
   #paneChat form.chat button { order: 1; height: 34px; border-radius: 999px; }
   #paneChat form.chat button.icon { width: 34px; padding: 0; font-size: 15px; background: #262b36; }
   #paneChat form.chat #go { margin-left: auto; padding: 0 18px; }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: none; align-items: center; justify-content: center; z-index: 50; }
+  .modal.on { display: flex; }
+  .modal .box { background: #1b1d22; border: 1px solid #333; border-radius: 16px; padding: 18px 20px; width: min(560px, 92vw); max-height: 86vh; overflow: auto; line-height: 1.5; }
+  .modal h2 { margin: 0 0 10px; font-size: 18px; }
+  .modal ol { padding-left: 20px; }
+  .modal li { margin: 10px 0; }
+  .cmd { display: flex; align-items: center; gap: 8px; background: #000; border-radius: 8px; padding: 6px 8px; margin: 4px 0; }
+  .cmd code { flex: 1; color: #9fd39f; font: 13px ui-monospace, monospace; word-break: break-all; }
+  .cmd button { background: #2f6feb; color: #fff; border: 0; border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; }
+  .cmd .note { color: #999; font-size: 12px; }
 </style>
 
+<div class="modal" id="switcher"><div class="box">
+  <h2>Switch AI</h2>
+  <div class="hint">One click: the next request uses it.</div>
+  <div id="switchList"></div>
+  <div class="row"><button class="btn alt" id="switchMore">More in Settings…</button><button class="btn alt" id="switchClose">Close</button></div>
+</div></div>
+<div class="modal" id="addModel"><div class="box">
+  <h2>Add an AI on this computer</h2>
+  <ol>
+    <li><b>Install Ollama</b> (free): <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download</a> for Mac, Windows or Linux. On Linux, or inside WSL on Windows:
+      <div class="cmd"><code>curl -fsSL https://ollama.com/install.sh | sh</code><button data-copy>Copy</button></div></li>
+    <li><b>Download a model</b> (in a terminal). One that <b>sees the screen</b> does more (games, buttons without text):
+      <div class="cmd"><code>ollama pull qwen2.5vl:7b</code><button data-copy>Copy</button></div>
+      <div class="cmd"><code>ollama pull gemma3:4b</code><button data-copy>Copy</button></div>
+      A smaller one that only reads pages:
+      <div class="cmd"><code>ollama pull qwen2.5:7b</code><button data-copy>Copy</button></div></li>
+    <li><b>Press Look again</b>: it is found by itself and shows in the list.
+      <div class="hint">On Windows, Ollama installed inside WSL is found by itself; one installed on Windows itself needs its address (see Advanced).</div></li>
+  </ol>
+  <div class="row"><button class="btn" id="addModelAgain">Look again</button><button class="btn alt" id="addModelClose">Close</button></div>
+</div></div>
 <div class="title"><b>Kern Browser</b><span class="lock">isolated: runs in a kern container</span><span class="grow"></span><span class="pill none" id="modelPill" title="Change in Settings"><span class="dot"></span><span id="pillText">no AI chosen</span><span class="ear" id="pillEar"></span></span><a class="lnk" href="https://getkern.dev" target="_blank" rel="noopener">getkern.dev</a><a class="lnk" href="https://github.com/getkern/kern" target="_blank" rel="noopener">GitHub</a><button class="cta" id="voiceBtn" title="The browser takes the window; the chat docks under it">⛶ Full screen</button></div>
 <div class="main">
   <div class="browser">
@@ -188,7 +219,7 @@
         <input class="vtext" id="voText" placeholder="What should the agent do? Type and press Enter" autocomplete="off">
         <button class="vstop" id="voStop" hidden>■ Stop</button>
       </div>
-      <div class="hint" id="voHow" style="text-align:center"></div>
+      <div class="hint" id="voHow" style="text-align:center;cursor:pointer" title="Switch AI"></div>
     </div>
   </div>
   <div class="side">
@@ -551,7 +582,7 @@ $("voToggle").onclick = () => {
   $("voToggle").textContent = on ? "▾ Hide history" : "▴ History & steps";
   log.scrollTop = log.scrollHeight;
 };
-$("modelPill").onclick = () => { if (voiceMode) setVoice(false); tab("set"); };
+$("modelPill").onclick = () => openSwitcher();
 $("tabSet").onclick = () => tab("set");
 
 // ---------------------------------------------------------------- the chat's first screen
@@ -569,7 +600,7 @@ function showPill() {
   const pill = $("modelPill");
   if (!pill) return;
   pill.className = MODEL ? "pill" : "pill none";
-  $("pillText").textContent = MODEL ? MODEL.label.split(",")[0] : "no AI chosen";
+  $("pillText").textContent = (MODEL ? MODEL.label.split(",")[0] : "no AI chosen") + " ▾";
   $("pillEar").textContent = MODEL ? "· voice: " + (VOICE ? VOICE.split(" (")[0] : "off") : "";
 }
 function showModel() {
@@ -744,7 +775,7 @@ function drawFields() {
     if (!localList.length) {
       const d = document.createElement("div");
       d.className = "info";
-      d.innerHTML = "<p>No AI is running on this computer yet. The simplest way:</p>" +
+      d.innerHTML = "<p>No AI is running on this computer yet. <a href='#' onclick='document.getElementById(\"addModel\").classList.add(\"on\");return false'>See how to add one</a>, or in short:</p>" +
         '<p>1. Install <a href="https://ollama.com/download" target="_blank" rel="noopener">Ollama</a>.</p>' +
         "<p>2. In a terminal: <code>ollama pull qwen2.5vl:7b</code> (sees the screen, about 6 GB) or <code>ollama pull qwen2.5:7b</code> (reads only, about 5 GB).</p>" +
         "<p>3. Come back here and press Look again.</p>";
@@ -759,6 +790,10 @@ function drawFields() {
     }
     const sel = document.createElement("select");
     sel.id = "fModel";
+    const add = document.createElement("button");
+    add.className = "btn alt"; add.textContent = "＋ Add a model"; add.style.marginTop = "8px";
+    add.onclick = () => $("addModel").classList.add("on");
+    setTimeout(() => f.appendChild(add), 0);
     for (const m of localList) {
       const o = document.createElement("option");
       o.value = JSON.stringify({ base: m.base, model: m.model });
@@ -901,6 +936,60 @@ $("save").onclick = async () => {
   welcome();
   setTimeout(() => tab("chat"), 700);
 };
+
+// The "add a model" window: copy buttons, look again, close.
+for (const b of document.querySelectorAll("[data-copy]")) {
+  b.onclick = () => {
+    navigator.clipboard.writeText(b.previousElementSibling.textContent).then(() => { b.textContent = "Copied"; setTimeout(() => (b.textContent = "Copy"), 1200); }, () => {});
+  };
+}
+// The quick switch: every AI ready now (no key to paste), one click each.
+async function openSwitcher() {
+  const r = await api("/api/settings");
+  if (!r.ok) return tab("set");
+  const d = r.data;
+  const items = [];
+  if (d.claudeCode) {
+    items.push(["Claude Code · Opus 5.5", "your subscription · sees the screen", { provider: "claudecode", model: "claude-opus-5-5" }]);
+    items.push(["Claude Code · Sonnet 5.5", "your subscription · faster", { provider: "claudecode", model: "claude-sonnet-5-5" }]);
+  }
+  for (const m of d.local || []) items.push([m.label.split(",")[0], "on this computer · " + (m.vision ? "sees the screen" : "reads the page"), { provider: "local", model: m.model, base: m.base }]);
+  const keyed = { anthropic: ["Claude Opus 5.5 (API)", "claude-opus-5-5"], google: ["Gemini 3.5 flash-lite", "gemini-3.5-flash-lite"],
+    openai: ["gpt-4.1-mini", "gpt-4.1-mini"], openrouter: ["OpenRouter · claude-sonnet-5.5", "anthropic/claude-sonnet-5.5"], zai: ["GLM-4.5V", "glm-4.5v"] };
+  for (const p of Object.keys(d.savedKeys || {})) {
+    const k = keyed[p];
+    if (!k) continue;
+    const cur = d.current && d.current.provider === p ? d.current.model : k[1];
+    items.push([p === "openrouter" ? "OpenRouter · " + cur : k[0], "with your saved key", { provider: p, model: cur }]);
+  }
+  const box = $("switchList");
+  box.textContent = "";
+  for (const [name, note, body] of items) {
+    const c = document.createElement("div");
+    const isNow = d.current && d.current.provider === body.provider && d.current.model === body.model;
+    c.className = "choice" + (isNow ? " on" : "");
+    const b = document.createElement("b"); b.textContent = name + (isNow ? "  ✓ in use" : "");
+    const sp = document.createElement("span"); sp.textContent = note;
+    c.appendChild(b); c.appendChild(sp);
+    c.onclick = async () => {
+      sp.textContent = "switching…";
+      const s2 = await api("/api/settings", body);
+      if (!s2.ok) { sp.textContent = "could not switch: " + (s2.data.error || s2.status); return; }
+      $("switcher").classList.remove("on");
+      await refreshModel();
+      add("think idle", "Now using " + MODEL.label + ".");
+    };
+    box.appendChild(c);
+  }
+  if (!items.length) { const e = document.createElement("p"); e.textContent = "No AI ready yet: add one in Settings."; box.appendChild(e); }
+  $("switcher").classList.add("on");
+}
+$("switchClose").onclick = () => $("switcher").classList.remove("on");
+$("switcher").onclick = (e) => { if (e.target === $("switcher")) $("switcher").classList.remove("on"); };
+$("switchMore").onclick = () => { $("switcher").classList.remove("on"); if (voiceMode) setVoice(false); tab("set"); };
+$("addModelClose").onclick = () => $("addModel").classList.remove("on");
+$("addModel").onclick = (e) => { if (e.target === $("addModel")) $("addModel").classList.remove("on"); };
+$("addModelAgain").onclick = async () => { await loadSettings(); $("addModel").classList.remove("on"); chosen = "local"; drawChoices(); };
 
 // ---------------------------------------------------------------- the DevTools connection
 let ws = null;
@@ -1881,6 +1970,7 @@ $("mic").onclick = () => (voiceMode ? $("voMic").onclick() : listen());
 // The big button turns the conversation on (it then listens, acts, answers and listens again by
 // itself) and off.
 $("voSetup").onclick = openVoiceSetup;
+$("voHow").onclick = () => openSwitcher();
 $("voMic").onclick = () => {
   if (!MODEL) return tab("set");
   talking = !talking;
