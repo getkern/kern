@@ -19,6 +19,7 @@ for the Python, Node and MCP ones.
 | [11-browser.sh](11-browser.sh) | `kern browser`: Chromium with its own sandbox on, a page opened over CDP, its renderers checked, `browser ls` |
 | [12-browser-egress.sh](12-browser-egress.sh) | `kern browser --egress-allow wikipedia.org,wikimedia.org`: one flag, a comma list, subdomains included; Wikipedia opens, google.com is refused |
 | [13-browser-playwright.py](13-browser-playwright.py) | `uv run 13-browser-playwright.py`: a Kern Browser driven by Playwright over CDP, reading the first sentence of a Wikipedia article |
+| [14-browser-agent.py](14-browser-agent.py) | `uv run 14-browser-agent.py`: one page opens with the agent's browser and a chat; type what you want, watch any model (Ollama, llama-server, LM Studio, OpenAI) do it, take over with your mouse |
 
 ```sh
 sh examples/01-run-a-container.sh

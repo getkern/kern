@@ -19,6 +19,38 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
+## v0.63.7 - 2026-12-17
+
+Kern Browser starts in sight and lighter: the first download shows its progress and is 293 MB instead
+of 365 MB, `--open` puts the browser's screen in your own browser, and one example gives you a chat
+to tell an agent what to do while you watch.
+
+### Added
+
+- **`kern browser NAME --open`.** Starts the browser with its desktop and opens that page in your
+  own browser (`xdg-open`, or `wslview` / `explorer.exe` under WSL), so there is no link to copy.
+- **The line an agent needs, printed at start.** `kern browser` ends with
+  `claude mcp add kern-browser -- npx -y @playwright/mcp --cdp-endpoint http://127.0.0.1:PORT`,
+  the port filled in. `kern browser --help` names `--open` and gives examples.
+- **`examples/14-browser-agent.py`.** One page with the agent's browser and a chat: type what you
+  want, watch any model do it (Ollama, llama-server, LM Studio on your machine, or OpenAI), take
+  over with your mouse.
+
+### Changed
+
+- **The Kern Browser image is 293 MB to download, was 365 MB.** Mesa's renderers (LLVM, gallium,
+  z3, the DRI drivers) were never loaded: Chromium draws with its own SwiftShader in both modes.
+- **A large pull shows its bytes.** `kern pull` printed "1 layer to download" and then nothing; it
+  now prints `kern: pulling IMAGE: 120 of 293 MB, 3.3 MB/s`, in place on a terminal, a line every
+  5 s otherwise. `kern browser` pulls its image in sight before starting it, and "up in N ms" counts
+  the start alone.
+
+### Fixed
+
+- **The Python and Node packages use your installed kern when it is not older than theirs.** They
+  took the kern they carry first, so with a newer kern installed an example fetched a second browser
+  image of the older release. `KERN_BIN` still forces any binary.
+
 ## v0.63.5 - 2026-12-14
 
 `kern uninstall` removes kern on a Mac and on Windows too, `kern self-update` updates it on a Mac,

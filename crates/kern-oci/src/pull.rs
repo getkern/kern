@@ -1793,7 +1793,9 @@ impl DownloadWatch {
                 if n % every == 0 && seen > 0 {
                     let line = download_line(&image, seen, total, t0.elapsed());
                     if redraw {
-                        eprint!("\r{line}   ");
+                        // The carriage return in the value: the line itself starts `kern: `.
+                        let redrawn = format!("\r{line}   ");
+                        eprint!("{redrawn}");
                     } else {
                         eprintln!("{line}");
                     }

@@ -11,16 +11,24 @@ curl -fsSL https://getkern.dev/install.sh | sh
 ```
 
 ```sh
-kern browser web --desktop --egress-allow wikipedia.org,wikimedia.org
+kern browser web --open --egress-allow wikipedia.org,wikimedia.org
 ```
 
-It prints a DevTools address for your agent and two links, **Desktop** (watch and take over) and **View only**. With Claude Code or Codex, through Playwright MCP:
+The browser's screen opens in your own browser (watch, or click in to take over). The output also has a **View only** link and the line your agent needs, its address filled in. With Claude Code or Codex, through Playwright MCP:
 
 ```sh
 claude mcp add kern-browser -- npx -y @playwright/mcp --cdp-endpoint "<DEVTOOLS_ADDRESS>"
 ```
 
-`--egress-allow` takes a comma list, subdomains included; everything else is refused. Linux runs it natively; macOS and Windows through a small Linux VM the installer sets up. The first start downloads the browser image once (about 365 MB).
+Then ask Claude in plain words ("open the solitaire site and play"), and watch it on that screen.
+
+`--egress-allow` takes a comma list, subdomains included; everything else is refused. Linux runs it natively; macOS and Windows through a small Linux VM the installer sets up. The first start downloads the browser image once (about 293 MB) and shows its progress.
+
+**Tell an agent what to do, in one window**: [examples/14-browser-agent.py](../examples/14-browser-agent.py) opens a page with the agent's browser on the left and a chat on the right. It finds a model by itself (Ollama, llama-server or LM Studio on your machine, else OpenAI with `OPENAI_API_KEY`):
+
+```sh
+uv run https://raw.githubusercontent.com/getkern/kern/main/examples/14-browser-agent.py
+```
 
 ## The details
 
@@ -38,6 +46,7 @@ kern browser 'web' is up in 151 ms
   DevTools   http://127.0.0.1:38437
   WebSocket  ws://127.0.0.1:38437/devtools/browser/7f06581e-...
   Playwright chromium.connectOverCDP("http://127.0.0.1:38437")
+  Claude     claude mcp add kern-browser -- npx -y @playwright/mcp --cdp-endpoint http://127.0.0.1:38437
   Stop       kern browser rm web
 ```
 
