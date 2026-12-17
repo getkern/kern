@@ -599,6 +599,14 @@ function savePrefs() { api("/api/prefs", PREFS).catch(() => {}); }
   quit.onclick = async () => {
     if (!confirm("Quit Kern Browser? The isolated browser closes too.")) return;
     await api("/api/quit", {}).catch(() => {});
+    // The window goes too (Chrome lets a window of its own with one page close itself); where a
+    // browser does not, it says the window can be closed.
+    window.close();
+    setTimeout(() => {
+      $("goneTitle").textContent = "Kern Browser is closed";
+      $("goneText").textContent = "You can close this window.";
+      $("goneBox").classList.add("on");
+    }, 400);
   };
   brand.appendChild(quit);
   document.querySelector(".side").prepend(brand);
