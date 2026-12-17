@@ -1863,9 +1863,20 @@ $("form").onsubmit = (e) => {
 // the system's voices.
 // With Gemini chosen, answers are read in Gemini's own voice (natural, from Google); the system's
 // voices (robotic on most Linux desktops) are the fallback.
+// Gemini's free voice reads about 10 answers a day; past that, this computer's voice reads them,
+// and the chat says so once instead of changing voice in silence.
+let geminiVoiceOut = false;
 async function sayGemini(text) {
+  if (geminiVoiceOut) throw new Error("Gemini's voice is out for today");
   const r = await fetch("/api/speak", { method: "POST", headers: { "X-Kern-Token": CFG.token }, body: text });
-  if (!r.ok) throw new Error("no Gemini voice");
+  if (!r.ok) {
+    const why = await r.text().catch(() => "");
+    if (/429|quota|RESOURCE_EXHAUSTED/.test(why)) {
+      geminiVoiceOut = true;
+      add("err", "Gemini's voice has used today's free answers (about 10 a day), so this computer's voice reads them until tomorrow. Gemini still hears you. A Gemini key with billing on has no such limit.");
+    }
+    throw new Error("no Gemini voice");
+  }
   const d = await r.json();
   const bin = atob(d.pcm);
   const n = bin.length >> 1;
