@@ -2406,6 +2406,14 @@ async function runAgent(goal, quietYou) {
       if (!e.ok) throw new Error("lost Claude Code's progress (" + e.status + ")");
       for (const ev of e.data.events || []) {
         seen++;
+        // Claude Code not signed in here (a new computer, the Mac's VM): said plainly, with the way.
+        if (/not logged in|please run \/login/i.test(ev.text || "")) {
+          if (!loginSaid) {
+            loginSaid = true;
+            add("err", "Claude Code is installed here but not signed in. In a terminal run: claude  (sign in with your Claude account, then type /exit), and ask again. On a Mac, run it in kern's VM: limactl shell kern claude");
+          }
+          continue;
+        }
         if (ev.kind === "thought") {
           add("thought", "💭 " + ev.text);
           continue;
@@ -2767,6 +2775,7 @@ function isStopWords(said) {
 // "the jack of hearts came out") are read one after another; only the last two wait, so the
 // commentary keeps up with the game. A final answer goes first.
 let liveQueue = [];
+let loginSaid = false;
 function sayLive(text) {
   if (PREFS.speaker === "off" || !(voiceMode || talking || $("speak").checked)) return;
   if (!speaking) { say(text, true); return; }
