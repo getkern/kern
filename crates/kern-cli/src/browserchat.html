@@ -844,7 +844,12 @@ $("test").onclick = async () => {
   if (!body) return result("Choose a model first.", false);
   result("Asking the AI…", true);
   const r = await api("/api/test", body);
-  if (r.data.ok) result("It works. The AI answered: " + r.data.said, true);
+  // A test that works is a choice made: it is saved and used at once (Test alone saved nothing,
+  // and the next window came back without it).
+  if (r.data.ok) {
+    result("It works (the AI answered: " + r.data.said + "). Saving…", true);
+    $("save").click();
+  }
   else {
     $("result").className = "result bad";
     explained($("result"), r.data.error || "error " + r.status, "It did not work. ");
@@ -863,7 +868,7 @@ $("save").onclick = async () => {
   localList = r.data.local || [];
   VOICE = r.data.voice;
   savedKeys = r.data.savedKeys || savedKeys;
-  result("Saved. The chat now uses " + MODEL.label + (VOICE ? "; voice: " + VOICE : "") + ".", true);
+  result("✓ Saved: the chat now uses " + MODEL.label + (VOICE ? "; voice: " + VOICE : "") + ". It stays for the next window too.", true);
   drawChoices();
   voiceHow();
   showModel();
