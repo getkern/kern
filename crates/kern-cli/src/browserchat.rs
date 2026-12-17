@@ -216,6 +216,9 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     let token = random_token()?;
     let model = find_model();
 
+    // A WINDOW CLOSED THE HARD WAY leaves its browser ended under the same name, and the start
+    // would refuse the name: what a person did last time is not theirs to clean up.
+    crate::browsercli::forget_ended(CHAT_BROWSER);
     let Some(up) = start_browser(v, &origin)? else {
         // The start said why on stderr (a browser of that name running, no user namespace, ...).
         return Ok(1);
@@ -1003,6 +1006,22 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
             match relay(&model, &String::from_utf8_lossy(&req.body)) {
                 Ok(answer) => respond(&mut s, "200 OK", json, &answer),
                 Err(e) => respond(&mut s, "502 Bad Gateway", json, &error_json(&e)),
+            }
+        }
+        // Bring a tab to the front, so the person sees the one the agent works in.
+        ("POST", "/api/activate") if header_ok => {
+            let id = String::from_utf8_lossy(&req.body).trim().to_string();
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                return respond(&mut s, "400 Bad Request", json, &error_json("not a tab id"));
+            }
+            match crate::browsercli::http_get(ctx.cdp_port, &format!("/json/activate/{id}")) {
+                Some(_) => respond(&mut s, "200 OK", json, "{\"ok\":true}"),
+                None => respond(
+                    &mut s,
+                    "502 Bad Gateway",
+                    json,
+                    &error_json("the browser did not answer"),
+                ),
             }
         }
         ("GET", "/api/settings") if header_ok => {

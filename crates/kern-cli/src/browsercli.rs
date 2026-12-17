@@ -976,6 +976,15 @@ impl Record {
 /// still says why, until `kern browser rm NAME` removes it. Each with its last exit code, sorted.
 /// MEASURED: listed nowhere but `kern ps -a`, such boxes outlived a cleanup done with `kern browser
 /// ls` and `rm`, and held their names (a new browser of the same name was refused).
+/// Remove the browser `name` when it ended by itself (a closed laptop, a killed terminal) and was
+/// never removed, so its name is free again. A running one is left alone. Whether one was removed.
+pub(crate) fn forget_ended(name: &str) -> bool {
+    if ended_browsers(|n| n == name).is_empty() {
+        return false;
+    }
+    rm(&[name.to_string()]).is_ok()
+}
+
 fn ended_browsers(name_ok: impl Fn(&str) -> bool) -> Vec<(String, Option<i32>)> {
     let mut out: Vec<(String, Option<i32>)> = crate::keepbox::list_matching(name_ok)
         .into_iter()
