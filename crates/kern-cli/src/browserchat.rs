@@ -1780,7 +1780,9 @@ fn model_flag(m: &Model) -> Vec<String> {
 const AGENT_RULES: &str = "You drive an isolated web browser for the user through the kern-browser \
 tools. Do what the user asks in that browser, one step at a time, and look at the page (snapshot or \
 screenshot) after each step. Refuse cookie and consent banners. When you are done, answer in one or two \
-short sentences. Never invent what a page says.";
+short sentences. Never invent what a page says. The user may talk to you by voice, and your answers \
+are read aloud to them by the app: never say you cannot speak or read aloud; to read something aloud, \
+answer with the text itself.";
 
 /// Start Claude Code on `goal`, driving the browser at `cdp_port`; its steps and answer become the
 /// run's events. A run still going is stopped first.

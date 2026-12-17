@@ -2013,7 +2013,8 @@ const SYSTEM_RULES = `
 Do one step at a time and use the observation you get back. As soon as the goal is reached, reply with done.
 If the message is a greeting, small talk, or a question you can answer without the browser (for example "hi", "ciao", "who are you?"), reply at once with done and a short friendly answer, without any other action.
 Never invent: an answer about a page must contain only what you actually read or saw. If you have not, read or look first.
-Never type the user's request into the search box of the site you happen to be on (YouTube, a shop, ...) unless the user asked to search that site: to go somewhere use goto, to look something up use search.`;
+Never type the user's request into the search box of the site you happen to be on (YouTube, a shop, ...) unless the user asked to search that site: to go somewhere use goto, to look something up use search.
+The user may talk to you by voice, and your answers can be read aloud to them by the app: never say you cannot speak or read aloud. To read something aloud, put the text itself in done's arg.`;
 // A model that sees gets the pointer actions first, with an example: small models follow examples
 // more than rules, and a game's cards and pieces have no text to click by.
 const SYSTEM_SEEING = `You control a web browser to reach the user's goal. You see a screenshot after every step.
@@ -2441,6 +2442,35 @@ async function sayGemini(text) {
 let sayAudio = null;
 function speakingNow(on) {
   $("hushBtn").hidden = !on;
+  if (on && talking) bargeIn();
+}
+// TALKING OVER IT: while an answer is read aloud in a conversation, the microphone stays open;
+// your own voice (clearly above the room and the speakers for half a second) cuts the answer and
+// it listens. The bar is high, so the answer from the speakers does not cut itself (headphones
+// make it surer).
+async function bargeIn() {
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch (e) { return; }
+  const ctx = new AudioContext();
+  const src = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(2048, 1, 1);
+  const t0 = performance.now();
+  let floor = 0, n = 0, loudMs = 0;
+  const end = () => { proc.disconnect(); src.disconnect(); stream.getTracks().forEach((t) => t.stop()); ctx.close().catch(() => {}); };
+  proc.onaudioprocess = (e) => {
+    if (!speaking) { end(); return; }
+    const d = e.inputBuffer.getChannelData(0);
+    let sum = 0;
+    for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
+    const rms = Math.sqrt(sum / d.length);
+    if (performance.now() - t0 < 300) { floor = (floor * n + rms) / (n + 1); n++; return; }
+    if (rms > Math.max(0.06, floor * 4)) loudMs += (d.length / ctx.sampleRate) * 1000;
+    else loudMs = Math.max(0, loudMs - 40);
+    if (loudMs >= 450) { end(); hush(); setTimeout(voiceLoop, 100); }
+  };
+  src.connect(proc);
+  proc.connect(ctx.destination);
 }
 function hush() {
   if (sayAudio) { sayAudio.pause(); sayAudio = null; }
@@ -2452,6 +2482,15 @@ $("hushBtn").onclick = () => { hush(); setTimeout(voiceLoop, 250); };
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && speaking) { hush(); setTimeout(voiceLoop, 250); } });
 function say(text) {
   if (!(voiceMode || talking || $("speak").checked)) return;
+  // Read the words, not the formatting: **bold**, # titles, `code`, list dashes, links' addresses.
+  text = String(text)
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`#>]+/g, "")
+    .replace(/^\s*[-•]\s+/gm, "")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return;
   if (/Gemini/.test(VOICE || "")) {
     speaking = true;
     sayGemini(text).catch(() => { speaking = false; saySystem(text); });
