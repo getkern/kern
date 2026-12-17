@@ -187,6 +187,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
     {c}top{z} --json [--tab T,..] [--stream [--interval S]]               The same frames as JSON for a program: one, or one a line every S s (NDJSON)
     {c}top{z} <name>                                                     The processes of one box, `ps -ef`'s columns (as `docker top`)
     {c}stats{z} [--json] [--no-stream] [name...]                         Per-box memory + CPU (always a snapshot; --no-stream names that, `kern top` is the live view)
+    {c}browser{z} [url] [--egress-allow H] [--profile P]                  Kern Browser in one window: the browser and a chat; type or say what you want, an AI model on this computer (Ollama, llama-server, LM Studio) or OpenAI does it, you watch and can take over; Ctrl-C closes it
     {c}browser ls{z} [--json]                                            The running browsers and their URLs (desktop passwords included), then those that ended by themselves
     {c}browser{z} <name> [url] [--desktop] [--open] [--profile P] [--ca FILE] [--network MODE] [--egress-allow H] [--json]  A browser for AI agents, in a kern container: Chromium with its own sandbox on, DevTools on this host's loopback (--desktop: a visible one, behind a password; --open: that one, opened in your browser)
                                                                      e.g. kern browser web --open   ·   kern browser web --open --egress-allow wikipedia.org,wikimedia.org (those sites only)

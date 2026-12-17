@@ -68,6 +68,9 @@ pub enum Action {
     List,
     /// `kern browser rm NAME...`: end and remove, a profile written first.
     Rm(Vec<String>),
+    /// `kern browser` with no name: one window, the browser and a chat to tell an agent what to do
+    /// (see `browserchat.rs`).
+    Chat,
     /// `kern browser profile ls`: the kept profiles and who uses them.
     ProfileLs,
     /// `kern browser profile copy SRC DST`: a new profile from an existing one.
@@ -119,6 +122,21 @@ pub struct Verb {
     pub ca: Vec<String>,
     /// `--close-with PID`: the browser is removed when that process ends, however it ends.
     pub close_with: Option<i32>,
+    /// `--allow-origin ORIGIN` (repeatable): a loopback page allowed to open the DevTools WebSocket,
+    /// besides the DevTools address itself. `kern browser` with no name passes its chat page's.
+    pub allow_origins: Vec<String>,
+}
+
+/// `http://127.0.0.1:PORT` or `http://localhost:PORT`, and nothing else: an origin given DevTools
+/// can drive the browser, so only a page on this host's loopback may be one.
+fn loopback_origin(s: &str) -> bool {
+    let Some(rest) = s
+        .strip_prefix("http://127.0.0.1:")
+        .or_else(|| s.strip_prefix("http://localhost:"))
+    else {
+        return false;
+    };
+    rest.parse::<u16>().is_ok_and(|p| p > 0)
 }
 
 /// The volume a profile is kept in.
@@ -228,11 +246,12 @@ fn ca_env(b64: &str) -> Vec<String> {
 }
 
 const USAGE: &str =
-    "browser ls [--json] | browser rm NAME... | browser profile ls [--json] | browser profile copy SRC \
+    "browser [URL] [--egress-allow HOST]... [--profile P] (one window: the browser and a chat) | \
+     browser ls [--json] | browser rm NAME... | browser profile ls [--json] | browser profile copy SRC \
      DST | browser profile rm NAME... | browser NAME [URL] [--desktop] [--open] [--desktop-ttl DURATION] \
      [--profile P [--profile-readonly]] [--ca FILE]... [--image I] [--memory M] [--cpus N] [--pids-limit N] \
      [--network MODE] [--egress-allow HOST]... [-e K=V]... [-v SRC:DST]... [--port P] \
-     [--desktop-port P] [--size WxH] [--close-with PID] [--json]";
+     [--desktop-port P] [--size WxH] [--close-with PID] [--allow-origin ORIGIN] [--json]";
 
 /// `NAME...` after `browser rm` or `browser profile rm`: names, no flags, at least one.
 fn names_after(rest: &[&str], what: &str, profiles: bool) -> Result<Vec<String>, Error> {
@@ -352,6 +371,16 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
                 v.desktop = true;
             }
             "--json" => v.json = true,
+            "--allow-origin" => {
+                let o = value(&mut i, a)?;
+                if !loopback_origin(&o) {
+                    return Err(Error::Cli(format!(
+                        "browser: --allow-origin {o:?}: only http://127.0.0.1:PORT or \
+                         http://localhost:PORT, a page on this host's loopback"
+                    )));
+                }
+                v.allow_origins.push(o);
+            }
             "--image" => v.image = Some(value(&mut i, a)?),
             "--memory" | "-m" => v.memory = Some(value(&mut i, a)?),
             "--cpus" => v.cpus = Some(value(&mut i, a)?),
@@ -427,7 +456,11 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
                     "browser: unknown flag {f:?}; usage: kern {USAGE}"
                 )))
             }
-            w if v.name.is_empty() => v.name = w.to_string(),
+            // A URL FIRST is the chat window's start page (`kern browser https://...`), not a name.
+            w if v.name.is_empty() && v.url.is_none() && w.contains("://") => {
+                v.url = Some(w.to_string());
+            }
+            w if v.name.is_empty() && v.url.is_none() => v.name = w.to_string(),
             w if v.url.is_none() => v.url = Some(w.to_string()),
             w => {
                 return Err(Error::Cli(format!(
@@ -452,8 +485,18 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
         v.action = Action::List;
         return Ok(v);
     }
+    // NO NAME: the window with the browser and the chat. What a person types first, so it needs
+    // nothing else; the flags that shape the browser itself still apply.
     if v.name.is_empty() {
-        return Err(Error::Usage(USAGE));
+        if v.desktop_port.is_some() || v.port.is_some() || v.close_with.is_some() || v.json {
+            return Err(Error::Cli(format!(
+                "browser: with no name kern opens its own window; --port, --desktop-port, \
+                 --close-with and --json need a named browser; usage: kern {USAGE}"
+            )));
+        }
+        v.name = crate::browserchat::CHAT_BROWSER.to_string();
+        v.action = Action::Chat;
+        return Ok(v);
     }
     if v.desktop_port.is_some() && !v.desktop {
         return Err(Error::Cli(
@@ -580,6 +623,10 @@ fn run_argv(
         a.extend(["--egress-allow".into(), h.clone()]);
     }
     let mut origins = format!("http://127.0.0.1:{port},http://localhost:{port}");
+    for o in &v.allow_origins {
+        origins.push(',');
+        origins.push_str(o);
+    }
     publish(&mut a, port, 9222, v6);
     if v6 {
         origins.push_str(&format!(",http://[::1]:{port}"));
@@ -712,7 +759,7 @@ fn kern_pull_in_sight(img: &str) -> Result<i32, Error> {
 /// HTTP/1.0 request is closed with no answer, and HTTP/1.1 with `Connection: close` is answered and
 /// then held open, so reading to EOF waited for the timeout and `read_to_string` threw the answer
 /// away with it. The answer carries `Content-Length` (written `Content-Length:444`).
-fn http_get(port: u16, path: &str) -> Option<String> {
+pub(crate) fn http_get(port: u16, path: &str) -> Option<String> {
     let mut s = std::net::TcpStream::connect_timeout(
         &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
         Duration::from_secs(1),
@@ -1430,6 +1477,7 @@ fn profile_rm(names: &[String]) -> Result<i32, Error> {
 pub fn run(v: &Verb) -> Result<i32, Error> {
     match &v.action {
         Action::Start => {}
+        Action::Chat => return crate::browserchat::run(v),
         Action::List => return list(v.json),
         Action::Rm(names) => return rm(names),
         Action::ProfileLs => return profile_ls(v.json),
@@ -1629,7 +1677,7 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
 
 /// Open `url` in this machine's own browser, not waiting for it: `wslview` or Windows' `explorer.exe`
 /// under WSL (the browser is Windows'), `xdg-open` elsewhere. Whether one of them started.
-fn open_in_browser(url: &str) -> bool {
+pub(crate) fn open_in_browser(url: &str) -> bool {
     let wsl = crate::global_env("WSL_DISTRO_NAME").is_some();
     let openers: &[&str] = if wsl {
         &["wslview", "explorer.exe"]
@@ -1763,6 +1811,29 @@ mod tests {
     use super::*;
 
     /// `--open` asks for the desktop too: there is nothing to open without it.
+    /// Only a loopback page may be given DevTools: it can drive the browser.
+    #[test]
+    fn allow_origin_takes_a_loopback_page_only() {
+        let v = parse(&["web", "--allow-origin", "http://127.0.0.1:4000"]).expect("parses");
+        assert_eq!(v.allow_origins, ["http://127.0.0.1:4000"]);
+        assert!(parse(&["web", "--allow-origin", "http://localhost:4000"]).is_ok());
+        for bad in [
+            "*",
+            "http://evil.example:80",
+            "https://127.0.0.1:4000",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:4000/x",
+        ] {
+            assert!(parse(&["web", "--allow-origin", bad]).is_err(), "{bad}");
+        }
+        let chat = parse(&["--egress-allow", "wikipedia.org"]).expect("flags with no name");
+        assert_eq!(chat.action, Action::Chat);
+        let chat = parse(&["https://example.com"]).expect("a URL with no name");
+        assert_eq!(chat.action, Action::Chat);
+        assert_eq!(chat.url.as_deref(), Some("https://example.com"));
+        assert!(parse(&["--json"]).is_err());
+    }
+
     #[test]
     fn open_implies_the_desktop() {
         let v = parse(&["web", "--open"]).expect("parses");
@@ -1786,7 +1857,9 @@ mod tests {
         assert_eq!(v.url.as_deref(), Some("https://example.com"));
         assert!(v.desktop && v.json);
         assert_eq!(v.memory.as_deref(), Some("1g"));
-        assert!(parse(&[]).is_err());
+        let chat = parse(&[]).expect("no name is the chat window");
+        assert_eq!(chat.action, Action::Chat);
+        assert_eq!(chat.name, crate::browserchat::CHAT_BROWSER);
         assert!(parse(&["web", "--port", "0"]).is_err());
         assert!(parse(&["web", "--port", "70000"]).is_err());
         assert!(parse(&["web", "--size", "big"]).is_err());

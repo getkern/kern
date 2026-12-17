@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kern Browser</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; font: 15px system-ui, sans-serif; background: #111; color: #eee; }
+  .title { height: 34px; background: #2a2a2a; color: #ccc; display: flex; align-items: center; padding: 0 12px; gap: 10px; font-size: 13px; flex: none; }
+  .title b { color: #fff; }
+  .title .lock { color: #8fd18f; }
+  .main { flex: 1; display: flex; min-height: 0; }
+  .browser { flex: 1; position: relative; background: #000; }
+  .browser iframe { width: 100%; height: 100%; border: 0; display: block; }
+  .badge { position: absolute; left: 12px; bottom: 12px; background: rgba(0,0,0,.72); color: #fff; font-size: 12px;
+           padding: 6px 10px; border-radius: 6px; pointer-events: none; }
+  .side { width: 380px; background: #161616; display: flex; flex-direction: column; border-left: 1px solid #333; flex: none; }
+  .head { padding: 14px; border-bottom: 1px solid #333; }
+  .head b { font-size: 16px; }
+  .head .m { margin-top: 6px; font-size: 13px; color: #9fd39f; }
+  .head .m.none { color: #e0b060; }
+  .head .s { font-size: 12px; color: #999; margin-top: 2px; }
+  .log { flex: 1; overflow: auto; padding: 12px 14px; }
+  .you { background: #2b4c7e; padding: 9px 11px; border-radius: 10px; margin: 10px 0 8px 30px; white-space: pre-wrap; }
+  .ai { background: #262626; padding: 9px 11px; border-radius: 10px; margin: 8px 30px 8px 0; white-space: pre-wrap; }
+  .err { background: #3a1c1c; padding: 9px 11px; border-radius: 10px; margin: 8px 30px 8px 0; white-space: pre-wrap; }
+  .step { color: #8a8; font: 12px ui-monospace, monospace; margin: 3px 0 3px 4px; word-break: break-word; }
+  .think { color: #888; font-size: 13px; margin: 4px; }
+  .ex { display: block; width: 100%; text-align: left; background: #222; color: #ddd; border: 1px solid #333;
+        padding: 9px 11px; border-radius: 8px; margin: 6px 0; cursor: pointer; font-size: 14px; }
+  .ex:hover { border-color: #2f6feb; }
+  .warn { background: #3a2f12; border: 1px solid #6b5521; padding: 12px; border-radius: 10px; line-height: 1.45; }
+  .warn a { color: #8ab4ff; }
+  .code { background: #000; color: #9fd39f; font: 12px ui-monospace, monospace; padding: 8px; border-radius: 6px; margin-top: 6px; word-break: break-all; user-select: all; }
+  form { display: flex; border-top: 1px solid #333; flex: none; }
+  input { flex: 1; min-width: 0; padding: 15px; border: 0; background: #1c1c1c; color: #fff; font-size: 15px; outline: 0; }
+  input:disabled { color: #777; }
+  form button { padding: 0 14px; border: 0; background: #2f6feb; color: #fff; font-size: 15px; cursor: pointer; }
+  form button.stop { background: #b33; }
+  form button.icon { background: #262626; font-size: 18px; }
+  form button.icon.on { background: #b33; }
+  form button:disabled { background: #333; color: #777; cursor: default; }
+  .foot { display: flex; justify-content: space-between; font-size: 12px; color: #888; padding: 6px 10px; flex: none; }
+  .foot label { cursor: pointer; }
+</style>
+
+<div class="title"><b>Kern Browser</b><span class="lock">isolated: runs in a kern container</span></div>
+<div class="main">
+  <div class="browser">
+    <iframe id="screen" title="The agent's browser" allow="clipboard-read; clipboard-write"></iframe>
+    <div class="badge">This is the agent's browser. Click in it to take over.</div>
+  </div>
+  <div class="side">
+    <div class="head"><b>What should the agent do?</b>
+      <div class="m" id="model"></div>
+      <div class="s" id="reach"></div></div>
+    <div class="log" id="log"></div>
+    <form id="form">
+      <button type="button" class="icon" id="mic" title="Speak" hidden>🎤</button>
+      <input id="q" autocomplete="off" placeholder="Type here, e.g. find the year Alan Turing was born">
+      <button id="go">Go</button>
+    </form>
+    <div class="foot"><label><input type="checkbox" id="speak"> read answers aloud</label><span>Ctrl-C in the terminal closes it</span></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const CFG = __KERN_CONFIG__;
+const $ = (id) => document.getElementById(id);
+const log = $("log");
+$("screen").src = CFG.desktop;
+$("reach").textContent = "reaches: " + CFG.reach;
+
+function add(kind, text) {
+  const e = document.createElement("div");
+  e.className = kind;
+  e.textContent = text;
+  log.appendChild(e);
+  log.scrollTop = log.scrollHeight;
+  return e;
+}
+function addHTML(html) {
+  const e = document.createElement("div");
+  e.innerHTML = html;
+  log.appendChild(e);
+  log.scrollTop = log.scrollHeight;
+  return e;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------------------------------------------------------------- the first screen
+const EXAMPLES = [
+  "Find on Wikipedia the year Alan Turing was born",
+  "Open Hacker News and tell me the title of the top story",
+  "On Wikipedia, find who invented the World Wide Web",
+];
+if (CFG.model) {
+  $("model").textContent = "● " + CFG.modelLabel;
+  add("ai", "Hi! Tell me what to do in this browser, in your own words. Try one:");
+  for (const ex of EXAMPLES) {
+    const b = document.createElement("button");
+    b.className = "ex";
+    b.textContent = ex;
+    b.onclick = () => submit(ex);
+    log.appendChild(b);
+  }
+} else {
+  $("model").textContent = "○ no AI model found";
+  $("model").className = "m none";
+  $("q").disabled = true;
+  $("go").disabled = true;
+  addHTML(
+    '<div class="warn"><b>To let an AI drive this browser, pick one:</b><br><br>' +
+    "<b>A. A free AI on this computer</b> (private, no account)<br>" +
+    '1. Install Ollama from <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download</a><br>' +
+    "2. In a terminal, download a model:" +
+    '<div class="code">ollama pull qwen2.5:7b</div>' +
+    "3. Close this window (Ctrl-C) and run <code>kern browser</code> again.<br><br>" +
+    "<b>B. Claude Code or Codex</b>, through Playwright MCP: start a named browser with " +
+    "<code>kern browser web --open</code>, it prints the one line to run.<br><br>" +
+    "You can already use the browser yourself, on the left.</div>"
+  );
+}
+
+// ---------------------------------------------------------------- the DevTools connection
+let ws = null;
+let nextId = 1;
+const waiting = new Map();
+async function connect() {
+  if (ws && ws.readyState === WebSocket.OPEN) return;
+  const r = await fetch("/api/targets", { headers: { "X-Kern-Token": CFG.token } });
+  if (!r.ok) throw new Error("the browser's page list did not come back (" + r.status + ")");
+  const list = await r.json();
+  const page = list.find((t) => t.type === "page" && !String(t.url).startsWith("devtools://"));
+  if (!page) throw new Error("the browser has no page open");
+  await new Promise((resolve, reject) => {
+    ws = new WebSocket(page.webSocketDebuggerUrl);
+    ws.onopen = resolve;
+    ws.onerror = () => reject(new Error("could not reach the browser's DevTools"));
+    ws.onclose = () => {
+      for (const [, w] of waiting) w.reject(new Error("the browser closed the connection"));
+      waiting.clear();
+      ws = null;
+    };
+    ws.onmessage = (m) => {
+      const d = JSON.parse(m.data);
+      const w = d.id && waiting.get(d.id);
+      if (!w) return;
+      waiting.delete(d.id);
+      d.error ? w.reject(new Error(d.error.message)) : w.resolve(d.result);
+    };
+  });
+}
+function cdp(method, params = {}) {
+  return new Promise((resolve, reject) => {
+    if (!ws) return reject(new Error("not connected to the browser"));
+    const id = nextId++;
+    waiting.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+    setTimeout(() => {
+      if (waiting.delete(id)) reject(new Error(method + " got no answer in 20 s"));
+    }, 20000);
+  });
+}
+async function evaluate(fn, ...args) {
+  const expression = "(" + fn.toString() + ")(..." + JSON.stringify(args) + ")";
+  const r = await cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.text || "the page's script failed");
+  return r.result ? r.result.value : undefined;
+}
+async function settle() {
+  await sleep(400);
+  for (let i = 0; i < 40; i++) {
+    try {
+      if ((await evaluate(() => document.readyState)) === "complete") break;
+    } catch (e) { /* the page is changing: ask again */ }
+    await sleep(250);
+  }
+  await sleep(300);
+}
+async function where() {
+  try {
+    return await evaluate(() => location.href + " (" + document.title + ")");
+  } catch (e) {
+    return "a page that is loading";
+  }
+}
+
+// ---------------------------------------------------------------- what the agent can do
+// Each runs in the agent's page. They find things by what a person sees: the visible text of a
+// link or button, the label or placeholder of a field.
+function findClickable(text) {
+  const want = text.trim().toLowerCase();
+  const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 2 && r.height > 2; };
+  const label = (el) => (el.innerText || el.value || el.getAttribute("aria-label") || el.title || "").trim();
+  const sel = "a,button,input[type=submit],input[type=button],[role=button],[role=link],[role=tab],[role=menuitem],summary,label,[onclick]";
+  let els = [...document.querySelectorAll(sel)].filter(seen);
+  let hit = els.find((el) => label(el).toLowerCase() === want)
+         || els.find((el) => label(el).toLowerCase().includes(want));
+  if (!hit) {
+    const all = [...document.querySelectorAll("body *")].filter((el) => seen(el) && el.children.length === 0);
+    hit = all.find((el) => (el.innerText || "").trim().toLowerCase() === want)
+       || all.find((el) => (el.innerText || "").trim().toLowerCase().includes(want));
+  }
+  if (!hit) return null;
+  hit.scrollIntoView({ block: "center", inline: "center" });
+  const r = hit.getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2, label: label(hit).slice(0, 80) };
+}
+function focusField(name) {
+  const want = name.trim().toLowerCase();
+  const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 2 && r.height > 2; };
+  const fields = [...document.querySelectorAll("input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio]),textarea,[contenteditable=true]")].filter(seen);
+  const words = (el) => [
+    el.placeholder, el.getAttribute("aria-label"), el.name, el.id, el.title,
+    el.labels && [...el.labels].map((l) => l.innerText).join(" "),
+  ].filter(Boolean).join(" ").toLowerCase();
+  const hit = fields.find((el) => want && words(el).includes(want)) || fields[0];
+  if (!hit) return null;
+  hit.scrollIntoView({ block: "center" });
+  hit.focus();
+  if (typeof hit.select === "function") hit.select();
+  return (hit.placeholder || hit.getAttribute("aria-label") || hit.name || "a text field").slice(0, 60);
+}
+function readPage() {
+  const root = document.querySelector("main, article, [role=main], #content") || document.body;
+  const parts = [...root.querySelectorAll("h1,h2,h3,p,li,td,th,a.storylink,.titleline")]
+    .map((e) => (e.innerText || "").trim()).filter((t) => t.length > 2);
+  const text = parts.length ? parts.join("\n") : (document.body.innerText || "");
+  return text.replace(/\n{2,}/g, "\n").slice(0, 3500);
+}
+
+async function click(x, y) {
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+    await cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  }
+}
+
+async function act(step) {
+  const a = String(step.action || "");
+  const arg = String(step.arg ?? "");
+  if (a === "goto") {
+    const url = /^[a-z]+:\/\//i.test(arg) ? arg : "https://" + arg;
+    await cdp("Page.navigate", { url });
+    await settle();
+    return "now at " + (await where());
+  }
+  if (a === "click") {
+    const hit = await evaluate(findClickable, arg);
+    if (!hit) return "no link or button with the text '" + arg + "' on this page; read the page, or try other words";
+    await click(hit.x, hit.y);
+    await settle();
+    return "clicked '" + hit.label + "'; now at " + (await where());
+  }
+  if (a === "type") {
+    const field = await evaluate(focusField, arg);
+    if (!field) return "no text field on this page";
+    await cdp("Input.insertText", { text: String(step.text ?? "") });
+    for (const type of ["keyDown", "keyUp"]) {
+      await cdp("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: type === "keyDown" ? "\r" : undefined });
+    }
+    await settle();
+    return "typed into " + field + " and pressed Enter; now at " + (await where());
+  }
+  if (a === "read") return (await where()) + "\n" + (await evaluate(readPage));
+  if (a === "scroll") {
+    await evaluate(() => window.scrollBy(0, Math.round(innerHeight * 0.8)));
+    return "scrolled down";
+  }
+  if (a === "back") {
+    await evaluate(() => history.back());
+    await settle();
+    return "went back; now at " + (await where());
+  }
+  if (a === "invalid") return "that reply was not one valid JSON object; reply with exactly one, in double quotes";
+  return "there is no action '" + a + "'; use goto, click, type, read, scroll, back or done";
+}
+
+// ---------------------------------------------------------------- the model
+const SYSTEM = `You control a web browser to reach the user's goal. Reply with ONE JSON object and nothing else:
+{"action": "...", "arg": "...", "text": "..."}
+Actions:
+- goto: arg = a full URL
+- click: arg = the visible text of a link or button on the page
+- type: arg = the label or placeholder of a text field, text = what to type (Enter is pressed after)
+- read: returns the page's text
+- scroll: scrolls down
+- back: goes back one page
+- done: arg = your final answer to the user, in the user's language
+Do one step at a time and use the observation you get back. As soon as an observation answers the goal, reply with done.`;
+
+async function ask(messages) {
+  const r = await fetch("/api/chat", {
+    method: "POST",
+    headers: { "X-Kern-Token": CFG.token, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: CFG.model, messages, temperature: 0 }),
+  });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error || "the model did not answer (" + r.status + ")");
+  const text = (((body.choices || [])[0] || {}).message || {}).content || "";
+  const m = text.match(/\{[\s\S]*\}/);
+  if (!m) return { action: "done", arg: text.trim() };
+  try {
+    return JSON.parse(m[0]);
+  } catch (e) {
+    return { action: "invalid", arg: m[0].slice(0, 200) };
+  }
+}
+
+// ---------------------------------------------------------------- one goal
+let running = false;
+let stopAsked = false;
+function busy(on) {
+  running = on;
+  $("go").textContent = on ? "Stop" : "Go";
+  $("go").className = on ? "stop" : "";
+  $("q").disabled = on;
+}
+async function run(goal) {
+  add("you", goal);
+  const thinking = add("think", "connecting to the browser…");
+  try {
+    await connect();
+    const messages = [
+      { role: "system", content: SYSTEM },
+      { role: "user", content: "Goal: " + goal + "\nThe browser shows " + (await where()) },
+    ];
+    let last = "";
+    for (let n = 1; n <= 15; n++) {
+      if (stopAsked) { add("ai", "Stopped."); return; }
+      thinking.textContent = "thinking… (step " + n + ")";
+      const step = await ask(messages);
+      if (stopAsked) { add("ai", "Stopped."); return; }
+      if (step.action === "done") {
+        const answer = String(step.arg ?? "").trim() || "Done.";
+        add("ai", answer);
+        say(answer);
+        return;
+      }
+      if (step.action !== "invalid") add("step", "› " + step.action + (step.arg ? " " + step.arg : "") + (step.action === "type" && step.text ? " → " + step.text : ""));
+      let obs;
+      try {
+        obs = await act(step);
+      } catch (e) {
+        obs = "error: " + e.message;
+        if (!ws) await connect().catch(() => {});
+      }
+      const key = JSON.stringify(step);
+      if (key === last) obs += " (you already did exactly this step; try something else, or answer with done)";
+      last = key;
+      messages.push({ role: "assistant", content: key }, { role: "user", content: "Observation: " + obs });
+    }
+    add("ai", "I stopped after 15 steps without an answer. Try saying it another way.");
+  } catch (e) {
+    add("err", "Something went wrong: " + e.message);
+  } finally {
+    thinking.remove();
+  }
+}
+async function submit(text) {
+  const goal = String(text || "").trim();
+  if (!goal || running || !CFG.model) return;
+  $("q").value = "";
+  stopAsked = false;
+  busy(true);
+  await run(goal);
+  busy(false);
+  $("q").focus();
+}
+$("form").onsubmit = (e) => {
+  e.preventDefault();
+  if (running) { stopAsked = true; return; }
+  submit($("q").value);
+};
+
+// ---------------------------------------------------------------- voice
+// Speaking uses the browser's own speech recognition (Chrome and Edge; it is their online service).
+// Reading answers aloud uses the system's voices, on this computer.
+function say(text) {
+  if (!$("speak").checked || !("speechSynthesis" in window)) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = navigator.language || "en-US";
+  speechSynthesis.cancel();
+  speechSynthesis.speak(u);
+}
+const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (Rec && CFG.model) {
+  const mic = $("mic");
+  mic.hidden = false;
+  mic.title = "Speak (uses your browser's speech recognition)";
+  let rec = null;
+  mic.onclick = () => {
+    if (rec) { rec.stop(); return; }
+    rec = new Rec();
+    rec.lang = navigator.language || "en-US";
+    rec.interimResults = true;
+    rec.onresult = (e) => {
+      const r = e.results[e.results.length - 1];
+      $("q").value = r[0].transcript;
+      if (r.isFinal) submit(r[0].transcript);
+    };
+    rec.onend = () => { rec = null; mic.className = "icon"; };
+    rec.onerror = (e) => { add("err", "The microphone did not work: " + e.error); };
+    mic.className = "icon on";
+    rec.start();
+  };
+}
+if (!("speechSynthesis" in window)) $("speak").parentElement.hidden = true;
+$("q").focus();
+</script>
+</html>
