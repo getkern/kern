@@ -691,33 +691,13 @@ fn open_chat_window(url: &str) -> bool {
     false
 }
 
-/// The page the chat browser opens on, from the saved prefs.
+/// The page the chat browser opens on: always a blank one (its owner's choice: nothing loads until
+/// you ask; searches go through the agent's chosen engine). The chat page draws kern's logo in it,
+/// so the address bar says about:blank, not a long data: address.
 fn start_page() -> String {
-    let prefs = kern_common::json::parse(&load_prefs()).ok();
-    let get = |k: &str| {
-        prefs
-            .as_ref()
-            .and_then(|v| v.get(k).and_then(|x| x.as_str()).map(str::to_string))
-            .unwrap_or_default()
-    };
-    if get("start") == "blank" {
-        return "about:blank".into();
-    }
-    engine_home(&get("search")).to_string()
+    "about:blank".to_string()
 }
 
-/// The home page of an engine the page offers; DuckDuckGo's when none was chosen.
-fn engine_home(id: &str) -> &'static str {
-    match id {
-        "google" => "https://www.google.com/",
-        "bing" => "https://www.bing.com/",
-        "brave" => "https://search.brave.com/",
-        "startpage" => "https://www.startpage.com/",
-        "ecosia" => "https://www.ecosia.org/",
-        "qwant" => "https://www.qwant.com/",
-        _ => "https://duckduckgo.com/",
-    }
-}
 
 /// A size for the browser's screen from this computer's largest monitor: three quarters of its
 /// width (the chat panel takes the side) and four fifths of its height. `None` where Linux lists

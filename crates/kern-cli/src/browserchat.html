@@ -418,9 +418,7 @@
         <div id="engines"></div>
         <div class="hint">Where the agent looks things up when it does not know the address.</div>
 
-        <h3>When it opens</h3>
-        <div id="starts" style="display:flex;flex-wrap:wrap;gap:6px"></div>
-        <div class="hint" id="startHint"></div>
+
 
         <h3>Language</h3>
         <select id="lang"></select>
@@ -612,6 +610,34 @@ function savePrefs() { api("/api/prefs", PREFS).catch(() => {}); }
   document.querySelector(".side").prepend(brand);
 })();
 
+// ---------------------------------------------------------------- the blank page, with kern's logo
+// The isolated browser opens on about:blank (nothing loads until you ask): kern's logo goes in the
+// middle of it, drawn by this page, so the address bar still says about:blank.
+async function decorateBlank() {
+  try {
+    await connect();
+    const logo = document.querySelector("#splash .logoimg");
+    const src = logo ? logo.src : "";
+    await evaluate((src) => {
+      if (location.href !== "about:blank" || document.body.childElementCount) return;
+      document.title = "Kern Browser";
+      document.documentElement.style.cssText = "height:100%;background:#15171c";
+      document.body.style.cssText = "height:100%;margin:0;display:flex;align-items:center;justify-content:center;font:15px system-ui,sans-serif;color:#9fb0c8";
+      const d = document.createElement("div");
+      d.style.textAlign = "center";
+      if (src) { const i = document.createElement("img"); i.src = src; i.alt = "kern"; i.style.cssText = "width:120px;height:auto;opacity:.95"; d.appendChild(i); }
+      const h = document.createElement("div");
+      h.textContent = "Kern Browser";
+      h.style.cssText = "color:#fff;font-weight:600;font-size:22px;margin:16px 0 6px";
+      const p = document.createElement("div");
+      p.textContent = "Tell the AI what to do, or type an address above.";
+      d.append(h, p);
+      document.body.appendChild(d);
+    }, src);
+  } catch (e) { /* a plain blank page then */ }
+}
+setTimeout(decorateBlank, 2500);
+
 // ---------------------------------------------------------------- the frame fits the screen
 // The isolated browser's screen has a fixed size; noVNC scales it into the frame and centres it,
 // which left a dark band above it. The frame takes the screen's proportions instead, at the top.
@@ -766,6 +792,7 @@ drawEngines();
 // The page the isolated browser opens on, next time it starts.
 function drawStarts() {
   const box = $("starts");
+  if (!box) return;
   box.textContent = "";
   const cur = PREFS.start === "blank" ? "blank" : "engine";
   for (const [id, name] of [["engine", "🔍 " + engine()[1].split(" (")[0] + "'s page"], ["blank", "⬜ A blank page (about:blank)"]]) {
@@ -1693,6 +1720,7 @@ function newBrowser(desktop) {
   currentTab = null;
   if (soundWs) { soundWs.onclose = null; soundWs.close(); soundWs = null; soundSessions.clear(); }
   add("think idle", "The isolated browser's last tab was closed, which closes the browser: kern opened a new, empty one. Your chat goes on.");
+  setTimeout(decorateBlank, 3000);
 }
 setInterval(async () => {
   let state = "ok";
