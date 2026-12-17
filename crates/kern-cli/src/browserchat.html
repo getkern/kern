@@ -388,6 +388,8 @@
         <p class="hint">Only for talking instead of typing: it writes down what you say and reads the answer aloud. It does not change the AI above, which still drives the browser.</p>
         <div id="voiceChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"></div>
         <div id="voiceExtra"></div>
+        <label class="f">🔊 Who reads the answers aloud</label>
+        <div id="speakerPicks" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0"></div>
         <div class="info" id="voiceInfo"></div>
         <div id="ttsRow" hidden><label class="f">Voice that reads the answers (on this computer)</label>
           <div class="row"><select id="ttsVoice" style="flex:1"></select><button class="btn alt" id="ttsTry" type="button">▶ Listen</button></div>
@@ -548,6 +550,7 @@ function placeInput() {
   if (focused) $("q").focus();
 }
 let geminiVoiceOut = false; // Gemini's free voice used up today (a 429): the computer's voice reads
+let SPEAKER = null; // who reads the answers in a natural voice, as kern says
 let GEMINI_TTS = false; // a Gemini key is at hand: answers are read in Gemini's natural voice
 let MODEL = CFG.settings; // {provider, api, base, model, label, vision, hasKey} or null
 let VOICE = null; // where speech becomes text, as kern says (null: the browser's own)
@@ -758,33 +761,55 @@ function drawVoiceChoices() {
     box.appendChild(b);
   }
   drawVoiceExtra(cur);
+  drawSpeakers();
 }
 // OpenRouter's voice model, or the address of a speech server of your own. MEASURED on 17/12
 // through OpenRouter, same clips: each wrote the whole sentence right; "says nothing" means a
 // moment of silence came back empty (the others make up a word).
+// Who HEARS you (OpenRouter models that take audio). MEASURED on 17/12 through OpenRouter, same
+// clips; "says nothing on silence" means a moment of silence came back empty.
 const VOICE_PICKS = [
-  ["openai/gpt-6.3-astra", "⭐ recommended · exact, Italian too · 2 to 4 s"],
+  ["openai/gpt-6.3-astra", "⭐ exact, Italian too · 2 to 4 s"],
+  ["openai/gpt-audio-mini", "exact · 1.1 s"],
   ["thinkingmachines/inkling-small", "quickest · 1.3 s · says nothing on silence"],
-  ["xiaomi/mimo-v2.6-flash", "1.1 s"],
   ["google/gemini-4-hydrogen", "3.8 s · says nothing on silence"],
-  ["google/gemini-4-carbon", "5 s · says nothing on silence"],
-  ["google/gemini-4-neon", "5 s · says nothing on silence"],
   ["google/gemini-3.5-flash-lite", "1.3 s"],
 ];
+// Who READS the answers aloud: voice models (they speak), or Gemini's voice, or the computer's.
+const SPEAKER_PICKS = [
+  ["openai/gpt-audio-mini", "⭐ OpenRouter · gpt-audio-mini · natural, 1.5 s", "openrouter"],
+  ["openai/gpt-audio", "OpenRouter · gpt-audio · natural, the larger one", "openrouter"],
+  ["gemini", "Gemini's voice · natural, about 10 free a day", "google"],
+  ["computer", "This computer's voice · robotic on Linux, always there", ""],
+  ["off", "🔇 Don't read the answers aloud", ""],
+];
+function drawSpeakers() {
+  const box = $("speakerPicks");
+  if (!box) return;
+  box.textContent = "";
+  const avail = SPEAKER_PICKS.filter(([, , needs]) => !needs || savedKeys[needs]);
+  const cur = avail.some(([id]) => id === PREFS.speaker) ? PREFS.speaker : (avail[0] || ["computer"])[0];
+  for (const [id, name] of avail) {
+    const b = document.createElement("button");
+    b.className = cur === id ? "btn" : "btn alt";
+    b.textContent = name;
+    b.onclick = async () => { PREFS.speaker = id; await api("/api/prefs", PREFS); await refreshModel(); drawSpeakers(); loadSettings(); };
+    box.appendChild(b);
+  }
+}
 function drawVoiceExtra(cur) {
   const box = $("voiceExtra");
   box.textContent = "";
   const save = async () => { await api("/api/prefs", PREFS); await refreshModel(); loadSettings(); };
   if (cur === "openrouter") {
-    box.innerHTML = '<label class="f">Model that hears you, on OpenRouter</label><input id="voiceModel" placeholder="openai/gpt-6.3-astra">' +
-      '<div class="hint">Any OpenRouter model that takes audio. Tried here:</div><div id="voicePicks" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0"></div>';
-    $("voiceModel").value = PREFS.voicemodel || "";
-    $("voiceModel").onchange = () => { PREFS.voicemodel = $("voiceModel").value.trim().toLowerCase(); save(); };
+    box.innerHTML = '<label class="f">👂 Who hears you, on OpenRouter (your voice into text)</label>' +
+      '<div id="voicePicks" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0"></div>';
+
     for (const [id, why] of VOICE_PICKS) {
       const c = document.createElement("button");
-      c.className = (PREFS.voicemodel || VOICE_PICKS[0][0]) === id ? "btn" : "btn alt";
+      c.className = (VOICE_PICKS.some((v) => v[0] === PREFS.voicemodel) ? PREFS.voicemodel : VOICE_PICKS[0][0]) === id ? "btn" : "btn alt";
       c.textContent = id + " · " + why;
-      c.onclick = () => { PREFS.voicemodel = id; $("voiceModel").value = id; save(); drawVoiceExtra(cur); };
+      c.onclick = () => { PREFS.voicemodel = id; save(); drawVoiceExtra(cur); };
       $("voicePicks").appendChild(c);
     }
   } else if (cur === "local") {
@@ -1120,6 +1145,7 @@ async function loadSettings() {
     claudeCodeHere = !!r.data.claudeCode;
     savedKeys = r.data.savedKeys || {};
     GEMINI_TTS = !!r.data.geminiVoice;
+    SPEAKER = r.data.speaker || null;
   }
   VOICE = r.ok ? r.data.voice : VOICE;
   setTimeout(drawVoiceChoices, 0);
@@ -1129,8 +1155,9 @@ async function loadSettings() {
   const hears = /Gemini/.test(VOICE || "") ? "Gemini · gemini-3.5-flash-lite"
     : /OpenAI/.test(VOICE || "") ? "OpenAI · whisper-1"
     : (VOICE || "").replace(/[<&]/g, "");
-  const speaks = (GEMINI_TTS || /Gemini/.test(VOICE || "")) && !geminiVoiceOut
-    ? "Gemini's voice (voice Kore; the next Gemini voice model when one has used its free answers). OpenRouter has no voice that speaks."
+  const speaks = PREFS.speaker === "off" ? "nobody: answers are not read aloud (your choice)"
+    : SPEAKER && !geminiVoiceOut
+    ? SPEAKER.replace(/[<&]/g, "") + " (if it does not answer, the next natural voice you have a key for)"
     : geminiVoiceOut ? "this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)"
     : "this computer's own voice";
   const drives = MODEL ? MODEL.label.replace(/[<&]/g, "") : "no AI chosen yet";
@@ -2554,7 +2581,7 @@ async function sayGemini(text) {
     throw new Error("no Gemini voice");
   }
   const d = await r.json();
-  const bin = atob(d.pcm);
+  const bin = (d.parts || [d.pcm]).map((x) => atob(x)).join("");
   const n = bin.length >> 1;
   const buf = new ArrayBuffer(44 + n * 2);
   const v = new DataView(buf);
@@ -2584,14 +2611,14 @@ function speakingNow(on) {
 // make it surer).
 async function bargeIn() {
   let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  try { stream = await micStreamOpen(); }
   catch (e) { return; }
   const ctx = micContext();
   const src = ctx.createMediaStreamSource(stream);
   const proc = ctx.createScriptProcessor(2048, 1, 1);
   const t0 = performance.now();
   let floor = 0, n = 0, loudMs = 0;
-  const end = () => { proc.disconnect(); src.disconnect(); stream.getTracks().forEach((t) => t.stop()); };
+  const end = () => { proc.disconnect(); src.disconnect(); };
   proc.onaudioprocess = (e) => {
     if (!speaking) { end(); return; }
     const d = e.inputBuffer.getChannelData(0);
@@ -2619,6 +2646,7 @@ function hush() {
 $("hushBtn").onclick = () => { hush(); setTimeout(voiceLoop, 250); };
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && speaking) { hush(); setTimeout(voiceLoop, 250); } });
 function say(text) {
+  if (PREFS.speaker === "off") return;
   if (!(voiceMode || talking || $("speak").checked)) return;
   // Read the words, not the formatting: **bold**, # titles, `code`, list dashes, links' addresses.
   text = String(text)
@@ -2745,6 +2773,24 @@ function showVoiceState(text, hear, level) {
 // ONE AUDIO ENGINE FOR THE MICROPHONE, made at your first press of 🎤 and kept: one made later,
 // when the conversation listens again by itself, is born suspended (the browser starts audio only
 // after a click or a key), so it heard nothing until you touched the page.
+// ONE MICROPHONE for the whole conversation: asking the browser again at every sentence made
+// Firefox ask again (when "remember" was not ticked) and, with its question unseen, kern waited
+// for ever on "Listening". Opened once, kept until the conversation ends.
+let micStream = null;
+async function micStreamOpen() {
+  if (micStream && micStream.getAudioTracks().some((t) => t.readyState === "live")) return micStream;
+  const asking = setTimeout(() => add("think idle", "The browser is waiting for your OK to use the microphone: look for its question at the top of the window (tick \"remember\" so it does not ask again)."), 8000);
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  } finally {
+    clearTimeout(asking);
+  }
+  return micStream;
+}
+function micStreamClose() {
+  if (micStream) micStream.getTracks().forEach((t) => t.stop());
+  micStream = null;
+}
 let micCtx = null;
 function micContext() {
   if (!micCtx) micCtx = new AudioContext();
@@ -2784,7 +2830,7 @@ async function recordAndTranscribe(quiet, onText) {
   micOn(true);
   let stream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    stream = await micStreamOpen();
     micStarting = false;
   } catch (e) {
     micStarting = false;
@@ -2818,7 +2864,8 @@ async function recordAndTranscribe(quiet, onText) {
     proc.disconnect(); src.disconnect();
     $("mic").style.boxShadow = "";
     $("mic").style.animation = "";
-    stream.getTracks().forEach((t) => t.stop());
+    // The microphone stays open while the conversation goes on; a single sentence closes it.
+    if (!talking) micStreamClose();
     const rate = ctx.sampleRate;
     micOn(false);
     showVoiceState(talking ? "🎙 Listening" : "", false, 0);
@@ -3060,6 +3107,7 @@ $("voMic").onclick = () => {
     return;
   }
   talking = !talking;
+  if (!talking && !recording) micStreamClose();
   micOn(false);
   if (talking) {
     $("voAns").textContent = "I am listening. Just speak.";

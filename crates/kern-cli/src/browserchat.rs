@@ -268,6 +268,7 @@ impl Ctx {
             choice: get("voice"),
             model: get("voicemodel"),
             url: get("voiceurl"),
+            speaker: get("speaker"),
         }
     }
 
@@ -826,6 +827,10 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("panel", &|c| c.is_ascii_lowercase()),
         // The voice's model on OpenRouter ("openai/gpt-6.3-astra") and a speech server's address.
         ok_len("voicemodel", 80, &|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || "/.-_:".contains(c)
+        }),
+        // Who reads the answers: an OpenRouter voice model, "gemini" or "computer".
+        ok_len("speaker", 80, &|c| {
             c.is_ascii_lowercase() || c.is_ascii_digit() || "/.-_:".contains(c)
         }),
         ok_len("voiceurl", 80, &|c| {
@@ -1448,6 +1453,99 @@ fn model_from_settings(
     })
 }
 
+/// Who reads the answers aloud, in the order tried.
+enum Speaker {
+    OpenRouter(String),
+    Gemini(String),
+}
+
+/// Who reads the answers, as chosen ("Reads the answers"): the chosen one first, the other
+/// natural voice after it; "computer" is none (the page's own voice).
+fn speakers(ctx: &Ctx) -> Vec<Speaker> {
+    let openrouter = ctx
+        .keys()
+        .iter()
+        .find(|(p, _)| p == "openrouter")
+        .map(|(_, k)| k.clone());
+    let chosen = ctx.voice_pref().speaker;
+    if chosen == "computer" || chosen == "off" {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if chosen == "gemini" {
+        if let Some(k) = gemini_key(ctx) {
+            out.push(Speaker::Gemini(k));
+        }
+        if let Some(k) = openrouter {
+            out.push(Speaker::OpenRouter(k));
+        }
+        return out;
+    }
+    if let Some(k) = openrouter {
+        out.push(Speaker::OpenRouter(k));
+    }
+    if let Some(k) = gemini_key(ctx) {
+        out.push(Speaker::Gemini(k));
+    }
+    out
+}
+
+/// OpenRouter's model that speaks. MEASURED on 17/12: "Ciao! Ecco come leggo le risposte." read
+/// back word for word, 3 s of voice in 1.5 s, natural (OpenAI's voice "alloy").
+const OPENROUTER_TTS_MODEL: &str = "openai/gpt-audio-mini";
+
+/// `text` read by OpenRouter's speaking model: its 16-bit PCM at 24 kHz, as the base64 pieces it
+/// streams (OpenRouter gives audio only as a stream), for the page to join.
+fn speak_openrouter(key: &str, model: &str, text: &str) -> Result<(Vec<String>, u32), String> {
+    let model = if is_voice_model(model) { model } else { OPENROUTER_TTS_MODEL };
+    let body = format!(
+        "{{\"model\":{},\"stream\":true,\"modalities\":[\"text\",\"audio\"],\"audio\":{{\"voice\":\"alloy\",\"format\":\"pcm16\"}},\"messages\":[{{\"role\":\"system\",\"content\":\"Read the user's text aloud exactly as written, in its own language, at a natural pace. Say nothing else.\"}},{{\"role\":\"user\",\"content\":{}}}]}}",
+        kern_common::json_str(model),
+        kern_common::json_str(text)
+    );
+    let answer = https_post(
+        "https://openrouter.ai/api/v1/chat/completions",
+        &auth_headers(Some(key)),
+        &body,
+    )?;
+    let mut parts = Vec::new();
+    for line in answer.lines() {
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            continue;
+        };
+        if data == "[DONE]" {
+            break;
+        }
+        let Ok(v) = kern_common::json::parse(data) else {
+            continue;
+        };
+        if let Some(e) = v.get("error") {
+            return Err(format!(
+                "OpenRouter's voice: {}",
+                e.get("message").and_then(|m| m.as_str()).unwrap_or("error")
+            ));
+        }
+        let piece = v
+            .get("choices")
+            .and_then(|c| c.as_array())
+            .and_then(|c| c.first())
+            .and_then(|c| c.get("delta"))
+            .and_then(|d| d.get("audio"))
+            .and_then(|a| a.get("data"))
+            .and_then(|d| d.as_str());
+        if let Some(p) = piece.filter(|p| !p.is_empty()) {
+            // Base64 only: nothing else may reach the page's JSON.
+            if p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=') {
+                parts.push(p.to_string());
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!("OpenRouter's voice gave no audio: {}", clip(&answer)));
+    }
+    Ok((parts, 24000))
+}
+
 /// A Gemini key: the one saved for Google, or the chat model's when that is Gemini.
 fn gemini_key(ctx: &Ctx) -> Option<String> {
     ctx.keys()
@@ -1475,13 +1573,22 @@ fn settings_view(ctx: &Ctx) -> String {
     let voice = find_voice(model.as_ref(), &ctx.keys(), &ctx.voice_pref())
         .map_or_else(|| "null".to_string(), |v| kern_common::json_str(&v.label));
     format!(
-        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"geminiVoice\":{},\"claudeCode\":{},\"prefs\":{},\"savedKeys\":{{{}}}}}",
+        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"speaker\":{},\"geminiVoice\":{},\"claudeCode\":{},\"prefs\":{},\"savedKeys\":{{{}}}}}",
         model
             .as_ref()
             .map_or_else(|| "null".to_string(), Model::view_json),
         local.join(","),
         voice,
-        gemini_key(ctx).is_some(),
+        match speakers(ctx).first() {
+            Some(Speaker::OpenRouter(_)) => {
+                let m = ctx.voice_pref().speaker;
+                let m = if is_voice_model(&m) { m } else { OPENROUTER_TTS_MODEL.to_string() };
+                kern_common::json_str(&format!("OpenRouter · {m} (OpenAI's voice)"))
+            }
+            Some(Speaker::Gemini(_)) => kern_common::json_str("Gemini's voice (voice Kore)"),
+            None => "null".to_string(),
+        },
+        !speakers(ctx).is_empty(),
         find_claude_code().is_some(),
         match ctx.prefs.read() {
             Ok(g) => g.clone(),
@@ -1521,11 +1628,19 @@ pub struct VoicePref {
     pub choice: String,
     pub model: String,
     pub url: String,
+    /// Who reads the answers: an OpenRouter voice model ("openai/gpt-audio-mini"), "gemini",
+    /// "computer", or empty for the best at hand.
+    pub speaker: String,
 }
 
-/// OpenRouter's model for speech when none was chosen. MEASURED on 17/12 (same clips, through
-/// OpenRouter): the whole JFK sentence word for word in 2.1 s.
+/// OpenRouter's model that HEARS you when none was chosen. MEASURED on 17/12 through OpenRouter:
+/// the JFK sentence word for word in 2.1 s, and Italian right (its owner's choice).
 const OPENROUTER_VOICE_MODEL: &str = "openai/gpt-6.3-astra";
+
+/// Whether an OpenRouter model is a voice model (hears and speaks); only those are the voice.
+fn is_voice_model(name: &str) -> bool {
+    name.starts_with("openai/gpt-audio")
+}
 
 /// Gemini's own API, and the model that turns speech into text there (fast, and it hears audio).
 const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
@@ -2103,6 +2218,15 @@ fn transcribe_chat(v: &Voice, name: &str, wav: &[u8], language: &str) -> Result<
         .and_then(|m| m.get("content"))
         .and_then(|t| t.as_str())
         .unwrap_or_default();
+    // On silence gpt-audio-mini answers with an apology ("I'm sorry, but I can't actually listen
+    // to audio..."): that is nobody's words.
+    let low = text.trim().to_ascii_lowercase();
+    if ["i'm sorry", "i am sorry", "sorry,", "i can't", "i cannot", "mi dispiace", "non posso"]
+        .iter()
+        .any(|p| low.starts_with(p))
+    {
+        return Ok(String::new());
+    }
     Ok(spoken_words(text))
 }
 
@@ -2541,26 +2665,37 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
             stop_agent(&ctx.agent);
             respond(&mut s, "200 OK", json, "{\"ok\":true}")
         }
-        // The answer in Gemini's own voice, when Gemini is the chosen model.
+        // The answer read in a natural voice: OpenRouter's speaking model when OpenRouter hears
+        // (and its key is saved), else Gemini's; the computer's own voice (espeak on Linux) is
+        // the page's last resort.
         ("POST", "/api/speak") if header_ok => {
-            // Gemini's natural voice whenever a Gemini key is at hand, whichever service hears:
-            // the computer's own voice (espeak on Linux) is the last resort.
-            let Some(key) = gemini_key(ctx) else {
-                return respond(&mut s, "409 Conflict", json, &error_json("not Gemini"));
-            };
             let text: String = String::from_utf8_lossy(&req.body)
                 .chars()
                 .take(2000)
                 .collect();
-            match speak_gemini(&key, &text) {
-                Ok((pcm, rate)) => respond(
-                    &mut s,
-                    "200 OK",
-                    json,
-                    &format!("{{\"pcm\":\"{pcm}\",\"rate\":{rate}}}"),
-                ),
-                Err(e) => respond(&mut s, "502 Bad Gateway", json, &error_json(&e)),
+            let mut errors = Vec::new();
+            for speaker in speakers(ctx) {
+                let said = match &speaker {
+                    Speaker::OpenRouter(k) => speak_openrouter(k, &ctx.voice_pref().speaker, &text),
+                    Speaker::Gemini(k) => speak_gemini(k, &text).map(|(pcm, rate)| (vec![pcm], rate)),
+                };
+                match said {
+                    Ok((parts, rate)) => {
+                        let parts: Vec<String> = parts.iter().map(|p| format!("\"{p}\"")).collect();
+                        return respond(
+                            &mut s,
+                            "200 OK",
+                            json,
+                            &format!("{{\"parts\":[{}],\"rate\":{rate}}}", parts.join(",")),
+                        );
+                    }
+                    Err(e) => errors.push(e),
+                }
             }
+            if errors.is_empty() {
+                return respond(&mut s, "409 Conflict", json, &error_json("no natural voice: no Gemini or OpenRouter key"));
+            }
+            respond(&mut s, "502 Bad Gateway", json, &error_json(&errors.join("; ")))
         }
         ("POST", "/api/prefs") if header_ok => {
             let Some(prefs) = clean_prefs(&String::from_utf8_lossy(&req.body)) else {
