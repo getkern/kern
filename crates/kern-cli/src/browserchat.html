@@ -243,6 +243,7 @@
   .dockmenu button { background: none; border: 0; color: #dde4ee; text-align: left; padding: 7px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; white-space: nowrap; }
   .dockmenu button:hover, .dockmenu button.on { background: #2a3346; }
   form.chat button#takeover2 { background: #f59e0b; color: #111; font-weight: 700; }
+  form.chat button#guardBtn.on { background: #1f6f43; box-shadow: 0 0 0 2px #2fbf71aa; }
   .guard div { font-size: 12px; padding: 5px 12px; }
 </style>
 
@@ -316,6 +317,7 @@
         <button type="button" class="icon" id="mic" hidden>🎤</button>
         <button type="button" class="icon" id="attach" title="Attach an image or a screenshot (or paste one with Ctrl+V)">📎</button>
         <input type="file" id="attachFile" accept="image/*" multiple hidden>
+        <button type="button" class="icon" id="guardBtn" title="Protect the screen while the agent works (a ✋ Take over button gives it back)">🛡</button>
         <button type="button" class="icon" id="popOut" title="Float the chat over the browser (move it, dock it, resize it); press again to bring it back here">🗗</button>
         <textarea id="q" rows="1" autocomplete="off" placeholder="What should the agent do?"></textarea>
         <button id="go">Go</button>
@@ -337,6 +339,7 @@
         <h3>Voice</h3>
         <p class="hint">Only for talking instead of typing: it writes down what you say and reads the answer aloud. It does not change the AI above, which still drives the browser.</p>
         <div id="voiceChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"></div>
+        <div id="voiceExtra"></div>
         <div class="info" id="voiceInfo"></div>
         <div class="row"><button class="btn" id="voiceTest">🎤 Test voice</button><span class="hint" id="voiceTestOut"></span></div>
 
@@ -569,6 +572,12 @@ drawEngines();
 function applyGuard() {
   const on = PREFS.guard === "on";
   document.body.classList.toggle("guardon", on);
+  if ($("guardBtn")) {
+    $("guardBtn").classList.toggle("on", on);
+    $("guardBtn").title = on
+      ? "Screen protected while the agent works: press ✋ Take over to use the mouse. Click to turn off."
+      : "Protect the screen while the agent works (a ✋ Take over button gives it back)";
+  }
   if ($("guardOpt")) $("guardOpt").checked = on;
 }
 $("guardOpt").onchange = () => { PREFS.guard = $("guardOpt").checked ? "on" : "off"; savePrefs(); applyGuard(); };
@@ -581,6 +590,8 @@ function drawVoiceChoices() {
   const opts = [["auto", "Automatic (the best available)"]];
   if (savedKeys.google) opts.push(["google", "Gemini (your saved key)"]);
   if (savedKeys.openai) opts.push(["openai", "OpenAI (your saved key)"]);
+  if (savedKeys.openrouter) opts.push(["openrouter", "OpenRouter (your saved key)"]);
+  opts.push(["local", "🖥 On this computer"]);
   // No "browser's own" choice: most browsers have no speech recognition of their own, so it only
   // switched the microphone off. A choice saved before falls back to automatic.
   const cur = opts.some(([id]) => id === PREFS.voice) ? PREFS.voice : "auto";
@@ -590,6 +601,34 @@ function drawVoiceChoices() {
     b.textContent = name;
     b.onclick = async () => { PREFS.voice = id; await api("/api/prefs", PREFS); await refreshModel(); drawVoiceChoices(); loadSettings(); };
     box.appendChild(b);
+  }
+  drawVoiceExtra(cur);
+}
+// OpenRouter's voice model (MEASURED on 17/12 through OpenRouter, same clips: both wrote the whole
+// sentence right), or the address of a speech server of your own.
+const VOICE_PICKS = [["openai/gpt-6.3-astra", "the most exact (2 s)"], ["google/gemini-3.5-flash-lite", "the quickest (1.3 s)"]];
+function drawVoiceExtra(cur) {
+  const box = $("voiceExtra");
+  box.textContent = "";
+  const save = async () => { await api("/api/prefs", PREFS); await refreshModel(); loadSettings(); };
+  if (cur === "openrouter") {
+    box.innerHTML = '<label class="f">Model that hears you, on OpenRouter</label><input id="voiceModel" placeholder="openai/gpt-6.3-astra">' +
+      '<div class="hint">Any OpenRouter model that takes audio. Tried here:</div><div id="voicePicks" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0"></div>';
+    $("voiceModel").value = PREFS.voicemodel || "";
+    $("voiceModel").onchange = () => { PREFS.voicemodel = $("voiceModel").value.trim().toLowerCase(); save(); };
+    for (const [id, why] of VOICE_PICKS) {
+      const c = document.createElement("button");
+      c.className = (PREFS.voicemodel || VOICE_PICKS[0][0]) === id ? "btn" : "btn alt";
+      c.textContent = id + " · " + why;
+      c.onclick = () => { PREFS.voicemodel = id; $("voiceModel").value = id; save(); drawVoiceExtra(cur); };
+      $("voicePicks").appendChild(c);
+    }
+  } else if (cur === "local") {
+    box.innerHTML = '<label class="f">Address of your speech-to-text server</label><input id="voiceUrl" placeholder="http://127.0.0.1:8000/v1">' +
+      '<div class="hint">Free and private: a server on this computer (or your home network) that answers OpenAI\'s <code>/v1/audio/transcriptions</code>, ' +
+      'such as Speaches, LocalAI or faster-whisper-server. Write its address ending in <code>/v1</code>. Answers are read with this computer\'s voice.</div>';
+    $("voiceUrl").value = PREFS.voiceurl || "";
+    $("voiceUrl").onchange = () => { PREFS.voiceurl = $("voiceUrl").value.trim().replace(/\/+$/, ""); save(); };
   }
 }
 // Test: you speak, it says back what it heard, in the voice the answers are read with.
@@ -746,7 +785,7 @@ document.addEventListener("paste", async (e) => {
   if (e.target !== $("q")) return;
   e.preventDefault();
   const own = (e.clipboardData && e.clipboardData.getData("text")) || "";
-  const theirs = await remoteClip();
+  const theirs = await within(500, remoteClip(), "");
   const fresh = theirs && theirs !== lastRemoteClip;
   lastRemoteClip = theirs;
   putInBox(fresh ? theirs : own);
@@ -1331,8 +1370,25 @@ setInterval(async () => {
 // in its clipboard (Ctrl+V there pastes it); when you come back here, what you copied there is put
 // in this computer's clipboard (Ctrl+V anywhere pastes it).
 let lastHostClip = null;
+// Only where reading the clipboard is already allowed: Firefox shows its own "Paste" button for
+// every read (and has no such permission to ask about), so there it is not tried.
+// Chrome asks once (its own permission bubble), then remembers.
+let clipAsked = false;
+async function hostClipAllowed() {
+  let state;
+  try { state = (await navigator.permissions.query({ name: "clipboard-read" })).state; }
+  catch (e) { return false; }
+  if (state === "granted") return true;
+  if (state === "prompt" && !clipAsked) { clipAsked = true; return true; }
+  return false;
+}
+// A slow answer (the browser busy with the agent's step) never holds up what you type.
+function within(ms, promise, fallback) {
+  return Promise.race([promise, new Promise((r) => setTimeout(() => r(fallback), ms))]);
+}
 $("screen").addEventListener("mouseenter", async () => {
   if (!document.hasFocus() || !navigator.clipboard || !navigator.clipboard.readText) return;
+  if (!(await hostClipAllowed())) return;
   let text = "";
   try { text = await navigator.clipboard.readText(); } catch (e) { return; }
   if (!text || text === lastHostClip) return;
@@ -1346,7 +1402,7 @@ $("screen").addEventListener("mouseenter", async () => {
   } catch (e) { /* a page with no clipboard (about:blank): Ctrl+V there keeps its own */ }
 });
 window.addEventListener("focus", async () => {
-  const theirs = await remoteClip();
+  const theirs = await within(1500, remoteClip(), "");
   if (!theirs || theirs === lastRemoteClip) return;
   lastRemoteClip = theirs;
   lastHostClip = theirs;
@@ -1919,6 +1975,7 @@ function stopNow() {
 }
 $("stop").onclick = stopNow;
 // Taking over: the mouse is yours at once; the agent is stopped too, so the two do not fight.
+$("guardBtn").onclick = () => { PREFS.guard = PREFS.guard === "on" ? "off" : "on"; savePrefs(); applyGuard(); };
 $("takeover2").onclick = () => { document.body.classList.add("takeover"); stopNow(); };
 $("voHide").onclick = () => $("vo").classList.add("tucked");
 $("voTab").onclick = () => { $("vo").classList.remove("tucked"); $("q").focus(); };
@@ -2341,7 +2398,7 @@ async function recordAndTranscribe(quiet, onText) {
     const tnow = performance.now();
     // Live words only from a Whisper on this computer: an online service would bill (and limit) a
     // request every 1.5 s.
-    const local = /this computer/.test(VOICE || "");
+    const local = /this computer|speech server/.test(VOICE || "");
     if (local && spoke && !partialBusy && tnow - lastPartial > 1500) { lastPartial = tnow; partial(); }
     const d = e.inputBuffer.getChannelData(0);
     chunks.push(new Float32Array(d));

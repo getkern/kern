@@ -249,15 +249,22 @@ fn lock_agent(a: &std::sync::Mutex<AgentRun>) -> std::sync::MutexGuard<'_, Agent
 
 impl Ctx {
     /// The voice chosen in Settings: `auto`, `google` or `openai` (anything else counts as `auto`).
-    fn voice_pref(&self) -> String {
+    fn voice_pref(&self) -> VoicePref {
         let prefs = match self.prefs.read() {
             Ok(g) => g.clone(),
             Err(p) => p.into_inner().clone(),
         };
-        kern_common::json::parse(&prefs)
-            .ok()
-            .and_then(|v| v.get("voice").and_then(|x| x.as_str()).map(str::to_string))
-            .unwrap_or_else(|| "auto".into())
+        let v = kern_common::json::parse(&prefs).ok();
+        let get = |k: &str| {
+            v.as_ref()
+                .and_then(|v| v.get(k).and_then(|x| x.as_str()).map(str::to_string))
+                .unwrap_or_default()
+        };
+        VoicePref {
+            choice: get("voice"),
+            model: get("voicemodel"),
+            url: get("voiceurl"),
+        }
     }
 
     fn keys(&self) -> Vec<(String, String)> {
@@ -372,8 +379,13 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     let url = format!("{origin}/?t={token}");
     println!("Kern Browser is open in your browser: {url}");
     match &model {
-        Some(m) => println!("AI model: {} ({})", m.label(), m.base),
-        None => println!("AI model: none yet; the page's settings add one"),
+        // The address only where the person typed it (a server of their own); the services are
+        // named by the label.
+        Some(m) if matches!(m.provider.as_str(), "local" | "custom" | "env") => {
+            println!("AI that drives the browser: {} ({})", m.label(), m.base)
+        }
+        Some(m) => println!("AI that drives the browser: {}", m.label()),
+        None => println!("AI that drives the browser: none yet; choose one in the page's Settings"),
     }
     println!("Ctrl-C closes it.");
     let _ = std::io::stdout().flush();
@@ -576,12 +588,13 @@ fn load_prefs() -> String {
 /// The prefs the page sent, each value checked (a language tag, a search engine's id), as JSON.
 fn clean_prefs(text: &str) -> Option<String> {
     let v = kern_common::json::parse(text).ok()?;
-    let ok = |k: &str, allowed: &dyn Fn(char) -> bool| {
+    let ok_len = |k: &str, max: usize, allowed: &dyn Fn(char) -> bool| {
         v.get(k)
             .and_then(|x| x.as_str())
-            .filter(|x| x.len() <= 24 && x.chars().all(allowed))
+            .filter(|x| x.len() <= max && x.chars().all(allowed))
             .map(|x| format!("{}:{}", kern_common::json_str(k), kern_common::json_str(x)))
     };
+    let ok = |k: &str, allowed: &dyn Fn(char) -> bool| ok_len(k, 24, allowed);
     let parts: Vec<String> = [
         ok("lang", &|c| c.is_ascii_alphabetic() || c == '-'),
         ok("search", &|c| c.is_ascii_lowercase()),
@@ -594,6 +607,13 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("input", &|c| c.is_ascii_lowercase()),
         // The isolated browser's sound on this computer: "on" or "off".
         ok("sound", &|c| c.is_ascii_lowercase()),
+        // The voice's model on OpenRouter ("openai/gpt-6.3-astra") and a speech server's address.
+        ok_len("voicemodel", 80, &|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || "/.-_:".contains(c)
+        }),
+        ok_len("voiceurl", 80, &|c| {
+            c.is_ascii_alphanumeric() || ":/.-_".contains(c)
+        }),
     ]
     .into_iter()
     .flatten()
@@ -1254,7 +1274,22 @@ pub struct Voice {
     pub label: String,
     /// Gemini's own API (`generateContent` with the audio inline), not `/audio/transcriptions`.
     pub gemini: bool,
+    /// A chat model that hears audio (OpenRouter's `input_audio`), asked for the words.
+    pub chat_model: Option<String>,
 }
+
+/// The voice chosen in Settings: the service, OpenRouter's model, the address of a speech server
+/// on this computer or network.
+#[derive(Default)]
+pub struct VoicePref {
+    pub choice: String,
+    pub model: String,
+    pub url: String,
+}
+
+/// OpenRouter's model for speech when none was chosen. MEASURED on 17/12 (same clips, through
+/// OpenRouter): the whole JFK sentence word for word in 2.1 s.
+const OPENROUTER_VOICE_MODEL: &str = "openai/gpt-6.3-astra";
 
 /// Gemini's own API, and the model that turns speech into text there (fast, and it hears audio).
 const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
@@ -1268,13 +1303,14 @@ const GEMINI_STT_MODEL: &str = "gemini-3.5-flash-lite";
 /// WHISPER IS NEVER PICKED BY ITSELF. MEASURED here (whisper.cpp small, CPU): a fan's noise came
 /// back as "*BEEP*" and an English sentence in Italian; the frontier models heard both right. The
 /// other agents of this kind keep a local Whisper as an option and use cloud speech by default.
-fn find_voice(model: Option<&Model>, keys: &[(String, String)], pref: &str) -> Option<Voice> {
+fn find_voice(model: Option<&Model>, keys: &[(String, String)], pref: &VoicePref) -> Option<Voice> {
     if let Some(base) = env_value("KERN_WHISPER_URL") {
         return Some(Voice {
             base: base.trim_end_matches('/').to_string(),
             key: env_value("KERN_WHISPER_KEY"),
             label: "Whisper at the address you set".into(),
             gemini: false,
+            chat_model: None,
         });
     }
     let saved = |p: &str| keys.iter().find(|(q, _)| q == p).map(|(_, k)| k.clone());
@@ -1283,15 +1319,50 @@ fn find_voice(model: Option<&Model>, keys: &[(String, String)], pref: &str) -> O
         key: Some(k),
         label: label.into(),
         gemini: true,
+        chat_model: None,
     };
     let openai = |k: String, label: &str| Voice {
         base: "https://api.openai.com/v1".into(),
         key: Some(k),
         label: label.into(),
         gemini: false,
+        chat_model: None,
     };
     // THE PERSON'S CHOICE in Settings, when it can be honoured: one service; anything else is automatic.
-    match pref {
+    let openrouter = |k: String| {
+        let name = if pref.model.is_empty() {
+            OPENROUTER_VOICE_MODEL.to_string()
+        } else {
+            pref.model.clone()
+        };
+        Voice {
+            base: "https://openrouter.ai/api/v1".into(),
+            key: Some(k),
+            label: format!("OpenRouter · {name}"),
+            gemini: false,
+            chat_model: Some(name),
+        }
+    };
+    match pref.choice.as_str() {
+        "openrouter" => {
+            if let Some(k) = saved("openrouter") {
+                return Some(openrouter(k));
+            }
+        }
+        // A speech server of the person's own (an OpenAI-style /audio/transcriptions), on this
+        // computer or the home network only.
+        "local" => {
+            let url = pref.url.trim_end_matches('/');
+            if is_loopback_base(url) || is_private_base(url) {
+                return Some(Voice {
+                    base: url.to_string(),
+                    key: None,
+                    label: format!("your speech server at {url}"),
+                    gemini: false,
+                    chat_model: None,
+                });
+            }
+        }
         "google" => {
             if let Some(k) = saved("google") {
                 return Some(gemini(k, "Gemini (with your saved key)"));
@@ -1312,6 +1383,7 @@ fn find_voice(model: Option<&Model>, keys: &[(String, String)], pref: &str) -> O
                     key: m.key.clone(),
                     label: "Gemini (with your key)".into(),
                     gemini: true,
+                    chat_model: None,
                 })
             }
             "openai" => {
@@ -1320,6 +1392,7 @@ fn find_voice(model: Option<&Model>, keys: &[(String, String)], pref: &str) -> O
                     key: m.key.clone(),
                     label: "OpenAI (with your key)".into(),
                     gemini: false,
+                    chat_model: None,
                 })
             }
             _ => {}
@@ -1330,6 +1403,9 @@ fn find_voice(model: Option<&Model>, keys: &[(String, String)], pref: &str) -> O
     }
     if let Some(k) = saved("openai") {
         return Some(openai(k, "OpenAI (with your saved key)"));
+    }
+    if let Some(k) = saved("openrouter") {
+        return Some(openrouter(k));
     }
     None
 }
@@ -1378,6 +1454,9 @@ fn transcribe(v: &Voice, wav: &[u8], language: &str) -> Result<String, String> {
         .to_ascii_lowercase();
     if v.gemini {
         return transcribe_gemini(v, wav, &language);
+    }
+    if let Some(name) = &v.chat_model {
+        return transcribe_chat(v, name, wav, &language);
     }
     let boundary = format!("kern{}", random_token().map_err(|e| e.to_string())?);
     let form = transcription_form(&boundary, wav, &language);
@@ -1655,6 +1734,45 @@ fn agent_events(line: &str) -> Vec<AgentEvent> {
         _ => {}
     }
     out
+}
+
+/// Speech to text with a chat model that hears audio (OpenRouter): the WAV as `input_audio`, asked
+/// for its words only.
+fn transcribe_chat(v: &Voice, name: &str, wav: &[u8], language: &str) -> Result<String, String> {
+    let ask = if language.is_empty() {
+        "Transcribe this audio exactly, in the language it is spoken in. Reply with the words only. If there is no speech, reply with nothing.".to_string()
+    } else {
+        format!("Transcribe this audio exactly; it is most likely in the language with code {language}. Reply with the words only. If there is no speech, reply with nothing.")
+    };
+    let body = format!(
+        "{{\"model\":{},\"max_tokens\":400,\"messages\":[{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":{}}},{{\"type\":\"input_audio\",\"input_audio\":{{\"data\":\"{}\",\"format\":\"wav\"}}}}]}}]}}",
+        kern_common::json_str(name),
+        kern_common::json_str(&ask),
+        kern_common::registry_auth::b64_encode(wav)
+    );
+    let answer = https_post(
+        &format!("{}/chat/completions", v.base),
+        &auth_headers(v.key.as_deref()),
+        &body,
+    )?;
+    let parsed = kern_common::json::parse(&answer)
+        .map_err(|_| format!("the voice model's answer was not JSON: {}", clip(&answer)))?;
+    if let Some(e) = parsed.get("error") {
+        let msg = e
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("unknown error");
+        return Err(format!("{name}: {}", clip(msg)));
+    }
+    let text = parsed
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .and_then(|c| c.first())
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|t| t.as_str())
+        .unwrap_or_default();
+    Ok(spoken_words(text))
 }
 
 /// Speech to text with Gemini: the WAV inline, asked for its words only.
