@@ -341,6 +341,9 @@
         <div id="voiceChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"></div>
         <div id="voiceExtra"></div>
         <div class="info" id="voiceInfo"></div>
+        <div id="ttsRow" hidden><label class="f">Voice that reads the answers (on this computer)</label>
+          <div class="row"><select id="ttsVoice" style="flex:1"></select><button class="btn alt" id="ttsTry" type="button">▶ Listen</button></div>
+          <div class="hint" id="ttsHint"></div></div>
         <div class="row"><button class="btn" id="voiceTest">🎤 Test voice</button><span class="hint" id="voiceTestOut"></span></div>
 
         <h3>Where you type</h3>
@@ -635,12 +638,26 @@ function drawVoiceExtra(cur) {
 $("voiceTest").onclick = () => {
   if (!VOICE) { $("voiceTestOut").textContent = "Voice is not set up: save a Gemini or OpenAI key above."; return; }
   $("voiceTestOut").textContent = "Speak now…";
-  recordAndTranscribe(false, (said) => {
-    $("voiceTestOut").textContent = said ? "I heard: " + said : "I heard nothing.";
+  // The whole round: you speak, it writes what it heard, the AI answers and the answer is read
+  // aloud, in the voice the agent's answers will have.
+  recordAndTranscribe(false, async (said) => {
     const was = $("speak").checked;
-    $("speak").checked = true;
-    say(said ? "I heard: " + said : "I heard nothing. Try again, a little closer to the microphone.");
-    $("speak").checked = was;
+    const sayIt = (t) => { $("speak").checked = true; say(t); $("speak").checked = was; };
+    if (!said) {
+      $("voiceTestOut").textContent = "I heard nothing.";
+      sayIt("I heard nothing. Try again, a little closer to the microphone.");
+      return;
+    }
+    $("voiceTestOut").textContent = "👂 I heard: " + said + " · 🧠 the AI is answering…";
+    try {
+      const r = await api("/api/voicetest", { text: said, language: langName() });
+      if (!r.ok) throw new Error(r.data.error || "no answer");
+      $("voiceTestOut").textContent = "👂 I heard: " + said + " · 🔊 " + r.data.text;
+      sayIt(r.data.text);
+    } catch (e) {
+      $("voiceTestOut").textContent = "👂 I heard: " + said + " · the AI did not answer: " + e.message;
+      sayIt(said);
+    }
   });
 };
 
@@ -937,6 +954,7 @@ async function loadSettings() {
   }
   VOICE = r.ok ? r.data.voice : VOICE;
   setTimeout(drawVoiceChoices, 0);
+  setTimeout(drawTtsVoices, 0);
   // Two models, said by name: one hears (speech to text), one speaks (the answer read aloud); the
   // model that drives the browser is a third thing.
   const hears = /Gemini/.test(VOICE || "") ? "Gemini · gemini-3.5-flash-lite"
@@ -1336,6 +1354,7 @@ async function connectSocket(target) {
       const d = JSON.parse(m.data);
       if (d.method === "Input.dragIntercepted") { dragData = d.params.data; return; }
       if (d.method === "Runtime.bindingCalled" && d.params.name === "__kernSound") { playSound(d.params.payload); return; }
+      if (d.method === "Target.attachedToTarget") { tapFrame(d.params); return; }
       const w = d.id && waiting.get(d.id);
       if (!w) return;
       waiting.delete(d.id);
@@ -1418,27 +1437,53 @@ const SOUND_TAP = `(() => {
   window.__kernSoundTap = true;
   let ctx = null, mix = null;
   const hooked = new WeakSet();
+  const plainConnect = AudioNode.prototype.connect;
+  // Mono, 24 kHz, 16-bit, base64, over the binding; quiet blocks are not sent.
+  function send(input, rate) {
+    const a = input.getChannelData(0);
+    const b = input.numberOfChannels > 1 ? input.getChannelData(1) : a;
+    const n = Math.floor(a.length * 24000 / rate);
+    const pcm = new Int16Array(n);
+    let loud = false;
+    for (let i = 0; i < n; i++) {
+      const j = Math.min(a.length - 1, Math.floor(i * rate / 24000));
+      const x = Math.max(-1, Math.min(1, (a[j] + b[j]) / 2));
+      if (x > 0.0005 || x < -0.0005) loud = true;
+      pcm[i] = x * 32767;
+    }
+    if (!loud || typeof window.__kernSound !== "function") return;
+    const bytes = new Uint8Array(pcm.buffer);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    window.__kernSound(btoa(bin));
+  }
+  // WEB AUDIO (games, pianos, synthesizers): whatever a page sends to its speakers is also sent
+  // to a listener of that page's own context. Pages loaded before the tap need one reload.
+  const listeners = new WeakMap();
+  function listenerFor(c) {
+    let l = listeners.get(c);
+    if (l) return l;
+    l = c.createScriptProcessor(4096, 2, 1);
+    l.onaudioprocess = (e) => send(e.inputBuffer, c.sampleRate);
+    plainConnect.call(l, c.destination);
+    listeners.set(c, l);
+    return l;
+  }
+  AudioNode.prototype.connect = function (dest, ...rest) {
+    const out = plainConnect.call(this, dest, ...rest);
+    try {
+      if (dest && dest === this.context.destination && this !== mix && !(this.context instanceof OfflineAudioContext)) {
+        plainConnect.call(this, listenerFor(this.context));
+      }
+    } catch (e) { /* never in the page's way */ }
+    return out;
+  };
   function start() {
     if (ctx) return;
     ctx = new AudioContext({ sampleRate: 24000 });
     mix = ctx.createScriptProcessor(4096, 2, 1);
-    mix.onaudioprocess = (e) => {
-      const a = e.inputBuffer.getChannelData(0);
-      const b = e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : a;
-      const pcm = new Int16Array(a.length);
-      let loud = false;
-      for (let i = 0; i < a.length; i++) {
-        const x = Math.max(-1, Math.min(1, (a[i] + b[i]) / 2));
-        if (x > 0.0005 || x < -0.0005) loud = true;
-        pcm[i] = x * 32767;
-      }
-      if (!loud || typeof window.__kernSound !== "function") return;
-      const bytes = new Uint8Array(pcm.buffer);
-      let bin = "";
-      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-      window.__kernSound(btoa(bin));
-    };
-    mix.connect(ctx.destination);
+    mix.onaudioprocess = (e) => send(e.inputBuffer, ctx.sampleRate);
+    plainConnect.call(mix, ctx.destination);
   }
   function hook(el) {
     if (!el || hooked.has(el)) return;
@@ -1506,6 +1551,9 @@ async function soundTap() {
       await cdp("Runtime.addBinding", { name: "__kernSound" });
       await cdp("Page.addScriptToEvaluateOnNewDocument", { source: SOUND_TAP });
       await cdp("Runtime.evaluate", { expression: SOUND_TAP });
+      // Frames of other sites (a game on itch.io, a video embedded from another site) run in a
+      // process of their own: each is reached as a target of its own and tapped the same way.
+      await cdp("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
       soundTapped = currentTab;
     }
     // A user gesture lets a page do more (open a window, for one): it is lent only when a sound
@@ -1515,6 +1563,17 @@ async function soundTap() {
       await cdp("Runtime.evaluate", { expression: "window.__kernSoundResume()", userGesture: true });
     }
   } catch (e) { soundTapped = null; }
+}
+// One frame of another site: the same binding and tap, through its own session.
+function tapFrame(p) {
+  if (!ws || !p || !p.sessionId || !p.targetInfo || p.targetInfo.type !== "iframe") return;
+  const send = (method, params = {}) => ws && ws.send(JSON.stringify({ id: nextId++, sessionId: p.sessionId, method, params }));
+  send("Runtime.enable");
+  send("Page.enable");
+  send("Runtime.addBinding", { name: "__kernSound" });
+  send("Page.addScriptToEvaluateOnNewDocument", { source: SOUND_TAP });
+  send("Runtime.evaluate", { expression: SOUND_TAP });
+  send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
 }
 $("soundBtn").onclick = () => {
   if (soundOn && soundCtx && soundCtx.state === "running") { soundOn = false; PREFS.sound = "off"; }
@@ -2254,10 +2313,26 @@ function say(text) {
   }
   saySystem(text);
 }
+// This computer's voices for the answers, the most natural first: the browser's online voices
+// (Chrome's "Google italiano", Edge's "Natural" ones) before the robotic local ones (espeak).
+function rankedVoices() {
+  if (!("speechSynthesis" in window)) return [];
+  const want = lang().slice(0, 2).toLowerCase();
+  const score = (v) => (/natural|neural|online/i.test(v.name) ? 0 : /google/i.test(v.name) ? 1 : !v.localService ? 2 : /espeak/i.test(v.name) ? 9 : 5);
+  return speechSynthesis.getVoices()
+    .filter((v) => v.lang.toLowerCase().startsWith(want))
+    .sort((a, b) => score(a) - score(b));
+}
+function answerVoice() {
+  const all = rankedVoices();
+  return all.find((v) => v.name === PREFS.ttsvoice) || all[0] || null;
+}
 function saySystem(text) {
   if (!("speechSynthesis" in window)) return;
   const u = new SpeechSynthesisUtterance(text);
   u.lang = lang();
+  const v = answerVoice();
+  if (v) u.voice = v;
   speaking = true;
   u.onend = u.onerror = () => { speaking = false; setTimeout(voiceLoop, 250); };
   speechSynthesis.cancel();
@@ -2574,6 +2649,35 @@ function voicesOrHide() {
     setTimeout(() => { if (!speechSynthesis.getVoices().length) $("speak").parentElement.hidden = true; }, 1500);
   }
 }
+// The list of this computer's voices, in Settings, when the answers are read by one of them.
+function drawTtsVoices() {
+  const row = $("ttsRow");
+  const all = rankedVoices();
+  row.hidden = /Gemini/.test(VOICE || "") || !all.length;
+  if (row.hidden) return;
+  const sel = $("ttsVoice");
+  const cur = answerVoice();
+  sel.textContent = "";
+  for (const v of all) {
+    const o = document.createElement("option");
+    o.value = v.name;
+    o.textContent = v.name + (v.localService ? "" : " · online");
+    if (cur && v.name === cur.name) o.selected = true;
+    sel.appendChild(o);
+  }
+  $("ttsHint").textContent = all.some((v) => !/espeak/i.test(v.name))
+    ? "The first ones sound the most natural."
+    : "This browser only has robotic voices. Google Chrome and Microsoft Edge bring natural ones; a Gemini key gives Gemini's own voice.";
+}
+$("ttsVoice").onchange = () => { PREFS.ttsvoice = $("ttsVoice").value; savePrefs(); };
+$("ttsTry").onclick = () => {
+  const was = $("speak").checked;
+  $("speak").checked = true;
+  saySystem(lang().startsWith("it") ? "Ciao! Ecco come leggo le risposte." : "Hi! This is how I read the answers.");
+  $("speak").checked = was;
+};
+if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = drawTtsVoices;
+setTimeout(drawTtsVoices, 800);
 voicesOrHide();
 $("q").focus();
 </script>

@@ -267,6 +267,18 @@ impl Ctx {
         }
     }
 
+    /// The search engine chosen in Settings (its id).
+    fn search_pref(&self) -> String {
+        let prefs = match self.prefs.read() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        };
+        kern_common::json::parse(&prefs)
+            .ok()
+            .and_then(|v| v.get("search").and_then(|x| x.as_str()).map(str::to_string))
+            .unwrap_or_default()
+    }
+
     fn keys(&self) -> Vec<(String, String)> {
         match self.keys.read() {
             Ok(g) => g.clone(),
@@ -444,8 +456,13 @@ struct BrowserUp {
 fn start_browser(v: &crate::browsercli::Verb, origin: &str) -> Result<Option<BrowserUp>, Error> {
     let exe = std::env::current_exe()
         .map_err(|e| Error::Sandbox(format!("locating this kern binary: {e}")))?;
-    // A BLANK PAGE FIRST, not a search engine's: the window opens on nothing until you ask.
-    let start = v.url.clone().unwrap_or_else(|| "about:blank".to_string());
+    // The browser's own new tab page first, not a site: the window opens on nothing until you
+    // ask. MEASURED: about:blank has no clipboard (Ctrl+C there cannot reach this computer), this
+    // page has.
+    let start = v
+        .url
+        .clone()
+        .unwrap_or_else(|| "chrome://new-tab-page".to_string());
     let mut argv: Vec<String> = vec!["browser".into(), CHAT_BROWSER.into(), start];
     argv.extend([
         "--desktop".into(),
@@ -613,6 +630,10 @@ fn clean_prefs(text: &str) -> Option<String> {
         }),
         ok_len("voiceurl", 80, &|c| {
             c.is_ascii_alphanumeric() || ":/.-_".contains(c)
+        }),
+        // The computer's voice that reads answers, by its name ("Google italiano").
+        ok_len("ttsvoice", 100, &|c| {
+            c.is_alphanumeric() || " ()-_.,".contains(c)
         }),
     ]
     .into_iter()
@@ -881,15 +902,15 @@ fn relay(m: &Model, body: &str) -> Result<String, String> {
 
 /// Ask the model for one word, to tell the person their settings work.
 fn test_model(m: &Model) -> Result<String, String> {
+    ask_model(m, "Reply with the word OK.", 16)
+        .map(|s| s.chars().take(80).collect())
+}
+
+/// One short question to the model, its text answer.
+fn ask_model(m: &Model, prompt: &str, max_tokens: u32) -> Result<String, String> {
     if m.api == Api::ClaudeCode {
         let out = Command::new(&m.base)
-            .args([
-                "-p",
-                "Reply with the word OK.",
-                "--tools",
-                "",
-                "--strict-mcp-config",
-            ])
+            .args(["-p", prompt, "--tools", "", "--strict-mcp-config"])
             .args(model_flag(m))
             .current_dir(agent_dir()?)
             .stdin(Stdio::null())
@@ -897,7 +918,7 @@ fn test_model(m: &Model) -> Result<String, String> {
             .map_err(|e| format!("could not run Claude Code: {e}"))?;
         let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
         return if out.status.success() && !said.is_empty() {
-            Ok(said.chars().take(80).collect())
+            Ok(said)
         } else {
             Err(format!(
                 "Claude Code did not answer: {}",
@@ -906,13 +927,18 @@ fn test_model(m: &Model) -> Result<String, String> {
         };
     }
     let body = match m.api {
+        // Thinking models spend tokens before the words: room for both.
         Api::Chat => format!(
-            "{{\"model\":{},\"messages\":[{{\"role\":\"user\",\"content\":\"Reply with the word OK.\"}}],\"max_tokens\":16}}",
-            kern_common::json_str(&m.name)
+            "{{\"model\":{},\"messages\":[{{\"role\":\"user\",\"content\":{}}}],\"max_tokens\":{}}}",
+            kern_common::json_str(&m.name),
+            kern_common::json_str(prompt),
+            max_tokens.max(16)
         ),
         Api::Anthropic | Api::ClaudeCode => format!(
-            "{{\"model\":{},\"max_tokens\":1024,\"messages\":[{{\"role\":\"user\",\"content\":\"Reply with the word OK.\"}}]}}",
-            kern_common::json_str(&m.name)
+            "{{\"model\":{},\"max_tokens\":{},\"messages\":[{{\"role\":\"user\",\"content\":{}}}]}}",
+            kern_common::json_str(&m.name),
+            max_tokens.max(1024),
+            kern_common::json_str(prompt)
         ),
     };
     let answer = relay(m, &body)?;
@@ -938,7 +964,7 @@ fn test_model(m: &Model) -> Result<String, String> {
         }),
     };
     match said {
-        Some(s) if !s.trim().is_empty() => Ok(s.trim().chars().take(80).collect()),
+        Some(s) if !s.trim().is_empty() => Ok(s.trim().to_string()),
         _ => Err(format!(
             "the model answered without text: {}",
             clip(&answer)
@@ -1523,6 +1549,20 @@ pub fn spoken_words(text: &str) -> String {
     }
 }
 
+/// The search address of an engine the page offers (the same list as the page's ENGINES).
+fn search_url(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "duckduckgo" => "https://duckduckgo.com/?q=",
+        "google" => "https://www.google.com/search?q=",
+        "bing" => "https://www.bing.com/search?q=",
+        "brave" => "https://search.brave.com/search?q=",
+        "startpage" => "https://www.startpage.com/do/search?q=",
+        "ecosia" => "https://www.ecosia.org/search?q=",
+        "qwant" => "https://www.qwant.com/?q=",
+        _ => return None,
+    })
+}
+
 /// Where Claude Code runs: an empty directory of its own, so no project's files, settings or
 /// instructions come with it.
 fn agent_dir() -> Result<std::path::PathBuf, String> {
@@ -1576,10 +1616,15 @@ fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), S
             "mcp__kern-browser__browser_file_upload",
             "--append-system-prompt",
         ])
-        .arg(if language.is_empty() {
-            AGENT_RULES.to_string()
-        } else {
-            format!("{AGENT_RULES} Answer in {language}.")
+        .arg({
+            let mut rules = AGENT_RULES.to_string();
+            if let Some(url) = search_url(&ctx.search_pref()) {
+                rules.push_str(&format!(" To search the web, open {url}<your words> (the search engine the user chose); do not type searches into the address bar."));
+            }
+            if !language.is_empty() {
+                rules.push_str(&format!(" Answer in {language}."));
+            }
+            rules
         })
         .args(model_flag(m))
         // Said, not left to the person's own Claude Code settings: browsing is many short steps,
@@ -1970,6 +2015,42 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         }
         // The page asks every few seconds whether this kern browser still runs (and is the one
         // that opened it: a restarted one has another key and answers 403).
+        // Settings' voice test: what you said, answered by the AI in one short sentence.
+        ("POST", "/api/voicetest") if header_ok => {
+            let Some(model) = ctx.model() else {
+                return respond(&mut s, "409 Conflict", json, &error_json("choose an AI first"));
+            };
+            let body = String::from_utf8_lossy(&req.body).to_string();
+            let parsed = kern_common::json::parse(&body).ok();
+            let get = |k: &str| {
+                parsed
+                    .as_ref()
+                    .and_then(|p| p.get(k))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .chars()
+                    .take(400)
+                    .collect::<String>()
+            };
+            let text = get("text");
+            if text.trim().is_empty() {
+                return respond(&mut s, "400 Bad Request", json, &error_json("nothing said"));
+            }
+            let language = get("language");
+            let prompt = format!(
+                "This is a voice test. The user just said: \"{text}\". Answer them in one short, friendly spoken sentence{}, with no markdown and no emoji.",
+                if language.is_empty() { String::new() } else { format!(" in {language}") }
+            );
+            match ask_model(&model, &prompt, 400) {
+                Ok(t) => respond(
+                    &mut s,
+                    "200 OK",
+                    json,
+                    &format!("{{\"text\":{}}}", kern_common::json_str(&clip(&t))),
+                ),
+                Err(e) => respond(&mut s, "502 Bad Gateway", json, &error_json(&e)),
+            }
+        }
         ("GET", "/api/alive") if header_ok => respond(&mut s, "200 OK", json, "{\"ok\":true}"),
         ("GET", "/api/targets") if header_ok => {
             match crate::browsercli::http_get(ctx.cdp_port, "/json/list") {
