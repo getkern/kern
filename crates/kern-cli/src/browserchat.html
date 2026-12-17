@@ -99,7 +99,7 @@
   body.voice .side { display: none; }
   .vo { display: none; position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); width: min(720px, 92%);
         flex-direction: column; align-items: center; gap: 10px; pointer-events: none; }
-  body:not(.voice) .vo { display: none !important; }
+  body:not(.isl) .vo { display: none !important; }
   .vo #voMic, .vo #voText, .vo #voStop, .vo #voBack { display: none !important; }
   .vo form.chat { flex: 1; max-width: 820px; border: 0; gap: 8px; align-items: center; }
   .vo form.chat input { background: #0f1319; border: 1.5px solid #3a4c66; border-radius: 999px; padding: 13px 18px; font-size: 16px; color: #fff; }
@@ -132,7 +132,7 @@
   .vo { display: none; position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); width: min(860px, 94%);
         background: rgba(18, 20, 26, .88); backdrop-filter: blur(10px); border: 1px solid #2f3b4e; border-radius: 22px;
         box-shadow: 0 12px 40px rgba(0, 0, 0, .55); padding: 12px 14px; flex-direction: column; align-items: stretch; gap: 8px; }
-  body.voice .vo { display: flex; }
+  body.isl .vo { display: flex; }
   .vlast { display: flex; flex-direction: column; gap: 6px; max-height: 30vh; overflow: auto; }
   .vb { font-size: 15px; padding: 8px 12px; box-shadow: none; }
   .vrow { justify-content: center; }
@@ -157,7 +157,7 @@
   .vo.expanded #log { max-height: 55vh; }
   .vo #log .ex { display: none; }
   .vo #log .you, .vo #log .ai, .vo #log .err { font-size: 13px; padding: 6px 10px; margin-top: 4px; margin-bottom: 4px; }
-  body.voice .vo .vlast { display: none; }
+  body.isl .vo .vlast { display: none; }
   .vtoggle { align-self: center; background: none; border: 0; color: #9fb0c8; font-size: 12px; cursor: pointer; padding: 0 6px; }
   /* Side panel: the box takes the whole width; the small buttons go on a row under it. */
   #paneChat form.chat { flex-wrap: wrap; padding: 8px 10px 4px; gap: 6px; border-top: 1px solid #333; background: #161616; }
@@ -209,7 +209,29 @@
   .vtab { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); display: none; z-index: 6;
           background: linear-gradient(135deg, #6d5dfc, #2f8cff); color: #fff; border: 0; border-radius: 999px; padding: 8px 16px;
           font-weight: 600; cursor: pointer; box-shadow: 0 6px 20px #2f6feb66; }
-  body.voice .vo.tucked ~ .vtab { display: block; }
+  body.isl .vo.tucked ~ .vtab { display: block; }
+  .islnote { display: none; margin: auto 16px; color: #9fb0c8; text-align: center; line-height: 1.5; }
+  body.isl:not(.voice) .islnote { display: block; }
+  /* Where the island sits: five docks, or anywhere you drag it, at any size (the corner grip). */
+  .vo.d-bl { left: 16px; right: auto; transform: none; }
+  .vo.d-br { left: auto; right: 16px; transform: none; }
+  .vo.d-top { top: 16px; bottom: auto; }
+  .vo.d-right { left: auto; right: 12px; top: 12px; bottom: 12px; transform: none; width: min(420px, 40%); }
+  .vo.free { transform: none; right: auto; bottom: auto; }
+  .vo.d-right #log, .vo.free #log { flex: 1 1 auto; max-height: none; min-height: 40px; }
+  .vo.tucked.d-bl, .vo.tucked.d-br, .vo.tucked.d-top, .vo.tucked.d-right, .vo.tucked.free { transform: none; }
+  .vo.moving { transition: none; user-select: none; }
+  .vmove, .vdock { position: absolute; top: 4px; background: none; border: 0; color: #9fb0c8; font-size: 15px; cursor: pointer; padding: 2px 6px; }
+  .vmove { left: 8px; cursor: grab; touch-action: none; }
+  .vdock { left: 34px; }
+  .vgrip { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; touch-action: none;
+           background: linear-gradient(135deg, transparent 55%, #7d8ba0 55%, #7d8ba0 65%, transparent 65%, transparent 75%, #7d8ba0 75%, #7d8ba0 85%, transparent 85%);
+           border-bottom-right-radius: 16px; opacity: .8; }
+  .dockmenu { position: absolute; top: 30px; left: 8px; display: none; flex-direction: column; gap: 2px; z-index: 9;
+              background: #1b1f27; border: 1px solid #34405a; border-radius: 12px; padding: 6px; box-shadow: 0 10px 30px #0009; }
+  .dockmenu.on { display: flex; }
+  .dockmenu button { background: none; border: 0; color: #dde4ee; text-align: left; padding: 7px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; white-space: nowrap; }
+  .dockmenu button:hover, .dockmenu button.on { background: #2a3346; }
   form.chat button#takeover2 { background: #f59e0b; color: #111; font-weight: 700; }
   .guard div { font-size: 12px; padding: 5px 12px; }
 </style>
@@ -247,6 +269,10 @@
     <div class="badge">This is the agent's browser. Click in it to take over.</div>
     <div class="vo" id="vo">
       <button class="vhide" id="voHide" title="Hide the chat (it comes back from the tab)">▾</button>
+      <button class="vmove" id="voMove" title="Drag to move the chat anywhere">⠿</button>
+      <button class="vdock" id="voDock" title="Where the chat sits">⧉</button>
+      <div class="dockmenu" id="dockMenu"></div>
+      <div class="vgrip" id="voGrip" title="Drag to resize"></div>
       <button class="vtoggle" id="voToggle" title="Show all the conversation and the agent's steps">▴ History &amp; steps</button>
       <div id="thumbs" style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"></div>
       <div class="vlast">
@@ -272,6 +298,7 @@
       <div class="head"><b>What should the agent do?</b>
         <div class="m" id="model"></div>
         <div class="s" id="reach"></div></div>
+      <div class="islnote" id="islNote">🏝 The chat is in the floating island over the browser.<br><a href="#" id="islBack">Bring it back here</a></div>
       <div class="bar" id="bar"></div>
       <div class="log" id="log"></div>
       <form class="chat" id="form">
@@ -302,6 +329,10 @@
         <div id="voiceChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"></div>
         <div class="info" id="voiceInfo"></div>
         <div class="row"><button class="btn" id="voiceTest">🎤 Test voice</button><span class="hint" id="voiceTestOut"></span></div>
+
+        <h3>Where you type</h3>
+        <div id="inputChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px"></div>
+        <p class="hint">The floating island sits over the browser, also outside full screen; move it, dock it, resize it from its top corner and its grip.</p>
 
         <h3>While the agent works</h3>
         <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="checkbox" id="guardOpt" style="margin-top:4px">
@@ -392,8 +423,22 @@ $("advCodex").textContent = "codex mcp add kern-browser -- npx -y @playwright/mc
 $("advPy").textContent = 'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n    page = p.chromium.connect_over_cdp("' + CFG.cdp + '").contexts[0].pages[0]\n    page.goto("https://example.com")\n    print(page.title())';
 // ONE input, where you look: in the side panel normally, in the bar under the browser in full
 // screen (it moves with the layout).
+// The island is where you type in full screen, and outside it too when Settings say so.
+function islandOn() { return voiceMode || PREFS.input === "island"; }
+function drawInputChoices() {
+  const box = $("inputChoices");
+  box.textContent = "";
+  for (const [id, name] of [["side", "☰ Side panel"], ["island", "🏝 Floating island"]]) {
+    const b = document.createElement("button");
+    b.className = "btn" + ((PREFS.input || "side") === id ? "" : " alt");
+    b.textContent = name;
+    b.onclick = () => { PREFS.input = id; savePrefs(); drawInputChoices(); placeInput(); };
+    box.appendChild(b);
+  }
+}
 function placeInput() {
-  if (voiceMode) {
+  document.body.classList.toggle("isl", islandOn());
+  if (islandOn()) {
     document.querySelector(".vo .vrow").insertBefore($("form"), $("voText"));
     $("vo").insertBefore($("log"), document.querySelector(".vo .vlast"));
   } else {
@@ -406,6 +451,75 @@ let MODEL = CFG.settings; // {provider, api, base, model, label, vision, hasKey}
 let VOICE = null; // where speech becomes text, as kern says (null: the browser's own)
 let PREFS = {}; // {lang, search}, kept by kern for the next window
 function savePrefs() { api("/api/prefs", PREFS).catch(() => {}); }
+
+// ---------------------------------------------------------------- where the island sits
+// Five docks, or "free": where you dragged it, at the size you gave it (kept as x_y_w_h in px).
+const DOCKS = [["c", "⬓ Bottom, centred"], ["bl", "◣ Bottom left"], ["br", "◢ Bottom right"], ["top", "⬒ Top"], ["right", "▮ Right side, full height"]];
+function islandBox(x, y, w, h) {
+  const vo = $("vo");
+  const area = vo.parentElement.getBoundingClientRect();
+  w = Math.max(320, Math.min(w, area.width - 8));
+  h = Math.max(140, Math.min(h, area.height - 8));
+  x = Math.max(4, Math.min(x, area.width - w - 4));
+  y = Math.max(4, Math.min(y, area.height - h - 4));
+  Object.assign(vo.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px" });
+  return [x, y, w, h].map(Math.round);
+}
+function applyDock() {
+  const vo = $("vo");
+  const d = PREFS.dock || "c";
+  vo.classList.remove("d-bl", "d-br", "d-top", "d-right", "free");
+  for (const k of ["left", "top", "width", "height"]) vo.style[k] = "";
+  const box = String(PREFS.box || "").split("_").map(Number);
+  if (d === "free" && box.length === 4 && box.every((n) => n >= 0)) {
+    vo.classList.add("free");
+    islandBox(...box);
+  } else if (d !== "c" && d !== "free") vo.classList.add("d-" + d);
+  for (const b of $("dockMenu").children) b.classList.toggle("on", b.dataset.d === d);
+}
+for (const [id, name] of DOCKS) {
+  const b = document.createElement("button");
+  b.textContent = name;
+  b.dataset.d = id;
+  b.onclick = () => { PREFS.dock = id; savePrefs(); applyDock(); $("dockMenu").classList.remove("on"); };
+  $("dockMenu").appendChild(b);
+}
+$("voDock").onclick = (e) => { e.stopPropagation(); $("dockMenu").classList.toggle("on"); };
+document.addEventListener("click", (e) => { if (!$("dockMenu").contains(e.target)) $("dockMenu").classList.remove("on"); });
+// Moving and resizing both leave the docks: the island stays where and as big as you leave it.
+function islandDrag(handle, resize) {
+  handle.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    const vo = $("vo");
+    const area = vo.parentElement.getBoundingClientRect();
+    const r = vo.getBoundingClientRect();
+    const start = [e.clientX, e.clientY, r.left - area.left, r.top - area.top, r.width, r.height];
+    vo.classList.remove("d-bl", "d-br", "d-top", "d-right");
+    vo.classList.add("free", "moving");
+    islandBox(start[2], start[3], start[4], start[5]);
+    handle.setPointerCapture(e.pointerId);
+    let box = null;
+    const move = (ev) => {
+      const dx = ev.clientX - start[0], dy = ev.clientY - start[1];
+      box = resize ? islandBox(start[2], start[3], start[4] + dx, start[5] + dy)
+        : islandBox(start[2] + dx, start[3] + dy, start[4], start[5]);
+    };
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      vo.classList.remove("moving");
+      if (box) { PREFS.dock = "free"; PREFS.box = box.join("_"); savePrefs(); applyDock(); }
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+  });
+}
+$("islBack").onclick = (e) => { e.preventDefault(); PREFS.input = "side"; savePrefs(); drawInputChoices(); placeInput(); };
+islandDrag($("voMove"), false);
+islandDrag($("voGrip"), true);
+window.addEventListener("resize", () => { if (PREFS.dock === "free") applyDock(); });
+drawInputChoices();
+applyDock();
 
 // ---------------------------------------------------------------- search engine
 const ENGINES = [
@@ -1590,7 +1704,15 @@ async function ask(history) {
   // A garbled action (it names an "arg" but is not one JSON object) is asked again, not taken as
   // the answer.
   if (!m) {
-    if (/"(arg|action)"\s*:/.test(text)) return { action: "invalid", arg: text.slice(0, 200) };
+    // MEASURED with gemini-4-hydrogen: an action written in tool-call markup,
+    // <invoke name="look"></invoke>, with its arguments as <parameter name="arg">.
+    const inv = text.match(/<invoke\s+name="([a-z_]+)"\s*>([\s\S]*?)<\/invoke>/i);
+    if (inv) {
+      const step = { action: inv[1].toLowerCase() };
+      for (const p of inv[2].matchAll(/<parameter\s+name="([a-z_]+)"\s*>([\s\S]*?)<\/parameter>/gi)) step[p[1]] = p[2].trim();
+      return step;
+    }
+    if (/"(arg|action)"\s*:|<\/?(invoke|parameter|function_calls)\b/.test(text)) return { action: "invalid", arg: text.slice(0, 200) };
     // A plain answer, sometimes written as `done "Ciao!"`: the words only.
     return { action: "done", arg: text.trim().replace(/^done\s*:?\s*/i, "").replace(/^["']|["']$/g, "").trim() };
   }
@@ -1786,6 +1908,9 @@ async function refreshModel() {
     if (r.data.prefs && JSON.stringify(r.data.prefs) !== JSON.stringify(PREFS)) {
       PREFS = r.data.prefs;
       applyGuard();
+      applyDock();
+      drawInputChoices();
+      placeInput();
       drawEngines();
       $("lang").value = PREFS.lang || "";
     }

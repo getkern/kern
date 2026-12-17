@@ -579,7 +579,7 @@ fn clean_prefs(text: &str) -> Option<String> {
     let ok = |k: &str, allowed: &dyn Fn(char) -> bool| {
         v.get(k)
             .and_then(|x| x.as_str())
-            .filter(|x| x.len() <= 16 && x.chars().all(allowed))
+            .filter(|x| x.len() <= 24 && x.chars().all(allowed))
             .map(|x| format!("{}:{}", kern_common::json_str(k), kern_common::json_str(x)))
     };
     let parts: Vec<String> = [
@@ -587,6 +587,11 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("search", &|c| c.is_ascii_lowercase()),
         ok("voice", &|c| c.is_ascii_lowercase()),
         ok("guard", &|c| c.is_ascii_lowercase()),
+        // Where the chat island sits, and its box when dragged: "free", "1200_640_720_300".
+        ok("dock", &|c| c.is_ascii_lowercase()),
+        ok("box", &|c| c.is_ascii_digit() || c == '_'),
+        // Where you type outside full screen: "side" or "island".
+        ok("input", &|c| c.is_ascii_lowercase()),
     ]
     .into_iter()
     .flatten()
