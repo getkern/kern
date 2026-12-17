@@ -678,6 +678,24 @@ fn open_chat_window(url: &str) -> bool {
         // Not maximized: the page itself puts the window where it was last (or centred, 85% of
         // the screen, the first time).
         cmd.arg(format!("--app={url}"));
+        // A Chrome profile of its own: Chrome lets no page move or size its window, and a window
+        // of the person's own Chrome came back at whatever size it last had (MEASURED by its
+        // owner: tall and narrow). In its own profile the first start is told where (centred, 85%
+        // of the monitor); Chrome keeps the size it is given after.
+        if let Some(dir) = crate::kern_xdg_root("XDG_CACHE_HOME", ".cache").map(|d| d.join("browser-window")) {
+            let first = !dir.exists();
+            let _ = std::fs::create_dir_all(&dir);
+            cmd.arg(format!("--user-data-dir={}", dir.display()))
+                .arg("--no-first-run")
+                .arg("--no-default-browser-check");
+            if first {
+                if let Some((mw, mh)) = monitor_size() {
+                    let (w, h) = (mw * 85 / 100, mh * 85 / 100);
+                    cmd.arg(format!("--window-size={w},{h}"))
+                        .arg(format!("--window-position={},{}", (mw - w) / 2, (mh - h) / 2));
+                }
+            }
+        }
         let started = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -702,6 +720,31 @@ fn start_page() -> String {
 /// A size for the browser's screen from this computer's largest monitor: three quarters of its
 /// width (the chat panel takes the side) and four fifths of its height. `None` where Linux lists
 /// no monitor (WSL, a VM, a server): the browser's own default then.
+/// This computer's largest monitor, `(width, height)`, from what Linux lists; `None` where it lists
+/// none (WSL, a VM, a server).
+fn monitor_size() -> Option<(u32, u32)> {
+    let mut best: Option<(u32, u32)> = None;
+    for entry in std::fs::read_dir("/sys/class/drm").ok()?.flatten() {
+        let dir = entry.path();
+        if !std::fs::read_to_string(dir.join("status")).is_ok_and(|st| st.trim() == "connected") {
+            continue;
+        }
+        let Ok(modes) = std::fs::read_to_string(dir.join("modes")) else {
+            continue;
+        };
+        let Some((w, h)) = modes.lines().next().and_then(|m| m.split_once('x')) else {
+            continue;
+        };
+        let digits = |t: &str| t.chars().take_while(char::is_ascii_digit).collect::<String>();
+        if let (Ok(w), Ok(h)) = (digits(w).parse::<u32>(), digits(h).parse::<u32>()) {
+            if best.is_none_or(|(bw, bh)| w * h > bw * bh) {
+                best = Some((w, h));
+            }
+        }
+    }
+    best
+}
+
 fn screen_fit() -> Option<String> {
     let mut best: Option<(u32, u32)> = None;
     for entry in std::fs::read_dir("/sys/class/drm").ok()?.flatten() {
