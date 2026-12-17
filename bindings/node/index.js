@@ -2677,9 +2677,51 @@ function bundledKern(root = __dirname) {
   }
 }
 
-/** Locate `kern`: $KERN_BIN if set, else the kern this package carries (see `bundledKern`), else the
- * first `kern` on $PATH. The result is also IDENTIFIED as kern (see `verifyIsKern`): being executable
- * and being named `kern` are not the same as being kern. `root` is for the tests only. */
+/** The release a kern says it is (`kern 0.63.7`, `kern v0.63.2-152-g922fe1af`) as [major, minor,
+ * patch], or null when it cannot be read: not kern, cannot run, or a build that says 0.0.0. One
+ * `--version` per binary per process (see `verifyIsKern`). Mirrors `_kern_version`. */
+function kernVersion(bin) {
+  let line;
+  try {
+    line = verifyIsKern(bin);
+  } catch {
+    return null;
+  }
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(line);
+  if (!m) return null;
+  const v = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return v.every((n) => n === 0) ? null : v;
+}
+
+/** The first `kern` on $PATH that identifies itself as kern (see `verifyIsKern`), or null: one that
+ * does not is skipped, as this search always did. */
+function pathKern() {
+  const dirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  for (const d of dirs) {
+    const cand = path.join(d, "kern");
+    try {
+      fs.accessSync(cand, fs.constants.X_OK);
+      if (fs.statSync(cand).isFile()) {
+        verifyIsKern(cand);
+        return cand;
+      }
+    } catch {
+      /* keep looking */
+    }
+  }
+  return null;
+}
+
+/** Locate `kern`: $KERN_BIN if set; else the kern on $PATH when it is the same release as the one
+ * this package carries (see `bundledKern`) or newer; else that bundled one; else the one on $PATH.
+ * The result is also IDENTIFIED as kern (see `verifyIsKern`): being executable and being named `kern`
+ * are not the same as being kern. `root` is for the tests only.
+ *
+ * THE INSTALLED kern WINS WHEN IT IS NOT OLDER, as in the Python package (`_find_kern`). MEASURED
+ * (17/12): an example run there took the package's older kern over the user's newer one, and the
+ * browser fetched a second ~365 MB image of the older release in silence. A PATH kern whose release
+ * cannot be read (a broken binary, a dev build saying 0.0.0) loses to the bundled one; $KERN_BIN
+ * stays the way to force any binary. */
 function findKern(root = __dirname) {
   const env = process.env.KERN_BIN;
   if (env) {
@@ -2693,25 +2735,22 @@ function findKern(root = __dirname) {
     return env;
   }
   const bundled = bundledKern(root);
+  const onPath = pathKern();
+  if (bundled && onPath && fs.realpathSync(bundled) !== fs.realpathSync(onPath)) {
+    const mine = kernVersion(onPath);
+    const theirs = kernVersion(bundled);
+    const newer = mine && theirs && (mine[0] - theirs[0] || mine[1] - theirs[1] || mine[2] - theirs[2]) >= 0;
+    const found = newer ? onPath : bundled;
+    verifyIsKern(found);
+    return found;
+  }
   if (bundled) {
     verifyIsKern(bundled);
     return bundled;
   }
-  const exts = [""];
-  const dirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
-  for (const d of dirs) {
-    for (const ext of exts) {
-      const cand = path.join(d, "kern" + ext);
-      try {
-        fs.accessSync(cand, fs.constants.X_OK);
-        if (fs.statSync(cand).isFile()) {
-          verifyIsKern(cand);
-          return cand;
-        }
-      } catch {
-        /* keep looking */
-      }
-    }
+  if (onPath) {
+    verifyIsKern(onPath);
+    return onPath;
   }
   // On macOS kern runs in a small Linux VM its installer sets up, with a `kern` command in
   // ~/.local/bin. Looked up by path because an app started from the Dock or Finder (Claude Desktop,

@@ -170,6 +170,28 @@ def test_the_bundled_kern_beats_an_older_one_on_path_and_kern_bin_beats_both(ins
     assert _ask(python, FIND, PATH=path, KERN_BIN=str(old / "kern")) == str(old / "kern")
 
 
+@pytest.mark.parametrize(
+    "answer, wins",
+    [
+        ("kern 10.0.0", True),  # newer than the wheel's 9.9.9: the user's own kern
+        ("kern v9.9.9-152-g922fe1af-dirty", True),  # the same release, a build of it: also theirs
+        ("kern 9.9.8", False),  # older: the wheel's
+        ("kern 0.0.0", False),  # a dev build that does not say its release: the wheel's
+        ("not kern", False),  # cannot be read as kern at all: the wheel's
+    ],
+)
+def test_the_kern_on_path_wins_when_it_is_not_older_than_the_bundled_one(installed, tmp_path, answer, wins):
+    """MEASURED (17/12): `uv run` of an example took the wheel's older kern over the user's newer one,
+    and the browser fetched a second image of the older release."""
+    python, bindir = installed
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    (mine / "kern").write_bytes(f"#!/bin/sh\necho '{answer}'\n".encode())
+    (mine / "kern").chmod(0o755)
+    got = _ask(python, FIND, PATH=f"{mine}:/usr/bin:/bin")
+    assert got == str(mine / "kern" if wins else bindir / "kern"), answer
+
+
 def test_a_kern_dropped_next_to_python_by_hand_is_not_taken_for_the_bundled_one(tmp_path):
     """The universal wheel installs no binary. A `kern` sitting in the same `bin` anyway (put there by
     hand, or by `install.sh` when that `bin` is `~/.local/bin`) is not in this package's RECORD, so it

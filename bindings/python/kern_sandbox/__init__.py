@@ -3540,18 +3540,43 @@ def _mac_installed_kern() -> "str | None":
     return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
 
 
+def _kern_version(path: str) -> "tuple[int, int, int] | None":
+    """The release a kern says it is (`kern 0.63.7`, `kern v0.63.2-152-g922fe1af`), or ``None`` when
+    it cannot be read: not kern, cannot run, or a build that says 0.0.0. One `--version` per binary
+    per process (see :func:`_verify_is_kern`)."""
+    try:
+        line = _verify_is_kern(path)
+    except SandboxError:
+        return None
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", line)
+    v = (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+    return v if v and v != (0, 0, 0) else None
+
+
 def _find_kern() -> str:
-    """Locate ``kern``: ``$KERN_BIN`` if set, else the kern this package's Linux wheel installed (see
-    :func:`_bundled_kern`), else the first ``kern`` on ``$PATH``. The result is also IDENTIFIED as kern
-    (see :func:`_verify_is_kern`), because being executable and being named `kern` are not the same as
-    being kern."""
+    """Locate ``kern``: ``$KERN_BIN`` if set; else the kern on ``$PATH`` when it is the same release as
+    the one this package's Linux wheel installed (see :func:`_bundled_kern`) or newer; else that
+    bundled one; else the one on ``$PATH``. The result is also IDENTIFIED as kern (see
+    :func:`_verify_is_kern`), because being executable and being named `kern` are not the same as
+    being kern.
+
+    THE INSTALLED kern WINS WHEN IT IS NOT OLDER. MEASURED (17/12): `uv run` of an example ran the
+    wheel's 0.63.2 while the user's own kern was newer, so the browser asked for the 0.63.2 image and
+    a second ~365 MB download ran, in silence, beside the image the user's kern already had. A PATH
+    kern whose release cannot be read (a broken binary, a dev build saying 0.0.0) loses to the
+    bundled one; `$KERN_BIN` stays the way to force any binary."""
     env = os.environ.get("KERN_BIN")
     if env:
         if not (Path(env).is_file() and os.access(env, os.X_OK)):
             raise SandboxError(f"$KERN_BIN='{env}' is not an executable file")
         _verify_is_kern(env)
         return env
-    found = _bundled_kern() or shutil.which("kern") or _mac_installed_kern()
+    bundled, on_path = _bundled_kern(), shutil.which("kern")
+    if bundled and on_path and os.path.realpath(bundled) != os.path.realpath(on_path):
+        mine, theirs = _kern_version(on_path), _kern_version(bundled)
+        found = on_path if mine and theirs and mine >= theirs else bundled
+    else:
+        found = bundled or on_path or _mac_installed_kern()
     if not found:
         # On macOS kern runs in a small Linux VM that kern's installer sets up, and the `kern` it puts in
         # ~/.local/bin is what this package calls (found above even when PATH lacks it).
