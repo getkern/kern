@@ -539,6 +539,14 @@ pub fn pull(
     // and skip their own download; every blob is still sha256-verified and every layer still vetted +
     // merged no-follow, byte-identical to before. A no-op for Basic-credential registries (leaves that
     // audited off-argv `-K` path untouched) and on any failure (tmps cleaned → the per-blob path re-runs).
+    // THE BYTES, NOT ONLY THE LAYERS, while the two downloads below run: an image of one large
+    // layer said nothing between "1 layer to download" and its end. MEASURED (16/12): the Kern
+    // Browser image is one 365 MB layer, 45 s on a first start with no line at all.
+    let watch = DownloadWatch::start(
+        image,
+        dest,
+        layer_sizes(&manifest).iter().map(|l| l.1).sum(),
+    );
     download_blobs_oneconn(&registry, &repo, &manifest, &layers, &auth, dest);
     // A LAYER OF HUNDREDS OF MEGABYTES COMES OVER SEVERAL CONNECTIONS AT ONCE (see
     // `download_large_layers_ranged`). AFTER the batch, which leaves such layers to it: the batch
@@ -546,6 +554,9 @@ pub fn pull(
     // not the minutes a large layer takes. MEASURED the other way round: Docker Hub's token expired
     // during the 3.25 GB layer and the batch that followed was refused 401 for every blob it asked.
     download_large_layers_ranged(&registry, &repo, &manifest, &layers, &auth, dest);
+    // STOPPED (its thread joined) BEFORE ANY LAYER IS UNPACKED: a non-root unpack forks, and the
+    // process must be single-threaded at that fork (see the prefetch note below).
+    drop(watch);
     // The image's runtime config (entrypoint/env/…) - now usually already fetched above; `fetch_config`
     // reuses the pre-downloaded tmp when present. A config that cannot be read FAILS THE PULL: an image
     // cached without its entrypoint runs `/bin/sh` on every later start (see `fetch_config`).
@@ -1743,6 +1754,95 @@ fn ranged_plan(size: u64) -> Vec<(u64, u64)> {
 }
 
 /// Each layer's digest and the size its manifest declares, in manifest order.
+/// Images smaller than this download in a few seconds and get no byte counter.
+const WATCH_MIN_BYTES: u64 = 16 << 20;
+
+/// A line on stderr with the bytes downloaded so far, the total and the rate, while the layer
+/// downloads run. Redrawn in place on a terminal (`\r`), a plain line every few seconds otherwise.
+/// Reads only the sizes of the blob files the downloads write in `dest` (`.kern-layer-*`, the
+/// ranged parts included), so it touches no download. Stops, its thread joined, when dropped.
+struct DownloadWatch {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DownloadWatch {
+    fn start(image: &str, dest: &Path, total: u64) -> Self {
+        use std::io::IsTerminal;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if total < WATCH_MIN_BYTES || !kern_common::progress_wanted() {
+            return Self { stop, thread: None };
+        }
+        let redraw = match kern_common::progress_mode() {
+            kern_common::ProgressMode::Tty => true,
+            kern_common::ProgressMode::Plain => false,
+            _ => std::io::stderr().is_terminal(),
+        };
+        let (image, dest, flag) = (image.to_string(), dest.to_path_buf(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            let t0 = std::time::Instant::now();
+            let tick = std::time::Duration::from_millis(250);
+            let every = if redraw { 1 } else { 20 };
+            let (mut seen, mut n, mut drew) = (0u64, 0u32, false);
+            while !flag.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::sleep(tick);
+                n += 1;
+                // The highest seen, at most the total: the parts and the blob they are joined
+                // into exist together for a moment.
+                seen = seen.max(blob_bytes(&dest)).min(total);
+                if n % every == 0 && seen > 0 {
+                    let line = download_line(&image, seen, total, t0.elapsed());
+                    if redraw {
+                        eprint!("\r{line}   ");
+                    } else {
+                        eprintln!("{line}");
+                    }
+                    drew = true;
+                }
+            }
+            if drew && redraw {
+                eprintln!();
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for DownloadWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// The bytes of the layer blobs being downloaded into `dest`, their ranged parts included.
+fn blob_bytes(dest: &Path) -> u64 {
+    std::fs::read_dir(dest).map_or(0, |rd| {
+        rd.filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".kern-layer-"))
+            .filter_map(|e| e.metadata().ok())
+            .map(|m| m.len())
+            .sum()
+    })
+}
+
+/// `kern: pulling IMAGE: 120 of 293 MB, 14.2 MB/s`, the rate averaged since the start.
+fn download_line(image: &str, done: u64, total: u64, took: std::time::Duration) -> String {
+    let mb = |b: u64| b as f64 / 1e6;
+    let secs = took.as_secs_f64().max(0.001);
+    format!(
+        "kern: pulling {image}: {:.0} of {:.0} MB, {:.1} MB/s",
+        mb(done),
+        mb(total),
+        mb(done) / secs
+    )
+}
+
 fn layer_sizes(manifest: &str) -> Vec<(String, u64)> {
     let Some(arr) = array_after(manifest, "layers") else {
         return Vec::new();
@@ -5144,6 +5244,31 @@ mod tests {
     /// A BOMB IS A RATIO: a small layer keeps the 2 GiB floor, a large one may expand twenty times
     /// what was downloaded, and nothing passes the 64 GiB ceiling. The field case was a 2058 MB
     /// compressed CUDA layer, refused under the flat 2 GiB cap.
+    /// The byte counter counts the layer blobs and their ranged parts, nothing else in the
+    /// directory, and its line says what was downloaded of what, at what rate.
+    #[test]
+    fn the_download_watch_counts_only_layer_blobs_and_says_the_rate() {
+        let d = std::env::temp_dir().join(format!("kern-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("tmp dir");
+        std::fs::write(d.join(".kern-layer-1-sha256_ab.tar.gz"), vec![0u8; 1000]).expect("blob");
+        std::fs::write(d.join(".kern-layer-2-sha256_cd.tar.part0"), vec![0u8; 500]).expect("part");
+        std::fs::write(d.join(".kern-image-config.json"), vec![0u8; 7000]).expect("config");
+        std::fs::write(d.join("rootfs-file"), vec![0u8; 9000]).expect("other");
+        assert_eq!(blob_bytes(&d), 1500);
+        assert_eq!(blob_bytes(&d.join("absent")), 0);
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(
+            download_line(
+                "img:1",
+                120_000_000,
+                293_000_000,
+                std::time::Duration::from_secs(10)
+            ),
+            "kern: pulling img:1: 120 of 293 MB, 12.0 MB/s"
+        );
+    }
+
     #[test]
     fn the_layer_cap_scales_with_what_was_downloaded() {
         assert_eq!(layer_byte_cap(0), MAX_LAYER_BYTES);

@@ -21,7 +21,7 @@
 //! another tab cannot open it), and the desktop asks for a password made for this box.
 
 use crate::error::Error;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -670,6 +670,34 @@ fn kern(argv: &[String]) -> Result<(i32, String, String), Error> {
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     ))
+}
+
+/// Whether `img` is in the image cache whole, as `kern images` lists it: two `stat`s, no process.
+fn image_here(img: &str) -> bool {
+    let cache = crate::commands::cache_dir();
+    crate::commands::image_present(&cache, &crate::commands::cache_entry_for(&cache, img))
+}
+
+/// `kern pull img` with this command's stderr, so its progress is seen as it happens. Its stdout
+/// (the lines about running the image in a box) is dropped, so a `--json` caller's stdout stays one
+/// object. NOT `-q`: that silences the progress too. The exit code.
+fn kern_pull_in_sight(img: &str) -> Result<i32, Error> {
+    let exe = std::env::current_exe()
+        .map_err(|e| Error::Sandbox(format!("locating this kern binary: {e}")))?;
+    let status = Command::new(exe)
+        .args(["pull", img])
+        // PLAIN LINES WHEN THE CALLER IS NOT A TERMINAL, unless it chose a mode: an agent starts
+        // `kern browser` from a tool with its stderr in a pipe, and a minute of nothing there
+        // reads as a hang. A terminal keeps the line redrawn in place.
+        .envs(
+            (crate::global_env("KERN_PROGRESS").is_none() && !std::io::stderr().is_terminal())
+                .then_some(("KERN_PROGRESS", "plain")),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .map_err(|e| Error::Sandbox(format!("browser: running kern pull {img}: {e}")))?;
+    Ok(status.code().unwrap_or(1))
 }
 
 /// `GET path` on 127.0.0.1:`port`, the body, within a second.
@@ -1443,7 +1471,7 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
         }
         None => None,
     };
-    let t0 = Instant::now();
+    let mut t0 = Instant::now();
     let v6 = has_ipv6_loopback();
     let port = v.port.map_or_else(|| free_port(v6), Ok)?;
     let desktop = if v.desktop {
@@ -1493,6 +1521,20 @@ pub fn run(v: &Verb) -> Result<i32, Error> {
         }
         None => None,
     };
+    // THE IMAGE IS PULLED HERE, IN SIGHT, WHEN IT IS NOT IN THE CACHE: `kern run` below would pull it
+    // too, but with its stderr captured, so the first start was a silent wait. MEASURED (16/12, an
+    // empty home, 0.63.5): `kern browser web --desktop` printed nothing for 45.6 s, the 365 MB
+    // download inside them. `kern pull` writes its progress to the caller's own stderr; stdout stays
+    // the one object `--json` prints.
+    let img = image(v);
+    if !image_here(&img) {
+        let code = kern_pull_in_sight(&img)?;
+        if code != 0 {
+            return Ok(code);
+        }
+        // "up in N ms" is the browser's start, as on every later start; the download said its own.
+        t0 = Instant::now();
+    }
     let argv = run_argv(v, port, desktop.as_ref(), v6, ca.as_deref());
     let expires = v.desktop_ttl.map(|t| now_unix().saturating_add(t));
     let (code, _out, err) = kern(&argv)?;
