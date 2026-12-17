@@ -312,6 +312,9 @@ impl Ctx {
     }
 }
 
+/// The page's port when none is asked for: fixed, so the browser remembers its permissions.
+const CHAT_PORT: u16 = 47807;
+
 /// Start the browser, serve the page, open it, and serve until this process is stopped.
 pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     // FIXED PORTS ON ASK, for a window used through an SSH tunnel (`ssh -L P:127.0.0.1:P` for the
@@ -322,9 +325,15 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
             .and_then(|p| p.parse::<u16>().ok())
             .filter(|p| *p > 0)
     };
-    let listener =
-        TcpListener::bind(("127.0.0.1", fixed("KERN_BROWSER_CHAT_PORT").unwrap_or(0)))
-            .map_err(|e| Error::Sandbox(format!("browser: cannot open the page's port: {e}")))?;
+    // THE SAME ADDRESS EVERY TIME otherwise: the browser keeps what was allowed per address (the
+    // microphone, the clipboard), so it asks once, not at every start. A port in use (another
+    // program) falls back to any free one.
+    let listener = match fixed("KERN_BROWSER_CHAT_PORT") {
+        Some(p) => TcpListener::bind(("127.0.0.1", p)),
+        None => TcpListener::bind(("127.0.0.1", CHAT_PORT))
+            .or_else(|_| TcpListener::bind(("127.0.0.1", 0))),
+    }
+    .map_err(|e| Error::Sandbox(format!("browser: cannot open the page's port: {e}")))?;
     let page_port = listener
         .local_addr()
         .map_err(|e| Error::Sandbox(format!("browser: the page's port: {e}")))?
@@ -796,6 +805,8 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("openin", &|c| c.is_ascii_lowercase()),
         // The voice conversation: "on" (keeps listening after each answer) or "off".
         ok("listen", &|c| c.is_ascii_lowercase()),
+        // The side panel while the chat floats: "open" or "closed".
+        ok("panel", &|c| c.is_ascii_lowercase()),
         // The voice's model on OpenRouter ("openai/gpt-6.3-astra") and a speech server's address.
         ok_len("voicemodel", 80, &|c| {
             c.is_ascii_lowercase() || c.is_ascii_digit() || "/.-_:".contains(c)

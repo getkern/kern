@@ -478,6 +478,8 @@ function drawInputChoices() {
 }
 function placeInput() {
   document.body.classList.toggle("isl", islandOn());
+  // The side panel shows unless you closed it (◧ Panel), and stays as you left it.
+  document.body.classList.toggle("sideopen", PREFS.panel !== "closed");
   $("sideBtn").hidden = !islandOn() || voiceMode;
   $("sideBtn").classList.toggle("off", !document.body.classList.contains("sideopen"));
   // The same button floats the chat and brings it back; in full screen it stays floating.
@@ -560,7 +562,7 @@ function islandDrag(handle, resize) {
     handle.addEventListener("pointerup", up);
   });
 }
-$("sideBtn").onclick = () => { document.body.classList.toggle("sideopen"); placeInput(); };
+$("sideBtn").onclick = () => { PREFS.panel = PREFS.panel === "closed" ? "open" : "closed"; savePrefs(); placeInput(); };
 $("popOut").onclick = () => { PREFS.input = islandOn() ? "side" : "island"; savePrefs(); drawInputChoices(); placeInput(); $("q").focus(); };
 $("islBack").onclick = (e) => { e.preventDefault(); PREFS.input = "side"; savePrefs(); drawInputChoices(); placeInput(); };
 islandDrag($("voMove"), false);
@@ -890,9 +892,10 @@ const api = (path, body) => fetch(path, {
 // ---------------------------------------------------------------- tabs
 function tab(which) {
   // Settings asked for (the voice setup, the model pill) while the panel stepped aside: it comes back.
-  if (which === "set" && document.body.classList.contains("isl") && !voiceMode) {
-    document.body.classList.add("sideopen");
-    if ($("sideBtn")) $("sideBtn").classList.remove("off");
+  if (which === "set" && document.body.classList.contains("isl") && !voiceMode && PREFS.panel === "closed") {
+    PREFS.panel = "open";
+    savePrefs();
+    placeInput();
   }
   $("tabChat").className = which === "chat" ? "on" : "";
   $("tabSet").className = which === "set" ? "on" : "";
