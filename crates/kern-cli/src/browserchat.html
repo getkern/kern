@@ -551,6 +551,7 @@ function placeInput() {
   if (focused) $("q").focus();
 }
 let geminiVoiceOut = false; // Gemini's free voice used up today (a 429): the computer's voice reads
+let lastHeardAt = Date.now(); // the last moment someone talked or the agent answered (voice pause)
 let SPEAKER = null; // who reads the answers in a natural voice, as kern says
 let GEMINI_TTS = false; // a Gemini key is at hand: answers are read in Gemini's natural voice
 let MODEL = CFG.settings; // {provider, api, base, model, label, vision, hasKey} or null
@@ -2299,6 +2300,7 @@ let noteAbort = false;
 const notes = []; // what the person writes while the agent works, given to it at its next step
 function busy(on) {
   running = on;
+  lastHeardAt = Date.now();
   document.body.classList.toggle("working", on);
   if (!on) document.body.classList.remove("takeover");
   $("go").textContent = on ? "Send" : "Go";
@@ -2650,6 +2652,8 @@ async function sayGemini(text, turn) {
 let sayAudio = null;
 function speakingNow(on) {
   $("hushBtn").hidden = !on;
+  // The minute of silence counts from the end of an answer.
+  lastHeardAt = Date.now();
   if (on && talking) bargeIn();
 }
 // TALKING OVER IT: while an answer is read aloud in a conversation, the microphone stays open;
@@ -2861,7 +2865,19 @@ function micContext() {
 }
 // THE CONVERSATION NEVER STALLS: whatever happened (a sentence not understood while the agent
 // worked, a voice that never said it ended), while 🎤 is on it is listening or speaking.
+// ASLEEP AFTER A MINUTE OF SILENCE (its owner's idea): with nobody talking, the agent idle and
+// nothing read aloud, the conversation pauses and the microphone closes; noise is no longer
+// written down as made-up sentences. 🎤 wakes it.
 setInterval(() => {
+  if (talking && !speaking && !running && Date.now() - lastHeardAt > 60000) {
+    talking = false;
+    if (recording && recording.cancel) recording.cancel();
+    micStreamClose();
+    micOn(false);
+    showVoiceState("", false, 0);
+    add("think idle", "💤 Voice paused after a minute of silence. Press 🎤 to talk again.");
+    return;
+  }
   if (talking && !recording && !speaking && !micStarting && MODEL) voiceLoop();
   micOn(!!recording || micStarting);
   if (!recording && !micStarting) showVoiceState(speaking ? "🔊 Speaking" : talking ? "🎙 Listening" : "", false, 0);
@@ -2965,6 +2981,7 @@ async function recordAndTranscribe(quiet, onText) {
       // Only in the conversation (it listens by itself): a sentence you asked for with 🎤 is yours.
       // STOP WORDS act at once, without the AI: the voice stops, and the agent if it works
       // (before the made-up filter, which would drop "basta, basta, basta" as a repetition).
+      if (said) lastHeardAt = Date.now();
       if (said && isStopWords(said)) {
         hush();
         if (running) stopNow();
@@ -3185,6 +3202,7 @@ $("voMic").onclick = () => {
     return;
   }
   talking = !talking;
+  lastHeardAt = Date.now();
   if (!talking && !recording) micStreamClose();
   micOn(false);
   if (talking) {
