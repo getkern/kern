@@ -245,6 +245,9 @@
   .dockmenu button { background: none; border: 0; color: #dde4ee; text-align: left; padding: 7px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; white-space: nowrap; }
   .dockmenu button:hover, .dockmenu button.on { background: #2a3346; }
   form.chat button#takeover2 { background: #f59e0b; color: #111; font-weight: 700; }
+  /* The microphone, while it listens: red, with a pulse, in the side panel and the island alike. */
+  form.chat button#mic.on { background: #d33 !important; animation: micpulse 1.2s infinite; }
+  @keyframes micpulse { 0%, 100% { box-shadow: 0 0 0 3px #d3333366; } 50% { box-shadow: 0 0 0 8px #d3333322; } }
   form.chat button#loopBtn.on { background: #1f6f43; box-shadow: 0 0 0 2px #2fbf71aa; }
   form.chat button#guardBtn.on { background: #1f6f43; box-shadow: 0 0 0 2px #2fbf71aa; }
   .guard div { font-size: 12px; padding: 5px 12px; }
@@ -658,7 +661,7 @@ function drawVoiceChoices() {
 // through OpenRouter, same clips: each wrote the whole sentence right; "says nothing" means a
 // moment of silence came back empty (the others make up a word).
 const VOICE_PICKS = [
-  ["openai/gpt-6.3-astra", "exact · 2 to 4 s"],
+  ["openai/gpt-6.3-astra", "⭐ recommended · exact, Italian too · 2 to 4 s"],
   ["thinkingmachines/inkling-small", "quickest · 1.3 s · says nothing on silence"],
   ["xiaomi/mimo-v2.6-flash", "1.1 s"],
   ["google/gemini-4-hydrogen", "3.8 s · says nothing on silence"],
@@ -687,6 +690,7 @@ function drawVoiceExtra(cur) {
       '<div class="hint">Free and private: a server on this computer (or your home network) that answers OpenAI\'s <code>/v1/audio/transcriptions</code>, ' +
       'such as Speaches, LocalAI or faster-whisper-server. Write its address ending in <code>/v1</code>. Answers are read with this computer\'s voice.</div>';
     $("voiceUrl").value = PREFS.voiceurl || "";
+    if (!PREFS.voiceurl) box.insertAdjacentHTML("beforeend", '<div class="hint" style="color:#ff8a8a">Write the address first: until then the voice uses the next service with a saved key.</div>');
     $("voiceUrl").onchange = () => { PREFS.voiceurl = $("voiceUrl").value.trim().replace(/\/+$/, ""); save(); };
   }
 }
@@ -2532,6 +2536,7 @@ async function recordAndTranscribe(quiet, onText) {
       voiceStatus("", false);
       if (!r.ok) { add("err", "Speech to text did not work: " + (d.error || r.status)); return; }
       const said = String(d.text || "").trim();
+      if (d.via) add("think idle", "The usual voice service did not answer (" + String(d.failed || "").slice(0, 160) + "), so " + d.via + " heard you.");
       if (!said) {
         if (onText) { onText(""); return; }
         if (quiet && talking) { setTimeout(voiceLoop, 150); return; }

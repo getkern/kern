@@ -1969,6 +1969,80 @@ fn agent_events(line: &str) -> Vec<AgentEvent> {
     out
 }
 
+/// The services with a saved key other than the one named `first`, in the order they are tried
+/// when it fails.
+fn other_voices(keys: &[(String, String)], first: &str) -> Vec<Voice> {
+    let saved = |p: &str| keys.iter().find(|(q, _)| q == p).map(|(_, k)| k.clone());
+    let mut out = Vec::new();
+    if let Some(k) = saved("openrouter") {
+        out.push(Voice {
+            base: "https://openrouter.ai/api/v1".into(),
+            key: Some(k),
+            label: format!("OpenRouter · {OPENROUTER_VOICE_MODEL}"),
+            gemini: false,
+            chat_model: Some(OPENROUTER_VOICE_MODEL.into()),
+        });
+    }
+    if let Some(k) = saved("google") {
+        out.push(Voice {
+            base: GEMINI_BASE.into(),
+            key: Some(k),
+            label: "Gemini (with your saved key)".into(),
+            gemini: true,
+            chat_model: None,
+        });
+    }
+    if let Some(k) = saved("openai") {
+        out.push(Voice {
+            base: "https://api.openai.com/v1".into(),
+            key: Some(k),
+            label: "OpenAI (with your saved key)".into(),
+            gemini: false,
+            chat_model: None,
+        });
+    }
+    // The same service under another label (Gemini with the chat's key, OpenRouter's chosen
+    // model) is the one that just failed: not tried twice.
+    let family = |l: &str| l.split([' ', '(']).next().unwrap_or_default().to_string();
+    out.retain(|v| family(&v.label) != family(first));
+    out
+}
+
+/// An error a person can read: a service's JSON answer becomes its message ("This model is
+/// currently experiencing high demand…"), with the HTTP status kept.
+fn plain_error(e: &str) -> String {
+    let status = e
+        .split("HTTP ")
+        .nth(1)
+        .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+        .filter(|d| !d.is_empty());
+    // The answer may be cut short (the error keeps its first 300 characters): the "message" field
+    // is read from the text itself, whole JSON or not.
+    let message = e.find("\"message\"").and_then(|at| {
+        let rest = &e[at + "\"message\"".len()..];
+        let rest = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => return Some(out),
+                '\\' => {
+                    if let Some(n) = chars.next() {
+                        out.push(if n == 'n' { ' ' } else { n });
+                    }
+                }
+                _ => out.push(c),
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    });
+    match (message, status) {
+        (Some(m), Some(st)) => format!("{m} (HTTP {st})"),
+        (Some(m), None) => m,
+        _ => clip(e),
+    }
+}
+
 /// Speech to text with a chat model that hears audio (OpenRouter): the WAV as `input_audio`, asked
 /// for its words only.
 fn transcribe_chat(v: &Voice, name: &str, wav: &[u8], language: &str) -> Result<String, String> {
@@ -2312,15 +2386,35 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 .split_once("lang=")
                 .map(|(_, l)| l.split('&').next().unwrap_or_default())
                 .unwrap_or_default();
-            match transcribe(&voice, &req.body, language) {
-                Ok(text) => respond(
-                    &mut s,
-                    "200 OK",
-                    json,
-                    &format!("{{\"text\":{}}}", kern_common::json_str(&text)),
-                ),
-                Err(e) => respond(&mut s, "502 Bad Gateway", json, &error_json(&e)),
+            // A service that is busy or down (Gemini answers 503 at peaks) is not the end of
+            // the sentence: the other services with a saved key are tried, and the page says
+            // which one heard it.
+            let mut tried = vec![voice];
+            tried.extend(other_voices(&ctx.keys(), &tried[0].label));
+            let mut errors = Vec::new();
+            for (i, v) in tried.iter().enumerate() {
+                match transcribe(v, &req.body, language) {
+                    Ok(text) => {
+                        let via = if i == 0 {
+                            "null".to_string()
+                        } else {
+                            kern_common::json_str(&v.label)
+                        };
+                        return respond(
+                            &mut s,
+                            "200 OK",
+                            json,
+                            &format!(
+                                "{{\"text\":{},\"via\":{via},\"failed\":{}}}",
+                                kern_common::json_str(&text),
+                                kern_common::json_str(&errors.join("; "))
+                            ),
+                        );
+                    }
+                    Err(e) => errors.push(format!("{}: {}", v.label, plain_error(&e))),
+                }
             }
+            respond(&mut s, "502 Bad Gateway", json, &error_json(&errors.join("; ")))
         }
         // Claude Code: start a goal, read what it did so far, stop it.
         ("POST", "/api/agent/start") if header_ok => {
@@ -2613,6 +2707,16 @@ mod tests {
             matches!(agent_events(done).as_slice(), [AgentEvent::Show("answer", t)] if t == "Born in 1912.")
         );
         assert!(agent_events("not json").is_empty());
+    }
+
+    #[test]
+    fn a_service_error_reads_as_its_message() {
+        let cut = "the model's server answered HTTP 503: {\n  \"error\": {\n    \"code\": 503,\n    \"message\": \"This model is currently experiencing high demand.\",\n    \"status\": \"UNAVAI";
+        assert_eq!(
+            plain_error(cut),
+            "This model is currently experiencing high demand. (HTTP 503)"
+        );
+        assert_eq!(plain_error("connection refused"), "connection refused");
     }
 
     #[test]
