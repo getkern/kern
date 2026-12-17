@@ -2581,11 +2581,15 @@ async function recordAndTranscribe(quiet, onText) {
   let floorN = 0;
   let loudMs = 0;
   let peak = 0;
+  let lastMeter = 0;
+  let meter = "";
   recording = { stop: null };
   const finish = async (why) => {
     if (!recording) return;
     recording = null;
     proc.disconnect(); src.disconnect();
+    $("mic").style.boxShadow = "";
+    $("mic").style.animation = "";
     stream.getTracks().forEach((t) => t.stop());
     const rate = ctx.sampleRate;
     ctx.close();
@@ -2662,6 +2666,17 @@ async function recordAndTranscribe(quiet, onText) {
     const rms = Math.sqrt(sum / d.length);
     if (now - t0 < 400) { floor = (floor * floorN + rms) / (floorN + 1); floorN++; return; }
     peak = Math.max(peak, rms);
+    // LIVE FEEDBACK: the microphone glows with your voice, the box shows a small meter, and says
+    // when it knows you are talking.
+    const level = Math.min(1, rms / 0.08);
+    $("mic").style.animation = "none";
+    $("mic").style.boxShadow = "0 0 0 " + (3 + level * 14).toFixed(0) + "px rgba(229, 72, 77, " + (0.25 + level * 0.4).toFixed(2) + ")";
+    if (now - lastMeter > 120) {
+      lastMeter = now;
+      const bars = "▁▂▃▄▅▆▇█";
+      meter = (meter + bars[Math.min(7, Math.floor(level * 8))]).slice(-12);
+      voiceStatus((spoke ? "🗣 I hear you… " : "Listening… speak now ") + meter, true);
+    }
     // A laptop's microphone, with noise suppression on, can speak at 0.01: the bar is low, and
     // three times the room's own noise.
     if (rms > Math.max(0.006, floor * 3)) {
