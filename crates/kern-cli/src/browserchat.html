@@ -195,8 +195,8 @@
       <div class="log" id="log"></div>
       <form class="chat" id="form">
         <button type="button" class="icon" id="mic" hidden>🎤</button>
-        <button type="button" class="icon" id="grab" title="Bring the text you selected in the isolated browser into this box (then Ctrl+C works)">📋</button>
-        <button type="button" class="icon" id="put" title="Type this box's text into the field you clicked in the isolated browser">⤴</button>
+        <button type="button" class="icon" id="grab" title="Copy from the browser: the text you selected in the isolated browser comes into this box (then Ctrl+C works)">📋</button>
+        <button type="button" class="icon" id="put" title="Type into the browser: this box's text goes into the field you clicked in the isolated browser (the way to paste into it)">⌨️</button>
         <button type="button" class="icon" id="attach" title="Attach an image or a screenshot (or paste one with Ctrl+V)">📎</button>
         <input type="file" id="attachFile" accept="image/*" multiple hidden>
         <input id="q" autocomplete="off" placeholder="Type here, e.g. find the year Alan Turing was born">
@@ -453,11 +453,11 @@ $("attach").onclick = () => $("attachFile").click();
 // paste from this computer into it (Ctrl+V there does not cross from this computer).
 $("put").onclick = async () => {
   const text = $("q").value;
-  if (!text) { add("think idle", "Paste or write the text in this box, click the field in the isolated browser, then press ⤴."); return; }
+  if (!text) { add("think idle", "Paste or write the text in this box, click the field in the isolated browser, then press ⌨️."); return; }
   try {
     await connect();
     const focused = await evaluate(() => { const a = document.activeElement; return !!a && a !== document.body && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName)); });
-    if (!focused) { add("think idle", "Click the field in the isolated browser first, then press ⤴."); return; }
+    if (!focused) { add("think idle", "Click the field in the isolated browser first, then press ⌨️."); return; }
     await cdp("Input.insertText", { text });
     $("q").value = "";
     add("think idle", "Typed into the browser.");
