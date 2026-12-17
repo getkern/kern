@@ -2568,7 +2568,7 @@ $("form").onsubmit = (e) => {
 // voices (robotic on most Linux desktops) are the fallback.
 // Gemini's free voice reads about 10 answers a day; past that, this computer's voice reads them,
 // and the chat says so once instead of changing voice in silence.
-async function sayGemini(text) {
+async function sayGemini(text, turn) {
   if (geminiVoiceOut) throw new Error("Gemini's voice is out for today");
   const r = await fetch("/api/speak", { method: "POST", headers: { "X-Kern-Token": CFG.token }, body: text });
   if (!r.ok) {
@@ -2581,6 +2581,8 @@ async function sayGemini(text) {
     throw new Error("no Gemini voice");
   }
   const d = await r.json();
+  // A newer answer came meanwhile: this one is not read.
+  if (turn !== undefined && turn !== sayTurn) return;
   const bin = (d.parts || [d.pcm]).map((x) => atob(x)).join("");
   const n = bin.length >> 1;
   const buf = new ArrayBuffer(44 + n * 2);
@@ -2645,8 +2647,21 @@ function hush() {
 }
 $("hushBtn").onclick = () => { hush(); setTimeout(voiceLoop, 250); };
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && speaking) { hush(); setTimeout(voiceLoop, 250); } });
+// ONE VOICE AT A TIME: a new answer stops the one being read, and a voice that arrives late for an
+// older answer is dropped (MEASURED by its owner: two voices at once).
+let sayTurn = 0;
+function isStopWords(said) {
+  const words = said.toLowerCase().replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter(Boolean);
+  return words.length > 0 && words.length <= 6 &&
+    words.every((w) => /^(basta|stop|fermo|ferma|fermati|fermatevi|zitto|zitta|silenzio|smettila|stai|taci|ok|okay|enough|quiet|shut|up|halt)$/.test(w)) &&
+    words.some((w) => /^(basta|stop|fermo|ferma|fermati|zitto|zitta|silenzio|smettila|taci|enough|quiet|halt)$/.test(w));
+}
 function say(text) {
   if (PREFS.speaker === "off") return;
+  if (speaking) hush();
+  // A sentence being recorded now would hold the answer's own voice: it is dropped.
+  if (recording && recording.cancel) recording.cancel();
+  const turn = ++sayTurn;
   if (!(voiceMode || talking || $("speak").checked)) return;
   // Read the words, not the formatting: **bold**, # titles, `code`, list dashes, links' addresses.
   text = String(text)
@@ -2659,7 +2674,7 @@ function say(text) {
   if (!text) return;
   if (GEMINI_TTS || /Gemini/.test(VOICE || "")) {
     speaking = true;
-    sayGemini(text).catch(() => { speaking = false; saySystem(text); });
+    sayGemini(text, turn).catch(() => { if (turn === sayTurn) { speaking = false; saySystem(text); } });
     return;
   }
   saySystem(text);
@@ -2869,6 +2884,8 @@ async function recordAndTranscribe(quiet, onText) {
     const rate = ctx.sampleRate;
     micOn(false);
     showVoiceState(talking ? "🎙 Listening" : "", false, 0);
+    // Dropped: an answer started being read aloud meanwhile (the recording held its voice).
+    if (why === "cancel") { voiceStatus("", false); return; }
     // A sentence you asked for with 🎤 goes to be written down even if the level never said
     // "speaking" (a soft microphone), unless it was true silence; the conversation keeps the bar.
     const asked = !quiet && peak >= 0.003;
@@ -2899,6 +2916,15 @@ async function recordAndTranscribe(quiet, onText) {
       // gpt-6.3-astra "No", gemini-3.5-flash-lite "Sì", mimo "嗯", perceptron "you"). One such word
       // over less than 0.7 s of voice is dropped; said with a full voice, it stays.
       // Only in the conversation (it listens by itself): a sentence you asked for with 🎤 is yours.
+      // STOP WORDS act at once, without the AI: the voice stops, and the agent if it works
+      // (before the made-up filter, which would drop "basta, basta, basta" as a repetition).
+      if (said && isStopWords(said)) {
+        hush();
+        if (running) stopNow();
+        add("think idle", "⏹ Stopped (\u201c" + said.slice(0, 40) + "\u201d).");
+        setTimeout(voiceLoop, 300);
+        return;
+      }
       if (quiet && madeUp(said, loudMs)) said = "";
       // The same note again while the agent works (an echo of the last one) is not sent twice.
       if (said && running && said === lastNote && Date.now() - lastNoteAt < 15000) said = "";
@@ -2921,6 +2947,7 @@ async function recordAndTranscribe(quiet, onText) {
     }
   };
   recording.stop = () => finish("press");
+  recording.cancel = () => finish("cancel");
   let partialBusy = false;
   let lastPartial = 0;
   const partial = async () => {
