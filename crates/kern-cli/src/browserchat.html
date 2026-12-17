@@ -176,6 +176,24 @@
   .cmd code { flex: 1; color: #9fd39f; font: 13px ui-monospace, monospace; word-break: break-all; }
   .cmd button { background: #2f6feb; color: #fff; border: 0; border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; }
   .cmd .note { color: #999; font-size: 12px; }
+  /* While the agent works the screen takes no mouse (yours and its moves would mix); Take over
+     gives it back at once. */
+  .guard { position: absolute; inset: 0; display: none; align-items: flex-start; justify-content: center; padding-top: 14px;
+           background: rgba(0, 0, 0, .04); cursor: not-allowed; z-index: 5; }
+  body.working .guard { display: flex; }
+  body.working.takeover .guard { display: none; }
+  .guard div { background: rgba(20, 24, 32, .85); color: #fff; border-radius: 999px; padding: 6px 8px 6px 14px; font-size: 13px;
+               display: flex; align-items: center; gap: 10px; box-shadow: 0 4px 16px rgba(0,0,0,.4); cursor: default; }
+  .guard button { background: #f59e0b; color: #111; border: 0; border-radius: 999px; padding: 5px 12px; font-weight: 700; cursor: pointer; }
+  /* The first seconds: a splash over the screen while it connects (its own dialogs flash otherwise). */
+  .splash { position: absolute; inset: 0; z-index: 8; display: flex; flex-direction: column; align-items: center; justify-content: center;
+            gap: 14px; background: radial-gradient(ellipse at center, #1c2433 0%, #0e1117 70%); transition: opacity .6s; }
+  .splash.gone { opacity: 0; pointer-events: none; }
+  .splash .logo { font: 800 64px/1 system-ui, sans-serif; letter-spacing: -2px;
+                  background: linear-gradient(135deg, #7c6dff, #2f8cff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .splash .sub { color: #c7d2e2; font-size: 17px; }
+  .splash .tag { color: #8794a8; font-size: 13px; }
+  .splash .spin { width: 26px; height: 26px; border: 3px solid #2a3346; border-top-color: #4a8cff; border-radius: 50%; animation: spin .8s linear infinite; }
 </style>
 
 <div class="modal" id="switcher"><div class="box">
@@ -203,6 +221,8 @@
 <div class="main">
   <div class="browser">
     <iframe id="screen" title="The agent's browser" allow="clipboard-read; clipboard-write"></iframe>
+    <div class="splash" id="splash"><div class="logo">kern</div><div class="spin"></div><div class="sub">Starting Kern Browser…</div><div class="tag">an isolated browser for your AI agent</div></div>
+    <div class="guard" id="guard"><div>The agent is working: the screen is not taking your mouse <button id="takeover">✋ Take over</button></div></div>
     <div class="badge">This is the agent's browser. Click in it to take over.</div>
     <div class="vo" id="vo">
       <button class="vtoggle" id="voToggle" title="Show all the conversation and the agent's steps">▴ History &amp; steps</button>
@@ -326,6 +346,10 @@ ssh -L 7800:127.0.0.1:7800 -L 7801:127.0.0.1:7801 user@this-computer</div>
 const CFG = __KERN_CONFIG__;
 const $ = (id) => document.getElementById(id);
 const log = $("log");
+// The splash goes once the screen has loaded and had a moment to connect (8 s at most).
+const hideSplash = () => $("splash").classList.add("gone");
+$("screen").addEventListener("load", () => setTimeout(hideSplash, 1600));
+setTimeout(hideSplash, 8000);
 $("screen").src = CFG.desktop;
 $("reach").textContent = "reaches: " + CFG.reach;
 $("reach2").textContent = CFG.reach;
@@ -617,6 +641,11 @@ function showModel() {
   $("go").disabled = !MODEL;
 }
 function welcome() {
+  // A chat already going keeps its history: a change of model only says so.
+  if (log.querySelector(".you")) {
+    if (MODEL) add("think idle", "Now using " + MODEL.label + ".");
+    return;
+  }
   log.textContent = "";
   if (!MODEL) {
     const w = document.createElement("div");
@@ -1457,10 +1486,13 @@ async function ask(history) {
 let running = false;
 let stopAsked = false;
 let pendingAttach = [];
+const convo = []; // [{goal, answer}] of this window, given to whichever model answers next
 let noteAbort = false;
 const notes = []; // what the person writes while the agent works, given to it at its next step
 function busy(on) {
   running = on;
+  document.body.classList.toggle("working", on);
+  if (!on) document.body.classList.remove("takeover");
   $("go").textContent = on ? "Send" : "Go";
   $("stop").hidden = !on;
   $("voStop").hidden = !on;
@@ -1476,6 +1508,8 @@ function stopNow() {
   if (MODEL && MODEL.api === "claudecode") api("/api/agent/stop", {}).catch(() => {});
 }
 $("stop").onclick = stopNow;
+// Taking over: the mouse is yours at once; the agent is stopped too, so the two do not fight.
+$("takeover").onclick = () => { document.body.classList.add("takeover"); stopNow(); };
 const STOP_WORDS = /^(stop|stopp?a|basta|fermati|ferma|halt|cancel|annulla)[.! ]*$/i;
 async function observe(text) {
   if (!MODEL.vision) return { text };
@@ -1492,7 +1526,8 @@ async function runAgent(goal, quietYou) {
   if (!quietYou) add("you", goal);
   const thinking = add("think", "Claude Code is starting");
   try {
-    const r = await api("/api/agent/start", { goal, language: langName() });
+    const earlier = convo.slice(-5).map((c) => "- the user asked: " + c.goal + "\n  the answer was: " + c.answer).join("\n");
+    const r = await api("/api/agent/start", { goal: (earlier ? "Earlier in this chat (for context):\n" + earlier + "\n\nNow: " : "") + goal, language: langName() });
     if (!r.ok) throw new Error(r.data.error || "Claude Code did not start (" + r.status + ")");
     let seen = 0;
     let n = 0;
@@ -1513,6 +1548,7 @@ async function runAgent(goal, quietYou) {
           log.appendChild(thinking);
           if (voiceMode) setStatus(ev.text, true);
         } else if (ev.kind === "answer") {
+          if (ev.text !== "Stopped.") convo.push({ goal, answer: ev.text.slice(0, 400) });
           const th = [...log.querySelectorAll(".thought")].pop();
           if (th && th.textContent.replace(/^💭 /, "").trim() === ev.text.trim().slice(0, 300).trim()) th.remove();
           if (ev.text === "Stopped." && notes.length) continue; // changing course, not stopping
@@ -1539,7 +1575,9 @@ async function run(goal, quietYou) {
   try {
     await connect();
     await clearBanners();
-    const first = await observe("Goal: " + goal + "\nThe browser shows " + (await where()) +
+    const earlier = convo.slice(-5).map((c) => "- the user asked: " + c.goal + "\n  the answer was: " + c.answer).join("\n");
+    const first = await observe((earlier ? "Earlier in this chat (for context):\n" + earlier + "\n\n" : "") +
+      "Goal: " + goal + "\nThe browser shows " + (await where()) +
       (pendingAttach.length ? "\nThe user attached " + pendingAttach.length + " image(s): look at them, they are part of the request." : ""));
     const history = [{ role: "user", ...first, attach: pendingAttach }];
     const tried = new Map();
@@ -1568,6 +1606,7 @@ async function run(goal, quietYou) {
       if (stopAsked) { add("ai", "Stopped."); return; }
       if (step.action === "done") {
         const answer = String(step.arg ?? "").trim();
+        if (answer) convo.push({ goal, answer: answer.slice(0, 400) });
         if (!answer || /^(done|ok|finished|fatto)\.?$/i.test(answer)) {
           if (!emptyDone++) {
             history.push({ role: "assistant", text: JSON.stringify(step) },
