@@ -37,6 +37,14 @@ FROM debian:trixie-slim
 # websockify imports only if present). What the desktop uses is noVNC's HTML and JavaScript and
 # websockify's Python, both taken from Debian's own .debs with `dpkg -x`, beside an installed python3.
 # The large rest (LLVM, Mesa) is Chromium's own dependency, through libgbm.
+#
+# MESA'S RENDERERS ARE REMOVED AFTER THE INSTALL: libLLVM, libgallium, libz3, the DRI drivers and
+# libGLX_mesa, about 190 MB on disk, the largest part of the download after Chromium itself. Nothing
+# here draws with them: Chromium renders with its own SwiftShader in both modes (`--headless`, and
+# `--use-angle=swiftshader` on the desktop, see the entry point), and libgbm, the one library
+# Chromium links from Mesa, opens a DRI driver only for a GPU the box never has. Xvfb links only the
+# GL dispatch libraries, which stay. Chromium's Vulkan validation layer (a developer tool, loaded
+# only when asked for) goes with them.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         chromium \
@@ -58,6 +66,10 @@ RUN apt-get update \
  && for d in novnc_*.deb python3-websockify_*.deb; do dpkg -x "$d" /; done \
  && rm -f /tmp/*.deb \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* \
+ && rm -f /usr/lib/*-linux-gnu/libLLVM.so.* /usr/lib/*-linux-gnu/libgallium-*.so \
+        /usr/lib/*-linux-gnu/libz3.so.* /usr/lib/*-linux-gnu/libGLX_mesa.so.* \
+        /usr/lib/chromium/libVkLayer_khronos_validation.so \
+ && rm -rf /usr/lib/*-linux-gnu/dri \
  && useradd -m -u 1000 -s /bin/sh browser \
  && chmod 755 /home/browser \
  && mkdir /profile && chmod 1777 /profile
