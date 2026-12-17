@@ -297,6 +297,7 @@
 <div class="modal" id="switcher"><div class="box">
   <h2>Switch AI</h2>
   <div class="hint">One click: the next request uses it.</div>
+  <div id="switchVoice"></div>
   <div id="switchList"></div>
   <div class="row"><button class="btn alt" id="switchMore">More in Settings…</button><button class="btn alt" id="switchClose">Close</button></div>
 </div></div>
@@ -1456,10 +1457,52 @@ for (const b of document.querySelectorAll("[data-copy]")) {
   };
 }
 // The quick switch: every AI ready now (no key to paste), one click each.
+// The voice in the same quick menu: who hears you and who reads the answers (or nobody), one click.
+function drawSwitchVoice(d) {
+  const box = $("switchVoice");
+  box.textContent = "";
+  const keys = d.savedKeys || {};
+  const row = (title, opts, cur, pick) => {
+    const h = document.createElement("div");
+    h.className = "hint";
+    h.style.margin = "10px 0 4px";
+    h.textContent = title;
+    box.appendChild(h);
+    const r = document.createElement("div");
+    r.style.cssText = "display:flex;flex-wrap:wrap;gap:6px";
+    for (const [id, name] of opts) {
+      const b = document.createElement("button");
+      b.className = cur === id ? "btn" : "btn alt";
+      b.textContent = name;
+      b.onclick = async () => { pick(id); await api("/api/prefs", PREFS); await refreshModel(); const r2 = await api("/api/settings"); if (r2.ok) drawSwitchVoice(r2.data); };
+      r.appendChild(b);
+    }
+    box.appendChild(r);
+  };
+  // 👂 hears: OpenRouter's models (with its key), Gemini, OpenAI, or automatic.
+  const hear = [["auto", "Automatic"]];
+  if (keys.openrouter) for (const [id] of VOICE_PICKS) hear.push(["or:" + id, id.split("/").pop()]);
+  if (keys.google) hear.push(["google", "Gemini"]);
+  if (keys.openai) hear.push(["openai", "OpenAI"]);
+  const curHear = PREFS.voice === "openrouter" ? "or:" + (PREFS.voicemodel || VOICE_PICKS[0][0]) : (PREFS.voice || "auto");
+  row("👂 Who hears you", hear, curHear, (id) => {
+    if (id.startsWith("or:")) { PREFS.voice = "openrouter"; PREFS.voicemodel = id.slice(3); } else PREFS.voice = id;
+  });
+  // 🔊 reads: the voices at hand, or 🔇.
+  const avail = SPEAKER_PICKS.filter(([, , needs]) => !needs || keys[needs]).map(([id, name]) => [id, name.split(" · ").slice(0, 2).join(" · ")]);
+  const curRead = avail.some(([id]) => id === PREFS.speaker) ? PREFS.speaker : (avail[0] || ["computer"])[0];
+  row("🔊 Who reads the answers", avail, curRead, (id) => { PREFS.speaker = id; });
+  const h = document.createElement("div");
+  h.className = "hint";
+  h.style.margin = "12px 0 4px";
+  h.textContent = "🧠 Who drives the browser";
+  box.appendChild(h);
+}
 async function openSwitcher() {
   const r = await api("/api/settings");
   if (!r.ok) return tab("set");
   const d = r.data;
+  drawSwitchVoice(d);
   const items = [];
   for (const m of d.local || []) items.push(["🖥 On this computer · free, private, nothing leaves it", m.label.split(",")[0], m.vision ? "sees the screen" : "reads the page", { provider: "local", model: m.model, base: m.base }]);
   if (d.claudeCode) {
