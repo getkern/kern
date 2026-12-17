@@ -678,7 +678,8 @@ function drawEngines() {
     const b = document.createElement("button");
     b.className = "btn" + (engine()[0] === id ? "" : " alt");
     b.textContent = name;
-    b.onclick = () => { PREFS.search = id; savePrefs(); drawEngines(); drawStarts(); };
+    // The browser-wide link starts again, so every tab gets the new engine's redirect.
+    b.onclick = () => { PREFS.search = id; savePrefs(); drawEngines(); drawStarts(); if (soundWs) soundWs.close(); };
     box.appendChild(b);
   }
 }
@@ -1731,8 +1732,17 @@ function soundSend(method, params = {}, sessionId) {
     setTimeout(() => { if (soundWait.delete(id)) resolve(null); }, 5000);
   });
 }
+// THE ADDRESS BAR SEARCHES WITH YOUR ENGINE TOO: the browser's own default is DuckDuckGo (the
+// image's); a search typed there lands on duckduckgo.com/?q=… and goes on to the engine chosen in
+// Settings. The agent's own DuckDuckGo fallback (after a CAPTCHA) carries kern=1 and stays.
+function engineRedirect() {
+  if (engine()[0] === "duckduckgo") return "";
+  return "(() => { try { if (location.hostname === 'duckduckgo.com' && location.pathname === '/') { const p = new URLSearchParams(location.search); const q = p.get('q'); if (q && !p.has('kern')) location.replace(" + JSON.stringify(engine()[2]) + " + encodeURIComponent(q)); } } catch (e) {} })();";
+}
 function tapSession(sessionId) {
   soundSessions.add(sessionId);
+  const redirect = engineRedirect();
+  if (redirect) soundSend("Page.addScriptToEvaluateOnNewDocument", { source: redirect }, sessionId);
   soundSend("Runtime.enable", {}, sessionId);
   // MEASURED: without Page.enable the script is not run in the pages opened afterwards.
   soundSend("Page.enable", {}, sessionId);
@@ -1766,9 +1776,11 @@ async function soundLink() {
   soundWs.onopen = () => soundSend("Target.setDiscoverTargets", { discover: true });
 }
 async function soundTap() {
-  if (!soundOn) return;
   try {
+    // The browser-wide link also carries the address bar's search redirect: kept even with the
+    // sound off.
     await soundLink();
+    if (!soundOn) return;
     // A user gesture lets a page do more (open a window, for one): it is lent only where a sound
     // waits for it.
     for (const sid of soundSessions) {
@@ -2007,7 +2019,7 @@ async function actOnce(step) {
     // search on DuckDuckGo instead, said in the chat.
     if (/CAPTCHA/.test(await where()) && engine()[0] !== "duckduckgo") {
       add("step", "› " + engine()[1].split(" (")[0] + " asked to prove you are human; searching DuckDuckGo instead");
-      await cdp("Page.navigate", { url: "https://duckduckgo.com/?q=" + encodeURIComponent(arg) });
+      await cdp("Page.navigate", { url: "https://duckduckgo.com/?kern=1&q=" + encodeURIComponent(arg) });
       await settle();
       return "searched DuckDuckGo for '" + arg + "' (" + engine()[1].split(" (")[0] + " showed a CAPTCHA); read the results, then click one";
     }
