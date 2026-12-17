@@ -195,6 +195,7 @@
   .splash .sub { color: #c7d2e2; font-size: 17px; }
   .splash .tag { color: #8794a8; font-size: 13px; }
   .splash .spin { width: 26px; height: 26px; border: 3px solid #2a3346; border-top-color: #4a8cff; border-radius: 50%; animation: spin .8s linear infinite; }
+  textarea#q::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   textarea#q { flex: 1; min-width: 0; resize: none; font: inherit; color: #fff; outline: 0; line-height: 1.35; max-height: 9em; overflow-y: auto; }
   form.chat textarea#q { padding: 12px 14px; border: 0; background: #1c1c1c; font-size: 15px; }
   #paneChat form.chat textarea#q { order: 0; flex: 1 1 100%; border: 1.5px solid #3a4c66; border-radius: 12px; padding: 10px 12px; background: #0f1319; }
@@ -275,12 +276,12 @@
         <button type="button" class="icon" id="put" title="Type into the browser: this box's text goes into the field you clicked in the isolated browser (the way to paste into it)">⌨️</button>
         <button type="button" class="icon" id="attach" title="Attach an image or a screenshot (or paste one with Ctrl+V)">📎</button>
         <input type="file" id="attachFile" accept="image/*" multiple hidden>
-        <textarea id="q" rows="1" autocomplete="off" placeholder="Type here, e.g. find the year Alan Turing was born (Shift+Enter: new line)"></textarea>
+        <textarea id="q" rows="1" autocomplete="off" placeholder="What should the agent do?"></textarea>
         <button id="go">Go</button>
         <button type="button" id="takeover2" hidden title="Use the mouse in the isolated browser yourself (the agent stops)">✋ Take over</button>
         <button type="button" class="stop" id="stop" hidden title="Stop the agent now">■ Stop</button>
       </form>
-      <div class="foot"><label><input type="checkbox" id="speak"> read answers aloud</label><span>Ctrl-C in the terminal closes it</span></div>
+      <div class="foot"><label><input type="checkbox" id="speak"> read answers aloud</label><span>Enter sends · Shift+Enter new line</span></div>
     </div>
 
     <div class="pane" id="paneSet">
@@ -1528,7 +1529,7 @@ function busy(on) {
   if (!on && voiceMode && !$("voAns").textContent) setStatus("", false);
   $("bar").className = on ? "bar on" : "bar";
   $("q").disabled = !MODEL;
-  $("q").placeholder = on ? "Tell it more while it works, or say stop" : "Type here, e.g. find the year Alan Turing was born";
+  $("q").placeholder = on ? "Tell it more, or say stop" : "What should the agent do?";
 }
 function stopNow() {
   if (!running) return;
@@ -1843,7 +1844,7 @@ function voiceHow() {
   $("voHow").textContent = MODEL && VOICE ? "you speak → " + VOICE + " → " + MODEL.label.split(",")[0] + " acts" : "";
 }
 function voiceStatus(text, busy) {
-  $("q").placeholder = text || "Type here, e.g. find the year Alan Turing was born";
+  $("q").placeholder = text || "What should the agent do?";
   if (voiceMode) setStatus(text, busy);
 }
 function micOn(on) {
