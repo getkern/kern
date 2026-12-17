@@ -217,6 +217,8 @@ impl Model {
 /// What the request handler needs, shared by every connection.
 struct Ctx {
     token: String,
+    /// The page's own port (a second start asks it to show the window again).
+    port: u16,
     page: String,
     /// The browser's DevTools port, the desktop page it is seen through, and how many times it was
     /// started again (a closed last tab ends it; [`keep_browser`] opens a new one).
@@ -313,11 +315,86 @@ impl Ctx {
     }
 }
 
+/// The icon of Kern Browser in the desktop's applications.
+const LAUNCHER_ICON: &[u8] = include_bytes!("../../../assets/brand/kern-icon.png");
+
+/// `kern browser --launcher`: Kern Browser in the desktop's applications menu (Linux), started
+/// with no terminal; a second click shows its window again, ⏻ in its panel quits it.
+fn install_launcher(quiet: bool) -> Result<i32, Error> {
+    if crate::global_env("WSL_DISTRO_NAME").is_some() {
+        if !quiet {
+            eprintln!("kern: on Windows (WSL) run `kern browser` from the terminal; a Windows shortcut is not made from here");
+        }
+        return Ok(1);
+    }
+    let home = env_value("HOME").ok_or_else(|| Error::Cli("browser --launcher: no home directory".into()))?;
+    let data = env_value("XDG_DATA_HOME")
+        .filter(|d| d.starts_with('/'))
+        .unwrap_or_else(|| format!("{home}/.local/share"));
+    let apps = std::path::Path::new(&data).join("applications");
+    let icons = std::path::Path::new(&data).join("icons");
+    let exe = std::env::current_exe()
+        .map_err(|e| Error::Sandbox(format!("locating this kern binary: {e}")))?;
+    // The installed kern on PATH when there is one: a copy made for a test would go away.
+    let kern = which_kern().unwrap_or(exe);
+    let kern = kern.display().to_string();
+    if kern.contains(['\n', '"', '%']) {
+        return Err(Error::Cli(format!("browser --launcher: kern's path {kern:?} cannot go in a launcher")));
+    }
+    for d in [&apps, &icons] {
+        std::fs::create_dir_all(d).map_err(|e| Error::Sandbox(format!("{}: {e}", d.display())))?;
+    }
+    let icon = icons.join("kern-browser.png");
+    std::fs::write(&icon, LAUNCHER_ICON).map_err(|e| Error::Sandbox(format!("{}: {e}", icon.display())))?;
+    let entry = apps.join("kern-browser.desktop");
+    let text = format!(
+        "[Desktop Entry]\nType=Application\nName=Kern Browser\nComment=An isolated browser and an AI that drives it\n\
+         Exec=\"{kern}\" browser\nIcon={}\nTerminal=false\nCategories=Network;WebBrowser;\nStartupNotify=false\n",
+        icon.display()
+    );
+    std::fs::write(&entry, text).map_err(|e| Error::Sandbox(format!("{}: {e}", entry.display())))?;
+    if quiet {
+        println!("Kern Browser is now also in your applications: next time, just click its icon.");
+        return Ok(0);
+    }
+    println!("Kern Browser is in your applications: look for its icon (it starts `{kern} browser`).");
+    println!("Without a terminal it closes with ⏻ Quit in its panel; a second click shows its window again.");
+    println!("Remove: rm {} {}", entry.display(), icon.display());
+    Ok(0)
+}
+
+/// `kern` on PATH, when there is one.
+fn which_kern() -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    env_value("PATH")?
+        .split(':')
+        .filter(|d| d.starts_with('/'))
+        .map(|d| std::path::Path::new(d).join("kern"))
+        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
 /// The page's port when none is asked for: fixed, so the browser remembers its permissions.
 const CHAT_PORT: u16 = 47807;
 
 /// Start the browser, serve the page, open it, and serve until this process is stopped.
 pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
+    if v.launcher {
+        return install_launcher(false);
+    }
+    // ALREADY OPEN (the desktop's icon clicked again): the open one shows its window again, before
+    // anything else here would take its port.
+    if let Some(existing) = crate::registry::find(CHAT_BROWSER) {
+        if chat_window_alive(existing.pid) {
+            let port = env_value("KERN_BROWSER_CHAT_PORT")
+                .and_then(|p| p.parse::<u16>().ok())
+                .filter(|p| *p > 0)
+                .unwrap_or(CHAT_PORT);
+            if crate::browsercli::http_get(port, "/api/reopen").is_some() {
+                println!("Kern Browser was already open: its window is shown again.");
+                return Ok(0);
+            }
+        }
+    }
     // FIXED PORTS ON ASK, for a window used through an SSH tunnel (`ssh -L P:127.0.0.1:P` for the
     // page and for the desktop): KERN_BROWSER_CHAT_PORT and KERN_BROWSER_DESKTOP_PORT. Still this
     // host's loopback only.
@@ -401,6 +478,7 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     let page = PAGE.replace("__KERN_CONFIG__", &config.replace('<', "\\u003c"));
     let ctx = Arc::new(Ctx {
         token: token.clone(),
+        port: page_port,
         page,
         cdp_port: std::sync::atomic::AtomicU16::new(cdp_port),
         desktop: RwLock::new(up.desktop.clone()),
@@ -420,6 +498,16 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
 
     let url = format!("{origin}/?t={token}");
     println!("Kern Browser is open in your browser: {url}");
+    // FOR EVERYONE, NOT ONLY THE TERMINAL'S: on a Linux desktop the first start puts Kern Browser
+    // in the applications (an icon); after that a click starts it. Made once, never overwritten.
+    let has_desktop = env_value("DISPLAY").is_some() || env_value("WAYLAND_DISPLAY").is_some();
+    let entry_there = env_value("HOME").is_some_and(|h| {
+        let data = env_value("XDG_DATA_HOME").filter(|d| d.starts_with('/')).unwrap_or(format!("{h}/.local/share"));
+        std::path::Path::new(&data).join("applications/kern-browser.desktop").exists()
+    });
+    if has_desktop && !entry_there {
+        let _ = install_launcher(true);
+    }
     match &model {
         // The address only where the person typed it (a server of their own); the services are
         // named by the label.
@@ -2551,6 +2639,26 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 ),
                 Err(e) => respond(&mut s, "502 Bad Gateway", json, &error_json(&e)),
             }
+        }
+        // A second start (the desktop's icon clicked again) asks for the window: shown again,
+        // with its key, in this process's own browser. Nothing is answered but "ok".
+        ("GET", "/api/reopen") => {
+            let url = format!("http://127.0.0.1:{}/?t={}", ctx.port, ctx.token);
+            if !open_chat_window(&url) {
+                let _ = crate::browsercli::open_in_browser(&url);
+            }
+            respond(&mut s, "200 OK", json, "{\"ok\":true}")
+        }
+        // ⏻ Quit, for a Kern Browser started with no terminal: the agent stops, this process
+        // ends, and the browser with it (its --close-with watcher removes it).
+        ("POST", "/api/quit") if header_ok => {
+            stop_agent(&ctx.agent);
+            let _ = respond(&mut s, "200 OK", json, "{\"ok\":true}");
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                std::process::exit(0);
+            });
+            Ok(())
         }
         ("GET", "/api/alive") if header_ok => {
             let desktop = match ctx.desktop.read() {

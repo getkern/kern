@@ -98,6 +98,8 @@ pub struct Verb {
     pub desktop: bool,
     /// `--open`: the desktop (implied), opened in this machine's own browser once it is up.
     pub open: bool,
+    /// `kern browser --launcher`: put Kern Browser in the desktop's applications (an icon).
+    pub launcher: bool,
     pub image: Option<String>,
     pub memory: Option<String>,
     pub cpus: Option<String>,
@@ -366,6 +368,7 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
         let a = rest.get(i).copied().unwrap_or_default();
         match a {
             "--desktop" => v.desktop = true,
+            "--launcher" => v.launcher = true,
             "--open" => {
                 v.open = true;
                 v.desktop = true;

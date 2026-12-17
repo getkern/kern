@@ -232,6 +232,8 @@
            background: linear-gradient(135deg, #1d2433, #161616 70%); border-bottom: 1px solid #2c3446; }
   .brand img { height: 28px !important; width: 28px !important; border-radius: 7px; }
   .brand b { color: #fff; font-size: 16px; letter-spacing: .2px; }
+  .brand .quit { margin-left: auto; background: #2a2f3a; color: #dde4ee; border: 1px solid #3a4254; border-radius: 999px; width: 30px; height: 30px; cursor: pointer; font-size: 15px; }
+  .brand .quit:hover { background: #d33; border-color: #d33; }
   .brand .lock { color: #8fd18f; font-size: 11px; flex-basis: 100%; margin-left: 38px; margin-top: -6px; }
   /* The browser's frame takes the screen's own proportions, at the top: no dark band above it. */
   .browser { align-items: center; justify-content: flex-start; background: #1b1b1b; min-width: 0; overflow: hidden; }
@@ -589,6 +591,16 @@ function savePrefs() { api("/api/prefs", PREFS).catch(() => {}); }
   brand.className = "brand";
   const title = document.querySelector(".title");
   for (const el of [title.querySelector("a"), title.querySelector("b"), title.querySelector(".lock")]) if (el) brand.appendChild(el);
+  // ⏻ Quit: a Kern Browser started from the desktop's icon has no terminal for Ctrl-C.
+  const quit = document.createElement("button");
+  quit.className = "quit";
+  quit.textContent = "⏻";
+  quit.title = "Quit Kern Browser (the isolated browser closes too)";
+  quit.onclick = async () => {
+    if (!confirm("Quit Kern Browser? The isolated browser closes too.")) return;
+    await api("/api/quit", {}).catch(() => {});
+  };
+  brand.appendChild(quit);
   document.querySelector(".side").prepend(brand);
 })();
 
