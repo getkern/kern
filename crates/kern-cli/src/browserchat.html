@@ -1654,7 +1654,7 @@ function newBrowser(desktop) {
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   currentTab = null;
   if (soundWs) { soundWs.onclose = null; soundWs.close(); soundWs = null; soundSessions.clear(); }
-  add("think idle", "The last tab was closed, so the isolated browser ended; a new one is open.");
+  add("think idle", "The isolated browser's last tab was closed, which closes the browser: kern opened a new, empty one. Your chat goes on.");
 }
 setInterval(async () => {
   let state = "ok";
@@ -2433,6 +2433,11 @@ async function runAgent(goal, quietYou) {
       if (!e.ok) throw new Error("lost Claude Code's progress (" + e.status + ")");
       for (const ev of e.data.events || []) {
         seen++;
+        // The browser's link did not come up for Claude Code: tried once more, then said.
+        if (/^BROWSER-LINK:/.test(ev.text || "")) {
+          add("err", ev.text.replace(/^BROWSER-LINK:\s*/, "") + ". Ask again; if it says so again, quit Kern Browser (⏻) and start it again.");
+          continue;
+        }
         // Claude Code not signed in here (a new computer, the Mac's VM): said plainly, with the way.
         if (/not logged in|please run \/login/i.test(ev.text || "")) {
           if (!loginSaid) {

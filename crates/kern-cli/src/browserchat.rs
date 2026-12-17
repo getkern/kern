@@ -2048,7 +2048,9 @@ tools. Do what the user asks in that browser, one step at a time, and look at th
 screenshot) after each step. Refuse cookie and consent banners. When you are done, answer in one or two \
 short sentences. Never invent what a page says. The user may talk to you by voice, and your answers \
 are read aloud to them by the app: never say you cannot speak or read aloud; to read something aloud, \
-answer with the text itself.";
+answer with the text itself. You can only use this browser: you cannot write files or build \
+websites; when the user says to make, do or open a site (\"fai un sito di quiz\"), find one online and \
+open it. If you have no kern-browser tools, say exactly that and nothing else.";
 
 /// Start Claude Code on `goal`, driving the browser at `cdp_port`; its steps and answer become the
 /// run's events. A run still going is stopped first.
@@ -2187,6 +2189,23 @@ fn agent_events(line: &str) -> Vec<AgentEvent> {
         Some("system") => {
             if let Some(sid) = s(&v, "session_id") {
                 out.push(AgentEvent::Session(sid));
+            }
+            // MEASURED by its owner: with the browser's link not up, Claude Code had no browser
+            // tools and made up a reason. The start says the link's state: anything but
+            // "connected" is said plainly (the page tries once more).
+            let link = v
+                .get("mcp_servers")
+                .and_then(|m| m.as_array())
+                .and_then(|m| {
+                    m.iter()
+                        .find(|x| s(x, "name").as_deref() == Some("kern-browser"))
+                        .and_then(|x| s(x, "status"))
+                });
+            if let Some(status) = link.filter(|st| st != "connected") {
+                out.push(AgentEvent::Show(
+                    "error",
+                    format!("BROWSER-LINK: Claude Code could not reach the isolated browser ({status})"),
+                ));
             }
         }
         Some("assistant") => {
@@ -3069,6 +3088,14 @@ mod tests {
             matches!(agent_events(done).as_slice(), [AgentEvent::Show("answer", t)] if t == "Born in 1912.")
         );
         assert!(agent_events("not json").is_empty());
+    }
+
+    #[test]
+    fn a_browser_link_not_up_is_said() {
+        let up = r#"{"type":"system","subtype":"init","session_id":"s1","mcp_servers":[{"name":"kern-browser","status":"connected"}]}"#;
+        assert!(!agent_events(up).iter().any(|e| matches!(e, AgentEvent::Show("error", _))));
+        let down = r#"{"type":"system","subtype":"init","session_id":"s1","mcp_servers":[{"name":"kern-browser","status":"failed"}]}"#;
+        assert!(agent_events(down).iter().any(|e| matches!(e, AgentEvent::Show("error", t) if t.contains("failed"))));
     }
 
     #[test]
