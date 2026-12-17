@@ -1850,6 +1850,9 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 )
             }
         }
+        // The page asks every few seconds whether this kern browser still runs (and is the one
+        // that opened it: a restarted one has another key and answers 403).
+        ("GET", "/api/alive") if header_ok => respond(&mut s, "200 OK", json, "{\"ok\":true}"),
         ("GET", "/api/targets") if header_ok => {
             match crate::browsercli::http_get(ctx.cdp_port, "/json/list") {
                 Some(body) => respond(&mut s, "200 OK", json, &body),
