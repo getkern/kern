@@ -77,8 +77,25 @@
   .info .code { background: #000; color: #9fd39f; font: 12px ui-monospace, monospace; padding: 8px; border-radius: 6px; white-space: pre-wrap; word-break: break-all; user-select: all; }
   details.adv { margin-top: 18px; }
   details.adv summary { cursor: pointer; margin-bottom: 8px; }
+  .title { height: 46px; background: linear-gradient(180deg, #232323, #1b1b1b); border-bottom: 1px solid #2c2c2c; }
   .title .grow { flex: 1; }
-  .title button { background: #2f6feb; color: #fff; border: 0; border-radius: 6px; padding: 4px 10px; font-size: 13px; cursor: pointer; }
+  .title a.lnk { color: #8a9aa8; font-size: 12px; text-decoration: none; padding: 4px 6px; border-radius: 6px; }
+  .title a.lnk:hover { color: #fff; background: #2a2a2a; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; background: #141a22; border: 1px solid #2c3e55; color: #dfe9f5;
+          border-radius: 999px; padding: 5px 12px 5px 10px; font-size: 13px; cursor: pointer; transition: border-color .2s, background .2s; }
+  .pill:hover { border-color: #4a8cff; background: #17202c; }
+  .pill .dot { width: 9px; height: 9px; border-radius: 50%; background: #3ddc84; box-shadow: 0 0 8px #3ddc84aa; flex: none; }
+  .pill.none .dot { background: #e0b060; box-shadow: 0 0 8px #e0b06088; }
+  .pill .ear { color: #8fa3b8; font-size: 12px; }
+  .title button.cta { background: linear-gradient(135deg, #6d5dfc, #2f8cff); color: #fff; border: 0; border-radius: 999px;
+          padding: 8px 16px; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 16px #4a6dff55;
+          transition: transform .15s, box-shadow .15s; }
+  .title button.cta:hover { transform: translateY(-1px); box-shadow: 0 6px 22px #4a6dff88; }
+  .btn { border-radius: 999px !important; padding: 9px 18px !important; font-weight: 600; transition: transform .12s, box-shadow .12s; }
+  .btn:not(.alt) { background: linear-gradient(135deg, #3b7bff, #2f6feb) !important; box-shadow: 0 3px 12px #2f6feb55; }
+  .btn:hover { transform: translateY(-1px); }
+  form.chat button#go { background: linear-gradient(135deg, #3b7bff, #2f6feb); font-weight: 600; padding: 0 20px; }
+  .tabs button.on { border-bottom-width: 3px; }
   body.voice .side { display: none; }
   .vo { display: none; position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); width: min(720px, 92%);
         flex-direction: column; align-items: center; gap: 10px; pointer-events: none; }
@@ -100,24 +117,39 @@
   .vtext { width: 260px; padding: 10px 12px; border-radius: 999px; border: 0; background: rgba(20,20,20,.92); color: #fff; font-size: 14px; outline: 0; }
   .vback { background: rgba(0,0,0,.7); color: #fff; border: 0; border-radius: 999px; padding: 8px 12px; font-size: 13px; cursor: pointer; }
   .vstop { background: #b33; color: #fff; border: 0; border-radius: 999px; padding: 8px 12px; font-size: 13px; cursor: pointer; }
+  /* Full screen: the browser takes the window, the chat docks in a bar under it (never over it). */
+  .browser { display: flex; flex-direction: column; }
+  .browser iframe { flex: 1; height: auto; min-height: 0; }
+  .vo { display: none; position: static; transform: none; width: 100%; left: auto; bottom: auto; background: #151515;
+        border-top: 1px solid #2c2c2c; padding: 10px 16px 12px; flex-direction: column; align-items: stretch; gap: 8px; flex: none; }
+  body.voice .vo { display: flex; }
+  .vlast { display: flex; flex-direction: column; gap: 6px; max-height: 30vh; overflow: auto; }
+  .vb { font-size: 15px; padding: 8px 12px; box-shadow: none; }
+  .vrow { justify-content: center; }
+  .vtext { flex: 1; max-width: 640px; width: auto; }
+  .vmic { width: 52px; height: 52px; font-size: 22px; }
+  .vsetup { background: #2a2a2a; color: #ddd; border: 1px solid #3a3a3a; border-radius: 999px; padding: 9px 14px; font-size: 13px; cursor: pointer; }
 </style>
 
-<div class="title"><b>Kern Browser</b><span class="lock">isolated: runs in a kern container</span><span class="grow"></span><a href="https://getkern.dev" target="_blank" rel="noopener" style="color:#9ab;font-size:12px">getkern.dev</a><a href="https://github.com/getkern/kern" target="_blank" rel="noopener" style="color:#9ab;font-size:12px">GitHub</a><button id="voiceBtn" title="Talk to the agent; the browser takes the whole window">🎙 Voice mode</button></div>
+<div class="title"><b>Kern Browser</b><span class="lock">isolated: runs in a kern container</span><span class="grow"></span><span class="pill none" id="modelPill" title="Change in Settings"><span class="dot"></span><span id="pillText">no AI chosen</span><span class="ear" id="pillEar"></span></span><a class="lnk" href="https://getkern.dev" target="_blank" rel="noopener">getkern.dev</a><a class="lnk" href="https://github.com/getkern/kern" target="_blank" rel="noopener">GitHub</a><button class="cta" id="voiceBtn" title="The browser takes the window; the chat docks under it">⛶ Full screen</button></div>
 <div class="main">
   <div class="browser">
     <iframe id="screen" title="The agent's browser" allow="clipboard-read; clipboard-write"></iframe>
     <div class="badge">This is the agent's browser. Click in it to take over.</div>
     <div class="vo" id="vo">
-      <div class="vb you" id="voYou"></div>
-      <div class="vs" id="voStatus"></div>
-      <div class="vb ans" id="voAns"></div>
-      <div class="vs" id="voHow" style="background:rgba(0,0,0,.45);font-size:12px"></div>
+      <div class="vlast">
+        <div class="vb you" id="voYou"></div>
+        <div class="vs" id="voStatus"></div>
+        <div class="vb ans" id="voAns"></div>
+      </div>
       <div class="vrow">
-        <button class="vback" id="voBack">☰ Show chat</button>
-        <button class="vmic" id="voMic" title="Press and speak">🎤</button>
-        <input class="vtext" id="voText" placeholder="…or type here and press Enter" autocomplete="off">
+        <button class="vback" id="voBack">☰ Side chat</button>
+        <button class="vmic" id="voMic" title="Talk to the agent">🎤</button>
+        <button class="vsetup" id="voSetup" hidden title="Voice needs a Gemini or OpenAI key">🎤 Set up voice</button>
+        <input class="vtext" id="voText" placeholder="What should the agent do? Type and press Enter" autocomplete="off">
         <button class="vstop" id="voStop" hidden>■ Stop</button>
       </div>
+      <div class="hint" id="voHow" style="text-align:center"></div>
     </div>
   </div>
   <div class="side">
@@ -225,6 +257,7 @@ $("advClaude").textContent = "claude mcp add kern-browser -- npx -y @playwright/
 $("advCodex").textContent = "codex mcp add kern-browser -- npx -y @playwright/mcp --cdp-endpoint " + CFG.cdp;
 $("advPy").textContent = 'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n    page = p.chromium.connect_over_cdp("' + CFG.cdp + '").contexts[0].pages[0]\n    page.goto("https://example.com")\n    print(page.title())';
 let MODEL = CFG.settings; // {provider, api, base, model, label, vision, hasKey} or null
+let VOICE = null; // where speech becomes text, as kern says (null: the browser's own)
 
 // ---------------------------------------------------------------- search engine
 const ENGINES = [
@@ -353,6 +386,7 @@ function tab(which) {
   if (which === "set") loadSettings();
 }
 $("tabChat").onclick = () => tab("chat");
+$("modelPill").onclick = () => { if (voiceMode) setVoice(false); tab("set"); };
 $("tabSet").onclick = () => tab("set");
 
 // ---------------------------------------------------------------- the chat's first screen
@@ -366,7 +400,15 @@ const EXAMPLES_VISION = [
   "Find on Wikipedia the year Alan Turing was born",
   "Open Hacker News and tell me the title of the top story",
 ];
+function showPill() {
+  const pill = $("modelPill");
+  if (!pill) return;
+  pill.className = MODEL ? "pill" : "pill none";
+  $("pillText").textContent = MODEL ? MODEL.label.split(",")[0] : "no AI chosen";
+  $("pillEar").textContent = MODEL ? "· voice: " + (VOICE ? VOICE.split(" (")[0] : "off") : "";
+}
 function showModel() {
+  showPill();
   const m = $("model");
   if (MODEL) {
     m.textContent = "● " + MODEL.label + (MODEL.vision ? " · sees the screen" : " · reads the page");
@@ -448,8 +490,9 @@ async function loadSettings() {
   $("voiceInfo").innerHTML = VOICE
     ? "<p>🎤 turns speech into text with <b>" + VOICE.replace(/[<&]/g, "") + "</b>.</p>" +
       ""
-    : "<p>🎤 uses your browser's own speech recognition. For the best voice, save a <b>Gemini</b> or <b>OpenAI</b> key above: " +
-      "the voice then uses it, whichever AI drives the browser (with Gemini chosen, answers are read in its own voice too).</p>";
+    : "<p><b>Voice is not set up.</b> To talk to the agent, save a <b>Gemini</b> key (free, from " +
+      '<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>) or an <b>OpenAI</b> key in the list above. ' +
+      "The voice then uses it, whichever AI drives the browser; with Gemini chosen, answers are read in its own voice too.</p>";
   chosen = chosen || (MODEL ? MODEL.provider : (claudeCodeHere ? "claudecode" : localList.length ? "local" : "anthropic"));
   if (chosen === "env") chosen = "custom";
   drawChoices();
@@ -468,7 +511,7 @@ function drawChoices() {
   $("nowUsing").appendChild(now);
   const ear = document.createElement("div");
   ear.className = "hint";
-  ear.textContent = "Voice: " + (VOICE || "your browser's speech recognition");
+  ear.textContent = "Voice: " + (VOICE || "off (save a Gemini or OpenAI key to talk to it)");
   $("nowUsing").appendChild(ear);
   for (const [title, ids] of GROUPS) {
     const h = document.createElement("div");
@@ -1138,8 +1181,8 @@ async function observe(text) {
 }
 // Claude Code drives the browser itself (kern runs it with only this browser's tools); the page
 // shows its steps and its answer as they come.
-async function runAgent(goal) {
-  add("you", goal);
+async function runAgent(goal, quietYou) {
+  if (!quietYou) add("you", goal);
   const thinking = add("think", "Claude Code is starting");
   try {
     const r = await api("/api/agent/start", { goal, language: langName() });
@@ -1159,6 +1202,7 @@ async function runAgent(goal) {
           log.appendChild(thinking);
           if (voiceMode) setStatus(ev.text, true);
         } else if (ev.kind === "answer") {
+          if (ev.text === "Stopped." && notes.length) continue; // changing course, not stopping
           add("ai", ev.text);
           say(ev.text);
         } else {
@@ -1175,8 +1219,8 @@ async function runAgent(goal) {
   }
 }
 
-async function run(goal) {
-  if (MODEL.api === "claudecode") return runAgent(goal);
+async function run(goal, quietYou) {
+  if (MODEL.api === "claudecode") return runAgent(goal, quietYou);
   add("you", goal);
   const thinking = add("think", "connecting to the browser");
   try {
@@ -1262,6 +1306,8 @@ async function refreshModel() {
     MODEL = r.data.current;
     VOICE = r.data.voice;
     if (changed) { showModel(); voiceHow(); }
+    showPill();
+    showMics();
   } catch (e) { /* keep what the page has */ }
 }
 refreshModel();
@@ -1275,8 +1321,11 @@ async function submit(text) {
   $("q").value = "";
   if (running) {
     add("you", goal);
-    if (STOP_WORDS.test(goal)) stopNow();
-    else notes.push(goal);
+    if (STOP_WORDS.test(goal)) { stopNow(); return; }
+    notes.push(goal);
+    // Claude Code reads nothing while it works: it is stopped at once and goes on, in the same
+    // conversation, with what you just wrote.
+    if (MODEL && MODEL.api === "claudecode") api("/api/agent/stop", {}).catch(() => {});
     return;
   }
   notes.length = 0;
@@ -1286,7 +1335,8 @@ async function submit(text) {
   // Claude Code reads a message only between runs: what was written meanwhile goes next.
   while (MODEL && MODEL.api === "claudecode" && notes.length && !stopAsked) {
     const more = notes.splice(0).join(" / ");
-    await run(more);
+    add("think idle", "changing course…");
+    await run(more, true);
   }
   busy(false);
   $("q").focus();
@@ -1347,7 +1397,6 @@ let micError = "";
 // When kern has a Whisper (on this computer, or OpenAI's with your key), the page records the
 // microphone itself, as 16 kHz WAV, in every browser, and kern turns it into text. The recording
 // ends by itself after a short silence, on a second press, or after 15 s.
-let VOICE = null;
 api("/api/settings").then((r) => { if (r.ok) VOICE = r.data.voice; }).catch(() => {});
 let recording = null;
 let speaking = false;
@@ -1358,9 +1407,22 @@ function voiceLoop() {
   if (VOICE && navigator.mediaDevices && window.AudioContext) recordAndTranscribe(true);
   else if (Rec && !rec) listen();
 }
+// The microphone shows only when speech is set up well (a frontier model hears it); otherwise a
+// button says how to set it up.
+function showMics() {
+  const ok = !!VOICE && !!MODEL;
+  $("mic").hidden = !ok;
+  $("voMic").hidden = !ok;
+  $("voSetup").hidden = ok;
+}
+function openVoiceSetup() {
+  if (voiceMode) setVoice(false);
+  tab("set");
+  setTimeout(() => $("voiceInfo").scrollIntoView({ block: "center" }), 300);
+}
 function voiceHow() {
-  const ear = VOICE ? VOICE : (Rec ? "your browser's speech recognition" : "typing");
-  $("voHow").textContent = MODEL ? "you speak → " + ear + " → " + MODEL.label.split(",")[0] + " acts" : "";
+  showMics();
+  $("voHow").textContent = MODEL && VOICE ? "you speak → " + VOICE + " → " + MODEL.label.split(",")[0] + " acts" : "";
 }
 function voiceStatus(text, busy) {
   $("q").placeholder = text || "Type here, e.g. find the year Alan Turing was born";
@@ -1505,6 +1567,7 @@ function toWav(chunks, from, to) {
 // Listen once: through Whisper when kern has one, else the browser's own speech recognition.
 function listen() {
   if (!MODEL) return tab("set");
+  if (!VOICE) return openVoiceSetup();
   if (recording) { recording.stop(); return; }
   if (VOICE && navigator.mediaDevices && window.AudioContext) { recordAndTranscribe(); return; }
   if (!Rec) {
@@ -1564,13 +1627,11 @@ function listen() {
     add("err", "The microphone did not start: " + err.message);
   }
 }
-if (Rec || (navigator.mediaDevices && window.AudioContext)) {
-  $("mic").hidden = false;
-  $("mic").title = "Speak: it stops when you stop.";
-}
+$("mic").title = "Speak: it stops when you stop.";
 $("mic").onclick = listen;
 // The big button turns the conversation on (it then listens, acts, answers and listens again by
 // itself) and off.
+$("voSetup").onclick = openVoiceSetup;
 $("voMic").onclick = () => {
   if (!MODEL) return tab("set");
   talking = !talking;
@@ -1595,7 +1656,7 @@ $("voText").onkeydown = (e) => {
 function setVoice(on) {
   voiceMode = on;
   document.body.classList.toggle("voice", on);
-  $("voiceBtn").textContent = on ? "☰ Chat" : "🎙 Voice mode";
+  $("voiceBtn").textContent = on ? "☰ Side chat" : "⛶ Full screen";
   if (on) {
     $("voYou").textContent = "";
     $("voAns").textContent = MODEL ? "Press 🎤 and tell me what to do." : "First choose an AI in Settings.";
@@ -1604,7 +1665,9 @@ function setVoice(on) {
     $("voText").hidden = false;
     voiceHow();
     talking = false;
-    $("voAns").textContent = MODEL ? "Press 🎤 and talk: after that it keeps listening by itself. Press it again to stop." : "First choose an AI in Settings.";
+    $("voAns").textContent = !MODEL ? "First choose an AI in Settings."
+      : VOICE ? "Type below, or press 🎤 and talk: it then keeps listening by itself. Press 🎤 again to stop."
+      : "Type below what the agent should do.";
   } else {
     talking = false;
     if (recording) recording.stop();
