@@ -1005,7 +1005,16 @@ async function openSwitcher() {
   }
   const keyed = { anthropic: ["Claude Opus 5.5 (API)", "claude-opus-5-5"], google: ["Gemini 3.5 flash-lite", "gemini-3.5-flash-lite"],
     openai: ["gpt-4.1-mini", "gpt-4.1-mini"], openrouter: ["OpenRouter · claude-sonnet-5.5", "anthropic/claude-sonnet-5.5"], zai: ["GLM-4.5V", "glm-4.5v"] };
+  // OpenRouter: a few strong models that see the screen, from different makers, one click each
+  // (checked on OpenRouter's public list; any other one is typed in Settings).
+  const openRouterPicks = ["openai/gpt-6.3-astra", "google/gemini-4-neon", "x-ai/grok-4.7", "qwen/qwen4-max", "anthropic/claude-sonnet-5.5"];
+  if ((d.savedKeys || {}).openrouter) {
+    const cur = d.current && d.current.provider === "openrouter" ? d.current.model : null;
+    const list = cur && !openRouterPicks.includes(cur) ? [cur].concat(openRouterPicks) : openRouterPicks;
+    for (const m of list) items.push(["☁ Online, with your key · billed by that service", "OpenRouter · " + m, "saved key", { provider: "openrouter", model: m }]);
+  }
   for (const p of Object.keys(d.savedKeys || {})) {
+    if (p === "openrouter") continue;
     const k = keyed[p];
     if (!k) continue;
     const cur = d.current && d.current.provider === p ? d.current.model : k[1];
