@@ -234,8 +234,11 @@
   .brand b { color: #fff; font-size: 16px; letter-spacing: .2px; }
   .brand .lock { color: #8fd18f; font-size: 11px; flex-basis: 100%; margin-left: 38px; margin-top: -6px; }
   /* The browser's frame takes the screen's own proportions, at the top: no dark band above it. */
-  .browser { align-items: flex-start; background: #1b1b1b; }
-  .browser iframe#screen { flex: none; }
+  .browser { align-items: flex-start; background: #1b1b1b; min-width: 0; overflow: hidden; }
+  /* Never wider than the room it has: a frame kept at its old width pushed the side panel out
+     (a horizontal scroll bar) when the panel came back. */
+  .browser iframe#screen { flex: none; max-width: 100%; max-height: 100%; }
+  html, body { overflow: hidden; }
   .vstate { font: 12px ui-monospace, monospace; color: #fff; background: #3a1f24; border: 1px solid #e5484d88; border-radius: 999px; padding: 3px 10px; margin-right: 6px; white-space: nowrap; }
   .vstate.hear { background: #1f3a2a; border-color: #3ddc8488; }
   .formbar { order: 9; flex: 1 1 100%; display: flex; justify-content: center; margin-top: 2px; }
@@ -2664,7 +2667,7 @@ let talking = false; // voice mode's conversation: on with the first press of �
 // The conversation (🎤 pressed once) listens again by itself after each answer, in full screen and
 // in the side panel or the island alike: a question from the agent is answered just by speaking.
 function voiceLoop() {
-  if (!talking || recording || speaking || !MODEL) return;
+  if (!talking || recording || speaking || micStarting || !MODEL) return;
   if (VOICE && navigator.mediaDevices && window.AudioContext) recordAndTranscribe(true);
   else if (Rec && !rec) listen();
 }
@@ -2722,15 +2725,24 @@ function micContext() {
 // THE CONVERSATION NEVER STALLS: whatever happened (a sentence not understood while the agent
 // worked, a voice that never said it ended), while 🎤 is on it is listening or speaking.
 setInterval(() => {
-  if (talking && !recording && !speaking && MODEL) voiceLoop();
-  micOn(!!recording);
+  if (talking && !recording && !speaking && !micStarting && MODEL) voiceLoop();
+  micOn(!!recording || micStarting);
   if (!recording) showVoiceState(speaking ? "🔊 Speaking · talk to cut it" : talking ? "🎙 Listening" : "", false);
 }, 700);
+// One microphone start at a time: while the browser opens it (the first time it asks for the
+// permission), the 0.7 s watch started more and they trod on each other.
+let micStarting = false;
 async function recordAndTranscribe(quiet, onText) {
+  if (micStarting) return;
+  micStarting = true;
+  micOn(true);
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    micStarting = false;
   } catch (e) {
+    micStarting = false;
+    micOn(false);
     add("err", "The microphone did not start: " + (e.name === "NotAllowedError"
       ? "it is not allowed for this page; allow it in the address bar, then try again."
       : e.message));
