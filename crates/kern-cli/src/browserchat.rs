@@ -592,6 +592,8 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("box", &|c| c.is_ascii_digit() || c == '_'),
         // Where you type outside full screen: "side" or "island".
         ok("input", &|c| c.is_ascii_lowercase()),
+        // The isolated browser's sound on this computer: "on" or "off".
+        ok("sound", &|c| c.is_ascii_lowercase()),
     ]
     .into_iter()
     .flatten()
