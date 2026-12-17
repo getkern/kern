@@ -139,6 +139,17 @@
   .vtext { flex: 1; max-width: 640px; width: auto; }
   .vmic { width: 52px; height: 52px; font-size: 22px; }
   .vsetup { background: #2a2a2a; color: #ddd; border: 1px solid #3a3a3a; border-radius: 999px; padding: 9px 14px; font-size: 13px; cursor: pointer; }
+  /* Compact, see-through island; fuller while the mouse is on it or you type. */
+  .vo { width: min(720px, 92%); bottom: 16px; padding: 8px 10px; gap: 6px; border-radius: 18px;
+        background: rgba(18, 20, 26, .62); backdrop-filter: blur(12px) saturate(1.2); transition: background .2s; }
+  .vo:hover, .vo:focus-within { background: rgba(18, 20, 26, .86); }
+  .vo .vb { font-size: 13px; padding: 5px 10px; border-radius: 12px; }
+  .vo .vlast { gap: 4px; max-height: 22vh; }
+  .vo .vs { font-size: 12px; padding: 3px 10px; }
+  .vo form.chat input { padding: 9px 14px; font-size: 14px; background: rgba(10, 12, 16, .7); }
+  .vo form.chat button { height: 38px; padding: 0 14px; font-size: 14px; }
+  .vo form.chat button.icon { width: 38px; font-size: 16px; }
+  .vo #voHow { font-size: 11px; opacity: .7; margin-top: -2px; }
 </style>
 
 <div class="title"><b>Kern Browser</b><span class="lock">isolated: runs in a kern container</span><span class="grow"></span><span class="pill none" id="modelPill" title="Change in Settings"><span class="dot"></span><span id="pillText">no AI chosen</span><span class="ear" id="pillEar"></span></span><a class="lnk" href="https://getkern.dev" target="_blank" rel="noopener">getkern.dev</a><a class="lnk" href="https://github.com/getkern/kern" target="_blank" rel="noopener">GitHub</a><button class="cta" id="voiceBtn" title="The browser takes the window; the chat docks under it">⛶ Full screen</button></div>
