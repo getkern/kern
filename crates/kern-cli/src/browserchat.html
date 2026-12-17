@@ -712,44 +712,56 @@ $("put").onclick = async () => {
     add("err", "Could not type into the browser: " + e.message);
   }
 };
-// The isolated browser's clipboard does not reach this computer (it runs in a container): its
-// selection is read from the page itself and put in the box.
-$("grab").onclick = async () => {
+// The isolated browser's clipboard (what Ctrl+C copied there, the address bar included) is read
+// through the browser itself: kern grants the page clipboard access and asks it for the text.
+// MEASURED: works on any https page; about:blank and plain http pages have no clipboard, so the
+// page's selection is the fallback.
+async function remoteClip() {
   try {
     await connect();
-    const sel = await evaluate(() => String(window.getSelection ? window.getSelection() : ""));
-    if (!sel.trim()) { add("think idle", "Select some text in the isolated browser first, then press 📋."); return; }
-    const q = $("q");
-    q.value = (q.value ? q.value + " " : "") + sel.trim();
-    q.focus();
-  } catch (e) {
-    add("err", "Could not read the selection: " + e.message);
-  }
+    await cdp("Browser.grantPermissions", { permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] }).catch(() => {});
+    await cdp("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+    const r = await cdp("Runtime.evaluate", { expression: "navigator.clipboard ? navigator.clipboard.readText() : ''", awaitPromise: true, userGesture: true, returnByValue: true });
+    if (!r.exceptionDetails && r.result && typeof r.result.value === "string") return r.result.value;
+  } catch (e) { /* no clipboard here: the selection is tried next */ }
+  return "";
+}
+async function remoteSelection() {
+  try {
+    await connect();
+    return String(await evaluate(() => String(window.getSelection ? window.getSelection() : "")) || "");
+  } catch (e) { return ""; }
+}
+function putInBox(text) {
+  const q = $("q");
+  const at = q.selectionStart ?? q.value.length, end = q.selectionEnd ?? q.value.length;
+  q.value = q.value.slice(0, at) + text + q.value.slice(end);
+  q.selectionStart = q.selectionEnd = at + text.length;
+  q.focus();
+}
+// 📋: what you selected on the page, or else what you copied in the isolated browser.
+$("grab").onclick = async () => {
+  const text = (await remoteSelection()).trim() || (await remoteClip()).trim();
+  if (!text) { add("think idle", "Copy something in the isolated browser (Ctrl+C) or select it on the page, then press 📋."); return; }
+  putInBox(text);
 };
 $("attachFile").onchange = () => { for (const f of $("attachFile").files) addImage(f); $("attachFile").value = ""; };
-// Where the last click was: in the isolated browser, a paste into the box takes what is selected
-// there (its own clipboard does not cross to this computer).
-let lastClickInBrowser = false;
-window.addEventListener("blur", () => { setTimeout(() => { if (document.activeElement === $("screen")) lastClickInBrowser = true; }, 0); });
-document.addEventListener("mousedown", () => { lastClickInBrowser = false; }, true);
+// Ctrl+V in the box: what you copied last, wherever you copied it. The isolated browser's clipboard
+// wins when it changed since the box last looked (you just copied something there); otherwise
+// this computer's clipboard, as usual.
+let lastRemoteClip = null;
+setTimeout(async () => { lastRemoteClip = await remoteClip(); }, 5000);
 document.addEventListener("paste", async (e) => {
   for (const item of (e.clipboardData && e.clipboardData.items) || []) {
     if (item.type.startsWith("image/")) { addImage(item.getAsFile()); e.preventDefault(); return; }
   }
-  if (lastClickInBrowser && e.target === $("q")) {
-    e.preventDefault();
-    const own = (e.clipboardData && e.clipboardData.getData("text")) || "";
-    let sel = "";
-    try {
-      await connect();
-      sel = await evaluate(() => String(window.getSelection ? window.getSelection() : ""));
-    } catch (err) { /* fall back to this computer's clipboard */ }
-    const text = sel.trim() || own;
-    const q = $("q");
-    q.value = q.value.slice(0, q.selectionStart) + text + q.value.slice(q.selectionEnd);
-    lastClickInBrowser = false;
-    if (!sel.trim()) add("think idle", "Text copied in the isolated browser's address bar cannot cross over; select it on the page, or use 📋.");
-  }
+  if (e.target !== $("q")) return;
+  e.preventDefault();
+  const own = (e.clipboardData && e.clipboardData.getData("text")) || "";
+  const theirs = await remoteClip();
+  const fresh = theirs && theirs !== lastRemoteClip;
+  lastRemoteClip = theirs;
+  putInBox(fresh ? theirs : own);
 });
 
 // ---------------------------------------------------------------- voice mode's overlay
