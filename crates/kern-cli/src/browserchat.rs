@@ -1531,7 +1531,7 @@ fn stop_agent(agent: &std::sync::Mutex<AgentRun>) {
 
 enum AgentEvent {
     Session(String),
-    /// `step`, `answer` or `error`, and the text to show.
+    /// `step`, `thought`, `answer` or `error`, and the text to show.
     Show(&'static str, String),
 }
 
@@ -1558,6 +1558,14 @@ fn agent_events(line: &str) -> Vec<AgentEvent> {
                 .and_then(|c| c.as_array())
                 .unwrap_or_default();
             for b in blocks {
+                // What it says between steps: shown as its reasoning, in short.
+                if s(b, "type").as_deref() == Some("text") {
+                    let t = s(b, "text").unwrap_or_default();
+                    let t = t.trim();
+                    if !t.is_empty() {
+                        out.push(AgentEvent::Show("thought", t.chars().take(300).collect()));
+                    }
+                }
                 if s(b, "type").as_deref() == Some("tool_use") {
                     let name = s(b, "name").unwrap_or_default();
                     let short = name

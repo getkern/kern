@@ -150,6 +150,15 @@
   .vo form.chat button { height: 38px; padding: 0 14px; font-size: 14px; }
   .vo form.chat button.icon { width: 38px; font-size: 16px; }
   .vo #voHow { font-size: 11px; opacity: .7; margin-top: -2px; }
+  .t { color: #8a8f98; font-size: 10px; margin-left: 8px; font-family: system-ui, sans-serif; font-style: normal; }
+  .thought { color: #a9b3c4; font-style: italic; font-size: 12px; margin: 2px 0 2px 4px; }
+  /* Full screen: the whole conversation lives in the island, compact; expanded on demand. */
+  .vo #log { max-height: 16vh; overflow: auto; padding: 2px 4px; flex: none; }
+  .vo.expanded #log { max-height: 55vh; }
+  .vo #log .ex { display: none; }
+  .vo #log .you, .vo #log .ai, .vo #log .err { font-size: 13px; padding: 6px 10px; margin-top: 4px; margin-bottom: 4px; }
+  body.voice .vo .vlast { display: none; }
+  .vtoggle { align-self: center; background: none; border: 0; color: #9fb0c8; font-size: 12px; cursor: pointer; padding: 0 6px; }
 </style>
 
 <div class="title"><b>Kern Browser</b><span class="lock">isolated: runs in a kern container</span><span class="grow"></span><span class="pill none" id="modelPill" title="Change in Settings"><span class="dot"></span><span id="pillText">no AI chosen</span><span class="ear" id="pillEar"></span></span><a class="lnk" href="https://getkern.dev" target="_blank" rel="noopener">getkern.dev</a><a class="lnk" href="https://github.com/getkern/kern" target="_blank" rel="noopener">GitHub</a><button class="cta" id="voiceBtn" title="The browser takes the window; the chat docks under it">⛶ Full screen</button></div>
@@ -158,6 +167,7 @@
     <iframe id="screen" title="The agent's browser" allow="clipboard-read; clipboard-write"></iframe>
     <div class="badge">This is the agent's browser. Click in it to take over.</div>
     <div class="vo" id="vo">
+      <button class="vtoggle" id="voToggle" title="Show all the conversation and the agent's steps">▴ History &amp; steps</button>
       <div id="thumbs" style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"></div>
       <div class="vlast">
         <div class="vb you" id="voYou"></div>
@@ -185,6 +195,8 @@
       <div class="log" id="log"></div>
       <form class="chat" id="form">
         <button type="button" class="icon" id="mic" hidden>🎤</button>
+        <button type="button" class="icon" id="grab" title="Bring the text you selected in the isolated browser into this box (then Ctrl+C works)">📋</button>
+        <button type="button" class="icon" id="put" title="Type this box's text into the field you clicked in the isolated browser">⤴</button>
         <button type="button" class="icon" id="attach" title="Attach an image or a screenshot (or paste one with Ctrl+V)">📎</button>
         <input type="file" id="attachFile" accept="image/*" multiple hidden>
         <input id="q" autocomplete="off" placeholder="Type here, e.g. find the year Alan Turing was born">
@@ -288,8 +300,14 @@ $("advPy").textContent = 'from playwright.sync_api import sync_playwright\nwith 
 // ONE input, where you look: in the side panel normally, in the bar under the browser in full
 // screen (it moves with the layout).
 function placeInput() {
-  if (voiceMode) document.querySelector(".vo .vrow").insertBefore($("form"), $("voText"));
-  else $("paneChat").insertBefore($("form"), document.querySelector("#paneChat .foot"));
+  if (voiceMode) {
+    document.querySelector(".vo .vrow").insertBefore($("form"), $("voText"));
+    $("vo").insertBefore($("log"), document.querySelector(".vo .vlast"));
+  } else {
+    $("paneChat").insertBefore($("form"), document.querySelector("#paneChat .foot"));
+    $("paneChat").insertBefore($("log"), $("form"));
+  }
+  log.scrollTop = log.scrollHeight;
 }
 let MODEL = CFG.settings; // {provider, api, base, model, label, vision, hasKey} or null
 let VOICE = null; // where speech becomes text, as kern says (null: the browser's own)
@@ -384,6 +402,12 @@ function add(kind, text) {
   const e = document.createElement("div");
   e.className = kind;
   e.textContent = text;
+  if (["you", "ai", "err"].includes(kind)) {
+    const t = document.createElement("span");
+    t.className = "t";
+    t.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    e.appendChild(t);
+  }
   log.appendChild(e);
   log.scrollTop = log.scrollHeight;
   return e;
@@ -425,6 +449,36 @@ function drawThumbs() {
   });
 }
 $("attach").onclick = () => $("attachFile").click();
+// This box's text, typed into the field the person clicked in the isolated browser: the way to
+// paste from this computer into it (Ctrl+V there does not cross from this computer).
+$("put").onclick = async () => {
+  const text = $("q").value;
+  if (!text) { add("think idle", "Paste or write the text in this box, click the field in the isolated browser, then press ⤴."); return; }
+  try {
+    await connect();
+    const focused = await evaluate(() => { const a = document.activeElement; return !!a && a !== document.body && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName)); });
+    if (!focused) { add("think idle", "Click the field in the isolated browser first, then press ⤴."); return; }
+    await cdp("Input.insertText", { text });
+    $("q").value = "";
+    add("think idle", "Typed into the browser.");
+  } catch (e) {
+    add("err", "Could not type into the browser: " + e.message);
+  }
+};
+// The isolated browser's clipboard does not reach this computer (it runs in a container): its
+// selection is read from the page itself and put in the box.
+$("grab").onclick = async () => {
+  try {
+    await connect();
+    const sel = await evaluate(() => String(window.getSelection ? window.getSelection() : ""));
+    if (!sel.trim()) { add("think idle", "Select some text in the isolated browser first, then press 📋."); return; }
+    const q = $("q");
+    q.value = (q.value ? q.value + " " : "") + sel.trim();
+    q.focus();
+  } catch (e) {
+    add("err", "Could not read the selection: " + e.message);
+  }
+};
 $("attachFile").onchange = () => { for (const f of $("attachFile").files) addImage(f); $("attachFile").value = ""; };
 document.addEventListener("paste", (e) => {
   for (const item of (e.clipboardData && e.clipboardData.items) || []) {
@@ -466,6 +520,11 @@ function tab(which) {
   if (which === "set") loadSettings();
 }
 $("tabChat").onclick = () => tab("chat");
+$("voToggle").onclick = () => {
+  const on = $("vo").classList.toggle("expanded");
+  $("voToggle").textContent = on ? "▾ Hide history" : "▴ History & steps";
+  log.scrollTop = log.scrollHeight;
+};
 $("modelPill").onclick = () => { if (voiceMode) setVoice(false); tab("set"); };
 $("tabSet").onclick = () => tab("set");
 
@@ -1109,7 +1168,7 @@ async function actOnce(step) {
 
 // ---------------------------------------------------------------- the model
 const SYSTEM_BASE = `You control a web browser to reach the user's goal. Reply with ONE JSON object and nothing else:
-{"action": "...", "arg": "...", "text": "..."}
+{"action": "...", "arg": "...", "text": "...", "why": "one short sentence: why this step"}
 Actions:
 - goto: arg = a full URL; to open a site the user names, go to its address (for example "xxn.it" is https://xxn.it)
 - search: arg = words to look up on the web (the user's search engine); use it to find something whose address you do not know
@@ -1133,8 +1192,8 @@ Never type the user's request into the search box of the site you happen to be o
 // A model that sees gets the pointer actions first, with an example: small models follow examples
 // more than rules, and a game's cards and pieces have no text to click by.
 const SYSTEM_SEEING = `You control a web browser to reach the user's goal. You see a screenshot after every step.
-Reply with ONE JSON object and nothing else, for example:
-{"action": "click_at", "arg": "412,305"}
+Reply with ONE JSON object and nothing else, with a short "why", for example:
+{"action": "click_at", "arg": "412,305", "why": "open the deck to turn a card"}
 {"action": "drag", "arg": "140,520,610,380"}
 Actions:
 - click_at: arg = "x,y", a point in the latest screenshot, in its pixels (use it for cards, pieces, pictures, icons, anything)
@@ -1289,6 +1348,10 @@ async function runAgent(goal, quietYou) {
       if (!e.ok) throw new Error("lost Claude Code's progress (" + e.status + ")");
       for (const ev of e.data.events || []) {
         seen++;
+        if (ev.kind === "thought") {
+          add("thought", "💭 " + ev.text);
+          continue;
+        }
         if (ev.kind === "step") {
           add("step", "› " + ev.text);
           n++;
@@ -1296,6 +1359,8 @@ async function runAgent(goal, quietYou) {
           log.appendChild(thinking);
           if (voiceMode) setStatus(ev.text, true);
         } else if (ev.kind === "answer") {
+          const th = [...log.querySelectorAll(".thought")].pop();
+          if (th && th.textContent.replace(/^💭 /, "").trim() === ev.text.trim().slice(0, 300).trim()) th.remove();
           if (ev.text === "Stopped." && notes.length) continue; // changing course, not stopping
           add("ai", ev.text);
           say(ev.text);
@@ -1359,6 +1424,8 @@ async function run(goal, quietYou) {
         say(answer || "Done.");
         return;
       }
+      if (step.text && step.action !== "type" && step.action !== "invalid") add("thought", "💭 " + String(step.text).slice(0, 300));
+      if (step.why) add("thought", "💭 " + String(step.why).slice(0, 300));
       const withArg = ["goto", "search", "click", "type", "click_at", "drag", "key"].includes(step.action);
       if (step.action !== "invalid") add("step", "› " + step.action + (withArg && step.arg ? " " + step.arg : "") + (step.action === "type" && step.text ? " → " + step.text : ""));
       thinking.textContent = "doing it";
@@ -1770,7 +1837,7 @@ function setVoice(on) {
   voiceMode = on;
   document.body.classList.toggle("voice", on);
   placeInput();
-  $("voiceBtn").textContent = on ? "☰ Side chat" : "⛶ Full screen";
+  $("voiceBtn").textContent = on ? "☰ Menu" : "⛶ Full screen";
   if (on) {
     $("voYou").textContent = "";
     $("voAns").textContent = MODEL ? "Press 🎤 and tell me what to do." : "First choose an AI in Settings.";
