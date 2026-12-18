@@ -423,6 +423,16 @@
           <div class="hint" id="ttsHint"></div></div>
         <div class="row"><button class="btn" id="voiceTest">🎤 Test voice</button><span class="hint" id="voiceTestOut"></span></div>
 
+        <h3>Downloads</h3>
+        <div id="dlBox" class="hint" style="margin-bottom:6px"></div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <button class="btn" id="dlOpen">📂 Open the folder</button>
+          <input id="dlPath" placeholder="/home/you/Downloads/Kern Browser" style="flex:1;min-width:220px">
+          <button class="btn alt" id="dlSave">Use this folder</button>
+          <button class="btn alt" id="dlOff"></button>
+        </div>
+        <p class="hint">A file the browser downloads is copied here by kern when it is complete, and removed from the isolated browser. The browser never sees this computer's folders. Up to about 500 MB a file.</p>
+
         <div id="openSection">
         <h3>Open Kern Browser in</h3>
         <div id="openChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px"></div>
@@ -2086,6 +2096,27 @@ function tapSession(sessionId) {
   // process of their own: each comes as a target of its own and is tapped the same way.
   soundSend("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
 }
+// Downloads under way in the isolated browser: their id and name.
+const downloads = new Map();
+async function drawDownloads() {
+  const r = await api("/api/downloads");
+  const dir = r.ok ? r.data.dir : null;
+  $("dlBox").textContent = dir ? "Saved on this computer in: " + dir : "Off: downloads stay in the isolated browser and are lost when it closes.";
+  $("dlPath").value = dir || "";
+  $("dlOff").textContent = dir ? "Turn off" : "Turn on";
+  $("dlOpen").hidden = !dir;
+}
+$("dlOpen").onclick = () => api("/api/downloads/open", {});
+$("dlSave").onclick = async () => {
+  const v = $("dlPath").value.trim();
+  if (!v.startsWith("/")) { $("dlBox").textContent = "Write a full path, starting with /"; return; }
+  PREFS.downloads = v; await api("/api/prefs", PREFS); drawDownloads();
+};
+$("dlOff").onclick = async () => {
+  if (PREFS.downloads === "off") delete PREFS.downloads; else PREFS.downloads = "off";
+  await api("/api/prefs", PREFS); drawDownloads();
+};
+drawDownloads();
 async function soundLink() {
   if (soundWs && soundWs.readyState <= WebSocket.OPEN) return;
   const r = await fetch("/api/browserws", { headers: { "X-Kern-Token": CFG.token } }).catch(() => null);
@@ -2104,9 +2135,34 @@ async function soundLink() {
     }
     if (d.method === "Target.attachedToTarget" && ["page", "iframe"].includes(d.params.targetInfo.type)) { tapSession(d.params.sessionId); return; }
     if (d.method === "Target.detachedFromTarget") soundSessions.delete(d.params.sessionId);
+    if (d.method === "Browser.downloadWillBegin") {
+      downloads.set(d.params.guid, d.params.suggestedFilename || "download");
+      add("think idle", "⬇ Downloading " + (d.params.suggestedFilename || "a file") + "…");
+      return;
+    }
+    if (d.method === "Browser.downloadProgress" && downloads.has(d.params.guid)) {
+      const name = downloads.get(d.params.guid);
+      if (d.params.state === "canceled") { downloads.delete(d.params.guid); add("think idle", "⬇ " + name + ": the download was canceled."); }
+      if (d.params.state === "completed") {
+        downloads.delete(d.params.guid);
+        api("/api/download", { guid: d.params.guid, name }).then((r) => {
+          if (r.ok) {
+            const el = add("think idle", "⬇ Saved: " + r.data.path + " ");
+            const b = document.createElement("a");
+            b.href = "#"; b.textContent = "open the folder";
+            b.onclick = (e) => { e.preventDefault(); api("/api/downloads/open", {}); };
+            el.appendChild(b);
+          } else add("err", "⬇ " + name + " was downloaded but not saved here: " + (r.data.error || r.status));
+        });
+      }
+    }
   };
   soundWs.onclose = () => { soundWs = null; soundSessions.clear(); };
-  soundWs.onopen = () => soundSend("Target.setDiscoverTargets", { discover: true });
+  soundWs.onopen = () => {
+    soundSend("Target.setDiscoverTargets", { discover: true });
+    // DOWNLOADS: kept in the box under their id, then copied out by kern (/api/download).
+    soundSend("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: "/tmp/kern-downloads", eventsEnabled: true });
+  };
 }
 async function soundTap() {
   try {
@@ -3118,7 +3174,6 @@ async function bargeIn() {
   let floor = 0, n = 0, loudMs = 0, busy = false, lastCheck = 0, again = false;
   const recent = [];
   const end = () => { proc.disconnect(); src.disconnect(); };
-  const stopReading = () => { end(); hush(); setTimeout(voiceLoop, 80); };
   const local = () => /this computer|speech server/.test(VOICE || "");
   const check = async () => {
     busy = true;
@@ -3143,17 +3198,36 @@ async function bargeIn() {
       const heard = String((res.ok && res.d.text) || "").trim();
       window.__lastHeard = heard;
       if (!heard || !speaking) return;
-      if (saysStop(heard, sayingText)) { window.__lastJudge = "stop word"; stopReading(); return; }
-      if (plainEcho(heard, sayingText)) { window.__lastJudge = "plain echo"; return; }
-      const r = await api("/api/heard", { reading: sayingText, heard });
-      window.__lastJudge = r.ok ? r.data : r.data;
-      if (!r.ok || !speaking) return;
-      if (r.data.kind === "stop") { stopReading(); return; }
-      if (r.data.kind === "request" && r.data.words) {
-        // Its words so far are kept; the microphone listens to the rest of the sentence.
-        carryWords = r.data.words;
-        stopReading();
+      // A stop word stops the reading AT ONCE; what was said with it still goes to the judge
+      // (MEASURED by its owner on 18/12: "basta basta, vai al sudoku online adesso" stopped
+      // nothing and did nothing: "basta" was in the poem being read, and a command after a stop
+      // was dropped).
+      const reading = sayingText;
+      const intent = stopIntent(heard, reading);
+      if (intent.stop) {
+        // Decided here, at once, in any of the six languages; a command with it is sent. The
+        // next recording starts with these seconds of sound: a command said right after the stop
+        // word ("basta basta, vai al sudoku") is heard whole (MEASURED 18/12: it was lost).
+        window.__lastJudge = "stop word" + (intent.rest ? " + command" : "");
+        end();
+        hush();
+        if (intent.rest) { carryWords = intent.rest; } else { preroll = recent.slice(); }
+        setTimeout(voiceLoop, 80);
+        return;
       }
+      const stopWord = false;
+      if (plainEcho(heard, reading)) { window.__lastJudge = "plain echo"; return; }
+      const r = await api("/api/heard", { reading, heard });
+      window.__lastJudge = r.ok ? r.data : r.data;
+      if (r.ok && r.data.kind === "request" && r.data.words) {
+        // Its words so far are kept; the microphone listens for the rest of the sentence, and
+        // sends them as they are if nothing more comes.
+        carryWords = r.data.words;
+        if (!stopWord) { end(); hush(); }
+        setTimeout(voiceLoop, 80);
+        return;
+      }
+      if (stopWord || (r.ok && r.data.kind === "stop")) { if (!stopWord) { end(); hush(); } setTimeout(voiceLoop, 80); }
     } finally {
       busy = false;
       loudMs = 0;
@@ -3185,22 +3259,66 @@ async function bargeIn() {
 }
 // Words heard over the reading that begin the person's sentence: the next recording adds the rest.
 let carryWords = "";
+// The last seconds heard over the reading, when a stop word stopped it: the next recording starts
+// with them, and the stop words are taken off what it writes down.
+let preroll = null;
 // What is being read aloud now, to tell its echo from someone talking; how much the last loud
 // moment followed it.
 let sayingText = "";
 let lastEcho = 0;
 const ECHO_MATCH = 0.7;
-// A stop word among the words that are not the answer's own (its echo may come written with them):
-// "stop" over a reading comes back as "...più leggera. Stop!". Six languages; words that are also
-// common words elsewhere ("para", "still", "halt") count only in a short utterance.
-const STOP_ANY = /^(basta|stop|stopp|fermo|ferma|fermati|zitto|zitta|silenzio|smettila|taci|enough|quiet|cállate|callate|detente|arrête|arrete|tais|silence|ruhe|aufhören|aufhoren|genug|chega|cala|silêncio|silencio)$/;
-const STOP_SHORT = /^(para|pare|halt|still|alto|basta|shut)$/;
-function saysStop(heard, said) {
-  if (isStopWords(heard)) return true;
-  const own = new Set(String(said).toLowerCase().replace(/[^\p{L}\s]/gu, " ").split(/\s+/));
-  const words = String(heard).toLowerCase().replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter(Boolean);
-  const fresh = words.filter((w) => !own.has(w));
-  return fresh.some((w) => STOP_ANY.test(w)) || (fresh.length <= 3 && fresh.some((w) => STOP_SHORT.test(w)));
+// THE WORDS THAT CLOSE, in six languages (its owner, 18/12: "basta basta, vai al sudoku" did
+// nothing; "chiudi" too). Two kinds:
+// - only a stop: stops the reading; what follows it is a command ("basta, vai al sudoku");
+// - a verb that may take an object: alone it stops the reading; with one ("chiudi la scheda",
+//   "ferma il video") the whole sentence is a command for the browser.
+const STOP_ONLY = new Set(("basta stop stopp zitto zitta zitti silenzio smettila smetti taci piantala finiscila " +
+  "fermati fermatevi alt muto enough quiet silence hush shut cállate callate calla silencio detente ya " +
+  "arrête arrete assez tais toi chut ruhe genug schluss aufhören aufhoren hör hor auf chega cala silêncio pare").split(" "));
+const STOP_VERB = new Set(("chiudi chiudilo chiudila ferma fermo annulla interrompi stoppa pausa close cancel pause halt mute " +
+  "para cancela alto ferme annule abbrechen halt still pausa cancelar").split(" "));
+const FILLER = new Set(("ok okay ehi hey eh ah no dai ti prego please por favor sil s il te plait plaît bitte be sei " +
+  "un attimo momento moment sec subito now now adesso ora ya").split(" "));
+// What a sentence heard over the reading means: {stop, rest} (rest: the command after the stop
+// words, or the whole sentence for a verb with an object; "" when there is none).
+function stopIntent(heard, reading) {
+  const raw = String(heard).split(/[\s\-\u2010-\u2015]+/).filter(Boolean);
+  const norm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const words = raw.map(norm).filter(Boolean);
+  if (!words.length) return { stop: false, rest: "" };
+  const own = new Set(String(reading).toLowerCase().replace(/[^\p{L}\s]/gu, " ").split(/\s+/));
+  let i = 0, stops = 0;
+  while (i < raw.length && (STOP_ONLY.has(norm(raw[i])) || FILLER.has(norm(raw[i])) || !norm(raw[i]))) {
+    if (STOP_ONLY.has(norm(raw[i]))) stops++;
+    i++;
+  }
+  if (stops) {
+    // A stop word that is also in the text being read counts when it comes first or twice (its
+    // echo seldom starts the moment heard, and seldom repeats).
+    const first = STOP_ONLY.has(words[0]);
+    const fresh = words.slice(0, i).some((w) => STOP_ONLY.has(w) && !own.has(w));
+    if (first || stops >= 2 || fresh) {
+      const rest = raw.slice(i).join(" ").trim();
+      return { stop: true, rest: rest.split(/\s+/).filter((w) => norm(w)).length >= 2 ? rest : "" };
+    }
+  }
+  // A stop word later on, after the answer's own echo ("...più leggera. Stop!"): the words after
+  // it, if any, are the command.
+  for (let k = 0; k < raw.length; k++) {
+    const w = norm(raw[k]);
+    if (!STOP_ONLY.has(w) || own.has(w)) continue;
+    let j = k + 1;
+    while (j < raw.length && (STOP_ONLY.has(norm(raw[j])) || FILLER.has(norm(raw[j])) || !norm(raw[j]))) j++;
+    const rest = raw.slice(j).join(" ").trim();
+    const real = rest.split(/\s+/).filter((x) => norm(x)).length >= 2 && !plainEcho(rest, reading);
+    return { stop: true, rest: real ? rest : "" };
+  }
+  // A verb alone (with stop words or fillers) stops; with an object it is a command.
+  if (STOP_VERB.has(words[0]) || (words.length > 1 && FILLER.has(words[0]) && STOP_VERB.has(words[1]))) {
+    const others = words.filter((w) => !STOP_VERB.has(w) && !STOP_ONLY.has(w) && !FILLER.has(w));
+    return others.length ? { stop: true, rest: String(heard).trim() } : { stop: true, rest: "" };
+  }
+  return { stop: isStopWords(heard), rest: "" };
 }
 // Plainly the answer's own echo: nearly all its words are the answer's (then nobody is asked).
 function plainEcho(heard, said) {
@@ -3485,7 +3603,9 @@ async function recordAndTranscribe(quiet, onText) {
   const ctx = micContext();
   const src = ctx.createMediaStreamSource(stream);
   const proc = ctx.createScriptProcessor(4096, 1, 1);
-  const chunks = [];
+  const chunks = preroll ? preroll.splice(0) : [];
+  const fromStop = !!preroll;
+  preroll = null;
   const t0 = performance.now();
   let lastVoice = 0;
   let spoke = false;
@@ -3533,6 +3653,17 @@ async function recordAndTranscribe(quiet, onText) {
     // A sentence you asked for with 🎤 goes to be written down even if the level never said
     // "speaking" (a soft microphone), unless it was true silence; the conversation keeps the bar.
     const asked = !quiet && peak >= 0.003;
+    // Words said over the reading, and nothing after them: they are the sentence.
+    if (why === "carried" || ((!spoke || why === "nothing") && !asked && carryWords)) {
+      const said = carryWords;
+      carryWords = "";
+      voiceStatus("", false);
+      if (onText) { onText(said); return; }
+      if (voiceMode) $("voYou").textContent = said;
+      submit(said);
+      setTimeout(voiceLoop, 300);
+      return;
+    }
     if ((!spoke || why === "nothing") && !asked) {
       voiceStatus("", false);
       if (onText) { onText(""); return; }
@@ -3553,6 +3684,9 @@ async function recordAndTranscribe(quiet, onText) {
       let said = String(d.text || "").trim();
       // Words said over the reading that began this sentence come first (see bargeIn).
       if (carryWords) { said = (carryWords + " " + said).trim(); carryWords = ""; }
+      // A sentence that began with the stop word (and maybe the reading's echo): only what came
+      // after the stop is the command; nothing after it, nothing to send.
+      if (fromStop) { const it = stopIntent(said, sayingText); if (it.stop) said = it.rest; }
       showVoiceState(talking ? "🎙 Listening" : "", false, 0);
       // MADE-UP WORDS: on a noise or a breath the voice models write a word nobody said (MEASURED:
       // gpt-6.3-astra "No", gemini-3.5-flash-lite "Sì", mimo "嗯", perceptron "you"). One such word
@@ -3685,6 +3819,7 @@ async function recordAndTranscribe(quiet, onText) {
     if (!quiet && rms > Math.max(0.003, floor * 2)) { softVoice = true; lastSoft = now; }
     if (spoke && now - lastVoice > 1800) finish("silence");
     else if (!spoke && softVoice && now - lastSoft > 1800) finish("silence");
+    else if (!spoke && carryWords && now - t0 > 1500) finish("carried");
     else if (!spoke && now - t0 > 7000) finish("nothing");
     else if (now - t0 > 15000) finish("long");
   };

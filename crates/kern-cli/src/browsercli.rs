@@ -100,6 +100,8 @@ pub struct Verb {
     pub open: bool,
     /// `kern browser --launcher`: put Kern Browser in the desktop's applications (an icon).
     pub launcher: bool,
+    /// `kern browser --downloads DIR|off`: where Kern Browser saves what its browser downloads.
+    pub downloads: Option<String>,
     pub image: Option<String>,
     pub memory: Option<String>,
     pub cpus: Option<String>,
@@ -369,6 +371,7 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
         match a {
             "--desktop" => v.desktop = true,
             "--launcher" => v.launcher = true,
+            "--downloads" => v.downloads = Some(value(&mut i, a)?),
             "--open" => {
                 v.open = true;
                 v.desktop = true;

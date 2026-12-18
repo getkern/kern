@@ -531,7 +531,60 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     std::thread::spawn(crate::localvoice::stop_when_idle);
 
     let url = format!("{origin}/?t={token}");
+    // --downloads DIR|off: chosen here as in Settings, and kept for the next starts.
+    if let Some(d) = &v.downloads {
+        let chosen = if d == "off" {
+            "off".to_string()
+        } else {
+            let p = std::path::Path::new(d);
+            let abs = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .map_err(|e| Error::Cli(format!("browser: --downloads: {e}")))?
+                    .join(p)
+            };
+            std::fs::create_dir_all(&abs).map_err(|e| {
+                Error::Cli(format!("browser: --downloads {}: {e}", abs.display()))
+            })?;
+            abs.to_string_lossy().into_owned()
+        };
+        let mut prefs = kern_common::json::parse(&load_prefs())
+            .ok()
+            .and_then(|v| {
+                v.as_object().map(|o| {
+                    o.iter()
+                        .filter(|(k, _)| k.as_str() != "downloads")
+                        .filter_map(|(k, v)| v.as_str().map(|x| (k.clone(), x.to_string())))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .unwrap_or_default();
+        prefs.push(("downloads".into(), chosen));
+        let body = format!(
+            "{{{}}}",
+            prefs
+                .iter()
+                .map(|(k, v)| format!("{}:{}", kern_common::json_str(k), kern_common::json_str(v)))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        if let (Some(clean), Some(path)) = (clean_prefs(&body), prefs_path()) {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&path, format!("{clean}\n"));
+            match ctx.prefs.write() {
+                Ok(mut g) => *g = clean,
+                Err(p) => *p.into_inner() = clean,
+            }
+        }
+    }
     println!("Kern Browser is open in your browser: {url}");
+    match downloads_dir(&load_prefs()) {
+        Some(d) => println!("Downloads are saved in: {}", d.display()),
+        None => println!("Downloads stay in the isolated browser (Settings turn saving on)"),
+    }
     // FOR EVERYONE, NOT ONLY THE TERMINAL'S: on a Linux desktop the first start puts Kern Browser
     // in the applications (an icon); after that a click starts it. Made once, never overwritten.
     let has_desktop = env_value("DISPLAY").is_some() || env_value("WAYLAND_DISPLAY").is_some();
@@ -1221,11 +1274,111 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok_len("ttsvoice", 100, &|c| {
             c.is_alphanumeric() || " ()-_.,".contains(c)
         }),
+        // Where downloads are saved on this computer (an absolute folder), or "off".
+        ok_len("downloads", 300, &|c| !c.is_control() && c != '"' && c != '\\'),
     ]
     .into_iter()
     .flatten()
     .collect();
     Some(format!("{{{}}}", parts.join(",")))
+}
+
+/// The folder this computer keeps the browser's downloads in: the one chosen in Settings, else
+/// "Kern Browser" in the person's downloads folder (`XDG_DOWNLOAD_DIR`, "~/Scaricati" in Italian).
+/// `None`: downloads are kept in the box only ("off").
+fn downloads_dir(prefs: &str) -> Option<std::path::PathBuf> {
+    let chosen = kern_common::json::parse(prefs)
+        .ok()
+        .and_then(|v| v.get("downloads").and_then(|x| x.as_str()).map(str::to_string))
+        .unwrap_or_default();
+    if chosen == "off" {
+        return None;
+    }
+    if chosen.starts_with('/') {
+        return Some(std::path::PathBuf::from(chosen));
+    }
+    let home = std::path::PathBuf::from(env_value("HOME")?);
+    let base = crate::kern_xdg_root("XDG_CONFIG_HOME", ".config")
+        .and_then(|_| {
+            let conf = env_value("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), std::path::PathBuf::from);
+            std::fs::read_to_string(conf.join("user-dirs.dirs")).ok()
+        })
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("XDG_DOWNLOAD_DIR="))
+                .map(|v| v.trim().trim_matches('"').replace("$HOME", &home.to_string_lossy()))
+        })
+        .filter(|p| p.starts_with('/'))
+        .map_or_else(|| home.join("Downloads"), std::path::PathBuf::from);
+    Some(base.join("Kern Browser"))
+}
+
+/// A file name a download may have here: its last part only, no control characters, no leading
+/// dot, at most 180 characters; "download" when nothing is left.
+fn safe_file_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = last
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(180)
+        .collect();
+    let clean = clean.trim().trim_start_matches('.').trim().to_string();
+    if clean.is_empty() { "download".into() } else { clean }
+}
+
+/// A path in `dir` for `name` that is not taken: "name (1).ext", "name (2).ext"...
+fn free_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+        _ => (name.to_string(), String::new()),
+    };
+    (1..10_000)
+        .map(|i| dir.join(format!("{stem} ({i}){ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
+}
+
+/// Where the browser in its box puts a download (its own /tmp), named by the download's id.
+const BOX_DOWNLOADS: &str = "/tmp/kern-downloads";
+
+/// Copy the finished download `guid` out of the box into [`downloads_dir`], under its own name
+/// made safe, and remove it from the box. The path it was saved at.
+///
+/// OUT OF THE BOX BY KERN, NOT WRITTEN THROUGH A SHARED FOLDER. MEASURED 18/12: the browser runs as
+/// its own user in the box, which cannot write a folder of this computer's user (a shared folder
+/// would have to be writable by anyone); copied out by this process, the file is the person's own
+/// and no folder of this computer is ever seen from the box.
+fn save_download(prefs: &str, guid: &str, name: &str) -> Result<std::path::PathBuf, String> {
+    if guid.len() != 36 || !guid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Err("not a download id".into());
+    }
+    let dir = downloads_dir(prefs).ok_or("downloads are kept in the browser only (Settings)")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let dest = free_path(&dir, &safe_file_name(name));
+    let part = dest.with_file_name(format!(".{}.kern-part", guid));
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let out = Command::new(&exe)
+        .args(["cp", &format!("{CHAT_BROWSER}:{BOX_DOWNLOADS}/{guid}")])
+        .arg(&part)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("kern cp: {e}"))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("could not copy it out of the browser: {}", clip(String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    std::fs::rename(&part, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    let _ = Command::new(&exe)
+        .args(["exec", CHAT_BROWSER, "rm", "-f", &format!("{BOX_DOWNLOADS}/{guid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    Ok(dest)
 }
 
 /// The keys kept per provider in the settings file.
@@ -1539,8 +1692,9 @@ fn judge_heard(m: &Model, reading: &str, heard: &str) -> Result<(String, String)
          - stop: the heard text contains a word asking to stop or be quiet that is not in the reading \
          (stop, basta, fermati, zitto, para, cállate, arrête, tais-toi, stopp, hör auf, chega, enough, quiet...), \
          even if the rest is the assistant's own voice.\n\
-         - request: the user clearly speaks to the assistant (a question, an order, a correction); \
-         words = only the user's own words.\n\
+         - request: the user clearly speaks to the assistant (a question, an order, a correction), \
+         also right after a stop word (\"basta, vai al sudoku\" is a request: words = \"vai al sudoku\"); \
+         words = only the user's own words, without the stop word.\n\
          - none: the assistant's own voice (even misheard), noise, filler sounds, or a short phrase that \
          fits neither the reading nor a request to it (\"Could be better.\", \"Of course.\", \"C'est quoi?\").",
         reading.chars().take(1500).collect::<String>(),
@@ -3608,6 +3762,63 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         // The page asks every few seconds whether this kern browser still runs (and is the one
         // that opened it: a restarted one has another key and answers 403).
         // Settings' voice test: what you said, answered by the AI in one short sentence.
+        // A download finished in the browser: copied out into the person's downloads folder.
+        ("POST", "/api/download") if header_ok => {
+            let body = String::from_utf8_lossy(&req.body).to_string();
+            let parsed = kern_common::json::parse(&body).ok();
+            let get = |k: &str| {
+                parsed
+                    .as_ref()
+                    .and_then(|p| p.get(k))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let prefs = match ctx.prefs.read() {
+                Ok(g) => g.clone(),
+                Err(p) => p.into_inner().clone(),
+            };
+            match save_download(&prefs, &get("guid"), &get("name")) {
+                Ok(path) => respond(
+                    &mut s,
+                    "200 OK",
+                    json,
+                    &format!("{{\"path\":{}}}", kern_common::json_str(&path.to_string_lossy())),
+                ),
+                Err(e) => respond(&mut s, "500 Internal Server Error", json, &error_json(&e)),
+            }
+        }
+        // The downloads folder: where it is, and opened on this computer.
+        ("GET", "/api/downloads") if header_ok => {
+            let prefs = match ctx.prefs.read() {
+                Ok(g) => g.clone(),
+                Err(p) => p.into_inner().clone(),
+            };
+            let dir = downloads_dir(&prefs);
+            respond(
+                &mut s,
+                "200 OK",
+                json,
+                &format!(
+                    "{{\"dir\":{}}}",
+                    dir.map_or_else(|| "null".into(), |d| kern_common::json_str(&d.to_string_lossy()))
+                ),
+            )
+        }
+        ("POST", "/api/downloads/open") if header_ok => {
+            let prefs = match ctx.prefs.read() {
+                Ok(g) => g.clone(),
+                Err(p) => p.into_inner().clone(),
+            };
+            match downloads_dir(&prefs) {
+                Some(dir) => {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let opened = crate::browsercli::open_in_browser(&dir.to_string_lossy());
+                    respond(&mut s, "200 OK", json, &format!("{{\"opened\":{opened}}}"))
+                }
+                None => respond(&mut s, "409 Conflict", json, &error_json("downloads are off")),
+            }
+        }
         // Heard while an answer was read aloud: stop, the person's own words, or nothing.
         ("POST", "/api/heard") if header_ok => {
             let body = String::from_utf8_lossy(&req.body).to_string();
@@ -4282,6 +4493,23 @@ mod tests {
         assert!(!reading_agrees(&r, &spoken_word_list("Certo! Ecco le previsioni")).0);
         // Words added after the end: not covered.
         assert!(!reading_agrees(&r, &spoken_word_list("Domani a Lecce sarà soleggiato, con una massima di quindici gradi. Fammi sapere se vuoi altro su Lecce")).0);
+    }
+
+    #[test]
+    fn a_download_gets_a_safe_name_in_its_own_folder() {
+        assert_eq!(safe_file_name("../../etc/passwd"), "passwd");
+        assert_eq!(safe_file_name(".bashrc"), "bashrc");
+        assert_eq!(safe_file_name("a\u{0}b\nc.pdf"), "abc.pdf");
+        assert_eq!(safe_file_name(""), "download");
+        assert_eq!(safe_file_name("C:\\x\\report.pdf"), "report.pdf");
+        let dir = std::env::temp_dir().join(format!("kern-dl-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("r.pdf"), b"x");
+        assert_eq!(free_path(&dir, "r.pdf"), dir.join("r (1).pdf"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(save_download("{}", "../../x", "a").is_err());
+        assert_eq!(downloads_dir("{\"downloads\":\"off\"}"), None);
+        assert_eq!(downloads_dir("{\"downloads\":\"/srv/dl\"}"), Some(std::path::PathBuf::from("/srv/dl")));
     }
 
     #[test]
