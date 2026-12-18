@@ -134,10 +134,50 @@ pub fn status_json() -> String {
             )
         },
     );
+    let (mem, kind) = graphics_memory();
     format!(
-        "{{\"installed\":{inst},\"running\":{run},\"models\":[{}],\"pull\":{pull}}}",
-        models.join(",")
+        "{{\"installed\":{inst},\"running\":{run},\"models\":[{}],\"pull\":{pull},\"gpu_mb\":{mem},\"gpu_kind\":{}}}",
+        models.join(","),
+        kern_common::json_str(kind)
     )
+}
+
+/// Memory a model can sit in, in MiB, and where it is: the largest NVIDIA card ("nvidia"), the
+/// shared memory of a Mac ("unified"), or none (0, ""). Asked once: it does not change while
+/// Kern Browser runs, and `nvidia-smi` costs tens of milliseconds.
+fn graphics_memory() -> (u64, &'static str) {
+    static MEM: std::sync::OnceLock<(u64, &'static str)> = std::sync::OnceLock::new();
+    *MEM.get_or_init(|| {
+        if cfg!(target_os = "macos") {
+            let out = std::process::Command::new("sysctl")
+                .args(["-n", "hw.memsize"])
+                .output();
+            let bytes = out
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .and_then(|t| t.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            return (bytes / (1 << 20), if bytes > 0 { "unified" } else { "" });
+        }
+        let out = std::process::Command::new("nvidia-smi")
+            .args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"])
+            .stderr(std::process::Stdio::null())
+            .output();
+        let mb = out
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map_or(0, |t| largest_mib(&t));
+        (mb, if mb > 0 { "nvidia" } else { "" })
+    })
+}
+
+/// The largest of the per-card numbers `nvidia-smi` prints, one per line.
+fn largest_mib(text: &str) -> u64 {
+    text.lines()
+        .filter_map(|l| l.trim().parse::<u64>().ok())
+        .max()
+        .unwrap_or(0)
 }
 
 /// Start Ollama (`ollama serve`) as the person, on its own: it outlives Kern Browser, as when the
@@ -255,6 +295,13 @@ fn pull_stream(model: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_largest_card_is_the_one_counted() {
+        assert_eq!(largest_mib("16311\n8188\n"), 16311);
+        assert_eq!(largest_mib(""), 0);
+        assert_eq!(largest_mib("[N/A]\n"), 0);
+    }
 
     #[test]
     fn a_model_name_is_checked() {

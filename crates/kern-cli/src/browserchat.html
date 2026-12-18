@@ -1,6 +1,7 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" translate="no">
 <meta charset="utf-8">
+<meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kern Browser</title>
 <style>
@@ -293,7 +294,10 @@
   .vo.d-right #log, .vo.free #log { flex: 1 1 auto; max-height: none; min-height: 40px; }
   /* Never lower than what it holds (its owner, 18/12: with the icons on their own row, a size saved
      before left them under the island's edge): a size chosen by hand only gives the history more. */
-  .vo.free, .vo.d-right { min-height: min-content; }
+  /* Never taller than the room it is in (full screen, a smaller window): the history scrolls. Never
+     lower than what it holds but the history: see keepIslandInside. */
+  .vo.free { max-height: calc(100% - 8px); }
+  .vo.free #log { min-height: 30px; overflow: auto; }
   .vo.tucked.d-bl, .vo.tucked.d-br, .vo.tucked.d-top, .vo.tucked.d-right, .vo.tucked.free { transform: none; }
   .vo.moving { transition: none; user-select: none; }
   .vmove, .vdock { position: absolute; top: 4px; background: none; border: 0; color: #9fb0c8; font-size: 15px; cursor: pointer; padding: 2px 6px; }
@@ -848,6 +852,27 @@ islandDrag($("voGrip"), true);
   });
 })();
 window.addEventListener("resize", () => { if (PREFS.dock === "free") applyDock(); });
+// INSIDE ITS ROOM, ALWAYS (its owner, 18/12: in full screen it went past the bottom edge): when it
+// grows (a long history), or the room shrinks (full screen, a smaller window, a box saved in a
+// bigger one), it moves up until all of it shows.
+function keepIslandInside() {
+  const vo = $("vo");
+  if (!vo.classList.contains("free") || vo.classList.contains("moving")) return;
+  // What it holds does not fit (a size saved before the icons had their own row): as tall as needed,
+  // never taller than the room; the history takes what is left, and scrolls.
+  const over = vo.scrollHeight - vo.clientHeight;
+  if (over > 1) {
+    const room = vo.parentElement.getBoundingClientRect().height - 8;
+    vo.style.height = Math.min(room, vo.offsetHeight + over) + "px";
+  }
+  const area = vo.parentElement.getBoundingClientRect();
+  const r = vo.getBoundingClientRect();
+  if (r.bottom > area.bottom - 4) vo.style.top = Math.max(4, area.height - r.height - 4) + "px";
+  if (r.right > area.right - 4) vo.style.left = Math.max(4, area.width - r.width - 4) + "px";
+}
+new ResizeObserver(keepIslandInside).observe($("vo"));
+new ResizeObserver(keepIslandInside).observe($("vo").parentElement);
+document.addEventListener("fullscreenchange", () => setTimeout(() => { if (PREFS.dock === "free") applyDock(); keepIslandInside(); }, 150));
 drawInputChoices();
 drawOpenChoices();
 applyDock();
@@ -1162,6 +1187,9 @@ function trAttrs(el) {
   }
 }
 function translateAll(root) {
+  // The page says which language it shows, and that it is not for Chrome to translate (kern does;
+  // MEASURED 18/12: Chrome offered "translate from English" on the Italian page).
+  if (!root) document.documentElement.lang = uiLang();
   const top = root || document.body;
   if (top.nodeType === 3) { trText(top); return; }
   if (top.nodeType !== 1) return;
@@ -1405,7 +1433,7 @@ function showModel() {
 function welcome() {
   // A chat already going keeps its history: a change of model only says so.
   if (log.querySelector(".you")) {
-    if (MODEL) add("think idle", "Now using " + MODEL.label + ".");
+    if (MODEL) saidNowUsing();
     return;
   }
   log.textContent = "";
@@ -1555,7 +1583,7 @@ function drawChoice(box, p) {
     b.textContent = p.name + " · " + p.by;
     const s = document.createElement("span");
     s.textContent = p.id === "local"
-      ? (localList.length ? localList.length + " found here. " + p.note : "None found here. " + p.note)
+      ? (localList.length ? localList.length + " " + trWord("found here.") + " " + p.note : "None found here. " + p.note)
       : p.id === "claudecode" && !claudeCodeHere
         ? "Not found on this computer. Install Claude Code (claude.com/code) and sign in, then come back."
         : p.note + (savedKeys[p.id] ? "  ✓ key saved" : "");
@@ -1633,36 +1661,25 @@ function drawFields() {
   const p = PROVIDERS.find((x) => x.id === chosen);
   const same = MODEL && MODEL.provider === chosen;
   if (chosen === "local") {
-    if (!localList.length) {
-      const d = document.createElement("div");
-      d.className = "info";
-      d.innerHTML = "<p>No AI is running on this computer yet. <a href='#' onclick='document.getElementById(\"addModel\").classList.add(\"on\");return false'>See how to add one</a>, or in short:</p>" +
-        '<p>1. Install <a href="https://ollama.com/download" target="_blank" rel="noopener">Ollama</a>.</p>' +
-        "<p>2. In a terminal: <code>ollama pull qwen2.5vl:7b</code> (sees the screen, about 6 GB) or <code>ollama pull qwen2.5:7b</code> (reads only, about 5 GB).</p>" +
-        "<p>3. Come back here and press Look again.</p>";
-      f.appendChild(d);
-      const again = document.createElement("button");
-      again.className = "btn alt";
-      again.textContent = "Look again";
-      again.style.marginTop = "8px";
-      again.onclick = loadSettings;
-      f.appendChild(again);
-      return;
+    // THE GUIDE, HERE ON THE PAGE (its owner, 18/12): it installs, starts, downloads and uses, each
+    // step with its button; no window over the page, no commands to copy.
+    if (localList.length) {
+      const sel = document.createElement("select");
+      sel.id = "fModel";
+      for (const m of localList) {
+        const o = document.createElement("option");
+        o.value = JSON.stringify({ base: m.base, model: m.model });
+        o.textContent = m.label + (m.vision ? " (sees the screen)" : " (reads the page)");
+        if (same && MODEL.model === m.model) o.selected = true;
+        sel.appendChild(o);
+      }
+      f.appendChild(field("Model", sel));
     }
-    const sel = document.createElement("select");
-    sel.id = "fModel";
-    for (const m of localList) {
-      const o = document.createElement("option");
-      o.value = JSON.stringify({ base: m.base, model: m.model });
-      o.textContent = m.label + (m.vision ? " (sees the screen)" : " (reads the page)");
-      if (same && MODEL.model === m.model) o.selected = true;
-      sel.appendChild(o);
-    }
-    f.appendChild(field("Model", sel));
-    const add = document.createElement("button");
-    add.className = "btn alt"; add.textContent = "＋ Add a model"; add.style.marginTop = "8px";
-    add.onclick = () => $("addModel").classList.add("on");
-    f.appendChild(add);
+    const g = document.createElement("div");
+    g.id = "lmInline";
+    f.appendChild(g);
+    lmTarget = g;
+    drawLmWiz();
     return;
   }
   if (chosen === "claudecode") {
@@ -1943,7 +1960,7 @@ async function openSwitcher() {
       if (!s2.ok) { sp.textContent = "could not switch: " + (s2.data.error || s2.status); return; }
       $("switcher").classList.remove("on");
       await refreshModel();
-      add("think idle", "Now using " + MODEL.label + ".");
+      saidNowUsing();
     };
     box.appendChild(c);
   }
@@ -1954,24 +1971,52 @@ $("switchClose").onclick = () => $("switcher").classList.remove("on");
 $("switcher").onclick = (e) => { if (e.target === $("switcher")) $("switcher").classList.remove("on"); };
 $("switchMore").onclick = () => { $("switcher").classList.remove("on"); if (voiceMode) setVoice(false); tab("set"); };
 $("anyModel").oninput = () => { $("anyCmd").textContent = "ollama pull " + ($("anyModel").value.trim() || "…"); };
+// "Now using …" said once, when the model really changed (MEASURED by its owner on 18/12: every
+// click said it again, a dozen lines), in the page's language.
+let lastNowUsing = "";
+function saidNowUsing() {
+  if (!MODEL || MODEL.label === lastNowUsing) return;
+  lastNowUsing = MODEL.label;
+  const e = add("think idle", trWord("Now using") + " " + trWord(MODEL.label) + ".");
+  return e;
+}
 // ---------------------------------------------------------------- a model on this computer, step by step
 // For someone who has never done it (its owner, 18/12): each step says whether it is done (checked
 // every 2 s while this is open), and its button does it, or opens the one page needed.
-const LM_PICKS = [
-  ["qwen2.5vl:7b", "Sees the screen: games, buttons without text · about 6 GB"],
-  ["gemma3:4b", "Sees the screen, smaller and quicker · about 3.3 GB"],
-  ["qwen2.5:7b", "Reads pages only · about 4.7 GB"],
-];
+// What to download, by the memory the model will sit in (sizes as Ollama lists them).
+function lmPicks(st) {
+  const mb = st.gpu_kind === "unified" ? st.gpu_mb * 2 / 3 : st.gpu_mb;
+  const sees = ["qwen2.5vl:7b", "Sees the screen: games, buttons without text · about 6 GB"];
+  if (mb >= 15000) return [sees,
+    ["qwen3:14b", "Reads pages only, plans longer tasks · about 9.3 GB"],
+    ["gpt-oss:20b", "Reads pages only, the largest that fits · about 14 GB"]];
+  if (mb >= 7500) return [sees,
+    ["qwen3:8b", "Reads pages only, quicker · about 5.2 GB"]];
+  return [["gemma3:4b", "Sees the screen, smaller and quicker · about 3.3 GB"],
+    ["qwen3:4b", "Reads pages only · about 2.5 GB"]];
+}
+// One line on the machine above the downloads.
+function lmMachine(st) {
+  const gb = Math.round(st.gpu_mb / 1024);
+  if (st.gpu_kind === "nvidia") return trWord("Graphics card:") + " " + gb + " GB";
+  if (st.gpu_kind === "unified") return trWord("Memory:") + " " + gb + " GB";
+  return trWord("No graphics card found: models run on the processor, slowly. The online ones are much quicker.");
+}
 let lmTimer = null;
 let lmBusy = "";
-function openLmWiz() { lmBusy = ""; $("lmWiz").classList.add("on"); drawLmWiz(); }
+let lmTarget = null;
+// Opened from anywhere: Settings, "On this computer", with the guide under it.
+function openLmWiz() { lmBusy = ""; tab("set"); chosen = "local"; drawChoices(); setTimeout(() => lmTarget && lmTarget.scrollIntoView({ block: "center", behavior: "smooth" }), 100); }
 $("lmClose").onclick = () => { $("lmWiz").classList.remove("on"); clearTimeout(lmTimer); };
 async function drawLmWiz() {
   clearTimeout(lmTimer);
-  if (!$("lmWiz").classList.contains("on")) return;
+  const box = lmTarget;
+  if (!box || !box.isConnected) return;
+  // Not on screen (another tab): looked at again when Settings show.
+  if (box.offsetParent === null) { lmTimer = setTimeout(drawLmWiz, 2000); return; }
   const r = await api("/api/localmodel");
   const st = r.ok ? r.data : { installed: false, running: false, models: [] };
-  const box = $("lmSteps");
+  if (!box.isConnected) return;
   box.textContent = "";
   const step = (n, done, title, text, buttons) => {
     const d = document.createElement("div");
@@ -2018,26 +2063,26 @@ async function drawLmWiz() {
     const fill = document.createElement("div");
     fill.style.cssText = "height:100%;background:#3b82f6;width:" + pct + "%";
     bar.appendChild(fill);
-    step(3, false, "Downloading " + pull.model, (pull.total ? (pull.done / 1e9).toFixed(1) + " of " + (pull.total / 1e9).toFixed(1) + " GB · " + pct + "%" : pull.status) + " (you can close this: it goes on)", [bar]);
-  } else if (st.running && !models.length) {
-    step(3, false, "Download a model", (pull && pull.error ? "The last download failed: " + pull.error + ". " : "") + "Choose one; the first is the best at games and pages. It downloads once.",
-      LM_PICKS.map(([m, why]) => button("⬇ " + m + " · " + why, async () => {
-        lmBusy = "Asking Ollama to download " + m + "…"; drawLmWiz();
-        const s2 = await api("/api/localmodel", { action: "pull", model: m });
-        lmBusy = s2.ok ? "" : "It did not start: " + (s2.data.error || s2.status);
-        drawLmWiz();
-      }, true)));
-  } else if (models.length) step(3, true, "A model is here: " + models.join(", "), "", []);
-  else step(3, false, "Download a model", "After step 2.", []);
+    step(3, false, trWord("Downloading") + " " + pull.model, (pull.total ? (pull.done / 1e9).toFixed(1) + " of " + (pull.total / 1e9).toFixed(1) + " GB · " + pct + "%" : pull.status) + " (you can close this: it goes on)", [bar]);
+  } else if (st.running) {
+    const pickButtons = lmPicks(st).filter(([m]) => !models.includes(m)).map(([m, why]) => button("⬇ " + m + " · " + trWord(why), async () => {
+      lmBusy = trWord("Asking Ollama to download") + " " + m + "…"; drawLmWiz();
+      const s2 = await api("/api/localmodel", { action: "pull", model: m });
+      lmBusy = s2.ok ? "" : "It did not start: " + (s2.data.error || s2.status);
+      drawLmWiz();
+    }, !models.length));
+    const failed = pull && pull.error ? trWord("The last download failed:") + " " + pull.error + ". " : "";
+    if (models.length) step(3, true, trWord("A model is here:") + " " + models.join(", "), lmMachine(st) + (pickButtons.length ? ". " + trWord("More that suit this computer:") : ""), pickButtons);
+    else step(3, false, "Download a model", failed + lmMachine(st) + ". " + trWord("Choose one; it downloads once."), pickButtons);
+  } else step(3, false, "Download a model", "After step 2.", []);
   if (models.length) {
-    step(4, false, "Use it", "It drives the browser from now on; you can switch back any time.", models.map((m) => button("✔ Use " + m, async () => {
-      lmBusy = "Switching to " + m + "…"; drawLmWiz();
+    step(4, false, "Use it", "It drives the browser from now on; you can switch back any time.", models.map((m) => button("✔ " + trWord("Use") + " " + m, async () => {
+      lmBusy = trWord("Switching to") + " " + m + "…"; drawLmWiz();
       const s2 = await api("/api/settings", { provider: "local", model: m, base: "http://127.0.0.1:11434/v1" });
       if (!s2.ok) { lmBusy = "Could not switch: " + (s2.data.error || s2.status); drawLmWiz(); return; }
-      $("lmWiz").classList.remove("on");
       await refreshModel();
       await loadSettings();
-      add("think idle", "Now using " + MODEL.label + ".");
+      saidNowUsing();
     })));
   }
   if (lmBusy) { const p = document.createElement("p"); p.className = "hint"; p.style.color = "#8fb4ff"; p.textContent = lmBusy; box.appendChild(p); }
