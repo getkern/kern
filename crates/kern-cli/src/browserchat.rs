@@ -392,6 +392,7 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     if v.launcher {
         return install_launcher(false);
     }
+    log_panics();
     // ALREADY OPEN (the desktop's icon clicked again): the open one shows its window again, before
     // anything else here would take its port.
     if let Some(existing) = crate::registry::find(CHAT_BROWSER) {
@@ -750,6 +751,82 @@ fn open_chat_window(url: &str) -> bool {
         }
     }
     false
+}
+
+/// Where Kern Browser writes why it ended, when it did by itself: `~/.cache/kern/browser-chat.log`.
+fn crash_log_path() -> Option<std::path::PathBuf> {
+    crate::kern_xdg_root("XDG_CACHE_HOME", ".cache").map(|d| d.join("browser-chat.log"))
+}
+
+/// A panic ends the whole process (the release build aborts on one): what it was, where, and in
+/// which thread is written to [`crash_log_path`] first, and said on the terminal as before.
+/// FOUND 18/12: Kern Browser ended twice under its owner with nothing to tell why.
+fn log_panics() {
+    log_signals();
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(path) = crash_log_path() {
+            let thread = std::thread::current();
+            let line = format!(
+                "{} kern {} pid {} thread {}: {info}\n",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs()),
+                env!("CARGO_PKG_VERSION"),
+                std::process::id(),
+                thread.name().unwrap_or("unnamed"),
+            );
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
+        before(info);
+    }));
+}
+
+/// The crash log, opened once for the signal handler (a handler may not open files).
+static END_LOG_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// Says in [`crash_log_path`] which signal ended Kern Browser, then lets it end as it would have.
+extern "C" fn log_end_signal(sig: libc::c_int) {
+    let fd = END_LOG_FD.load(std::sync::atomic::Ordering::Acquire);
+    let msg: &[u8] = match sig {
+        libc::SIGHUP => b"ended by SIGHUP (its terminal closed)\n",
+        libc::SIGTERM => b"ended by SIGTERM (asked to stop)\n",
+        libc::SIGINT => b"ended by SIGINT (Ctrl-C)\n",
+        libc::SIGQUIT => b"ended by SIGQUIT\n",
+        _ => b"ended by a signal\n",
+    };
+    // SAFETY: write(2), signal(2) and raise(3) are async-signal-safe; `msg` is a static byte
+    // string valid for its whole length, and `fd` is the log opened in `log_signals` (or -1, then
+    // nothing is written). The default action is restored before the signal is raised again.
+    unsafe {
+        if fd >= 0 {
+            let _ = libc::write(fd, msg.as_ptr().cast(), msg.len());
+        }
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
+}
+
+/// A broken pipe is an error, not the end (kern restores SIGPIPE's default for its one-shot
+/// commands; this one is a server); the signals that end it are said in the crash log.
+fn log_signals() {
+    use std::os::unix::io::IntoRawFd;
+    if let Some(f) = crash_log_path()
+        .and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok())
+    {
+        END_LOG_FD.store(f.into_raw_fd(), std::sync::atomic::Ordering::Release);
+    }
+    let handler = log_end_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: setting signal dispositions touches no memory of this process; the handler above
+    // only makes async-signal-safe calls.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        for sig in [libc::SIGHUP, libc::SIGTERM, libc::SIGINT, libc::SIGQUIT] {
+            libc::signal(sig, handler);
+        }
+    }
 }
 
 /// The page the chat browser opens on: always a blank one (its owner's choice: nothing loads until
@@ -2785,6 +2862,73 @@ fn keep_mcp(ctx: &Ctx) {
     }
 }
 
+/// The Playwright tools Claude Code may use: each one acts INSIDE the isolated browser only (look,
+/// click, type, navigate, read the page). Named one by one, not "the whole server".
+///
+/// FOUND 18/12 in its owner's session: with the whole server allowed, the agent called
+/// `browser_run_code_unsafe`, which by its own description "executes arbitrary JavaScript in the
+/// Playwright server process and is RCE-equivalent": that process runs on this computer, outside
+/// the sandbox, so a page could have had code run here. Left out with it: every tool that reads or
+/// writes this computer's files (upload, PDF, storage state, traces, videos, recordings), the
+/// server's configuration, and closing the browser.
+const AGENT_TOOLS: &[&str] = &[
+    "browser_navigate",
+    "browser_navigate_back",
+    "browser_navigate_forward",
+    "browser_reload",
+    "browser_snapshot",
+    "browser_take_screenshot",
+    "browser_find",
+    "browser_click",
+    "browser_hover",
+    "browser_drag",
+    "browser_drop",
+    "browser_type",
+    "browser_press_key",
+    "browser_press_sequentially",
+    "browser_keydown",
+    "browser_keyup",
+    "browser_fill_form",
+    "browser_select_option",
+    "browser_check",
+    "browser_uncheck",
+    "browser_handle_dialog",
+    "browser_wait_for",
+    "browser_tabs",
+    "browser_evaluate",
+    "browser_console_messages",
+    "browser_resize",
+    "browser_mouse_click_xy",
+    "browser_mouse_move_xy",
+    "browser_mouse_drag_xy",
+    "browser_mouse_down",
+    "browser_mouse_up",
+    "browser_mouse_wheel",
+    "browser_emulate_media",
+    "browser_network_requests",
+    "browser_network_request",
+];
+
+/// Refused by name as well, in case a setting of the person's own allows more: these reach this
+/// computer (code, files) or end the browser.
+const AGENT_TOOLS_REFUSED: &[&str] = &[
+    "browser_run_code_unsafe",
+    "browser_file_upload",
+    "browser_pdf_save",
+    "browser_storage_state",
+    "browser_set_storage_state",
+    "browser_start_tracing",
+    "browser_stop_tracing",
+    "browser_start_video",
+    "browser_stop_video",
+    "browser_start_recording",
+    "browser_stop_recording",
+    "browser_get_config",
+    "browser_close",
+    "browser_route",
+    "browser_network_state_set",
+];
+
 /// Start Claude Code on `goal`, driving the browser at `cdp_port`; its steps and answer become the
 /// run's events. A run still going is stopped first.
 fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), String> {
@@ -2817,9 +2961,17 @@ fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), S
             "--tools",
             "",
             "--allowedTools",
-            "mcp__kern-browser",
+            &AGENT_TOOLS
+                .iter()
+                .map(|t| format!("mcp__kern-browser__{t}"))
+                .collect::<Vec<_>>()
+                .join(","),
             "--disallowedTools",
-            "mcp__kern-browser__browser_file_upload",
+            &AGENT_TOOLS_REFUSED
+                .iter()
+                .map(|t| format!("mcp__kern-browser__{t}"))
+                .collect::<Vec<_>>()
+                .join(","),
             "--append-system-prompt",
         ])
         .arg({
@@ -3988,6 +4140,17 @@ mod tests {
         // Where the person put it: told to Chrome as it was.
         assert_eq!(window_to_set(&dir, (2560, 1440)), Some((100, 100, 1900, 1200)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_agent_gets_browser_tools_only_never_code_or_files_of_this_computer() {
+        for bad in AGENT_TOOLS_REFUSED {
+            assert!(!AGENT_TOOLS.contains(bad), "{bad} is both allowed and refused");
+        }
+        for t in AGENT_TOOLS {
+            assert!(!t.contains("run_code") && !t.contains("file") && !t.contains("pdf") && !t.contains("storage_state"), "{t}");
+        }
+        assert!(AGENT_TOOLS_REFUSED.contains(&"browser_run_code_unsafe"));
     }
 
     #[test]
