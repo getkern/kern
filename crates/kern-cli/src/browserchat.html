@@ -3331,10 +3331,17 @@ async function recordAndTranscribe(quiet, onText) {
   // end a sentence (. ? !), they are used at once; at 1.8 s they are used as they are, with no
   // second request.
   let early = null;
-  recording = { stop: null };
+  // THIS recording: an answer that comes back for it after it ended (a live transcription on its
+  // way) must not act on the next one. MEASURED by its owner on 18/12: one did, and wrote the last
+  // sentence back into the box with its "…", where it stayed as if waiting.
+  const mine = { stop: null };
+  recording = mine;
   const finish = async (why) => {
-    if (!recording) return;
+    if (recording !== mine) return;
     recording = null;
+    // The live words were only shown: the box is emptied of them.
+    if ($("q").value.endsWith(" …")) $("q").value = "";
+    if (voiceMode && $("voYou").textContent.endsWith(" …")) $("voYou").textContent = "";
     proc.disconnect(); src.disconnect();
     $("mic").style.boxShadow = "";
     $("mic").style.animation = "";
@@ -3402,8 +3409,8 @@ async function recordAndTranscribe(quiet, onText) {
       add("err", "Speech to text did not work: " + e.message);
     }
   };
-  recording.stop = () => finish("press");
-  recording.cancel = () => finish("cancel");
+  mine.stop = () => finish("press");
+  mine.cancel = () => finish("cancel");
   let partialBusy = false;
   let lastPartial = 0;
   // THE WORDS SAY WHEN YOU ARE DONE, NOT THE LEVEL. MEASURED by its owner on 18/12: with the
@@ -3423,7 +3430,7 @@ async function recordAndTranscribe(quiet, onText) {
         method: "POST", headers: { "X-Kern-Token": CFG.token, "Content-Type": "audio/wav" }, body: toWav(chunks, ctx.sampleRate, 16000),
       });
       const d = await r.json().catch(() => ({}));
-      if (recording && d.text && /[A-Za-z0-9À-ÿ]/.test(d.text)) {
+      if (recording === mine && d.text && /[A-Za-z0-9À-ÿ]/.test(d.text)) {
         $("q").value = d.text + " …";
         if (voiceMode) $("voYou").textContent = d.text + " …";
         const now = performance.now();
@@ -3438,7 +3445,7 @@ async function recordAndTranscribe(quiet, onText) {
     partialBusy = false;
   };
   proc.onaudioprocess = (e) => {
-    if (!recording) return;
+    if (recording !== mine) return;
     const tnow = performance.now();
     // Live words only from a Whisper on this computer: an online service would bill (and limit) a
     // request every 1.5 s.
