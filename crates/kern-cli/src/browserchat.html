@@ -616,8 +616,8 @@ function savePrefs() { api("/api/prefs", PREFS).catch(() => {}); }
 async function decorateBlank() {
   try {
     await connect();
-    const logo = document.querySelector("#splash .logoimg");
-    const src = logo ? logo.src : "";
+    // kern's logo made for a light page (teal, clear around it).
+    const src = CFG.logoLight || "";
     await evaluate((src) => {
       if (location.href !== "about:blank" || document.body.childElementCount) return;
       document.title = "Kern Browser";
@@ -625,7 +625,7 @@ async function decorateBlank() {
       document.body.style.cssText = "height:100%;margin:0;display:flex;align-items:center;justify-content:center;font:15px system-ui,sans-serif;color:#5b6575";
       const d = document.createElement("div");
       d.style.textAlign = "center";
-      if (src) { const i = document.createElement("img"); i.src = src; i.alt = "kern"; i.style.cssText = "width:120px;height:auto;opacity:.95"; d.appendChild(i); }
+      if (src) { const i = document.createElement("img"); i.src = src; i.alt = "kern"; i.style.cssText = "width:220px;height:auto"; d.appendChild(i); }
       const h = document.createElement("div");
       h.textContent = "Kern Browser";
       h.style.cssText = "color:#1b2230;font-weight:600;font-size:22px;margin:16px 0 6px";

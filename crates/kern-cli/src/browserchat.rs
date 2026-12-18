@@ -315,6 +315,9 @@ impl Ctx {
     }
 }
 
+/// kern's logo for a light background (teal, clear around it).
+const LIGHT_LOGO: &[u8] = include_bytes!("../../../assets/brand/kern-logo.png");
+
 /// The icon of Kern Browser in the desktop's applications.
 const LAUNCHER_ICON: &[u8] = include_bytes!("../../../assets/brand/kern-icon.png");
 
@@ -454,8 +457,13 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         v.egress_allow.join(", ")
     };
     let config = format!(
-        "{{\"desktop\":{},\"size\":{},\"cdp\":{},\"token\":{},\"reach\":{},\"settings\":{},\"keyFile\":{}}}",
+        "{{\"desktop\":{},\"logoLight\":{},\"size\":{},\"cdp\":{},\"token\":{},\"reach\":{},\"settings\":{},\"keyFile\":{}}}",
         kern_common::json_str(&up.desktop),
+        // kern's logo for a light page (teal on clear), drawn in the browser's blank page.
+        kern_common::json_str(&format!(
+            "data:image/png;base64,{}",
+            kern_common::registry_auth::b64_encode(LIGHT_LOGO)
+        )),
         // The browser's screen, as started (see start_browser): the page fits its frame to it.
         kern_common::json_str(
             &v.size
@@ -688,12 +696,18 @@ fn open_chat_window(url: &str) -> bool {
             cmd.arg(format!("--user-data-dir={}", dir.display()))
                 .arg("--no-first-run")
                 .arg("--no-default-browser-check");
-            if first {
-                if let Some((mw, mh)) = monitor_size() {
-                    let (w, h) = (mw * 85 / 100, mh * 85 / 100);
+            if let Some((mw, mh)) = monitor_size() {
+                let (w, h) = (mw * 85 / 100, mh * 85 / 100);
+                let (x, y) = ((mw - w) / 2, (mh - h) / 2);
+                if first {
                     cmd.arg(format!("--window-size={w},{h}"))
-                        .arg(format!("--window-position={},{}", (mw - w) / 2, (mh - h) / 2));
+                        .arg(format!("--window-position={x},{y}"));
                 }
+                // MEASURED by its owner: Chrome saved the window "maximized" and brought it
+                // back so at every start, past --window-size. Before it starts, a saved window
+                // that is maximized or small (a half-screen tile) is put back centred at 85%; one
+                // the person sized and placed themselves is kept.
+                center_saved_window(&dir, (x, y, w, h), (mw, mh));
             }
         }
         let started = cmd
@@ -720,6 +734,93 @@ fn start_page() -> String {
 /// A size for the browser's screen from this computer's largest monitor: three quarters of its
 /// width (the chat panel takes the side) and four fifths of its height. `None` where Linux lists
 /// no monitor (WSL, a VM, a server): the browser's own default then.
+/// The JSON text of a parsed value (what Chrome's Preferences file is read into and written back).
+fn json_text(v: &kern_common::json::Value) -> String {
+    use kern_common::json::Value;
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Num(n) => n.clone(),
+        Value::Str(t) => kern_common::json_str(t),
+        Value::Arr(a) => format!("[{}]", a.iter().map(json_text).collect::<Vec<_>>().join(",")),
+        Value::Obj(o) => format!(
+            "{{{}}}",
+            o.iter()
+                .map(|(k, x)| format!("{}:{}", kern_common::json_str(k), json_text(x)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    }
+}
+
+/// Set `path` in an object tree (made as needed) to `value`.
+fn json_set(v: &mut kern_common::json::Value, path: &[&str], value: kern_common::json::Value) {
+    use kern_common::json::Value;
+    let Some((head, rest)) = path.split_first() else {
+        *v = value;
+        return;
+    };
+    if !matches!(v, Value::Obj(_)) {
+        *v = Value::Obj(Vec::new());
+    }
+    if let Value::Obj(members) = v {
+        let at = match members.iter().position(|(k, _)| k == head) {
+            Some(i) => i,
+            None => {
+                members.push(((*head).to_string(), Value::Obj(Vec::new())));
+                members.len() - 1
+            }
+        };
+        if let Some((_, child)) = members.get_mut(at) {
+            json_set(child, rest, value);
+        }
+    }
+}
+
+/// Kern Browser's window in its own Chrome profile: Chrome keeps an app window's place under its
+/// name, "127.0.0.1_/" split at the dots. A saved one that is maximized, or smaller than half
+/// the monitor either way (a tile), is set back to `(x, y, w, h)`. Not while that Chrome runs
+/// (it would write its own over it).
+fn center_saved_window(dir: &std::path::Path, (x, y, w, h): (u32, u32, u32, u32), (mw, mh): (u32, u32)) {
+    use kern_common::json::Value;
+    if std::fs::symlink_metadata(dir.join("SingletonLock")).is_ok() {
+        return;
+    }
+    let prefs = dir.join("Default").join("Preferences");
+    let Ok(text) = std::fs::read_to_string(&prefs) else {
+        return;
+    };
+    let Ok(mut v) = kern_common::json::parse(&text) else {
+        return;
+    };
+    let path = ["browser", "app_window_placement", "127", "0", "0", "1_/"];
+    let saved = path.iter().try_fold(&v, |node, k| node.get(k));
+    let n = |k: &str| saved.and_then(|s| s.get(k)).and_then(|x| x.as_i64()).unwrap_or(0);
+    let maximized = saved.and_then(|s| s.get("maximized")).and_then(|x| x.as_bool()).unwrap_or(false);
+    let (sw, sh) = (n("right") - n("left"), n("bottom") - n("top"));
+    let deliberate = saved.is_some() && !maximized && sw * 2 >= i64::from(mw) && sh * 2 >= i64::from(mh);
+    if deliberate {
+        return;
+    }
+    let num = |x: u32| Value::Num(x.to_string());
+    let place = Value::Obj(vec![
+        ("bottom".into(), num(y + h)),
+        ("left".into(), num(x)),
+        ("maximized".into(), Value::Bool(false)),
+        ("right".into(), num(x + w)),
+        ("top".into(), num(y)),
+        ("work_area_bottom".into(), num(mh)),
+        ("work_area_left".into(), num(0)),
+        ("work_area_right".into(), num(mw)),
+        ("work_area_top".into(), num(0)),
+    ]);
+    json_set(&mut v, &path, place);
+    let tmp = prefs.with_extension("kern-new");
+    if std::fs::write(&tmp, json_text(&v)).is_ok() {
+        let _ = std::fs::rename(&tmp, &prefs);
+    }
+}
+
 /// This computer's largest monitor, `(width, height)`, from what Linux lists; `None` where it lists
 /// none (WSL, a VM, a server).
 fn monitor_size() -> Option<(u32, u32)> {
@@ -3113,6 +3214,27 @@ mod tests {
             matches!(agent_events(done).as_slice(), [AgentEvent::Show("answer", t)] if t == "Born in 1912.")
         );
         assert!(agent_events("not json").is_empty());
+    }
+
+    #[test]
+    fn a_maximized_or_tiled_window_comes_back_centred_a_placed_one_stays() {
+        let dir = std::env::temp_dir().join(format!("kern-win-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(dir.join("Default"));
+        let prefs = dir.join("Default/Preferences");
+        let read = || {
+            let v = kern_common::json::parse(&std::fs::read_to_string(&prefs).unwrap_or_default()).ok();
+            let at = |k: &str| v.as_ref().and_then(|v| ["browser", "app_window_placement", "127", "0", "0", "1_/", k].iter().try_fold(v, |n, p| n.get(p)).and_then(|x| x.as_i64()));
+            (at("left"), at("right"))
+        };
+        let maximized = r#"{"x":1,"browser":{"app_window_placement":{"127":{"0":{"0":{"1_/":{"bottom":1440,"left":66,"maximized":true,"right":2560,"top":69}}}}}}}"#;
+        let _ = std::fs::write(&prefs, maximized);
+        center_saved_window(&dir, (192, 108, 2176, 1224), (2560, 1440));
+        assert_eq!(read(), (Some(192), Some(2368)));
+        let placed = r#"{"browser":{"app_window_placement":{"127":{"0":{"0":{"1_/":{"bottom":1300,"left":100,"maximized":false,"right":2000,"top":100}}}}}}}"#;
+        let _ = std::fs::write(&prefs, placed);
+        center_saved_window(&dir, (192, 108, 2176, 1224), (2560, 1440));
+        assert_eq!(read(), (Some(100), Some(2000)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
