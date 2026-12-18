@@ -884,7 +884,8 @@ function drawVoiceChoices() {
   if (savedKeys.google) opts.push(["google", "Gemini (your saved key)"]);
   if (savedKeys.openai) opts.push(["openai", "OpenAI (your saved key)"]);
   if (savedKeys.openrouter) opts.push(["openrouter", "OpenRouter (your saved key)"]);
-  opts.push(["local", "🖥 On this computer"]);
+  opts.push(["parakeet", "🖥 Parakeet on this computer · free, private"]);
+  opts.push(["local", "🔗 Your own speech server"]);
   // No "browser's own" choice: most browsers have no speech recognition of their own, so it only
   // switched the microphone off. A choice saved before falls back to automatic.
   const cur = opts.some(([id]) => id === PREFS.voice) ? PREFS.voice : "auto";
@@ -892,22 +893,25 @@ function drawVoiceChoices() {
     const b = document.createElement("button");
     b.className = "btn" + (cur === id ? "" : " alt");
     b.textContent = name;
-    b.onclick = async () => { PREFS.voice = id; await api("/api/prefs", PREFS); await refreshModel(); drawVoiceChoices(); loadSettings(); };
+    b.onclick = async () => {
+      PREFS.voice = id; await api("/api/prefs", PREFS);
+      // Parakeet downloaded: started now, so the first sentence does not wait for it.
+      if (id === "parakeet") api("/api/localvoice", { action: "start" });
+      await refreshModel(); drawVoiceChoices(); loadSettings();
+    };
     box.appendChild(b);
   }
   drawVoiceExtra(cur);
   drawSpeakers();
 }
-// OpenRouter's voice model, or the address of a speech server of your own. MEASURED on 17/12
-// through OpenRouter, same clips: each wrote the whole sentence right; "says nothing" means a
-// moment of silence came back empty (the others make up a word).
-// Who HEARS you (OpenRouter models that take audio). MEASURED on 17/12 through OpenRouter, same
-// clips; "says nothing on silence" means a moment of silence came back empty.
+// Who HEARS you (OpenRouter models that take audio). MEASURED on 18/12 through OpenRouter, with
+// kern's transcriber request: 20 Italian sentences, clean and with noise, and noise alone.
+// Voice models (gpt-audio) are not here: they answer what they hear instead of writing it down.
 const VOICE_PICKS = [
-  ["openai/gpt-6.3-astra", "⭐ exact, Italian too · 2 s"],
-  ["thinkingmachines/inkling-small", "quickest · 1.3 s · says nothing on silence"],
-  ["google/gemini-4-hydrogen", "3.8 s · says nothing on silence"],
-  ["google/gemini-3.5-flash-lite", "1.3 s"],
+  ["openai/gpt-6.3-astra", "⭐ 20 of 20 exact, with noise too · 1.9 s"],
+  ["google/gemini-4-hydrogen", "20 of 20 exact · 2.5 s"],
+  ["google/gemini-3.5-flash-lite", "19 of 20 · 1.6 s"],
+  ["thinkingmachines/inkling-small", "quickest · 0.8 s · wrong with noise around"],
 ];
 // Who READS the answers aloud: voice models (they speak), or Gemini's voice, or the computer's.
 const SPEAKER_PICKS = [
@@ -946,6 +950,8 @@ function drawVoiceExtra(cur) {
       c.onclick = () => { PREFS.voicemodel = id; save(); drawVoiceExtra(cur); };
       $("voicePicks").appendChild(c);
     }
+  } else if (cur === "parakeet") {
+    drawParakeet(box);
   } else if (cur === "local") {
     box.innerHTML = '<label class="f">Address of your speech-to-text server</label><input id="voiceUrl" placeholder="http://127.0.0.1:8000/v1">' +
       '<div class="hint">Free and private: a server on this computer (or your home network) that answers OpenAI\'s <code>/v1/audio/transcriptions</code>, ' +
@@ -954,6 +960,51 @@ function drawVoiceExtra(cur) {
     if (!PREFS.voiceurl) box.insertAdjacentHTML("beforeend", '<div class="hint" style="color:#ff8a8a">Write the address first: until then the voice uses the next service with a saved key.</div>');
     $("voiceUrl").onchange = () => { PREFS.voiceurl = $("voiceUrl").value.trim().replace(/\/+$/, ""); save(); };
   }
+}
+// Parakeet (NVIDIA's speech-to-text) in kern's own box: downloaded only when the person presses
+// Download (about 810 MB, once); then it starts with Kern Browser in about 2 s and ends with it.
+// MEASURED on 18/12: 20 of 20 Italian sentences word for word, clean and with noise, nothing on
+// noise alone, 0.2 to 0.3 s a sentence.
+let parakeetPoll = null;
+async function drawParakeet(box) {
+  if (parakeetPoll) { clearTimeout(parakeetPoll); parakeetPoll = null; }
+  const r = await api("/api/localvoice");
+  if (!box.isConnected || PREFS.voice !== "parakeet") return;
+  const st = r.ok ? r.data : { installed: false, running: false, state: "error", detail: (r.data && r.data.error) || "no answer" };
+  const mb = (b) => Math.round(b / 1e6);
+  let line;
+  if (st.state === "ready") line = "✅ Ready: it hears you on this computer, nothing leaves it.";
+  else if (st.state === "installing") line = "⏳ Installing its packages (about 100 MB, once)…";
+  else if (st.state === "downloading") line = "⏳ Downloading the model: " + mb(st.bytes || 0) + " of " + mb(st.of || 0) + " MB (once)…";
+  else if (st.state === "starting") line = "⏳ Starting…";
+  else if (st.state === "error") line = "⚠️ " + (st.detail || "it did not start");
+  else if (st.installed) line = "Downloaded; it starts with Kern Browser (about 2 s).";
+  else line = "Not downloaded yet.";
+  box.innerHTML = '<label class="f">🖥 Parakeet (NVIDIA), in a kern sandbox on this computer</label>' +
+    '<div class="hint">Free and private: your voice is turned into text here, it does not go online. ' +
+    'Word for word in 25 languages, Italian and English included; about a quarter of a second a sentence on this computer\'s processor. ' +
+    'It needs about 810 MB on disk and 2 GB of memory while Kern Browser runs.</div>' +
+    '<div id="pkLine" style="margin:8px 0"></div><div id="pkBtns" style="display:flex;gap:6px;flex-wrap:wrap"></div>';
+  $("pkLine").textContent = line;
+  const btn = (label, alt, action) => {
+    const b = document.createElement("button");
+    b.className = alt ? "btn alt" : "btn";
+    b.textContent = label;
+    b.onclick = async () => {
+      if (action === "remove" && !confirm("Delete Parakeet's download (about 810 MB)? You can download it again later.")) return;
+      b.disabled = true;
+      await api("/api/localvoice", { action });
+      if (action === "remove") { PREFS.voice = "auto"; await api("/api/prefs", PREFS); await refreshModel(); drawVoiceChoices(); return; }
+      drawParakeet(box);
+    };
+    $("pkBtns").appendChild(b);
+  };
+  const busy = ["installing", "downloading", "starting"].includes(st.state);
+  if (!st.installed && !busy) btn("⬇ Download (about 810 MB, once)", false, "download");
+  else if (!st.running && !busy) btn("▶ Start", false, "start");
+  if (st.running && st.state === "ready") btn("⏹ Stop (frees its memory)", true, "stop");
+  if (st.installed && !busy) btn("🗑 Delete the download", true, "remove");
+  if (busy || (st.running && st.state !== "ready" && st.state !== "error")) parakeetPoll = setTimeout(() => drawParakeet(box), 1000);
 }
 // Test: you speak, it says back what it heard, in the voice the answers are read with.
 $("voiceTest").onclick = () => {
@@ -1628,6 +1679,7 @@ function drawSwitchVoice(d) {
   if (keys.openrouter) for (const [id] of VOICE_PICKS) hear.push(["or:" + id, id.split("/").pop()]);
   if (keys.google) hear.push(["google", "Gemini"]);
   if (keys.openai) hear.push(["openai", "OpenAI"]);
+  if (d.parakeet) hear.push(["parakeet", "Parakeet · this computer"]);
   const curHear = PREFS.voice === "openrouter" ? "or:" + (PREFS.voicemodel || VOICE_PICKS[0][0]) : (PREFS.voice || "auto");
   row("👂 Who hears you", hear, curHear, (id) => {
     if (id.startsWith("or:")) { PREFS.voice = "openrouter"; PREFS.voicemodel = id.slice(3); } else PREFS.voice = id;

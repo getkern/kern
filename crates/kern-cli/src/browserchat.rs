@@ -504,6 +504,17 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         let origin = origin.clone();
         std::thread::spawn(move || keep_browser(&ctx, &v, &origin));
     }
+    // Parakeet, when it is the chosen voice (or the only one) and was downloaded: started with the
+    // chat (about 2 s), ended with it.
+    {
+        let pref = ctx.voice_pref();
+        let no_key = ctx.keys().is_empty();
+        if (pref.choice == "parakeet" || no_key) && crate::localvoice::installed() {
+            std::thread::spawn(|| {
+                let _ = crate::localvoice::start(std::process::id());
+            });
+        }
+    }
 
     let url = format!("{origin}/?t={token}");
     println!("Kern Browser is open in your browser: {url}");
@@ -1933,7 +1944,7 @@ fn settings_view(ctx: &Ctx) -> String {
     let voice = find_voice(model.as_ref(), &ctx.keys(), &ctx.voice_pref())
         .map_or_else(|| "null".to_string(), |v| kern_common::json_str(&v.label));
     format!(
-        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"chromeHere\":{},\"speaker\":{},\"geminiVoice\":{},\"claudeCode\":{},\"prefs\":{},\"savedKeys\":{{{}}}}}",
+        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"chromeHere\":{},\"speaker\":{},\"geminiVoice\":{},\"claudeCode\":{},\"parakeet\":{},\"prefs\":{},\"savedKeys\":{{{}}}}}",
         model
             .as_ref()
             .map_or_else(|| "null".to_string(), Model::view_json),
@@ -1951,6 +1962,7 @@ fn settings_view(ctx: &Ctx) -> String {
         },
         !speakers(ctx).is_empty(),
         find_claude_code().is_some(),
+        crate::localvoice::installed(),
         match ctx.prefs.read() {
             Ok(g) => g.clone(),
             Err(p) => p.into_inner().clone(),
@@ -2057,12 +2069,21 @@ fn find_voice(model: Option<&Model>, keys: &[(String, String)], pref: &VoicePref
             chat_model: Some(name),
         }
     };
+    let parakeet = || Voice {
+        base: crate::localvoice::base(),
+        key: None,
+        label: "Parakeet on this computer".into(),
+        gemini: false,
+        chat_model: None,
+    };
     match pref.choice.as_str() {
         "openrouter" => {
             if let Some(k) = saved("openrouter") {
                 return Some(openrouter(k));
             }
         }
+        // Parakeet in kern's own box, downloaded when the person asked for it in Settings.
+        "parakeet" => return Some(parakeet()),
         // A speech server of the person's own (an OpenAI-style /audio/transcriptions), on this
         // computer or the home network only.
         "local" => {
@@ -2120,6 +2141,10 @@ fn find_voice(model: Option<&Model>, keys: &[(String, String)], pref: &VoicePref
     }
     if let Some(k) = saved("openrouter") {
         return Some(openrouter(k));
+    }
+    // No key at all: Parakeet, when it was downloaded.
+    if crate::localvoice::installed() {
+        return Some(parakeet());
     }
     None
 }
@@ -2187,7 +2212,7 @@ fn transcribe(v: &Voice, wav: &[u8], language: &str) -> Result<String, String> {
             Duration::from_secs(120),
         )?;
         if status != 200 {
-            return Err(format!("Whisper answered HTTP {status}: {}", clip(&text)));
+            return Err(format!("{} answered HTTP {status}: {}", v.label, clip(&text)));
         }
         text
     } else if v.base.starts_with("https://") {
@@ -2918,6 +2943,9 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         // ends, and the browser with it (its --close-with watcher removes it).
         ("POST", "/api/quit") if header_ok => {
             stop_agent(&ctx.agent);
+            if crate::localvoice::running() {
+                crate::localvoice::stop();
+            }
             let _ = respond(&mut s, "200 OK", json, "{\"ok\":true}");
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_millis(300));
@@ -3008,6 +3036,17 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
             // A service that is busy or down (Gemini answers 503 at peaks) is not the end of
             // the sentence: the other services with a saved key are tried, and the page says
             // which one heard it.
+            // Parakeet not running yet (chosen while the chat ran, or ended): started now, about
+            // 2 s once downloaded; a download still under way is not waited for.
+            if voice.base == crate::localvoice::base()
+                && crate::localvoice::installed()
+                && !crate::localvoice::ready()
+            {
+                if !crate::localvoice::running() {
+                    let _ = crate::localvoice::start(std::process::id());
+                }
+                let _ = crate::localvoice::wait_ready(Duration::from_secs(8));
+            }
             let mut tried = vec![voice];
             tried.extend(other_voices(&ctx.keys(), &tried[0].label));
             let mut errors = Vec::new();
@@ -3131,6 +3170,42 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 Err(p) => *p.into_inner() = prefs,
             }
             respond(&mut s, "200 OK", json, "{\"ok\":true}")
+        }
+        // Parakeet on this computer: its state, and the person's Download / Stop / Remove.
+        ("GET", "/api/localvoice") if header_ok => {
+            respond(&mut s, "200 OK", json, &crate::localvoice::status_json())
+        }
+        ("POST", "/api/localvoice") if header_ok => {
+            let body = String::from_utf8_lossy(&req.body).to_string();
+            let action = kern_common::json::parse(&body)
+                .ok()
+                .and_then(|v| v.get("action").and_then(|a| a.as_str()).map(str::to_string))
+                .unwrap_or_default();
+            match action.as_str() {
+                // Started in the background: the page reads its progress from GET. "download" is the
+                // person's Download (the first start downloads); "start" never downloads.
+                "start" if !crate::localvoice::installed() => respond(
+                    &mut s,
+                    "409 Conflict",
+                    json,
+                    &error_json("Parakeet is not downloaded: press Download in Settings"),
+                ),
+                "start" | "download" => {
+                    std::thread::spawn(|| {
+                        let _ = crate::localvoice::start(std::process::id());
+                    });
+                    respond(&mut s, "200 OK", json, &crate::localvoice::status_json())
+                }
+                "stop" => {
+                    crate::localvoice::stop();
+                    respond(&mut s, "200 OK", json, &crate::localvoice::status_json())
+                }
+                "remove" => match crate::localvoice::remove() {
+                    Ok(()) => respond(&mut s, "200 OK", json, &crate::localvoice::status_json()),
+                    Err(e) => respond(&mut s, "500 Internal Server Error", json, &error_json(&e)),
+                },
+                _ => respond(&mut s, "400 Bad Request", json, &error_json("action: download, start, stop or remove")),
+            }
         }
         ("GET", "/api/settings") if header_ok => {
             respond(&mut s, "200 OK", json, &settings_view(ctx))

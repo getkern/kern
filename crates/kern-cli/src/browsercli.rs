@@ -1710,7 +1710,7 @@ pub(crate) fn open_in_browser(url: &str) -> bool {
 /// Start the `--close-with` watcher, detached: a session of its own (a signal to the caller's process
 /// group does not reach it), no terminal, nothing inherited on its pipes (the SDKs read this command's
 /// stdout to its end, so a watcher holding it would keep them waiting).
-fn start_watch(name: &str, owner: (i32, u64)) -> Result<(), Error> {
+pub(crate) fn start_watch(name: &str, owner: (i32, u64)) -> Result<(), Error> {
     use std::os::unix::process::CommandExt;
     let b = crate::registry::find(name).ok_or_else(|| {
         Error::Cli(format!(
@@ -1779,7 +1779,13 @@ fn watch(w: &Watch) -> i32 {
             return 0;
         }
         if owner_gone {
-            let _ = rm(std::slice::from_ref(&w.name));
+            // Kern Browser's own helper boxes (its local voice, `kern-voice`) end with it too.
+            let browser = crate::registry::find(&w.name).is_some_and(|b| is_browser(&b.labels));
+            if browser {
+                let _ = rm(std::slice::from_ref(&w.name));
+            } else {
+                let _ = kern(&["rm".to_string(), "-f".to_string(), w.name.clone()]);
+            }
             return 0;
         }
     }
