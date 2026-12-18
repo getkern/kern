@@ -22,6 +22,8 @@ struct Pull {
     status: String,
     error: String,
     finished: bool,
+    /// Times the download was started again after the connection dropped.
+    retries: u32,
 }
 
 static PULL: Mutex<Option<Pull>> = Mutex::new(None);
@@ -124,21 +126,23 @@ pub fn status_json() -> String {
         || "null".to_string(),
         |p| {
             format!(
-                "{{\"model\":{},\"done\":{},\"total\":{},\"status\":{},\"error\":{},\"finished\":{}}}",
+                "{{\"model\":{},\"done\":{},\"total\":{},\"status\":{},\"error\":{},\"finished\":{},\"retries\":{}}}",
                 kern_common::json_str(&p.model),
                 p.done,
                 p.total,
                 kern_common::json_str(&p.status),
                 kern_common::json_str(&p.error),
-                p.finished
+                p.finished,
+                p.retries
             )
         },
     );
     let (mem, kind) = graphics_memory();
     format!(
-        "{{\"installed\":{inst},\"running\":{run},\"models\":[{}],\"pull\":{pull},\"gpu_mb\":{mem},\"gpu_kind\":{}}}",
+        "{{\"installed\":{inst},\"running\":{run},\"models\":[{}],\"pull\":{pull},\"gpu_mb\":{mem},\"gpu_kind\":{},\"models_dir\":{}}}",
         models.join(","),
-        kern_common::json_str(kind)
+        kern_common::json_str(kind),
+        kern_common::json_str(&models_dir())
     )
 }
 
@@ -203,7 +207,8 @@ pub fn start() -> Result<(), String> {
             });
         }
     }
-    cmd.spawn().map_err(|e| format!("could not start Ollama: {e}"))?;
+    cmd.spawn()
+        .map_err(|e| format!("could not start Ollama: {e}"))?;
     let t0 = std::time::Instant::now();
     while t0.elapsed() < Duration::from_secs(15) {
         if running() {
@@ -241,26 +246,74 @@ pub fn pull(model: &str) -> Result<(), String> {
     }));
     let model = model.to_string();
     std::thread::spawn(move || {
-        let result = pull_stream(&model);
+        let mut retries = 0u32;
+        let result = loop {
+            match pull_stream(&model) {
+                Ok(()) if pull_state().is_some_and(|p| p.status == "success") => break Ok(()),
+                // The stream ended without "success": the connection went, as with an error.
+                Ok(()) => {}
+                Err(e) if !worth_retrying(&e) => break Err(e),
+                Err(_) => {}
+            }
+            // A dropped connection (Wi-Fi changed, the line went for a moment): ask again, and
+            // Ollama goes on from the parts it already finished, for up to an hour.
+            retries += 1;
+            if retries > RETRIES || !running() {
+                break Err("the connection dropped and did not come back".into());
+            }
+            let mut p = pull_state().unwrap_or_default();
+            p.status = "retry".into();
+            p.retries = retries;
+            set_pull(Some(p));
+            std::thread::sleep(Duration::from_secs(u64::from(retries.min(6)) * 5));
+        };
         let mut p = pull_state().unwrap_or_default();
         p.finished = true;
         if let Err(e) = result {
             p.error = e;
-        } else if p.status.is_empty() {
-            p.status = "success".into();
         }
         set_pull(Some(p));
     });
     Ok(())
 }
 
+/// How many times a dropped download is asked for again: about an hour at 30 s apart.
+const RETRIES: u32 = 120;
+
+/// A download error worth asking again for: anything but a name Ollama does not have.
+fn worth_retrying(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    !(e.contains("not found") || e.contains("does not exist") || e.contains("invalid"))
+}
+
+/// Where Ollama keeps the models it downloads: `OLLAMA_MODELS`, or its folder in the home of the
+/// person (or of the `ollama` service user, when it was installed as a Linux service).
+fn models_dir() -> String {
+    if let Some(d) = crate::global_env("OLLAMA_MODELS").filter(|d| !d.is_empty()) {
+        return d.to_string_lossy().into_owned();
+    }
+    let home =
+        crate::global_env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
+    let mine = std::path::Path::new(&home).join(".ollama").join("models");
+    let service = std::path::Path::new("/usr/share/ollama/.ollama/models");
+    if !mine.exists() && service.exists() {
+        return service.to_string_lossy().into_owned();
+    }
+    mine.to_string_lossy().into_owned()
+}
+
 /// Ollama's `/api/pull`, read line by line as it streams (JSON lines; the chunk sizes between them
 /// are skipped).
 fn pull_stream(model: &str) -> Result<(), String> {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], PORT));
-    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(Duration::from_secs(300))).map_err(|e| e.to_string())?;
-    let body = format!("{{\"model\":{},\"stream\":true}}", kern_common::json_str(model));
+    let mut s =
+        TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(Duration::from_secs(300)))
+        .map_err(|e| e.to_string())?;
+    let body = format!(
+        "{{\"model\":{},\"stream\":true}}",
+        kern_common::json_str(model)
+    );
     let req = format!(
         "POST /api/pull HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -295,6 +348,16 @@ fn pull_stream(model: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_connection_is_retried_a_wrong_name_is_not() {
+        assert!(worth_retrying(
+            "max retries exceeded: read tcp: connection reset by peer"
+        ));
+        assert!(worth_retrying("unexpected EOF"));
+        assert!(!worth_retrying("pull model manifest: file does not exist"));
+        assert!(!worth_retrying("model \"x\" not found"));
+    }
 
     #[test]
     fn the_largest_card_is_the_one_counted() {
