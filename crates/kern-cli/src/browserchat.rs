@@ -1662,14 +1662,15 @@ fn test_model(m: &Model) -> Result<String, String> {
         .map(|s| s.chars().take(80).collect())
 }
 
-/// The model for a small judgement (see [`judge_heard`]): the chosen one when it runs on this
-/// computer; else the quickest at hand, Gemini's flash-lite through OpenRouter or Gemini itself when
-/// a key is saved; else Claude Code with Haiku; else the chosen model.
+/// The model for a small judgement (see [`judge_heard`]): none when the chosen one runs on this
+/// computer (the page's rules judge, offline); else the quickest at hand, Gemini's flash-lite through
+/// OpenRouter or Gemini itself when a key is saved; else Claude Code with Haiku; else the chosen one.
 fn quick_model(ctx: &Ctx) -> Option<Model> {
-    // ON THIS COMPUTER FIRST: when the chosen model runs here (Ollama, LM Studio, llama-server),
-    // what was heard over the reading stays here too; no online judge is asked.
-    if let Some(m) = ctx.model().filter(|m| m.provider == "local") {
-        return Some(m);
+    // A MODEL ON THIS COMPUTER IS NOT ASKED, AND NOTHING GOES ONLINE: the page's own rules judge
+    // (`offlineJudge`). MEASURED 18/12 on the 60-case bench, on this computer's processor:
+    // llama3.2 1B 15/60 in 1.3 s, qwen2.5-coder 7B 43/60 in 6.7 s; the rules 55/60 in 0.1 ms.
+    if ctx.model().is_some_and(|m| m.provider == "local") {
+        return None;
     }
     let keys = ctx.keys();
     let saved = |p: &str| keys.iter().find(|(q, _)| q == p).map(|(_, k)| k.clone());

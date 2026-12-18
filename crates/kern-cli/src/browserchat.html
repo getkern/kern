@@ -3269,7 +3269,7 @@ async function bargeIn() {
   // (6 s at most) and judged whole; at 0.9 s it is also looked at once, for a stop word only, so
   // "stop" acts at once and the rest of the sentence (a command) is heard by the next recording.
   let floor = 0, n = 0, loudMs = 0, busy = false;
-  let inSentence = false, sentenceAt = 0, lastLoudAt = 0, earlyDone = false, waiting = null;
+  let inSentence = false, sentenceAt = 0, lastLoudAt = 0, earlyDone = false, waiting = null, lastLook = 0;
   const before = [];
   let sentence = [];
   const end = () => { proc.disconnect(); src.disconnect(); };
@@ -3318,9 +3318,12 @@ async function bargeIn() {
       }
       if (intent.stop) { stopNowWith(parts, intent.rest, "stop word" + (intent.rest ? " + command" : "")); return; }
       if (plainEcho(heard, reading)) { window.__lastJudge = "plain echo"; return; }
-      const r = await api("/api/heard", { reading, heard });
-      window.__lastJudge = r.ok ? r.data : r.data;
-      if (!r.ok || !speaking) return;
+      // A quick model judges when there is one; else (none at hand, or the chosen model runs on
+      // this computer) the rules below, offline, in about 0.1 ms.
+      let r = await api("/api/heard", { reading, heard });
+      if (!r.ok) r = { ok: true, data: offlineJudge(heard, reading) };
+      window.__lastJudge = r.data;
+      if (!speaking) return;
       if (r.data.kind === "stop") { stopNowWith([], "", "judge: stop"); return; }
       if (r.data.kind === "request" && r.data.words) {
         // The whole sentence was heard: it is sent as it is.
@@ -3366,7 +3369,14 @@ async function bargeIn() {
     }
     sentence.push(d);
     if (loud) lastLoudAt = now;
-    if (!earlyDone && now - sentenceAt >= 900 && !busy) { earlyDone = true; check(sentence.slice(), false); }
+    // The quick look for a stop word: with a speech-to-text on this computer (about 0.15 s each) at
+    // 0.5 s and then every 0.4 s while the person talks; online (each request costs) once, at 0.9 s.
+    const firstLook = local() ? 500 : 900;
+    if (!busy && now - sentenceAt >= firstLook && (!earlyDone || (local() && now - lastLook >= 400))) {
+      earlyDone = true;
+      lastLook = now;
+      check(sentence.slice(), false);
+    }
     if (now - lastLoudAt > 700 || now - sentenceAt > 6000) {
       inSentence = false;
       loudMs = 0;
@@ -3449,6 +3459,24 @@ function wordsOfReading(t, reading) {
   const words = (x) => String(x).toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter((w) => w.length >= 3);
   const h = words(t), own = new Set(words(reading));
   return h.length > 0 && h.filter((w) => own.has(w)).length / h.length >= 0.6;
+}
+// THE OFFLINE JUDGE: what was heard over the reading, judged with no model (MEASURED 18/12 on the
+// 70-case bench in six languages: 65/70, about 0.1 ms a decision; Gemini flash-lite 57/60 in about
+// 0.65 s on the same 60): a stop word; listening sounds; the reading's own echo; then a request when
+// it has three real words, or two and a question mark.
+const LISTENING = new Set(("si sì ok okay va bene certo giusto esatto mhm mh mm aha ah perfetto capito ho bene d accordo daccordo vero accord " +
+  "yes yeah yep yup right sure uh huh i see got it cool nice great alright sí vale claro bien exacto ajá " +
+  "oui ouais exactement voilà bon ja genau gut stimmt richtig alles klar sim tá certo beleza exato pois").split(" "));
+const SOUND_WORDS = /^(a+h*|e+h*|o+h*|u+h*|m+h*|h+m+|e*h*m+|uhm|umm?|ehm|boh|coff|cough|ahem|hm+|mhm|ah+a+|ha+h*|he+h*|eh+e+|tsk|pff+|uff+)$/;
+function offlineJudge(heard, reading) {
+  const it = stopIntent(heard, reading);
+  if (it.stop) return it.rest ? { kind: "request", words: it.rest, by: "rules" } : { kind: "stop", words: "", by: "rules" };
+  const w = String(heard).toLowerCase().replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter((x) => x && !SOUND_WORDS.test(x));
+  if (!w.length || w.every((x) => LISTENING.has(x))) return { kind: "none", words: "", by: "rules" };
+  if (plainEcho(heard, reading) || isEcho(heard, reading) || wordsOfReading(heard, reading)) return { kind: "none", words: "", by: "rules" };
+  const real = w.filter((x) => x.length >= 2).length;
+  const asks = real >= 3 || (real >= 2 && /[?？]\s*$/.test(String(heard).trim()));
+  return asks ? { kind: "request", words: String(heard).trim(), by: "rules" } : { kind: "none", words: "", by: "rules" };
 }
 // Plainly the answer's own echo: nearly all its words are the answer's (then nobody is asked).
 function plainEcho(heard, said) {
