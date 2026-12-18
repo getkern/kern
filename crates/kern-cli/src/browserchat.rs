@@ -1492,6 +1492,71 @@ fn test_model(m: &Model) -> Result<String, String> {
         .map(|s| s.chars().take(80).collect())
 }
 
+/// The quickest model at hand for a small judgement (see [`judge_heard`]): Gemini's flash-lite
+/// through OpenRouter or Gemini itself when a key is saved; else Claude Code with Haiku; else the
+/// chosen model.
+fn quick_model(ctx: &Ctx) -> Option<Model> {
+    let keys = ctx.keys();
+    let saved = |p: &str| keys.iter().find(|(q, _)| q == p).map(|(_, k)| k.clone());
+    if let Some(k) = saved("openrouter") {
+        return Some(Model {
+            provider: "openrouter".into(),
+            api: Api::Chat,
+            base: "https://openrouter.ai/api/v1".into(),
+            name: env_value("KERN_BROWSER_JUDGE_MODEL")
+                .unwrap_or_else(|| "google/gemini-3.5-flash-lite".into()),
+            key: Some(k),
+            vision: false,
+        });
+    }
+    if let Some(k) = saved("google") {
+        return Some(Model {
+            provider: "google".into(),
+            api: Api::Chat,
+            base: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
+            name: GEMINI_STT_MODEL.into(),
+            key: Some(k),
+            vision: false,
+        });
+    }
+    let m = ctx.model()?;
+    if m.api == Api::ClaudeCode {
+        return Some(Model { name: "claude-haiku-5-5".into(), ..m });
+    }
+    Some(m)
+}
+
+/// What the microphone heard while an answer was read aloud: `("stop" | "request" | "none", the
+/// person's own words)`. A model tells it, in any language: the answer's own voice comes back
+/// through the microphone written wrong ("vuole tentativa" for "vuoi un'alternativa"), coughs come
+/// back as made-up words, and rules written by hand mistook both for the person (MEASURED 18/12).
+fn judge_heard(m: &Model, reading: &str, heard: &str) -> Result<(String, String), String> {
+    let prompt = format!(
+        "A voice assistant is reading this text aloud through the speakers:\n<reading>{}</reading>\n\n         At the same time the microphone picked up this (speech-to-text, possibly wrong):\n<heard>{}</heard>\n\n         The microphone also hears the assistant's own voice, often misheard, and noises (coughs, laughs) \
+         that speech-to-text turns into short made-up phrases, often in another language. \
+         Decide whether the USER said something, in any language.\n\
+         Reply with JSON only, no other text: {{\"kind\":\"stop\"|\"request\"|\"none\",\"words\":\"...\"}}\n\
+         - stop: the heard text contains a word asking to stop or be quiet that is not in the reading \
+         (stop, basta, fermati, zitto, para, cállate, arrête, tais-toi, stopp, hör auf, chega, enough, quiet...), \
+         even if the rest is the assistant's own voice.\n\
+         - request: the user clearly speaks to the assistant (a question, an order, a correction); \
+         words = only the user's own words.\n\
+         - none: the assistant's own voice (even misheard), noise, filler sounds, or a short phrase that \
+         fits neither the reading nor a request to it (\"Could be better.\", \"Of course.\", \"C'est quoi?\").",
+        reading.chars().take(1500).collect::<String>(),
+        heard.chars().take(400).collect::<String>()
+    );
+    let answer = ask_model(m, &prompt, 120)?;
+    let start = answer.find('{').ok_or_else(|| format!("no JSON in: {}", clip(&answer)))?;
+    let end = answer.rfind('}').ok_or_else(|| format!("no JSON in: {}", clip(&answer)))?;
+    let v = kern_common::json::parse(answer.get(start..=end).unwrap_or_default())
+        .map_err(|_| format!("not JSON: {}", clip(&answer)))?;
+    let kind = v.get("kind").and_then(|k| k.as_str()).unwrap_or("none");
+    let kind = if matches!(kind, "stop" | "request") { kind } else { "none" };
+    let words = v.get("words").and_then(|w| w.as_str()).unwrap_or_default().trim().to_string();
+    Ok((kind.to_string(), if kind == "request" { words } else { String::new() }))
+}
+
 /// One short question to the model, its text answer.
 fn ask_model(m: &Model, prompt: &str, max_tokens: u32) -> Result<String, String> {
     if m.api == Api::ClaudeCode {
@@ -3536,6 +3601,38 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         // The page asks every few seconds whether this kern browser still runs (and is the one
         // that opened it: a restarted one has another key and answers 403).
         // Settings' voice test: what you said, answered by the AI in one short sentence.
+        // Heard while an answer was read aloud: stop, the person's own words, or nothing.
+        ("POST", "/api/heard") if header_ok => {
+            let body = String::from_utf8_lossy(&req.body).to_string();
+            let parsed = kern_common::json::parse(&body).ok();
+            let get = |k: &str| {
+                parsed
+                    .as_ref()
+                    .and_then(|p| p.get(k))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let Some(m) = quick_model(ctx) else {
+                return respond(&mut s, "409 Conflict", json, &error_json("no model"));
+            };
+            let t0 = std::time::Instant::now();
+            match judge_heard(&m, &get("reading"), &get("heard")) {
+                Ok((kind, words)) => respond(
+                    &mut s,
+                    "200 OK",
+                    json,
+                    &format!(
+                        "{{\"kind\":{},\"words\":{},\"ms\":{},\"by\":{}}}",
+                        kern_common::json_str(&kind),
+                        kern_common::json_str(&words),
+                        t0.elapsed().as_millis(),
+                        kern_common::json_str(&m.name)
+                    ),
+                ),
+                Err(e) => respond(&mut s, "502 Bad Gateway", json, &error_json(&e)),
+            }
+        }
         ("POST", "/api/voicetest") if header_ok => {
             let Some(model) = ctx.model() else {
                 return respond(&mut s, "409 Conflict", json, &error_json("choose an AI first"));

@@ -1374,14 +1374,31 @@ const GROUPS = [
 function drawChoices() {
   const box = $("choices");
   box.textContent = "";
-  $("nowUsing").innerHTML = "";
-  const now = document.createElement("b");
-  now.textContent = MODEL ? "Now using: " + MODEL.label : "No AI chosen yet";
-  $("nowUsing").appendChild(now);
-  const ear = document.createElement("div");
-  ear.className = "hint";
-  ear.textContent = "Voice: " + (VOICE || "off (save a Gemini or OpenAI key to talk to it)");
-  $("nowUsing").appendChild(ear);
+  // WHAT IS IN USE, AT A GLANCE (its owner, 18/12): who drives, who hears, who reads, one line each.
+  const card = $("nowUsing");
+  card.innerHTML = "";
+  card.style.cssText = "margin-bottom:12px;border:1px solid #3b82f6;border-left:4px solid #3b82f6;background:#13233f;padding:10px 12px;border-radius:10px";
+  const title = document.createElement("div");
+  title.style.cssText = "font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#8fb4ff;margin-bottom:6px";
+  title.textContent = "In use now";
+  card.appendChild(title);
+  const reads = PREFS.speaker === "off" ? "nobody (🔇 answers are not read aloud)" : (SPEAKER || "this computer's voice");
+  for (const [icon, what, value] of [
+    ["🧠", "Drives the browser", MODEL ? MODEL.label : "no AI chosen yet"],
+    ["👂", "Hears you", VOICE || "nobody yet (choose a voice below)"],
+    ["🔊", "Reads the answers", reads],
+  ]) {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:8px;align-items:baseline;margin:3px 0;font-size:14px";
+    const k = document.createElement("span");
+    k.style.cssText = "color:#9aa4b2;min-width:150px";
+    k.textContent = icon + " " + what;
+    const v = document.createElement("b");
+    v.style.color = "#e8eefc";
+    v.textContent = value;
+    row.append(k, v);
+    card.appendChild(row);
+  }
   for (const [title, ids] of GROUPS) {
     const h = document.createElement("div");
     h.className = "hint";
@@ -3084,77 +3101,109 @@ async function bargeIn() {
   const src = ctx.createMediaStreamSource(stream);
   const proc = ctx.createScriptProcessor(2048, 1, 1);
   const t0 = performance.now();
-  let floor = 0, n = 0, loudMs = 0;
-  // THE WORDS DECIDE, NOT THE LEVEL. MEASURED by its owner on 18/12: the answer stopped by itself
-  // in the middle; the answer's own voice, back from the speakers, was loud enough to count as
-  // someone talking. When the level says "talking", the last 1.5 s are written down: the answer's
-  // own words (an echo) or nothing (noise) let it go on; other words, or a stop word, cut it.
+  // HEARD WHILE IT READS (its owner, 18/12: "stop" must stop it, a cough must not, and what is
+  // said over it must be written down, in any language). When the microphone gets loud, its last
+  // 2.5 s are written down, then:
+  // - a stop word (6 languages) stops the reading at once;
+  // - the answer's own echo, plainly, is let go without asking anyone;
+  // - anything else is judged by a quick model that sees what is being read and what was heard
+  //   (MEASURED 18/12 on 60 cases in 6 languages: Gemini flash-lite 57 of 60 in about 0.65 s,
+  //   Claude Haiku through Claude Code 60 of 60 in about 1.6 s; its misses were stop words, which
+  //   go first): "stop" stops it; the person's own words stop it and it listens to the rest of
+  //   their sentence; nothing (echo, a cough, a made-up phrase) lets it go on.
+  let floor = 0, n = 0, loudMs = 0, busy = false, lastCheck = 0, again = false;
   const recent = [];
-  let checking = false;
   const end = () => { proc.disconnect(); src.disconnect(); };
-  const cut = () => { end(); hush(); setTimeout(voiceLoop, 100); };
+  const stopReading = () => { end(); hush(); setTimeout(voiceLoop, 80); };
+  const local = () => /this computer|speech server/.test(VOICE || "");
   const check = async () => {
-    checking = true;
-    // The answer's own echo, told by its loudness following what is played: no request at all.
-    const mic = [];
-    const all = new Float32Array(recent.reduce((k, c) => k + c.length, 0));
-    let off = 0;
-    for (const c of recent) { all.set(c, off); off += c.length; }
-    const per = Math.floor(ctx.sampleRate / 100);
-    for (let i = 0; i + per <= all.length; i += per) {
-      let sum = 0;
-      for (let j = i; j < i + per; j++) sum += all[j] * all[j];
-      mic.push(Math.sqrt(sum / per));
+    busy = true;
+    lastCheck = performance.now();
+    try {
+      const parts = recent.slice();
+      if (!local()) {
+        // Online, each request costs: a moment that clearly follows what is played is its echo.
+        const all = new Float32Array(parts.reduce((k, c) => k + c.length, 0));
+        let off = 0;
+        for (const c of parts) { all.set(c, off); off += c.length; }
+        const per = Math.floor(ctx.sampleRate / 100), env = [];
+        for (let i = 0; i + per <= all.length; i += per) {
+          let sum = 0;
+          for (let j = i; j < i + per; j++) sum += all[j] * all[j];
+          env.push(Math.sqrt(sum / per));
+        }
+        lastEcho = followsPlayed(env);
+        if (lastEcho >= 0.85) return;
+      }
+      const res = await transcribeWav(toWav(parts, ctx.sampleRate, 16000));
+      const heard = String((res.ok && res.d.text) || "").trim();
+      window.__lastHeard = heard;
+      if (!heard || !speaking) return;
+      if (saysStop(heard, sayingText)) { window.__lastJudge = "stop word"; stopReading(); return; }
+      if (plainEcho(heard, sayingText)) { window.__lastJudge = "plain echo"; return; }
+      const r = await api("/api/heard", { reading: sayingText, heard });
+      window.__lastJudge = r.ok ? r.data : r.data;
+      if (!r.ok || !speaking) return;
+      if (r.data.kind === "stop") { stopReading(); return; }
+      if (r.data.kind === "request" && r.data.words) {
+        // Its words so far are kept; the microphone listens to the rest of the sentence.
+        carryWords = r.data.words;
+        stopReading();
+      }
+    } finally {
+      busy = false;
+      loudMs = 0;
+      // Loud again while this one was looked at (a "stop" said meanwhile): looked at now.
+      if (again && speaking) { again = false; setTimeout(check, 0); }
+      again = false;
     }
-    lastEcho = followsPlayed(mic);
-    if (lastEcho >= ECHO_MATCH) { checking = false; loudMs = 0; floor = Math.max(floor, echoLevel); return; }
-    // Not the echo: someone may be starting to talk. 0.7 s more of it, then its words decide.
-    await new Promise((r) => setTimeout(r, 700));
-    if (!speaking) { checking = false; return; }
-    const res = await transcribeWav(toWav(recent, ctx.sampleRate, 16000));
-    checking = false;
-    if (!speaking) return;
-    const heard = String((res.ok && res.d.text) || "");
-    if (heard && (isStopWords(heard) || (isTalkingOver(heard) && !isEcho(heard, sayingText)))) { cut(); return; }
-    // Nothing said (a noise, a cough), a sound written as "eh", or the answer's own words: it goes on.
-    loudMs = 0;
   };
-  let echoLevel = 0;
   proc.onaudioprocess = (e) => {
     if (!speaking) { end(); return; }
-    const d = e.inputBuffer.getChannelData(0);
-    recent.push(new Float32Array(d));
-    while (recent.length * d.length > ctx.sampleRate * 1.5) recent.shift();
+    const d = new Float32Array(e.inputBuffer.getChannelData(0));
+    recent.push(d);
+    while (recent.length * d.length > ctx.sampleRate * 2.5) recent.shift();
     let sum = 0;
     for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
     const rms = Math.sqrt(sum / d.length);
     if (performance.now() - t0 < 300) { floor = (floor * n + rms) / (n + 1); n++; return; }
-    // MEASURED by its owner: "basta" over the answer did not cut it at 0.06 then 0.03. The echo
-    // canceller lowers the voice a lot while the speakers play, so the bar follows what comes in
-    // meanwhile (a slow average of it) and a voice clearly above it, even a soft one, cuts.
+    // The bar follows what comes in while the speakers play (a slow average of it): the echo
+    // canceller lowers a voice a lot meanwhile.
     floor = floor * 0.995 + Math.min(rms, floor * 3 + 0.002) * 0.005;
     if (rms > Math.max(0.012, floor * 2.2)) loudMs += (d.length / ctx.sampleRate) * 1000;
     else loudMs = Math.max(0, loudMs - 25);
-    // 0.4 s of it: a cough or a throat cleared is mostly shorter.
-    if (loudMs >= 400 && !checking) { echoLevel = rms; check(); }
+    // 0.3 s of it, at most one look a second.
+    if (loudMs >= 300 && busy) again = true;
+    else if (loudMs >= 300 && performance.now() - lastCheck > 1000) check();
   };
   src.connect(proc);
   proc.connect(ctx.destination);
 }
-// Whether written-down words are someone talking over the answer, not a sound: its owner, 18/12:
-// a cough or a throat cleared stopped the reading (written down as "Eh." or "Ah."). It takes a
-// word said to interrupt ("aspetta", "scusa", "senti"), or two real words; sounds do not count.
-const SOUNDS = /^(a+h*|e+h*|o+h*|u+h*|m+h*|h+m+|e*h*m+|uhm|umm?|ehm|boh|coff|cough|ahem|hm+|mhm|ah+a+|ha+h*|he+h*|eh+e+|tsk|pff+|uff+)$/;
-const OVER = /^(aspetta|aspett|scusa|scusami|senti|ascolta|ehi|hey|wait|sorry|listen|ferma|fermo|stop|basta|no)$/;
-function isTalkingOver(heard) {
-  const words = String(heard).toLowerCase().replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter((w) => w && !SOUNDS.test(w));
-  return words.some((w) => OVER.test(w)) || words.filter((w) => w.length >= 2).length >= 2;
-}
+// Words heard over the reading that begin the person's sentence: the next recording adds the rest.
+let carryWords = "";
 // What is being read aloud now, to tell its echo from someone talking; how much the last loud
 // moment followed it.
 let sayingText = "";
 let lastEcho = 0;
 const ECHO_MATCH = 0.7;
+// A stop word among the words that are not the answer's own (its echo may come written with them):
+// "stop" over a reading comes back as "...più leggera. Stop!". Six languages; words that are also
+// common words elsewhere ("para", "still", "halt") count only in a short utterance.
+const STOP_ANY = /^(basta|stop|stopp|fermo|ferma|fermati|zitto|zitta|silenzio|smettila|taci|enough|quiet|cállate|callate|detente|arrête|arrete|tais|silence|ruhe|aufhören|aufhoren|genug|chega|cala|silêncio|silencio)$/;
+const STOP_SHORT = /^(para|pare|halt|still|alto|basta|shut)$/;
+function saysStop(heard, said) {
+  if (isStopWords(heard)) return true;
+  const own = new Set(String(said).toLowerCase().replace(/[^\p{L}\s]/gu, " ").split(/\s+/));
+  const words = String(heard).toLowerCase().replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter(Boolean);
+  const fresh = words.filter((w) => !own.has(w));
+  return fresh.some((w) => STOP_ANY.test(w)) || (fresh.length <= 3 && fresh.some((w) => STOP_SHORT.test(w)));
+}
+// Plainly the answer's own echo: nearly all its words are the answer's (then nobody is asked).
+function plainEcho(heard, said) {
+  const words = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
+  const h = words(heard), own = new Set(words(said));
+  return h.length > 0 && h.filter((w) => own.has(w)).length / h.length >= 0.8;
+}
 // Whether written-down words are the answer's own, as a speech-to-text writes an echo: mostly its
 // words, or close to some stretch of it letter by letter (MEASURED 18/12: its echo came back as
 // "vuole tentativa più leggera" for "vuoi un'alternativa più leggera").
@@ -3498,6 +3547,8 @@ async function recordAndTranscribe(quiet, onText) {
       voiceStatus("", false);
       if (!ok) { showVoiceState(talking ? "🎙 Listening" : "", false, 0); add("err", "Speech to text did not work: " + (d.error || status)); return; }
       let said = String(d.text || "").trim();
+      // Words said over the reading that began this sentence come first (see bargeIn).
+      if (carryWords) { said = (carryWords + " " + said).trim(); carryWords = ""; }
       showVoiceState(talking ? "🎙 Listening" : "", false, 0);
       // MADE-UP WORDS: on a noise or a breath the voice models write a word nobody said (MEASURED:
       // gpt-6.3-astra "No", gemini-3.5-flash-lite "Sì", mimo "嗯", perceptron "you"). One such word
