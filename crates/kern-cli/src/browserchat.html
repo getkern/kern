@@ -1901,7 +1901,7 @@ function drawSwitchVoice(d) {
   const box = $("switchVoice");
   box.textContent = "";
   const keys = d.savedKeys || {};
-  const row = (title, opts, cur, pick) => {
+  const row = (title, opts, cur, pick, more) => {
     const h = document.createElement("div");
     h.className = "hint";
     h.style.margin = "10px 0 4px";
@@ -1916,6 +1916,15 @@ function drawSwitchVoice(d) {
       b.onclick = async () => { pick(id); await api("/api/prefs", PREFS); await refreshModel(); const r2 = await api("/api/settings"); if (r2.ok) drawSwitchVoice(r2.data); };
       r.appendChild(b);
     }
+    // ＋ the others, in Settings (keys, voices not ready yet).
+    if (more) {
+      const b = document.createElement("button");
+      b.className = "btn alt";
+      b.style.cssText = "border:1px dashed #4a5a78;background:transparent;color:#8ab4ff";
+      b.textContent = "＋ " + trWord(more);
+      b.onclick = () => { $("switcher").classList.remove("on"); if (voiceMode) setVoice(false); tab("set"); };
+      r.appendChild(b);
+    }
     box.appendChild(r);
   };
   // 👂 hears: OpenRouter's models (with its key), Gemini, OpenAI, or automatic.
@@ -1923,15 +1932,16 @@ function drawSwitchVoice(d) {
   if (keys.openrouter) for (const [id] of VOICE_PICKS) hear.push(["or:" + id, id.split("/").pop()]);
   if (keys.google) hear.push(["google", "Gemini"]);
   if (keys.openai) hear.push(["openai", "OpenAI"]);
-  if (d.parakeet) hear.push(["parakeet", "Parakeet · this computer"]);
+  // ⭐ the best measured (18/12: 20 of 20 phrases right, 0.15 s, free, nothing leaves the computer).
+  if (d.parakeet) hear.push(["parakeet", "⭐ Parakeet · this computer"]);
   const curHear = PREFS.voice === "openrouter" ? "or:" + (PREFS.voicemodel || VOICE_PICKS[0][0]) : (PREFS.voice || "auto");
   row("👂 Who hears you", hear, curHear, (id) => {
     if (id.startsWith("or:")) { PREFS.voice = "openrouter"; PREFS.voicemodel = id.slice(3); } else PREFS.voice = id;
-  });
+  }, "More ways to hear you, in Settings");
   // 🔊 reads: the voices at hand, or 🔇.
   const avail = SPEAKER_PICKS.filter(([, , needs]) => !needs || keys[needs]).map(([id, name]) => [id, name.split(" · ").slice(0, 2).join(" · ")]);
   const curRead = avail.some(([id]) => id === PREFS.speaker) ? PREFS.speaker : (avail[0] || ["computer"])[0];
-  row("🔊 Who reads the answers", avail, curRead, (id) => { PREFS.speaker = id; });
+  row("🔊 Who reads the answers", avail, curRead, (id) => { PREFS.speaker = id; }, "More voices, in Settings");
   // ⚡ How much the model thinks before it acts, as the model's service offers it (none for a model
   // on this computer). More effort: more careful steps, more time, more of your plan's limits.
   const levels = d.efforts || [];
