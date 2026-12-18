@@ -1040,6 +1040,7 @@ else
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
     "<plist version=\"1.0\"><dict><key>Label</key><string>$job</string>" \
     "<key>ProgramArguments</key><array><string>/bin/sh</string><string>$app/Contents/Resources/run-browser.sh</string><string>$kern</string><string>$log</string></array>" \
+    "<key>EnvironmentVariables</key><dict><key>PATH</key><string>$PATH</string></dict>" \
     '<key>RunAtLoad</key><true/></dict></plist>' > "$jp"
   : > "$log"
   launchctl bootout "gui/$uid/$job" 2>/dev/null
@@ -1097,6 +1098,9 @@ launchctl bootout "gui/$(id -u)/dev.getkern.browser-open" 2>/dev/null
 /// with its output in the log the app reads, and when it ends takes itself out of launchd, its file
 /// with it.
 const MAC_RUN_BROWSER: &str = r#"#!/bin/sh
+# launchd's PATH is /usr/bin:/bin: kern's Mac side needs limactl (Homebrew) on it (MEASURED 18/12:
+# without it this job ended at once and Kern Browser never started from the app).
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 "$1" browser > "$2" 2>&1 < /dev/null
 rm -f "$HOME/Library/LaunchAgents/dev.getkern.browser.plist"
 launchctl bootout "gui/$(id -u)/dev.getkern.browser" 2>/dev/null
