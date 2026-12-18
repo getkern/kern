@@ -65,6 +65,10 @@ pub enum Api {
     /// Claude Code on this computer, run by kern with the person's own subscription; it drives
     /// the browser through Playwright's MCP server and nothing else (see [`start_agent`]).
     ClaudeCode,
+    /// Codex on this computer, signed in with the person's ChatGPT plan; it drives the browser the
+    /// same way, through Playwright's MCP server only, with its shell and files turned off (see
+    /// [`start_codex`]).
+    Codex,
 }
 
 impl Api {
@@ -73,6 +77,7 @@ impl Api {
             Api::Chat => "chat",
             Api::Anthropic => "anthropic",
             Api::ClaudeCode => "claudecode",
+            Api::Codex => "codex",
         }
     }
 }
@@ -125,6 +130,13 @@ pub fn sees_images(name: &str) -> bool {
 impl Model {
     /// What the page shows: the file name of a local model (llama-server lists the path), and where.
     fn label(&self) -> String {
+        if self.api == Api::Codex {
+            return if self.name.is_empty() || self.name == "default" {
+                "ChatGPT via Codex · your plan's default, your subscription".to_string()
+            } else {
+                format!("ChatGPT via Codex · {}, your subscription", self.name)
+            };
+        }
         if self.api == Api::ClaudeCode {
             let model = self.name.strip_prefix("claude-").map(|n| {
                 // claude-opus-5-5 -> Opus 5.5
@@ -204,6 +216,7 @@ impl Model {
         let api = match s("api").as_deref() {
             Some("anthropic") => Api::Anthropic,
             Some("claudecode") => Api::ClaudeCode,
+            Some("codex") => Api::Codex,
             _ => Api::Chat,
         };
         Some(Model {
@@ -571,7 +584,9 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         mcp_port: std::sync::atomic::AtomicU16::new(0),
         mcp_cdp: std::sync::atomic::AtomicU16::new(0),
         mcp_wanted: std::sync::atomic::AtomicBool::new(
-            model.as_ref().is_some_and(|m| m.api == Api::ClaudeCode),
+            model
+                .as_ref()
+                .is_some_and(|m| matches!(m.api, Api::ClaudeCode | Api::Codex)),
         ),
         agent_at: std::sync::atomic::AtomicU64::new(0),
         started: std::time::Instant::now(),
@@ -667,7 +682,7 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         println!("Kern Browser is open in your browser: {url}");
     }
     match downloads_dir(&load_prefs()) {
-        Some(d) => println!("Downloads are saved in: {}", d.display()),
+        Some(d) => println!("Downloads are saved in: {}", shown_path(&d)),
         None => println!("Downloads stay in the isolated browser (Settings turn saving on)"),
     }
     // FOR EVERYONE, NOT ONLY THE TERMINAL'S: on a Linux desktop the first start puts Kern Browser
@@ -1012,6 +1027,12 @@ i=0
 while [ $i -lt 300 ]; do
   url=$(sed -n 's#.*\(http://127\.0\.0\.1:[0-9]*/?t=[0-9a-f]*\).*#\1#p' "$log" | head -n 1)
   if [ -n "$url" ]; then
+    # "Open the folder" in the page: kern's VM cannot open the Finder, so it says which folder in its
+    # log and this opens it, for as long as that Kern Browser runs.
+    nohup sh -c 'tail -n 0 -F "$1" 2>/dev/null | while IFS= read -r l; do
+      case "$l" in "kern: open folder "*) open "${l#kern: open folder }" ;; esac
+      kill -0 "$2" 2>/dev/null || exit 0
+    done' sh "$log" "$pid" > /dev/null 2>&1 &
     # A Chrome-family browser as an app window when there is one (voices, microphone, clipboard),
     # else Safari, else the default (MEASURED 18/12: the default here, Firefox, never loaded it).
     for b in "Google Chrome" "Microsoft Edge" "Brave Browser" "Chromium"; do
@@ -1620,6 +1641,25 @@ fn mac_home_in(mounts: &str) -> Option<std::path::PathBuf> {
     })
 }
 
+/// A folder as the person's own system names it: on Windows `/mnt/c/Users/x` is `C:\\Users\\x`.
+fn shown_path(p: &std::path::Path) -> String {
+    let t = p.to_string_lossy();
+    if crate::localmodel::host_os() == "windows" {
+        if let Some(rest) = t.strip_prefix("/mnt/") {
+            let mut parts = rest.splitn(2, '/');
+            let drive = parts.next().unwrap_or_default();
+            if drive.len() == 1 {
+                return format!(
+                    "{}:\\{}",
+                    drive.to_ascii_uppercase(),
+                    parts.next().unwrap_or_default().replace('/', "\\")
+                );
+            }
+        }
+    }
+    t.into_owned()
+}
+
 fn downloads_dir(prefs: &str) -> Option<std::path::PathBuf> {
     let chosen = kern_common::json::parse(prefs)
         .ok()
@@ -1632,7 +1672,15 @@ fn downloads_dir(prefs: &str) -> Option<std::path::PathBuf> {
     if chosen == "off" {
         return None;
     }
-    if chosen.starts_with('/') {
+    // A folder chosen inside kern's WSL or VM is one the person cannot see (MEASURED 18/12 on
+    // Windows 11: "/home/kern/Downloads/Kern Browser" was kept from a test): only one on their own
+    // disk counts there.
+    let visible = match crate::localmodel::host_os() {
+        "windows" => chosen.starts_with("/mnt/"),
+        "mac" => chosen.starts_with("/Users/"),
+        _ => true,
+    };
+    if chosen.starts_with('/') && visible {
         return Some(std::path::PathBuf::from(chosen));
     }
     // ON A MAC the VM's home is not the person's: their Mac home is mounted in the VM at the same
@@ -1885,6 +1933,49 @@ pub fn find_claude_code() -> Option<std::path::PathBuf> {
     found.pop()
 }
 
+/// The `codex` binary on this computer, when it is signed in (its `auth.json`): on PATH or where
+/// npm and its installer put it.
+pub fn find_codex() -> Option<std::path::PathBuf> {
+    let exec = |p: &std::path::Path| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    let home = std::path::PathBuf::from(env_value("HOME")?);
+    let codex_home = env_value("CODEX_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"));
+    if !codex_home.join("auth.json").is_file() {
+        return None;
+    }
+    if let Some(path) = env_value("PATH") {
+        for dir in path.split(':').filter(|d| !d.is_empty()) {
+            let c = std::path::Path::new(dir).join("codex");
+            if exec(&c) {
+                return Some(c);
+            }
+        }
+    }
+    [
+        home.join(".local/bin/codex"),
+        home.join(".npm-global/bin/codex"),
+        std::path::PathBuf::from("/usr/local/bin/codex"),
+    ]
+    .into_iter()
+    .find(|c| exec(c))
+}
+
+/// Codex as the model, `name` its model choice (`default`: the plan's own).
+fn codex_model(name: &str) -> Option<Model> {
+    find_codex().map(|p| Model {
+        provider: "codex".into(),
+        api: Api::Codex,
+        base: p.display().to_string(),
+        name: name.into(),
+        key: None,
+        vision: true,
+    })
+}
+
 /// Claude Code as the model, `name` its model choice (`default`, `sonnet`, `opus`).
 fn claude_code_model(name: &str) -> Option<Model> {
     find_claude_code().map(|p| Model {
@@ -1990,7 +2081,7 @@ fn auth_headers(key: Option<&str>) -> Vec<String> {
 /// The headers a model's server needs, the key among them.
 fn model_headers(m: &Model) -> Vec<String> {
     match m.api {
-        Api::Chat | Api::ClaudeCode => auth_headers(m.key.as_deref()),
+        Api::Chat | Api::ClaudeCode | Api::Codex => auth_headers(m.key.as_deref()),
         Api::Anthropic => {
             let mut h = vec![
                 format!("anthropic-version: {ANTHROPIC_VERSION}"),
@@ -2009,8 +2100,8 @@ fn relay(m: &Model, body: &str) -> Result<String, String> {
     let path = match m.api {
         Api::Chat => "/chat/completions",
         Api::Anthropic => "/messages",
-        Api::ClaudeCode => {
-            return Err("Claude Code runs through the agent, not the chat relay".into())
+        Api::ClaudeCode | Api::Codex => {
+            return Err("Claude Code and Codex run through the agent, not the chat relay".into())
         }
     };
     let headers = model_headers(m);
@@ -2047,6 +2138,7 @@ fn test_model(m: &Model) -> Result<String, String> {
 fn effort_levels(m: &Model) -> &'static [&'static str] {
     match (m.api, m.provider.as_str()) {
         (Api::ClaudeCode | Api::Anthropic, _) => &["low", "medium", "high", "xhigh", "max"],
+        (Api::Codex, _) => &["low", "medium", "high"],
         (Api::Chat, "openai" | "google" | "openrouter") => &["low", "medium", "high"],
         _ => &[],
     }
@@ -2075,7 +2167,7 @@ fn with_effort(m: &Model, body: &str, effort: &str) -> String {
             kern_common::json_str(effort)
         ),
         (Api::Chat, _) => format!("\"reasoning_effort\":{}", kern_common::json_str(effort)),
-        (Api::ClaudeCode, _) => return body.to_string(),
+        (Api::ClaudeCode | Api::Codex, _) => return body.to_string(),
     };
     match body.trim_start().strip_prefix('{') {
         Some(rest) if rest.trim_start().starts_with('}') => format!("{{{field}}}"),
@@ -2118,6 +2210,10 @@ fn quick_model(ctx: &Ctx) -> Option<Model> {
         });
     }
     let m = ctx.model()?;
+    // Codex is not asked small questions: the page's own rules judge.
+    if m.api == Api::Codex {
+        return None;
+    }
     if m.api == Api::ClaudeCode {
         return Some(Model {
             name: "claude-haiku-5-5".into(),
@@ -2183,6 +2279,9 @@ fn judge_heard(m: &Model, reading: &str, heard: &str) -> Result<(String, String)
 
 /// One short question to the model, its text answer.
 fn ask_model(m: &Model, prompt: &str, max_tokens: u32) -> Result<String, String> {
+    if m.api == Api::Codex {
+        return Err("Codex answers through the agent only".into());
+    }
     if m.api == Api::ClaudeCode {
         let out = Command::new(&m.base)
             .args(["-p", prompt, "--tools", "", "--strict-mcp-config"])
@@ -2209,7 +2308,7 @@ fn ask_model(m: &Model, prompt: &str, max_tokens: u32) -> Result<String, String>
             kern_common::json_str(prompt),
             max_tokens.max(16)
         ),
-        Api::Anthropic | Api::ClaudeCode => format!(
+        Api::Anthropic | Api::ClaudeCode | Api::Codex => format!(
             "{{\"model\":{},\"max_tokens\":{},\"messages\":[{{\"role\":\"user\",\"content\":{}}}]}}",
             kern_common::json_str(&m.name),
             max_tokens.max(1024),
@@ -2228,7 +2327,7 @@ fn ask_model(m: &Model, prompt: &str, max_tokens: u32) -> Result<String, String>
             .and_then(|c| c.get("content"))
             .and_then(|c| c.as_str())
             .map(str::to_string),
-        Api::ClaudeCode => None,
+        Api::ClaudeCode | Api::Codex => None,
         Api::Anthropic => v.get("content").and_then(|c| c.as_array()).map(|blocks| {
             blocks
                 .iter()
@@ -2603,6 +2702,12 @@ fn model_from_settings(
         "claudecode" => {
             let m = claude_code_model(&name).ok_or(
                 "Claude Code was not found on this computer; install it from claude.com/code",
+            )?;
+            return Ok(m);
+        }
+        "codex" => {
+            let m = codex_model(&name).ok_or(
+                "Codex was not found here, or not signed in: install it (npm i -g @openai/codex) and run: codex login",
             )?;
             return Ok(m);
         }
@@ -3152,7 +3257,7 @@ fn settings_view(ctx: &Ctx) -> String {
     let voice = find_voice(model.as_ref(), &ctx.keys(), &ctx.voice_pref())
         .map_or_else(|| "null".to_string(), |v| kern_common::json_str(&v.label));
     format!(
-        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"chromeHere\":{},\"speaker\":{},\"geminiVoice\":{},\"claudeCode\":{},\"ollama\":{},\"parakeet\":{},\"efforts\":[{}],\"prefs\":{},\"savedKeys\":{{{}}}}}",
+        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"chromeHere\":{},\"speaker\":{},\"geminiVoice\":{},\"claudeCode\":{},\"codex\":{},\"ollama\":{},\"parakeet\":{},\"efforts\":[{}],\"prefs\":{},\"savedKeys\":{{{}}}}}",
         model
             .as_ref()
             .map_or_else(|| "null".to_string(), Model::view_json),
@@ -3170,6 +3275,7 @@ fn settings_view(ctx: &Ctx) -> String {
         },
         !speakers(ctx).is_empty(),
         find_claude_code().is_some(),
+        find_codex().is_some(),
         ollama_installed(),
         crate::localvoice::installed(),
         model
@@ -3801,6 +3907,9 @@ fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), S
         run.done = true;
         return Ok(());
     }
+    if m.api == Api::Codex {
+        return start_codex(ctx, m, goal, language);
+    }
     ctx.agent_at
         .store(ctx.started.elapsed().as_secs(), Ordering::Release);
     ctx.mcp_wanted.store(true, Ordering::Release);
@@ -3923,6 +4032,270 @@ fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), S
         run.done = true;
     });
     Ok(())
+}
+
+/// The rules both agents get, with the person's search engine and language.
+fn agent_rules(ctx: &Ctx, language: &str) -> String {
+    let mut rules = AGENT_RULES.to_string();
+    if let Some(url) = search_url(&ctx.search_pref()) {
+        rules.push_str(&format!(" To search the web, open {url}<your words> (the search engine the user chose); do not type searches into the address bar."));
+    }
+    if !language.is_empty() {
+        rules.push_str(&format!(" Answer in {language}."));
+    }
+    rules
+}
+
+/// A TOML string for `codex -c key=value`.
+fn toml_str(s: &str) -> String {
+    kern_common::json_str(s)
+}
+
+/// Start Codex on `goal`, signed in with the person's ChatGPT plan, driving the browser at the
+/// kept Playwright server (or one of its own). THE BROWSER ONLY: its shell and command tools are
+/// turned off, its sandbox is read-only, it works in an empty folder, its own browser and
+/// computer use are off, and only the browser tools Claude Code gets are enabled
+/// ([`AGENT_TOOLS`], [`AGENT_TOOLS_REFUSED`] refused).
+fn start_codex(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    ctx.agent_at
+        .store(ctx.started.elapsed().as_secs(), Ordering::Release);
+    ctx.mcp_wanted.store(true, Ordering::Release);
+    let cdp = ctx.cdp_port.load(Ordering::Acquire);
+    let kept = ctx.mcp_port.load(Ordering::Acquire);
+    let list = |names: &[&str]| {
+        format!(
+            "[{}]",
+            names
+                .iter()
+                .map(|t| toml_str(t))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
+    let mut cmd = Command::new(&m.base);
+    cmd.arg("exec");
+    let session = lock_agent(&ctx.agent).session.clone();
+    let mut conf: Vec<String> = Vec::new();
+    if kept != 0 && ctx.mcp_cdp.load(Ordering::Acquire) == cdp {
+        conf.push(format!(
+            "mcp_servers.kern-browser.url={}",
+            toml_str(&format!("http://127.0.0.1:{kept}/mcp"))
+        ));
+    } else {
+        conf.push(format!(
+            "mcp_servers.kern-browser.command={}",
+            toml_str("npx")
+        ));
+        conf.push(format!(
+            "mcp_servers.kern-browser.args={}",
+            list(&[
+                "-y",
+                "@playwright/mcp",
+                "--cdp-endpoint",
+                &format!("http://127.0.0.1:{cdp}")
+            ])
+        ));
+    }
+    conf.push(format!(
+        "mcp_servers.kern-browser.enabled_tools={}",
+        list(AGENT_TOOLS)
+    ));
+    conf.push(format!(
+        "mcp_servers.kern-browser.disabled_tools={}",
+        list(AGENT_TOOLS_REFUSED)
+    ));
+    let effort = env_value("KERN_BROWSER_EFFORT")
+        .filter(|e| ["low", "medium", "high"].contains(&e.as_str()))
+        .or_else(|| chosen_effort(ctx, m))
+        .unwrap_or_else(|| "medium".into());
+    conf.push(format!("model_reasoning_effort={}", toml_str(&effort)));
+    conf.push(format!("approval_policy={}", toml_str("never")));
+    for c in &conf {
+        cmd.args(["-c", c]);
+    }
+    for f in [
+        "shell_tool",
+        "unified_exec",
+        "browser_use",
+        "browser_use_external",
+        "computer_use",
+        "in_app_browser",
+        "image_generation",
+        "apps",
+    ] {
+        cmd.args(["--disable", f]);
+    }
+    cmd.args(["--json", "--skip-git-repo-check", "--sandbox", "read-only"]);
+    if !m.name.is_empty() && m.name != "default" {
+        cmd.args(["-m", &m.name]);
+    }
+    let dir = agent_dir()?;
+    cmd.arg("-C").arg(&dir);
+    let prompt = format!("{}\n\n{goal}", agent_rules(ctx, language));
+    if let Some(sid) = session {
+        cmd.args(["resume", &sid]);
+    }
+    cmd.arg(&prompt);
+    let mut child = cmd
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run Codex: {e}"))?;
+    let stdout = child.stdout.take().ok_or("Codex has no output")?;
+    let stderr = child.stderr.take();
+    {
+        let mut run = lock_agent(&ctx.agent);
+        run.events.clear();
+        run.done = false;
+        run.child = Some(child);
+    }
+    let agent = Arc::clone(&ctx.agent);
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let mut answered = false;
+        let mut last_said: Option<String> = None;
+        let push = |run: &mut AgentRun, kind: &str, text: &str| {
+            run.events.push(format!(
+                "{{\"kind\":{},\"text\":{}}}",
+                kern_common::json_str(kind),
+                kern_common::json_str(text)
+            ));
+        };
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            for ev in codex_events(&line) {
+                let mut run = lock_agent(&agent);
+                match ev {
+                    CodexEvent::Thread(id) => run.session = Some(id),
+                    CodexEvent::Ready => push(&mut run, "ready", ""),
+                    CodexEvent::Step(t) => push(&mut run, "step", &t),
+                    CodexEvent::Thought(t) => push(&mut run, "thought", &t),
+                    // What it says: the last one is the answer, the ones before are its thinking.
+                    CodexEvent::Said(t) => {
+                        if let Some(prev) = last_said.replace(t) {
+                            push(
+                                &mut run,
+                                "thought",
+                                &prev.chars().take(300).collect::<String>(),
+                            );
+                        }
+                    }
+                    CodexEvent::Done => {
+                        if let Some(t) = last_said.take() {
+                            answered = true;
+                            push(&mut run, "answer", &t);
+                        }
+                    }
+                    CodexEvent::Failed(t) => {
+                        answered = true;
+                        push(&mut run, "error", &t);
+                    }
+                }
+            }
+        }
+        let mut err = String::new();
+        if let Some(mut e) = stderr {
+            let _ = e.read_to_string(&mut err);
+        }
+        let mut run = lock_agent(&agent);
+        if let Some(mut c) = run.child.take() {
+            let _ = c.wait();
+        }
+        if !answered && !run.done {
+            if let Some(t) = last_said.take() {
+                push(&mut run, "answer", &t);
+            } else {
+                let why = err.trim();
+                let why = if why.is_empty() {
+                    "Codex ended without an answer".to_string()
+                } else {
+                    clip(why).to_string()
+                };
+                push(&mut run, "error", &why);
+            }
+        }
+        run.done = true;
+    });
+    Ok(())
+}
+
+enum CodexEvent {
+    Thread(String),
+    Ready,
+    Step(String),
+    Thought(String),
+    Said(String),
+    Done,
+    Failed(String),
+}
+
+/// What one line of `codex exec --json` says: its thread, a browser tool it calls (a step), what it
+/// says, the end of the turn, or a failure.
+fn codex_events(line: &str) -> Vec<CodexEvent> {
+    let Ok(v) = kern_common::json::parse(line) else {
+        return Vec::new();
+    };
+    let s = |x: &kern_common::json::Value, k: &str| {
+        x.get(k).and_then(|y| y.as_str()).map(str::to_string)
+    };
+    let mut out = Vec::new();
+    match s(&v, "type").as_deref() {
+        Some("thread.started") => {
+            if let Some(id) = s(&v, "thread_id") {
+                out.push(CodexEvent::Thread(id));
+            }
+        }
+        Some("turn.started") => out.push(CodexEvent::Ready),
+        Some("turn.completed") => out.push(CodexEvent::Done),
+        Some("turn.failed") => out.push(CodexEvent::Failed(
+            v.get("error")
+                .and_then(|e| s(e, "message"))
+                .unwrap_or_else(|| "Codex stopped".into()),
+        )),
+        Some("error") => out.push(CodexEvent::Failed(
+            s(&v, "message").unwrap_or_else(|| "Codex stopped".into()),
+        )),
+        Some(kind @ ("item.started" | "item.completed")) => {
+            let Some(item) = v.get("item") else {
+                return out;
+            };
+            match s(item, "type").as_deref() {
+                Some("mcp_tool_call") if kind == "item.started" => {
+                    let tool = s(item, "tool").unwrap_or_default();
+                    let short = tool.trim_start_matches("browser_").replace('_', " ");
+                    let args = item.get("arguments");
+                    let detail = ["url", "element", "text", "key", "ref"]
+                        .iter()
+                        .find_map(|k| args.and_then(|a| s(a, k)))
+                        .unwrap_or_default();
+                    out.push(CodexEvent::Step(
+                        format!("{short} {}", clip(&detail)).trim().to_string(),
+                    ));
+                }
+                Some("reasoning") if kind == "item.completed" => {
+                    if let Some(t) = s(item, "text").filter(|t| !t.trim().is_empty()) {
+                        out.push(CodexEvent::Thought(t.trim().chars().take(300).collect()));
+                    }
+                }
+                Some("agent_message") if kind == "item.completed" => {
+                    if let Some(t) = s(item, "text").filter(|t| !t.trim().is_empty()) {
+                        out.push(CodexEvent::Said(t.trim().to_string()));
+                    }
+                }
+                Some("error") => {
+                    if let Some(t) = s(item, "message") {
+                        out.push(CodexEvent::Thought(t));
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 /// Stop a Claude Code run at once.
@@ -4474,10 +4847,7 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 json,
                 &format!(
                     "{{\"dir\":{}}}",
-                    dir.map_or_else(
-                        || "null".into(),
-                        |d| kern_common::json_str(&d.to_string_lossy())
-                    )
+                    dir.map_or_else(|| "null".into(), |d| kern_common::json_str(&shown_path(&d)))
                 ),
             )
         }
@@ -4489,7 +4859,16 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
             match downloads_dir(&prefs) {
                 Some(dir) => {
                     let _ = std::fs::create_dir_all(&dir);
-                    let opened = crate::browsercli::open_in_browser(&dir.to_string_lossy());
+                    // On Windows kern.exe opens it (this distro may not start Windows programs): it
+                    // reads this line on kern's output.
+                    // On the Mac its app does, the same way (kern's VM cannot open the Finder).
+                    let opened = if matches!(crate::localmodel::host_os(), "windows" | "mac") {
+                        println!("kern: open folder {}", dir.display());
+                        let _ = std::io::stdout().flush();
+                        true
+                    } else {
+                        crate::browsercli::open_in_browser(&dir.to_string_lossy())
+                    };
                     respond(&mut s, "200 OK", json, &format!("{{\"opened\":{opened}}}"))
                 }
                 None => respond(
@@ -4773,7 +5152,10 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         }
         // Claude Code: start a goal, read what it did so far, stop it.
         ("POST", "/api/agent/start") if header_ok => {
-            let Some(model) = ctx.model().filter(|m| m.api == Api::ClaudeCode) else {
+            let Some(model) = ctx
+                .model()
+                .filter(|m| matches!(m.api, Api::ClaudeCode | Api::Codex))
+            else {
                 return respond(
                     &mut s,
                     "409 Conflict",

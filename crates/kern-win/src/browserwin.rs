@@ -102,6 +102,21 @@ pub fn page_link(line: &str) -> Option<&str> {
     url.contains("/?t=").then_some(url)
 }
 
+/// `/mnt/c/Users/x` as Windows names it (`C:\\Users\\x`); `None` for a folder only WSL has.
+pub fn windows_path(wsl: &str) -> Option<String> {
+    let rest = wsl.strip_prefix("/mnt/")?;
+    let mut parts = rest.splitn(2, '/');
+    let drive = parts.next()?;
+    if drive.len() != 1 || !drive.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(format!(
+        "{}:\\{}",
+        drive.to_ascii_uppercase(),
+        parts.next().unwrap_or_default().replace('/', "\\")
+    ))
+}
+
 /// Windows' Chrome, else Edge (on every Windows 11), as an app window, maximized; else the default
 /// browser.
 fn open_page(url: &str) {
@@ -172,6 +187,19 @@ pub fn forward_chat(wsl_argv: &[String]) -> std::io::Result<std::process::ExitSt
         let mut opened = false;
         let mut stdout = std::io::stdout();
         for line in BufReader::new(out).lines().map_while(Result::ok) {
+            // "Open the folder" in the page: kern in WSL may not start Windows programs, so it says
+            // which folder on this line and Explorer opens it here.
+            if let Some(path) = line.strip_prefix("kern: open folder ") {
+                if let Some(win) = windows_path(path) {
+                    let _ = Command::new("explorer.exe")
+                        .arg(win)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn();
+                }
+                continue;
+            }
             let _ = writeln!(stdout, "{line}");
             let _ = stdout.flush();
             if !opened {
@@ -210,6 +238,15 @@ mod tests {
         );
         assert_eq!(page_link("kern ps lists it"), None);
         assert_eq!(page_link("desktop at http://127.0.0.1:6080/vnc.html"), None);
+    }
+
+    #[test]
+    fn a_wsl_folder_is_named_as_windows_names_it() {
+        assert_eq!(
+            windows_path("/mnt/c/Users/apoli/Downloads/Kern Browser").as_deref(),
+            Some("C:\\Users\\apoli\\Downloads\\Kern Browser")
+        );
+        assert_eq!(windows_path("/home/kern/Downloads"), None);
     }
 
     #[test]

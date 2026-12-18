@@ -2615,8 +2615,11 @@ async function drawDownloads() {
 }
 $("dlOpen").onclick = () => api("/api/downloads/open", {});
 $("dlSave").onclick = async () => {
-  const v = $("dlPath").value.trim();
-  if (!v.startsWith("/")) { $("dlBox").textContent = "Write a full path, starting with /"; return; }
+  let v = $("dlPath").value.trim();
+  // A Windows folder (C:\Users\...) as kern reaches it from WSL (/mnt/c/Users/...).
+  const win = v.match(/^([A-Za-z]):[\\/](.*)$/);
+  if (win) v = "/mnt/" + win[1].toLowerCase() + "/" + win[2].replace(/\\/g, "/");
+  if (!v.startsWith("/")) { $("dlBox").textContent = trWord("Write a full path, starting with / (or C:\\ on Windows)"); return; }
   PREFS.downloads = v; await api("/api/prefs", PREFS); drawDownloads();
 };
 $("dlOff").onclick = async () => {
