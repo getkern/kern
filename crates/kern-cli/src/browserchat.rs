@@ -385,9 +385,12 @@ fn install_launcher(quiet: bool) -> Result<i32, Error> {
         {
             let _ = std::fs::remove_file(m);
         }
-        install_windows_shortcut();
-        println!("Kern Browser is in the Windows Start menu (it starts `kern.exe browser`).");
-        return Ok(0);
+        if install_windows_shortcut() {
+            println!("Kern Browser is in the Windows Start menu (it starts `kern.exe browser`).");
+            return Ok(0);
+        }
+        eprintln!("kern: the Windows shortcut could not be made from here (Windows programs do not start from this session); `kern browser` makes it at its next start from your desktop");
+        return Ok(1);
     }
     if let Some(mac) = mac_home() {
         let _ = std::fs::remove_file(
@@ -708,7 +711,9 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     // a Start menu shortcut made through Windows' PowerShell, in the background (it takes about a
     // second, once); an app in the Mac's ~/Applications that opens the page in the Mac's browser.
     if crate::localmodel::host_os() == "windows" {
-        std::thread::spawn(install_windows_shortcut);
+        std::thread::spawn(|| {
+            install_windows_shortcut();
+        });
     }
     if let Some(mac) = mac_home() {
         install_mac_app(&mac);
@@ -1050,13 +1055,13 @@ fn wsl_path(win: &str) -> Option<std::path::PathBuf> {
 /// Under WSL: "Kern Browser" in the Windows Start menu, starting `kern.exe browser` with its
 /// icon. Made through Windows' own PowerShell (WSL's interop); once (a marker in kern's cache),
 /// again when the icon changed. Quiet: a computer where it cannot be made keeps the terminal way.
-fn install_windows_shortcut() {
+fn install_windows_shortcut() -> bool {
     const PS: &str = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
     let ico = ico_bytes();
     let marker = crate::kern_xdg_root("XDG_CACHE_HOME", ".cache")
         .map(|d| d.join(format!("windows-shortcut-{}", ico.len())));
     if marker.as_ref().is_some_and(|m| m.exists()) {
-        return;
+        return true;
     }
     let ps = |script: &str| {
         Command::new(PS)
@@ -1071,21 +1076,21 @@ fn install_windows_shortcut() {
     let Some(where_) = ps(
         "Write-Output $env:LOCALAPPDATA; Write-Output ([Environment]::GetFolderPath('Programs'))",
     ) else {
-        return;
+        return false;
     };
     let mut lines = where_.lines().map(|l| l.trim().to_string());
     let (Some(local), Some(programs)) = (lines.next(), lines.next()) else {
-        return;
+        return false;
     };
     let exe = format!("{local}\\kern\\kern.exe");
     let ico_win = format!("{local}\\kern\\kern-browser.ico");
     let lnk = format!("{programs}\\Kern Browser.lnk");
     // Only where kern.exe is (the Windows installer's place).
     if !wsl_path(&exe).is_some_and(|p| p.is_file()) {
-        return;
+        return false;
     }
     if wsl_path(&ico_win).is_none_or(|p| std::fs::write(p, &ico).is_err()) {
-        return;
+        return false;
     }
     let q = |s: &str| s.replace('\'', "''");
     let made = ps(&format!(
@@ -1095,11 +1100,13 @@ fn install_windows_shortcut() {
         q(&exe),
         q(&ico_win)
     ));
-    if made.is_some() {
+    let there = made.is_some() && wsl_path(&lnk).is_some_and(|p| p.is_file());
+    if there {
         if let Some(m) = marker {
             let _ = std::fs::write(m, "");
         }
     }
+    there
 }
 
 /// The Mac app's script: starts `kern browser` (in kern's VM) and opens its page in the Mac's
