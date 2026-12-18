@@ -780,6 +780,28 @@ function islandBox(x, y, w, h) {
   x = Math.max(4, Math.min(x, area.width - w - 4));
   y = Math.max(4, Math.min(y, area.height - h - 4));
   Object.assign(vo.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px" });
+  // MEASURED, NOT ESTIMATED (Windows 11, 1280x800, 18/12: at its estimated smallest, "Open the
+  // settings" and the full-screen button were outside it): what still sticks out makes it that much
+  // wider or taller, within the room. The history scrolls, so only its width counts.
+  for (let pass = 0; pass < 3; pass++) {
+    const r = vo.getBoundingClientRect();
+    const log = $("log");
+    let right = r.right, bottom = r.bottom;
+    for (const el of vo.querySelectorAll("*")) {
+      if (!el.offsetParent) continue;
+      const q = el.getBoundingClientRect();
+      if (!q.width || !q.height) continue;
+      right = Math.max(right, q.right);
+      if (!(log && log.contains(el) && el !== log)) bottom = Math.max(bottom, q.bottom);
+    }
+    const dw = Math.ceil(right - r.right), dh = Math.ceil(bottom - r.bottom);
+    if (dw <= 1 && dh <= 1) break;
+    w = Math.min(w + Math.max(0, dw) + 4, area.width - 8);
+    h = Math.min(h + Math.max(0, dh) + 4, area.height - 8);
+    x = Math.max(4, Math.min(x, area.width - w - 4));
+    y = Math.max(4, Math.min(y, area.height - h - 4));
+    Object.assign(vo.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px" });
+  }
   return [x, y, w, h].map(Math.round);
 }
 function applyDock() {
@@ -1262,6 +1284,9 @@ function explain(raw) {
     [/HTTP 429|rate_limit|rate limit|too many requests/i, "Too many requests right now. Wait a minute, then try again.", null, null],
     [/HTTP 404|not_found_error|model.*(not found|does not exist)|unknown model/i, "This service does not know that model name. Choose another model.", null, null],
     [/HTTP 5\d\d|overloaded/i, "The AI service is busy or down for a moment. Try again shortly.", null, null],
+    // The isolated browser, not the AI (MEASURED 18/12: "could not reach the browser's DevTools" was
+    // said as "the AI could not be reached", and sent the person to check the wrong thing).
+    [/browser's DevTools|browser's page list|browser has no page|browser closed the connection/i, "The isolated browser is not answering: it may still be starting. Wait a few seconds and ask again; if it says so again, quit Kern Browser (⏻) and start it again.", null, null],
     [/could not reach|Connection refused|timed out/i, "The AI could not be reached. Check that it is running (for a model on this computer) or that you are online.", null, null],
   ];
   for (const [re, msg, link, linkText] of cases) if (re.test(t)) return { msg, link, linkText, raw: t };
@@ -2220,7 +2245,18 @@ async function pages() {
 }
 async function connect(target) {
   if (!target && ws && ws.readyState === WebSocket.OPEN) return;
-  await connectSocket(target);
+  // THE BROWSER MAY STILL BE STARTING (MEASURED 18/12 on a Mac: the page was there at once, the
+  // isolated browser in kern's VM a while later, and the first request failed): tried again for a
+  // minute before it counts as an error.
+  for (let i = 0; ; i++) {
+    try {
+      await connectSocket(target);
+      break;
+    } catch (e) {
+      if (target || i >= 30 || stopAsked) throw e;
+      await sleep(2000);
+    }
+  }
   await cdp("Input.setInterceptDrags", { enabled: true }).catch(() => {});
 }
 async function connectSocket(target) {
