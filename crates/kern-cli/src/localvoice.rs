@@ -37,7 +37,10 @@ fn idle_stop() -> u64 {
 }
 
 fn now_secs() -> u64 {
-    EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs()
+    EPOCH
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs()
 }
 
 /// It was used (or is about to be): the idle stop counts from now.
@@ -63,7 +66,10 @@ static WANTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0)
 /// Choose the model ("parakeet" or "whisper"; anything else is Parakeet). A box running another
 /// one is started again with it at its next start.
 pub fn set_model(name: &str) {
-    WANTED.store(u8::from(name == "whisper"), std::sync::atomic::Ordering::Release);
+    WANTED.store(
+        u8::from(name == "whisper"),
+        std::sync::atomic::Ordering::Release,
+    );
 }
 
 /// The chosen model's name, as the box knows it.
@@ -124,7 +130,11 @@ fn box_status() -> Option<kern_common::json::Value> {
 /// Whether it can hear now.
 pub fn ready() -> bool {
     box_status()
-        .and_then(|v| v.get("state").and_then(|s| s.as_str()).map(|s| s == "ready"))
+        .and_then(|v| {
+            v.get("state")
+                .and_then(|s| s.as_str())
+                .map(|s| s == "ready")
+        })
         .unwrap_or(false)
 }
 
@@ -134,7 +144,12 @@ pub fn status_json() -> String {
     let running = running();
     let (state, detail, bytes, of) = match box_status().filter(|_| running) {
         Some(v) => {
-            let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+            let s = |k: &str| {
+                v.get(k)
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .to_string()
+            };
             let n = |k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0) as u64;
             (s("state"), s("detail"), n("bytes"), n("of"))
         }
@@ -164,7 +179,12 @@ fn kern(argv: &[&str]) -> Result<(i32, String), String> {
         .args(argv)
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| format!("running kern {}: {e}", argv.first().copied().unwrap_or_default()))?;
+        .map_err(|e| {
+            format!(
+                "running kern {}: {e}",
+                argv.first().copied().unwrap_or_default()
+            )
+        })?;
     Ok((
         out.status.code().unwrap_or(1),
         String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -221,7 +241,8 @@ fn run_argv() -> Vec<String> {
 pub fn start(owner: u32) -> Result<(), String> {
     touch();
     // Running the chosen model: nothing to do. Another one: started again with this one.
-    let runs = box_status().and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string));
+    let runs =
+        box_status().and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string));
     if running() && runs.as_deref() == Some(model()) {
         return Ok(());
     }
@@ -284,7 +305,11 @@ pub fn remove() -> Result<(), String> {
     if code == 0 {
         Ok(())
     } else {
-        Err(err.lines().last().unwrap_or("kern volume rm failed").to_string())
+        Err(err
+            .lines()
+            .last()
+            .unwrap_or("kern volume rm failed")
+            .to_string())
     }
 }
 
@@ -306,7 +331,11 @@ mod tests {
         ] {
             assert!(a.contains(want), "{want} missing in {a}");
         }
-        let published: Vec<&str> = a.split(" -p ").skip(1).map(|r| r.split(' ').next().unwrap_or("")).collect();
+        let published: Vec<&str> = a
+            .split(" -p ")
+            .skip(1)
+            .map(|r| r.split(' ').next().unwrap_or(""))
+            .collect();
         assert_eq!(published.len(), 1);
         assert!(published.iter().all(|p| p.starts_with("127.0.0.1:")));
     }

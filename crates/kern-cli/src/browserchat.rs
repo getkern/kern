@@ -341,7 +341,8 @@ fn install_launcher(quiet: bool) -> Result<i32, Error> {
         }
         return Ok(1);
     }
-    let home = env_value("HOME").ok_or_else(|| Error::Cli("browser --launcher: no home directory".into()))?;
+    let home = env_value("HOME")
+        .ok_or_else(|| Error::Cli("browser --launcher: no home directory".into()))?;
     let data = env_value("XDG_DATA_HOME")
         .filter(|d| d.starts_with('/'))
         .unwrap_or_else(|| format!("{home}/.local/share"));
@@ -353,25 +354,31 @@ fn install_launcher(quiet: bool) -> Result<i32, Error> {
     let kern = which_kern().unwrap_or(exe);
     let kern = kern.display().to_string();
     if kern.contains(['\n', '"', '%']) {
-        return Err(Error::Cli(format!("browser --launcher: kern's path {kern:?} cannot go in a launcher")));
+        return Err(Error::Cli(format!(
+            "browser --launcher: kern's path {kern:?} cannot go in a launcher"
+        )));
     }
     for d in [&apps, &icons] {
         std::fs::create_dir_all(d).map_err(|e| Error::Sandbox(format!("{}: {e}", d.display())))?;
     }
     let icon = icons.join("kern-browser.png");
-    std::fs::write(&icon, LAUNCHER_ICON).map_err(|e| Error::Sandbox(format!("{}: {e}", icon.display())))?;
+    std::fs::write(&icon, LAUNCHER_ICON)
+        .map_err(|e| Error::Sandbox(format!("{}: {e}", icon.display())))?;
     let entry = apps.join("kern-browser.desktop");
     let text = format!(
         "[Desktop Entry]\nType=Application\nName=Kern Browser\nComment=An isolated browser and an AI that drives it\n\
          Exec=\"{kern}\" browser\nIcon={}\nTerminal=false\nCategories=Network;WebBrowser;\nStartupNotify=false\n",
         icon.display()
     );
-    std::fs::write(&entry, text).map_err(|e| Error::Sandbox(format!("{}: {e}", entry.display())))?;
+    std::fs::write(&entry, text)
+        .map_err(|e| Error::Sandbox(format!("{}: {e}", entry.display())))?;
     if quiet {
         println!("Kern Browser is now also in your applications: next time, just click its icon.");
         return Ok(0);
     }
-    println!("Kern Browser is in your applications: look for its icon (it starts `{kern} browser`).");
+    println!(
+        "Kern Browser is in your applications: look for its icon (it starts `{kern} browser`)."
+    );
     println!("Without a terminal it closes with ⏻ Quit in its panel; a second click shows its window again.");
     println!("Remove: rm {} {}", entry.display(), icon.display());
     Ok(0)
@@ -384,7 +391,9 @@ fn which_kern() -> Option<std::path::PathBuf> {
         .split(':')
         .filter(|d| d.starts_with('/'))
         .map(|d| std::path::Path::new(d).join("kern"))
-        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+        .find(|p| {
+            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
 }
 
 /// The page's port when none is asked for: fixed, so the browser remembers its permissions.
@@ -553,9 +562,8 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
                     .map_err(|e| Error::Cli(format!("browser: --downloads: {e}")))?
                     .join(p)
             };
-            std::fs::create_dir_all(&abs).map_err(|e| {
-                Error::Cli(format!("browser: --downloads {}: {e}", abs.display()))
-            })?;
+            std::fs::create_dir_all(&abs)
+                .map_err(|e| Error::Cli(format!("browser: --downloads {}: {e}", abs.display())))?;
             abs.to_string_lossy().into_owned()
         };
         let mut prefs = kern_common::json::parse(&load_prefs())
@@ -598,8 +606,12 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     // in the applications (an icon); after that a click starts it. Made once, never overwritten.
     let has_desktop = env_value("DISPLAY").is_some() || env_value("WAYLAND_DISPLAY").is_some();
     let entry_there = env_value("HOME").is_some_and(|h| {
-        let data = env_value("XDG_DATA_HOME").filter(|d| d.starts_with('/')).unwrap_or(format!("{h}/.local/share"));
-        std::path::Path::new(&data).join("applications/kern-browser.desktop").exists()
+        let data = env_value("XDG_DATA_HOME")
+            .filter(|d| d.starts_with('/'))
+            .unwrap_or(format!("{h}/.local/share"));
+        std::path::Path::new(&data)
+            .join("applications/kern-browser.desktop")
+            .exists()
     });
     if has_desktop && !entry_there {
         let _ = install_launcher(true);
@@ -655,7 +667,9 @@ fn chat_window_alive(box_pid: i32) -> bool {
             [watch, name, pid, start, watched]
                 if *watch == b"__watch"
                     && *name == CHAT_BROWSER.as_bytes()
-                    && std::str::from_utf8(watched).ok().and_then(|p| p.parse::<i32>().ok())
+                    && std::str::from_utf8(watched)
+                        .ok()
+                        .and_then(|p| p.parse::<i32>().ok())
                         == Some(box_pid) =>
             {
                 let pid = std::str::from_utf8(pid)
@@ -686,7 +700,10 @@ fn keep_browser(ctx: &Ctx, v: &crate::browsercli::Verb, origin: &str) {
         }
         misses += 1;
         // Two misses in a row, and the box itself gone: a busy browser is not an ended one.
-        if misses < 2 || crate::registry::find(CHAT_BROWSER).is_some_and(|b| crate::registry::is_alive(b.pid, b.starttime)) {
+        if misses < 2
+            || crate::registry::find(CHAT_BROWSER)
+                .is_some_and(|b| crate::registry::is_alive(b.pid, b.starttime))
+        {
             continue;
         }
         crate::browsercli::forget_ended(CHAT_BROWSER);
@@ -783,7 +800,9 @@ fn open_chat_window(url: &str) -> bool {
         // of the person's own Chrome came back at whatever size it last had (MEASURED by its
         // owner: tall and narrow). In its own profile the first start is told where (centred, 85%
         // of the monitor); Chrome keeps the size it is given after.
-        if let Some(dir) = crate::kern_xdg_root("XDG_CACHE_HOME", ".cache").map(|d| d.join("browser-window")) {
+        if let Some(dir) =
+            crate::kern_xdg_root("XDG_CACHE_HOME", ".cache").map(|d| d.join("browser-window"))
+        {
             let first = !dir.exists();
             let _ = std::fs::create_dir_all(&dir);
             cmd.arg(format!("--user-data-dir={}", dir.display()))
@@ -838,7 +857,11 @@ fn log_panics() {
                 std::process::id(),
                 thread.name().unwrap_or("unnamed"),
             );
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
                 let _ = f.write_all(line.as_bytes());
             }
         }
@@ -875,9 +898,13 @@ extern "C" fn log_end_signal(sig: libc::c_int) {
 /// commands; this one is a server); the signals that end it are said in the crash log.
 fn log_signals() {
     use std::os::unix::io::IntoRawFd;
-    if let Some(f) = crash_log_path()
-        .and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok())
-    {
+    if let Some(f) = crash_log_path().and_then(|p| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .ok()
+    }) {
         END_LOG_FD.store(f.into_raw_fd(), std::sync::atomic::Ordering::Release);
     }
     let handler = log_end_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
@@ -898,7 +925,6 @@ fn start_page() -> String {
     "about:blank".to_string()
 }
 
-
 /// A size for the browser's screen from this computer's largest monitor: three quarters of its
 /// width (the chat panel takes the side) and four fifths of its height. `None` where Linux lists
 /// no monitor (WSL, a VM, a server): the browser's own default then.
@@ -910,7 +936,10 @@ fn json_text(v: &kern_common::json::Value) -> String {
         Value::Bool(b) => b.to_string(),
         Value::Num(n) => n.clone(),
         Value::Str(t) => kern_common::json_str(t),
-        Value::Arr(a) => format!("[{}]", a.iter().map(json_text).collect::<Vec<_>>().join(",")),
+        Value::Arr(a) => format!(
+            "[{}]",
+            a.iter().map(json_text).collect::<Vec<_>>().join(",")
+        ),
         Value::Obj(o) => format!(
             "{{{}}}",
             o.iter()
@@ -966,7 +995,10 @@ fn window_to_set(dir: &std::path::Path, (mw, mh): (u32, u32)) -> Option<(i64, i6
         // alone: that Chrome is ended (it saves its state as it goes), then a fresh one starts.
         if let Some(p) = pid.filter(|p| std::path::Path::new(&format!("/proc/{p}")).exists()) {
             let comm = std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap_or_default();
-            if !comm.trim().starts_with("chrom") && !comm.trim().starts_with("msedge") && !comm.trim().starts_with("brave") {
+            if !comm.trim().starts_with("chrom")
+                && !comm.trim().starts_with("msedge")
+                && !comm.trim().starts_with("brave")
+            {
                 return None;
             }
             if let Ok(raw) = i32::try_from(p) {
@@ -991,13 +1023,36 @@ fn window_to_set(dir: &std::path::Path, (mw, mh): (u32, u32)) -> Option<(i64, i6
     let text = std::fs::read_to_string(&prefs).unwrap_or_default();
     let mut v = kern_common::json::parse(&text).ok();
     let path = ["browser", "app_window_placement", "127", "0", "0", "1_/"];
-    let saved = v.as_ref().and_then(|v| path.iter().try_fold(v, |node, k| node.get(k)));
-    let n = |k: &str| saved.and_then(|s| s.get(k)).and_then(|x| x.as_i64()).unwrap_or(0);
-    let maximized = saved.and_then(|s| s.get("maximized")).and_then(|x| x.as_bool()).unwrap_or(false);
-    let (sl, st, sw, sh) = (n("left"), n("top"), n("right") - n("left"), n("bottom") - n("top"));
-    let placed = saved.is_some() && !maximized && sw * 2 >= i64::from(mw) && sh * 2 >= i64::from(mh);
-    let (al, at, ar, ab) = if n("work_area_right") > n("work_area_left") && n("work_area_bottom") > n("work_area_top") {
-        (n("work_area_left"), n("work_area_top"), n("work_area_right"), n("work_area_bottom"))
+    let saved = v
+        .as_ref()
+        .and_then(|v| path.iter().try_fold(v, |node, k| node.get(k)));
+    let n = |k: &str| {
+        saved
+            .and_then(|s| s.get(k))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0)
+    };
+    let maximized = saved
+        .and_then(|s| s.get("maximized"))
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
+    let (sl, st, sw, sh) = (
+        n("left"),
+        n("top"),
+        n("right") - n("left"),
+        n("bottom") - n("top"),
+    );
+    let placed =
+        saved.is_some() && !maximized && sw * 2 >= i64::from(mw) && sh * 2 >= i64::from(mh);
+    let (al, at, ar, ab) = if n("work_area_right") > n("work_area_left")
+        && n("work_area_bottom") > n("work_area_top")
+    {
+        (
+            n("work_area_left"),
+            n("work_area_top"),
+            n("work_area_right"),
+            n("work_area_bottom"),
+        )
     } else {
         (0, 0, i64::from(mw), i64::from(mh))
     };
@@ -1039,7 +1094,11 @@ fn monitor_size() -> Option<(u32, u32)> {
         let Some((w, h)) = modes.lines().next().and_then(|m| m.split_once('x')) else {
             continue;
         };
-        let digits = |t: &str| t.chars().take_while(char::is_ascii_digit).collect::<String>();
+        let digits = |t: &str| {
+            t.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+        };
         if let (Ok(w), Ok(h)) = (digits(w).parse::<u32>(), digits(h).parse::<u32>()) {
             if best.is_none_or(|(bw, bh)| w * h > bw * bh) {
                 best = Some((w, h));
@@ -1053,8 +1112,8 @@ fn screen_fit() -> Option<String> {
     let mut best: Option<(u32, u32)> = None;
     for entry in std::fs::read_dir("/sys/class/drm").ok()?.flatten() {
         let dir = entry.path();
-        let connected = std::fs::read_to_string(dir.join("status"))
-            .is_ok_and(|st| st.trim() == "connected");
+        let connected =
+            std::fs::read_to_string(dir.join("status")).is_ok_and(|st| st.trim() == "connected");
         if !connected {
             continue;
         }
@@ -1065,7 +1124,11 @@ fn screen_fit() -> Option<String> {
             continue;
         };
         // "2560x1440" or "1920x1080i"
-        let digits = |t: &str| t.chars().take_while(char::is_ascii_digit).collect::<String>();
+        let digits = |t: &str| {
+            t.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+        };
         if let (Ok(w), Ok(h)) = (digits(w).parse::<u32>(), digits(h).parse::<u32>()) {
             if best.is_none_or(|(bw, bh)| w * h > bw * bh) {
                 best = Some((w, h));
@@ -1291,7 +1354,9 @@ fn clean_prefs(text: &str) -> Option<String> {
             c.is_alphanumeric() || " ()-_.,".contains(c)
         }),
         // Where downloads are saved on this computer (an absolute folder), or "off".
-        ok_len("downloads", 300, &|c| !c.is_control() && c != '"' && c != '\\'),
+        ok_len("downloads", 300, &|c| {
+            !c.is_control() && c != '"' && c != '\\'
+        }),
     ]
     .into_iter()
     .flatten()
@@ -1305,7 +1370,11 @@ fn clean_prefs(text: &str) -> Option<String> {
 fn downloads_dir(prefs: &str) -> Option<std::path::PathBuf> {
     let chosen = kern_common::json::parse(prefs)
         .ok()
-        .and_then(|v| v.get("downloads").and_then(|x| x.as_str()).map(str::to_string))
+        .and_then(|v| {
+            v.get("downloads")
+                .and_then(|x| x.as_str())
+                .map(str::to_string)
+        })
         .unwrap_or_default();
     if chosen == "off" {
         return None;
@@ -1316,13 +1385,18 @@ fn downloads_dir(prefs: &str) -> Option<std::path::PathBuf> {
     let home = std::path::PathBuf::from(env_value("HOME")?);
     let base = crate::kern_xdg_root("XDG_CONFIG_HOME", ".config")
         .and_then(|_| {
-            let conf = env_value("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), std::path::PathBuf::from);
+            let conf = env_value("XDG_CONFIG_HOME")
+                .map_or_else(|| home.join(".config"), std::path::PathBuf::from);
             std::fs::read_to_string(conf.join("user-dirs.dirs")).ok()
         })
         .and_then(|t| {
             t.lines()
                 .find_map(|l| l.strip_prefix("XDG_DOWNLOAD_DIR="))
-                .map(|v| v.trim().trim_matches('"').replace("$HOME", &home.to_string_lossy()))
+                .map(|v| {
+                    v.trim()
+                        .trim_matches('"')
+                        .replace("$HOME", &home.to_string_lossy())
+                })
         })
         .filter(|p| p.starts_with('/'))
         .map_or_else(|| home.join("Downloads"), std::path::PathBuf::from);
@@ -1333,13 +1407,13 @@ fn downloads_dir(prefs: &str) -> Option<std::path::PathBuf> {
 /// dot, at most 180 characters; "download" when nothing is left.
 fn safe_file_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let clean: String = last
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(180)
-        .collect();
+    let clean: String = last.chars().filter(|c| !c.is_control()).take(180).collect();
     let clean = clean.trim().trim_start_matches('.').trim().to_string();
-    if clean.is_empty() { "download".into() } else { clean }
+    if clean.is_empty() {
+        "download".into()
+    } else {
+        clean
+    }
 }
 
 /// A path in `dir` for `name` that is not taken: "name (1).ext", "name (2).ext"...
@@ -1385,11 +1459,20 @@ fn save_download(prefs: &str, guid: &str, name: &str) -> Result<std::path::PathB
         .map_err(|e| format!("kern cp: {e}"))?;
     if !out.status.success() {
         let _ = std::fs::remove_file(&part);
-        return Err(format!("could not copy it out of the browser: {}", clip(String::from_utf8_lossy(&out.stderr).trim())));
+        return Err(format!(
+            "could not copy it out of the browser: {}",
+            clip(String::from_utf8_lossy(&out.stderr).trim())
+        ));
     }
     std::fs::rename(&part, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     let _ = Command::new(&exe)
-        .args(["exec", CHAT_BROWSER, "rm", "-f", &format!("{BOX_DOWNLOADS}/{guid}")])
+        .args([
+            "exec",
+            CHAT_BROWSER,
+            "rm",
+            "-f",
+            &format!("{BOX_DOWNLOADS}/{guid}"),
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1560,11 +1643,19 @@ fn env_vision() -> Option<bool> {
 /// Whether Ollama is installed on this computer (on the PATH or where its installer puts it), running
 /// or not: the page then says how to start it instead of how to install it.
 fn ollama_installed() -> bool {
-    let on_path = env_value("PATH").is_some_and(|p| p.split(':').any(|d| std::path::Path::new(d).join("ollama").is_file()));
+    let on_path = env_value("PATH").is_some_and(|p| {
+        p.split(':')
+            .any(|d| std::path::Path::new(d).join("ollama").is_file())
+    });
     on_path
-        || ["/usr/local/bin/ollama", "/usr/bin/ollama", "/opt/homebrew/bin/ollama", "/Applications/Ollama.app"]
-            .iter()
-            .any(|p| std::path::Path::new(p).exists())
+        || [
+            "/usr/local/bin/ollama",
+            "/usr/bin/ollama",
+            "/opt/homebrew/bin/ollama",
+            "/Applications/Ollama.app",
+        ]
+        .iter()
+        .any(|p| std::path::Path::new(p).exists())
 }
 
 fn local_models() -> Vec<Model> {
@@ -1675,8 +1766,7 @@ fn relay(m: &Model, body: &str) -> Result<String, String> {
 
 /// Ask the model for one word, to tell the person their settings work.
 fn test_model(m: &Model) -> Result<String, String> {
-    ask_model(m, "Reply with the word OK.", 16)
-        .map(|s| s.chars().take(80).collect())
+    ask_model(m, "Reply with the word OK.", 16).map(|s| s.chars().take(80).collect())
 }
 
 /// The effort levels a model takes, as its service names them; none for a model on this computer
@@ -1704,8 +1794,14 @@ fn chosen_effort(ctx: &Ctx, m: &Model) -> Option<String> {
 /// `output_config.effort`, OpenRouter's `reasoning.effort`, OpenAI's and Gemini's `reasoning_effort`.
 fn with_effort(m: &Model, body: &str, effort: &str) -> String {
     let field = match (m.api, m.provider.as_str()) {
-        (Api::Anthropic, _) => format!("\"output_config\":{{\"effort\":{}}}", kern_common::json_str(effort)),
-        (Api::Chat, "openrouter") => format!("\"reasoning\":{{\"effort\":{}}}", kern_common::json_str(effort)),
+        (Api::Anthropic, _) => format!(
+            "\"output_config\":{{\"effort\":{}}}",
+            kern_common::json_str(effort)
+        ),
+        (Api::Chat, "openrouter") => format!(
+            "\"reasoning\":{{\"effort\":{}}}",
+            kern_common::json_str(effort)
+        ),
         (Api::Chat, _) => format!("\"reasoning_effort\":{}", kern_common::json_str(effort)),
         (Api::ClaudeCode, _) => return body.to_string(),
     };
@@ -1751,7 +1847,10 @@ fn quick_model(ctx: &Ctx) -> Option<Model> {
     }
     let m = ctx.model()?;
     if m.api == Api::ClaudeCode {
-        return Some(Model { name: "claude-haiku-5-5".into(), ..m });
+        return Some(Model {
+            name: "claude-haiku-5-5".into(),
+            ..m
+        });
     }
     Some(m)
 }
@@ -1780,14 +1879,34 @@ fn judge_heard(m: &Model, reading: &str, heard: &str) -> Result<(String, String)
         heard.chars().take(400).collect::<String>()
     );
     let answer = ask_model(m, &prompt, 120)?;
-    let start = answer.find('{').ok_or_else(|| format!("no JSON in: {}", clip(&answer)))?;
-    let end = answer.rfind('}').ok_or_else(|| format!("no JSON in: {}", clip(&answer)))?;
+    let start = answer
+        .find('{')
+        .ok_or_else(|| format!("no JSON in: {}", clip(&answer)))?;
+    let end = answer
+        .rfind('}')
+        .ok_or_else(|| format!("no JSON in: {}", clip(&answer)))?;
     let v = kern_common::json::parse(answer.get(start..=end).unwrap_or_default())
         .map_err(|_| format!("not JSON: {}", clip(&answer)))?;
     let kind = v.get("kind").and_then(|k| k.as_str()).unwrap_or("none");
-    let kind = if matches!(kind, "stop" | "request") { kind } else { "none" };
-    let words = v.get("words").and_then(|w| w.as_str()).unwrap_or_default().trim().to_string();
-    Ok((kind.to_string(), if kind == "request" { words } else { String::new() }))
+    let kind = if matches!(kind, "stop" | "request") {
+        kind
+    } else {
+        "none"
+    };
+    let words = v
+        .get("words")
+        .and_then(|w| w.as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    Ok((
+        kind.to_string(),
+        if kind == "request" {
+            words
+        } else {
+            String::new()
+        },
+    ))
 }
 
 /// One short question to the model, its text answer.
@@ -1963,7 +2082,10 @@ fn https_post_bytes(
     match crate::httpspool::post(url, headers, kind, body, crate::httpspool::Sink::Whole) {
         Ok((200, answer)) => return Ok(answer),
         Ok((code, answer)) => {
-            return Err(format!("the model's server answered HTTP {code}: {}", clip(&answer)))
+            return Err(format!(
+                "the model's server answered HTTP {code}: {}",
+                clip(&answer)
+            ))
         }
         Err(crate::httpspool::Fail::Failed(e)) => {
             return Err(format!("could not reach the model's server: {}", clip(&e)))
@@ -2048,7 +2170,10 @@ fn https_post_lines(
     ) {
         Ok((200, _)) => return Ok(()),
         Ok((code, answer)) => {
-            return Err(format!("the model's server answered HTTP {code}: {}", clip(&answer)))
+            return Err(format!(
+                "the model's server answered HTTP {code}: {}",
+                clip(&answer)
+            ))
         }
         Err(crate::httpspool::Fail::Failed(e)) => {
             return Err(format!("could not reach the model's server: {}", clip(&e)))
@@ -2088,7 +2213,9 @@ fn https_post_lines(
             .spawn()
             .map_err(|e| format!("curl: {e}"))?;
         if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(body.as_bytes()).map_err(|e| format!("curl: {e}"))?;
+            stdin
+                .write_all(body.as_bytes())
+                .map_err(|e| format!("curl: {e}"))?;
         }
         let mut stopped = false;
         if let Some(out) = child.stdout.take() {
@@ -2303,7 +2430,11 @@ const OPENROUTER_TTS_MODEL: &str = "openai/gpt-audio-mini";
 /// reading that differs is thrown away and asked again; twice wrong is an error (the next voice,
 /// or the computer's, reads it). Nothing differing from the main model's answer is ever played.
 fn speak_openrouter(key: &str, model: &str, text: &str) -> Result<(Vec<String>, u32), String> {
-    let model = if is_voice_model(model) { model } else { OPENROUTER_TTS_MODEL };
+    let model = if is_voice_model(model) {
+        model
+    } else {
+        OPENROUTER_TTS_MODEL
+    };
     let mut last = String::new();
     for _ in 0..3 {
         let (parts, said) = speak_openrouter_once(key, model, text)?;
@@ -2358,7 +2489,10 @@ fn text_after_words(text: &str, n: usize) -> &str {
         if in_word && !w {
             seen += 1;
             if seen == n {
-                return text.get(i..).unwrap_or_default().trim_start_matches(|c: char| !c.is_alphanumeric());
+                return text
+                    .get(i..)
+                    .unwrap_or_default()
+                    .trim_start_matches(|c: char| !c.is_alphanumeric());
             }
         }
         in_word = w;
@@ -2458,7 +2592,10 @@ fn stream_openrouter_once(
                 .and_then(|c| c.first())
                 .and_then(|c| c.get("delta"))
                 .and_then(|d| d.get("audio"));
-            if let Some(t) = audio.and_then(|a| a.get("transcript")).and_then(|t| t.as_str()) {
+            if let Some(t) = audio
+                .and_then(|a| a.get("transcript"))
+                .and_then(|t| t.as_str())
+            {
                 said.push_str(t);
                 let words = complete_words(&said, false);
                 if !reading_agrees(&reference, &words).0 {
@@ -2466,8 +2603,14 @@ fn stream_openrouter_once(
                     return false;
                 }
             }
-            if let Some(p) = audio.and_then(|a| a.get("data")).and_then(|d| d.as_str()).filter(|p| !p.is_empty()) {
-                if p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=') {
+            if let Some(p) = audio
+                .and_then(|a| a.get("data"))
+                .and_then(|d| d.as_str())
+                .filter(|p| !p.is_empty())
+            {
+                if p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+                {
                     pending.push(p.to_string());
                 }
             }
@@ -2488,7 +2631,11 @@ fn stream_openrouter_once(
         return Ok(Streamed::Gone);
     }
     if let Some(e) = error {
-        return if sent { Ok(Streamed::WrongHeard) } else { Err(e) };
+        return if sent {
+            Ok(Streamed::WrongHeard)
+        } else {
+            Err(e)
+        };
     }
     let words = complete_words(&said, true);
     let (ok, covers) = reading_agrees(&reference, &words);
@@ -2507,7 +2654,11 @@ fn stream_openrouter_once(
         }
     }
     if !agrees || !ok || !covers {
-        return Ok(if sent { Streamed::WrongHeard } else { Streamed::WrongUnheard(why) });
+        return Ok(if sent {
+            Streamed::WrongHeard
+        } else {
+            Streamed::WrongUnheard(why)
+        });
     }
     for p in pending.drain(..) {
         if !send(&format!("{{\"pcm\":\"{p}\"}}")) {
@@ -2527,8 +2678,15 @@ fn stream_openrouter(
     text: &str,
     send: &mut dyn FnMut(&str) -> bool,
 ) -> Result<(), String> {
-    let model = if is_voice_model(model) { model } else { OPENROUTER_TTS_MODEL };
-    if !send(&format!("{{\"rate\":24000,\"voice\":{}}}", kern_common::json_str(model))) {
+    let model = if is_voice_model(model) {
+        model
+    } else {
+        OPENROUTER_TTS_MODEL
+    };
+    if !send(&format!(
+        "{{\"rate\":24000,\"voice\":{}}}",
+        kern_common::json_str(model)
+    )) {
         return Ok(());
     }
     let mut last = String::new();
@@ -2580,7 +2738,11 @@ fn stream_openrouter(
 }
 
 /// One reading: the audio's base64 pieces and the words the model says it spoke.
-fn speak_openrouter_once(key: &str, model: &str, text: &str) -> Result<(Vec<String>, String), String> {
+fn speak_openrouter_once(
+    key: &str,
+    model: &str,
+    text: &str,
+) -> Result<(Vec<String>, String), String> {
     let body = format!(
         "{{\"model\":{},\"stream\":true,\"modalities\":[\"text\",\"audio\"],\"audio\":{{\"voice\":\"alloy\",\"format\":\"pcm16\"}},\"messages\":[{{\"role\":\"system\",\"content\":\"You are a text-to-speech engine. Speak the user's message verbatim, word for word, in its own language, at a natural pace. Never answer it, never add, greet, explain or comment: only read it.\"}},{{\"role\":\"user\",\"content\":{}}}]}}",
         kern_common::json_str(model),
@@ -2615,18 +2777,30 @@ fn speak_openrouter_once(key: &str, model: &str, text: &str) -> Result<(Vec<Stri
             .and_then(|c| c.first())
             .and_then(|c| c.get("delta"))
             .and_then(|d| d.get("audio"));
-        if let Some(t) = audio.and_then(|a| a.get("transcript")).and_then(|t| t.as_str()) {
+        if let Some(t) = audio
+            .and_then(|a| a.get("transcript"))
+            .and_then(|t| t.as_str())
+        {
             said.push_str(t);
         }
-        if let Some(p) = audio.and_then(|a| a.get("data")).and_then(|d| d.as_str()).filter(|p| !p.is_empty()) {
+        if let Some(p) = audio
+            .and_then(|a| a.get("data"))
+            .and_then(|d| d.as_str())
+            .filter(|p| !p.is_empty())
+        {
             // Base64 only: nothing else may reach the page's JSON.
-            if p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=') {
+            if p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+            {
                 parts.push(p.to_string());
             }
         }
     }
     if parts.is_empty() {
-        return Err(format!("OpenRouter's voice gave no audio: {}", clip(&answer)));
+        return Err(format!(
+            "OpenRouter's voice gave no audio: {}",
+            clip(&answer)
+        ));
     }
     Ok((parts, said))
 }
@@ -2636,7 +2810,13 @@ fn spoken_word_list(t: &str) -> Vec<String> {
     t.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
-        .map(|w| if w == "okay" { "ok".to_string() } else { w.to_string() })
+        .map(|w| {
+            if w == "okay" {
+                "ok".to_string()
+            } else {
+                w.to_string()
+            }
+        })
         .collect()
 }
 
@@ -2675,7 +2855,11 @@ fn gemini_key(ctx: &Ctx) -> Option<String> {
         .iter()
         .find(|(p, _)| p == "google")
         .map(|(_, k)| k.clone())
-        .or_else(|| ctx.model().filter(|m| m.provider == "google").and_then(|m| m.key))
+        .or_else(|| {
+            ctx.model()
+                .filter(|m| m.provider == "google")
+                .and_then(|m| m.key)
+        })
 }
 
 /// What the settings screen shows: the current model (no key) and the models on this computer.
@@ -2973,7 +3157,11 @@ fn transcribe(v: &Voice, wav: &[u8], language: &str) -> Result<String, String> {
             Duration::from_secs(120),
         )?;
         if status != 200 {
-            return Err(format!("{} answered HTTP {status}: {}", v.label, clip(&text)));
+            return Err(format!(
+                "{} answered HTTP {status}: {}",
+                v.label,
+                clip(&text)
+            ));
         }
         text
     } else if v.base.starts_with("https://") {
@@ -3072,7 +3260,14 @@ open it. If you have no kern-browser tools, say exactly that and nothing else.";
 /// (npm exec, sh, node), and ending npm's left node running.
 fn playwright_mcp_bin() -> Option<std::path::PathBuf> {
     let out = Command::new("npx")
-        .args(["-y", "-p", "@playwright/mcp", "sh", "-c", "command -v playwright-mcp"])
+        .args([
+            "-y",
+            "-p",
+            "@playwright/mcp",
+            "sh",
+            "-c",
+            "command -v playwright-mcp",
+        ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -3467,7 +3662,9 @@ fn agent_events(line: &str) -> Vec<AgentEvent> {
             if let Some(status) = link.filter(|st| st != "connected" && st != "pending") {
                 out.push(AgentEvent::Show(
                     "error",
-                    format!("BROWSER-LINK: Claude Code could not reach the isolated browser ({status})"),
+                    format!(
+                        "BROWSER-LINK: Claude Code could not reach the isolated browser ({status})"
+                    ),
                 ));
             }
         }
@@ -3575,7 +3772,11 @@ fn plain_error(e: &str) -> String {
     // is read from the text itself, whole JSON or not.
     let message = e.find("\"message\"").and_then(|at| {
         let rest = &e[at + "\"message\"".len()..];
-        let rest = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        let rest = rest
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start()
+            .strip_prefix('"')?;
         let mut out = String::new();
         let mut chars = rest.chars();
         while let Some(c) = chars.next() {
@@ -3605,7 +3806,8 @@ fn transcribe_chat(v: &Voice, name: &str, wav: &[u8], language: &str) -> Result<
     // answered the request it heard ("read me a poem" came back as a poem). The system message
     // forbids it, and what comes back is checked below.
     let ask = if language.is_empty() {
-        "Write down exactly the words spoken in this audio, in the language they are spoken in.".to_string()
+        "Write down exactly the words spoken in this audio, in the language they are spoken in."
+            .to_string()
     } else {
         format!("Write down exactly the words spoken in this audio; they are most likely in the language with code {language}.")
     };
@@ -3644,9 +3846,17 @@ fn transcribe_chat(v: &Voice, name: &str, wav: &[u8], language: &str) -> Result<
     // On silence gpt-audio-mini answers with an apology ("I'm sorry, but I can't actually listen
     // to audio..."): that is nobody's words.
     let low = text.trim().to_ascii_lowercase();
-    if ["i'm sorry", "i am sorry", "sorry,", "i can't", "i cannot", "mi dispiace", "non posso"]
-        .iter()
-        .any(|p| low.starts_with(p))
+    if [
+        "i'm sorry",
+        "i am sorry",
+        "sorry,",
+        "i can't",
+        "i cannot",
+        "mi dispiace",
+        "non posso",
+    ]
+    .iter()
+    .any(|p| low.starts_with(p))
     {
         return Ok(String::new());
     }
@@ -3925,7 +4135,10 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                     &mut s,
                     "200 OK",
                     json,
-                    &format!("{{\"path\":{}}}", kern_common::json_str(&path.to_string_lossy())),
+                    &format!(
+                        "{{\"path\":{}}}",
+                        kern_common::json_str(&path.to_string_lossy())
+                    ),
                 ),
                 Err(e) => respond(&mut s, "500 Internal Server Error", json, &error_json(&e)),
             }
@@ -3943,7 +4156,10 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 json,
                 &format!(
                     "{{\"dir\":{}}}",
-                    dir.map_or_else(|| "null".into(), |d| kern_common::json_str(&d.to_string_lossy()))
+                    dir.map_or_else(
+                        || "null".into(),
+                        |d| kern_common::json_str(&d.to_string_lossy())
+                    )
                 ),
             )
         }
@@ -3958,22 +4174,37 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                     let opened = crate::browsercli::open_in_browser(&dir.to_string_lossy());
                     respond(&mut s, "200 OK", json, &format!("{{\"opened\":{opened}}}"))
                 }
-                None => respond(&mut s, "409 Conflict", json, &error_json("downloads are off")),
+                None => respond(
+                    &mut s,
+                    "409 Conflict",
+                    json,
+                    &error_json("downloads are off"),
+                ),
             }
         }
         // A voice decision taken in the page (what was heard over the reading, what it did, how
         // long it took), kept on this computer only, to learn from real rooms.
         ("POST", "/api/voicelog") if header_ok => {
-            if let Some(path) = crate::kern_xdg_root("XDG_CACHE_HOME", ".cache").map(|d| d.join("browser-voice.log")) {
+            if let Some(path) = crate::kern_xdg_root("XDG_CACHE_HOME", ".cache")
+                .map(|d| d.join("browser-voice.log"))
+            {
                 // At most about 1 MB: the older half goes.
                 if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_000_000) {
                     let _ = std::fs::rename(&path, path.with_extension("log.1"));
                 }
-                let line: String = String::from_utf8_lossy(&req.body).chars().filter(|c| *c != '\n').take(2000).collect();
+                let line: String = String::from_utf8_lossy(&req.body)
+                    .chars()
+                    .filter(|c| *c != '\n')
+                    .take(2000)
+                    .collect();
                 let stamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
-                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                {
                     let _ = writeln!(f, "{stamp} {line}");
                 }
             }
@@ -4013,7 +4244,12 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         }
         ("POST", "/api/voicetest") if header_ok => {
             let Some(model) = ctx.model() else {
-                return respond(&mut s, "409 Conflict", json, &error_json("choose an AI first"));
+                return respond(
+                    &mut s,
+                    "409 Conflict",
+                    json,
+                    &error_json("choose an AI first"),
+                );
             };
             let body = String::from_utf8_lossy(&req.body).to_string();
             let parsed = kern_common::json::parse(&body).ok();
@@ -4087,13 +4323,24 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         }
         // The whole browser's DevTools link: the page taps the sound of every tab through it.
         ("GET", "/api/browserws") if header_ok => {
-            match crate::browsercli::http_get(ctx.cdp_port.load(std::sync::atomic::Ordering::Relaxed), "/json/version") {
+            match crate::browsercli::http_get(
+                ctx.cdp_port.load(std::sync::atomic::Ordering::Relaxed),
+                "/json/version",
+            ) {
                 Some(body) => respond(&mut s, "200 OK", json, &body),
-                None => respond(&mut s, "502 Bad Gateway", json, &error_json("the browser did not answer")),
+                None => respond(
+                    &mut s,
+                    "502 Bad Gateway",
+                    json,
+                    &error_json("the browser did not answer"),
+                ),
             }
         }
         ("GET", "/api/targets") if header_ok => {
-            match crate::browsercli::http_get(ctx.cdp_port.load(std::sync::atomic::Ordering::Relaxed), "/json/list") {
+            match crate::browsercli::http_get(
+                ctx.cdp_port.load(std::sync::atomic::Ordering::Relaxed),
+                "/json/list",
+            ) {
                 Some(body) => respond(&mut s, "200 OK", json, &body),
                 None => respond(
                     &mut s,
@@ -4128,7 +4375,10 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
             if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
                 return respond(&mut s, "400 Bad Request", json, &error_json("not a tab id"));
             }
-            match crate::browsercli::http_get(ctx.cdp_port.load(std::sync::atomic::Ordering::Relaxed), &format!("/json/activate/{id}")) {
+            match crate::browsercli::http_get(
+                ctx.cdp_port.load(std::sync::atomic::Ordering::Relaxed),
+                &format!("/json/activate/{id}"),
+            ) {
                 Some(_) => respond(&mut s, "200 OK", json, "{\"ok\":true}"),
                 None => respond(
                     &mut s,
@@ -4196,7 +4446,12 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                     Err(e) => errors.push(format!("{}: {}", v.label, plain_error(&e))),
                 }
             }
-            respond(&mut s, "502 Bad Gateway", json, &error_json(&errors.join("; ")))
+            respond(
+                &mut s,
+                "502 Bad Gateway",
+                json,
+                &error_json(&errors.join("; ")),
+            )
         }
         // Claude Code: start a goal, read what it did so far, stop it.
         ("POST", "/api/agent/start") if header_ok => {
@@ -4259,7 +4514,9 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
             for speaker in speakers(ctx) {
                 let said = match &speaker {
                     Speaker::OpenRouter(k) => speak_openrouter(k, &ctx.voice_pref().speaker, &text),
-                    Speaker::Gemini(k) => speak_gemini(k, &text).map(|(pcm, rate)| (vec![pcm], rate)),
+                    Speaker::Gemini(k) => {
+                        speak_gemini(k, &text).map(|(pcm, rate)| (vec![pcm], rate))
+                    }
                 };
                 match said {
                     Ok((parts, rate)) => {
@@ -4275,9 +4532,19 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 }
             }
             if errors.is_empty() {
-                return respond(&mut s, "409 Conflict", json, &error_json("no natural voice: no Gemini or OpenRouter key"));
+                return respond(
+                    &mut s,
+                    "409 Conflict",
+                    json,
+                    &error_json("no natural voice: no Gemini or OpenRouter key"),
+                );
             }
-            respond(&mut s, "502 Bad Gateway", json, &error_json(&errors.join("; ")))
+            respond(
+                &mut s,
+                "502 Bad Gateway",
+                json,
+                &error_json(&errors.join("; ")),
+            )
         }
         // The same, streamed as JSON lines: the page plays each piece as it comes (see
         // `stream_openrouter`). Gemini's voice comes whole, in the same shape.
@@ -4288,7 +4555,12 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 .collect();
             let speakers = speakers(ctx);
             if speakers.is_empty() {
-                return respond(&mut s, "409 Conflict", json, &error_json("no natural voice: no Gemini or OpenRouter key"));
+                return respond(
+                    &mut s,
+                    "409 Conflict",
+                    json,
+                    &error_json("no natural voice: no Gemini or OpenRouter key"),
+                );
             }
             s.write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-store\r\n\
@@ -4421,7 +4693,12 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                     Ok(()) => respond(&mut s, "200 OK", json, &crate::localvoice::status_json()),
                     Err(e) => respond(&mut s, "500 Internal Server Error", json, &error_json(&e)),
                 },
-                _ => respond(&mut s, "400 Bad Request", json, &error_json("action: download, start, stop or remove")),
+                _ => respond(
+                    &mut s,
+                    "400 Bad Request",
+                    json,
+                    &error_json("action: download, start, stop or remove"),
+                ),
             }
         }
         ("GET", "/api/settings") if header_ok => {
@@ -4622,9 +4899,13 @@ mod tests {
         ));
         // A link to the kept server still being made is not an error; a failed one is.
         let pending = r#"{"type":"system","subtype":"init","session_id":"s-1","mcp_servers":[{"name":"kern-browser","status":"pending"}]}"#;
-        assert!(!agent_events(pending).iter().any(|e| matches!(e, AgentEvent::Show("error", _))));
+        assert!(!agent_events(pending)
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Show("error", _))));
         let failed = r#"{"type":"system","subtype":"init","session_id":"s-1","mcp_servers":[{"name":"kern-browser","status":"failed"}]}"#;
-        assert!(agent_events(failed).iter().any(|e| matches!(e, AgentEvent::Show("error", _))));
+        assert!(agent_events(failed)
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Show("error", _))));
         let tool = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__kern-browser__browser_navigate","input":{"url":"https://example.com"}}]}}"#;
         assert!(
             matches!(agent_events(tool).as_slice(), [AgentEvent::Show("step", t)] if t == "navigate https://example.com")
@@ -4645,36 +4926,72 @@ mod tests {
         let tiled = r#"{"browser":{"app_window_placement":{"127":{"0":{"0":{"1_/":{"bottom":1440,"left":167,"maximized":false,"right":1399,"top":69,"work_area_bottom":1440,"work_area_left":66,"work_area_right":2560,"work_area_top":32}}}}}}}"#;
         let _ = std::fs::write(&prefs, tiled);
         // 75% of the work area 66..2560 x 32..1440, centred.
-        assert_eq!(window_to_set(&dir, (2560, 1440)), Some((378, 208, 1870, 1056)));
-        assert!(!std::fs::read_to_string(&prefs).unwrap_or_default().contains("\"left\":167"));
+        assert_eq!(
+            window_to_set(&dir, (2560, 1440)),
+            Some((378, 208, 1870, 1056))
+        );
+        assert!(!std::fs::read_to_string(&prefs)
+            .unwrap_or_default()
+            .contains("\"left\":167"));
         let placed = r#"{"browser":{"app_window_placement":{"127":{"0":{"0":{"1_/":{"bottom":1300,"left":100,"maximized":false,"right":2000,"top":100}}}}}}}"#;
         let _ = std::fs::write(&prefs, placed);
         // Where the person put it: told to Chrome as it was.
-        assert_eq!(window_to_set(&dir, (2560, 1440)), Some((100, 100, 1900, 1200)));
+        assert_eq!(
+            window_to_set(&dir, (2560, 1440)),
+            Some((100, 100, 1900, 1200))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_agent_gets_browser_tools_only_never_code_or_files_of_this_computer() {
         for bad in AGENT_TOOLS_REFUSED {
-            assert!(!AGENT_TOOLS.contains(bad), "{bad} is both allowed and refused");
+            assert!(
+                !AGENT_TOOLS.contains(bad),
+                "{bad} is both allowed and refused"
+            );
         }
         for t in AGENT_TOOLS {
-            assert!(!t.contains("run_code") && !t.contains("file") && !t.contains("pdf") && !t.contains("storage_state"), "{t}");
+            assert!(
+                !t.contains("run_code")
+                    && !t.contains("file")
+                    && !t.contains("pdf")
+                    && !t.contains("storage_state"),
+                "{t}"
+            );
         }
         assert!(AGENT_TOOLS_REFUSED.contains(&"browser_run_code_unsafe"));
     }
 
     #[test]
     fn a_streamed_reading_is_checked_as_it_comes() {
-        let r = spoken_word_list("Domani a Lecce sarà soleggiato, con una massima di quindici gradi.");
+        let r =
+            spoken_word_list("Domani a Lecce sarà soleggiato, con una massima di quindici gradi.");
         // The start, word by word: it agrees, it does not cover yet.
-        assert_eq!(reading_agrees(&r, &complete_words("Domani a Lec", false)), (true, false));
+        assert_eq!(
+            reading_agrees(&r, &complete_words("Domani a Lec", false)),
+            (true, false)
+        );
         assert_eq!(complete_words("Domani a Lec", false), vec!["domani", "a"]);
         // All of it: covers.
-        assert_eq!(reading_agrees(&r, &complete_words("Domani a Lecce sarà soleggiato, con una massima di quindici gradi.", true)), (true, true));
+        assert_eq!(
+            reading_agrees(
+                &r,
+                &complete_words(
+                    "Domani a Lecce sarà soleggiato, con una massima di quindici gradi.",
+                    true
+                )
+            ),
+            (true, true)
+        );
         // A number read in words is one word off: still agrees.
-        assert!(reading_agrees(&r, &spoken_word_list("Domani a Lecce sarà soleggiato, con una massima di 15 gradi")).1);
+        assert!(
+            reading_agrees(
+                &r,
+                &spoken_word_list("Domani a Lecce sarà soleggiato, con una massima di 15 gradi")
+            )
+            .1
+        );
         // An answer instead of the text: its first word is not heard, and it stops at once.
         assert!(!reading_releases(&r, &spoken_word_list("Certo")));
         assert!(reading_releases(&r, &spoken_word_list("Domani")));
@@ -4697,51 +5014,95 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(save_download("{}", "../../x", "a").is_err());
         assert_eq!(downloads_dir("{\"downloads\":\"off\"}"), None);
-        assert_eq!(downloads_dir("{\"downloads\":\"/srv/dl\"}"), Some(std::path::PathBuf::from("/srv/dl")));
+        assert_eq!(
+            downloads_dir("{\"downloads\":\"/srv/dl\"}"),
+            Some(std::path::PathBuf::from("/srv/dl"))
+        );
     }
 
     #[test]
     fn a_reading_that_stops_early_goes_on_from_there() {
         let t = "Sempre caro mi fu quest'ermo colle, e questa siepe, che da tanta parte dell'ultimo orizzonte il guardo esclude.";
         let r = spoken_word_list(t);
-        let said = spoken_word_list("Sempre caro mi fu quest'ermo colle, e questa siepe, che da tanta parte dell'");
+        let said = spoken_word_list(
+            "Sempre caro mi fu quest'ermo colle, e questa siepe, che da tanta parte dell'",
+        );
         let (_, _, upto) = reading_progress(&r, &said);
-        assert_eq!(text_after_words(t, upto), "ultimo orizzonte il guardo esclude.");
+        assert_eq!(
+            text_after_words(t, upto),
+            "ultimo orizzonte il guardo esclude."
+        );
         assert_eq!(text_after_words("Ecco.", 1), "");
     }
 
     #[test]
     fn the_effort_goes_where_each_service_reads_it() {
-        let m = |api, provider: &str| Model { provider: provider.into(), api, base: String::new(), name: "x".into(), key: None, vision: false };
-        assert_eq!(with_effort(&m(Api::Anthropic, "anthropic"), "{\"model\":\"x\"}", "high"), "{\"output_config\":{\"effort\":\"high\"},\"model\":\"x\"}");
-        assert_eq!(with_effort(&m(Api::Chat, "openrouter"), "{\"model\":\"x\"}", "low"), "{\"reasoning\":{\"effort\":\"low\"},\"model\":\"x\"}");
-        assert_eq!(with_effort(&m(Api::Chat, "openai"), "{}", "medium"), "{\"reasoning_effort\":\"medium\"}");
+        let m = |api, provider: &str| Model {
+            provider: provider.into(),
+            api,
+            base: String::new(),
+            name: "x".into(),
+            key: None,
+            vision: false,
+        };
+        assert_eq!(
+            with_effort(&m(Api::Anthropic, "anthropic"), "{\"model\":\"x\"}", "high"),
+            "{\"output_config\":{\"effort\":\"high\"},\"model\":\"x\"}"
+        );
+        assert_eq!(
+            with_effort(&m(Api::Chat, "openrouter"), "{\"model\":\"x\"}", "low"),
+            "{\"reasoning\":{\"effort\":\"low\"},\"model\":\"x\"}"
+        );
+        assert_eq!(
+            with_effort(&m(Api::Chat, "openai"), "{}", "medium"),
+            "{\"reasoning_effort\":\"medium\"}"
+        );
         assert!(effort_levels(&m(Api::Chat, "local")).is_empty());
         assert_eq!(effort_levels(&m(Api::ClaudeCode, "claudecode")).len(), 5);
     }
 
     #[test]
     fn a_reading_is_compared_word_by_word() {
-        assert!(word_error("Ciao! Ecco come leggo le risposte.", "ciao, ecco come leggo le risposte") < 0.01);
+        assert!(
+            word_error(
+                "Ciao! Ecco come leggo le risposte.",
+                "ciao, ecco come leggo le risposte"
+            ) < 0.01
+        );
         assert!(word_error("ok", "Okay.") < 0.01);
-        assert!(word_error("Leggimi una poesia di Montale.", "Certo! Ecco una poesia di Eugenio Montale: Spesso il male di vivere") > 0.2);
+        assert!(
+            word_error(
+                "Leggimi una poesia di Montale.",
+                "Certo! Ecco una poesia di Eugenio Montale: Spesso il male di vivere"
+            ) > 0.2
+        );
         assert!(word_error("Basta", "") > 0.99);
     }
 
     #[test]
     fn a_browser_link_not_up_is_said() {
         let up = r#"{"type":"system","subtype":"init","session_id":"s1","mcp_servers":[{"name":"kern-browser","status":"connected"}]}"#;
-        assert!(!agent_events(up).iter().any(|e| matches!(e, AgentEvent::Show("error", _))));
+        assert!(!agent_events(up)
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Show("error", _))));
         let down = r#"{"type":"system","subtype":"init","session_id":"s1","mcp_servers":[{"name":"kern-browser","status":"failed"}]}"#;
-        assert!(agent_events(down).iter().any(|e| matches!(e, AgentEvent::Show("error", t) if t.contains("failed"))));
+        assert!(agent_events(down)
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Show("error", t) if t.contains("failed"))));
     }
 
     #[test]
     fn a_typed_model_name_cannot_become_a_flag() {
         let keys: Vec<(String, String)> = Vec::new();
         for bad in ["--dangerously-skip-permissions", "-p", "a b", "x\"y", ""] {
-            let body = format!("{{\"provider\":\"claudecode\",\"model\":{}}}", kern_common::json_str(bad));
-            assert!(model_from_settings(&body, None, &keys).is_err(), "{bad:?} was taken");
+            let body = format!(
+                "{{\"provider\":\"claudecode\",\"model\":{}}}",
+                kern_common::json_str(bad)
+            );
+            assert!(
+                model_from_settings(&body, None, &keys).is_err(),
+                "{bad:?} was taken"
+            );
         }
     }
 
@@ -4783,7 +5144,10 @@ mod tests {
         m.api = Api::ClaudeCode;
         assert_eq!(m.label(), "Claude Code · Opus 5.5, your subscription");
         m.name = "default".into();
-        assert_eq!(m.label(), "Claude Code · your plan's default, your subscription");
+        assert_eq!(
+            m.label(),
+            "Claude Code · your plan's default, your subscription"
+        );
     }
 
     #[test]

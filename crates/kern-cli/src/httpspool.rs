@@ -157,7 +157,9 @@ fn connect(host: &str, port: u16) -> Result<BufReader<Tls>, String> {
 fn take(host: &str, port: u16) -> Option<BufReader<Tls>> {
     let mut pool = lock_pool();
     pool.retain(|i| i.since.elapsed() < KEEP_FOR);
-    let at = pool.iter().rposition(|i| i.host == host && i.port == port)?;
+    let at = pool
+        .iter()
+        .rposition(|i| i.host == host && i.port == port)?;
     Some(pool.swap_remove(at).conn)
 }
 
@@ -250,7 +252,9 @@ fn read_head(r: &mut BufReader<Tls>) -> std::io::Result<Option<Head>> {
             _ => {}
         }
     }
-    Err(std::io::Error::other("an answer head of more than 200 lines"))
+    Err(std::io::Error::other(
+        "an answer head of more than 200 lines",
+    ))
 }
 
 /// Read the body, handing each decoded piece to `piece` (`false`: stop). `Ok(true)` when it was
@@ -279,7 +283,9 @@ fn read_body(
             }
             while left > 0 {
                 let want = left.min(buf.len());
-                let slice = buf.get_mut(..want).ok_or_else(|| std::io::Error::other("buffer"))?;
+                let slice = buf
+                    .get_mut(..want)
+                    .ok_or_else(|| std::io::Error::other("buffer"))?;
                 let n = r.read(slice)?;
                 if n == 0 {
                     return Err(std::io::Error::other("the answer ended in a chunk"));
@@ -296,7 +302,9 @@ fn read_body(
     if let Some(mut left) = head.length {
         while left > 0 {
             let want = left.min(buf.len());
-            let slice = buf.get_mut(..want).ok_or_else(|| std::io::Error::other("buffer"))?;
+            let slice = buf
+                .get_mut(..want)
+                .ok_or_else(|| std::io::Error::other("buffer"))?;
             let n = r.read(slice)?;
             if n == 0 {
                 return Err(std::io::Error::other("the answer ended early"));
@@ -382,22 +390,22 @@ pub fn post(
         let complete = match (&mut sink, head.status) {
             (Sink::Lines(f), 200) => {
                 let done = {
-                let mut on = |bytes: &[u8]| -> bool {
-                    partial.extend_from_slice(bytes);
-                    while let Some(at) = partial.iter().position(|b| *b == b'\n') {
-                        let line: Vec<u8> = partial.drain(..=at).collect();
-                        let text = String::from_utf8_lossy(&line);
-                        if !f(text.trim_end_matches(['\n', '\r'])) {
+                    let mut on = |bytes: &[u8]| -> bool {
+                        partial.extend_from_slice(bytes);
+                        while let Some(at) = partial.iter().position(|b| *b == b'\n') {
+                            let line: Vec<u8> = partial.drain(..=at).collect();
+                            let text = String::from_utf8_lossy(&line);
+                            if !f(text.trim_end_matches(['\n', '\r'])) {
+                                return false;
+                            }
+                        }
+                        if partial.len() > BODY_AT_MOST {
+                            too_big = true;
                             return false;
                         }
-                    }
-                    if partial.len() > BODY_AT_MOST {
-                        too_big = true;
-                        return false;
-                    }
-                    true
-                };
-                read_body(&mut conn, &head, &mut on)
+                        true
+                    };
+                    read_body(&mut conn, &head, &mut on)
                 };
                 if matches!(done, Ok(true)) && !partial.is_empty() {
                     let text = String::from_utf8_lossy(&partial).into_owned();
@@ -418,7 +426,9 @@ pub fn post(
             }
         };
         if too_big {
-            return Err(Fail::Failed(format!("{host}: an answer of more than {BODY_AT_MOST} bytes")));
+            return Err(Fail::Failed(format!(
+                "{host}: an answer of more than {BODY_AT_MOST} bytes"
+            )));
         }
         match complete {
             Ok(true) if !head.close => give_back(&host, port, conn),
@@ -438,7 +448,11 @@ mod tests {
     fn an_https_address_is_split_and_anything_else_refused() {
         assert_eq!(
             split_url("https://openrouter.ai/api/v1/chat/completions"),
-            Some(("openrouter.ai".into(), 443, "/api/v1/chat/completions".into()))
+            Some((
+                "openrouter.ai".into(),
+                443,
+                "/api/v1/chat/completions".into()
+            ))
         );
         assert_eq!(
             split_url("https://Example.com:8443"),
@@ -467,7 +481,16 @@ mod measure {
         for _ in 0..10 {
             let t0 = Instant::now();
             let _ = std::process::Command::new("curl")
-                .args(["-s", "-o", "/dev/null", "-H", "Content-Type: application/json", "--data-binary", "{}", url])
+                .args([
+                    "-s",
+                    "-o",
+                    "/dev/null",
+                    "-H",
+                    "Content-Type: application/json",
+                    "--data-binary",
+                    "{}",
+                    url,
+                ])
                 .status();
             curl.push(t0.elapsed().as_millis());
             let t0 = Instant::now();
@@ -477,7 +500,13 @@ mod measure {
         }
         curl.sort_unstable();
         kept.sort_unstable();
-        println!("curl each time: median {} ms {curl:?}", curl.get(5).copied().unwrap_or(0));
-        println!("kept connection: median {} ms {kept:?} (the first opens it)", kept.get(5).copied().unwrap_or(0));
+        println!(
+            "curl each time: median {} ms {curl:?}",
+            curl.get(5).copied().unwrap_or(0)
+        );
+        println!(
+            "kept connection: median {} ms {kept:?} (the first opens it)",
+            kept.get(5).copied().unwrap_or(0)
+        );
     }
 }
