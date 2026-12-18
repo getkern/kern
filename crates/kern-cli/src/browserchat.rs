@@ -688,11 +688,70 @@ fn chat_window_alive(box_pid: i32) -> bool {
 /// The browser ends when its last tab is closed (Chromium quits, and the box with it): a new one
 /// is started, and the page, which asks /api/alive every few seconds, sees the new desktop and
 /// connects to it.
+/// The `resolv.conf` a box on the default network is given now: the host's resolvers and search
+/// domains, as `kern run` writes them.
+fn host_resolv() -> String {
+    let mut text: String = crate::pod::host_nameservers()
+        .iter()
+        .map(|ns| format!("nameserver {ns}\n"))
+        .collect();
+    let search = crate::pod::host_search_domains();
+    if !search.is_empty() {
+        text.push_str(&format!("search {}\n", search.join(" ")));
+    }
+    text
+}
+
+/// Write `text` as the browser box's `/etc/resolv.conf` (as its root: the file is root's). True when
+/// it was written.
+fn set_box_resolv(text: &str) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let child = Command::new(exe)
+        .args([
+            "exec",
+            "-i",
+            "-u",
+            "0",
+            CHAT_BROWSER,
+            "sh",
+            "-c",
+            "cat > /etc/resolv.conf",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        return false;
+    };
+    let wrote = child
+        .stdin
+        .take()
+        .is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
+    child.wait().is_ok_and(|s| s.success()) && wrote
+}
+
 fn keep_browser(ctx: &Ctx, v: &crate::browsercli::Verb, origin: &str) {
     use std::sync::atomic::Ordering;
     let mut misses = 0;
+    // The host's resolvers the browser box has: only a box on the default network (no --network,
+    // no --egress-allow, whose names go through its own server) takes them.
+    let follows_dns = v.network.is_none() && v.egress_allow.is_empty();
+    let mut dns = host_resolv();
     loop {
         std::thread::sleep(Duration::from_secs(2));
+        // THE HOST CHANGED NETWORK (its owner, 18/12: a phone hotspot, then home Wi-Fi): a box keeps
+        // the resolvers it was started with, as a container does, and every name failed in the
+        // browser left open (DNS_PROBE_FINISHED_BAD_CONFIG). Two small reads every 2 s; the box's
+        // file is written only when the host's changed. Chromium reads the file again by itself.
+        if follows_dns {
+            let now = host_resolv();
+            if now != dns && set_box_resolv(&now) {
+                dns = now;
+            }
+        }
         let port = ctx.cdp_port.load(Ordering::Relaxed);
         if crate::browsercli::http_get(port, "/json/version").is_some() {
             misses = 0;
@@ -718,6 +777,8 @@ fn keep_browser(ctx: &Ctx, v: &crate::browsercli::Verb, origin: &str) {
                 }
                 ctx.epoch.fetch_add(1, Ordering::Relaxed);
                 misses = 0;
+                // A new box took the host's resolvers as they are now.
+                dns = host_resolv();
             }
             // It said why on stderr; tried again in a moment.
             Ok(None) | Err(_) => std::thread::sleep(Duration::from_secs(5)),

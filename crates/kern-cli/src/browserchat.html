@@ -741,11 +741,41 @@ fitScreen();
 // ---------------------------------------------------------------- where the island sits
 // Five docks, or "free": where you dragged it, at the size you gave it (kept as x_y_w_h in px).
 const DOCKS = [["c", "⬓ Bottom, centred"], ["bl", "◣ Bottom left"], ["br", "◢ Bottom right"], ["top", "⬒ Top"], ["right", "▮ Right side, full height"]];
+// The smallest the island can be with all of it showing: its rows at their own width (the status
+// line, the icons, the box and its buttons), and its height but the history, plus two lines of it.
+function islandMin() {
+  const vo = $("vo");
+  const log = $("log");
+  const cs = getComputedStyle(vo);
+  const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + 2;
+  // The status line at its own width; the icons on their row; the text box (at a usable 260 px)
+  // with its buttons on theirs.
+  const pill = vo.querySelector(".formbar .pill");
+  let w = pill && pill.offsetParent ? pill.scrollWidth : 0;
+  const f = vo.querySelector("form.chat");
+  if (f) {
+    let icons = 0, line = 0;
+    for (const c of f.querySelectorAll(":scope > button, :scope > textarea")) {
+      if (!c.offsetParent) continue;
+      if (c.id === "q") line += 260 + 8;
+      else if (c.classList.contains("icon")) icons += c.offsetWidth + 8;
+      else line += c.offsetWidth + 8;
+    }
+    w = Math.max(w, icons, line);
+  }
+  const logH = log && log.offsetParent ? log.offsetHeight : 0;
+  const h = vo.scrollHeight - logH + 48;
+  return [Math.ceil(w + padX), Math.ceil(h)];
+}
 function islandBox(x, y, w, h) {
   const vo = $("vo");
   const area = vo.parentElement.getBoundingClientRect();
-  w = Math.max(320, Math.min(w, area.width - 8));
-  h = Math.max(140, Math.min(h, area.height - 8));
+  // NEVER SMALLER THAN WHAT IT HOLDS (its owner, 18/12: shrunk by hand, the text box, the buttons
+  // and the icons spilled out of it): the narrowest is the widest of its rows, the lowest is all
+  // of it with two lines of history; only a smaller room makes it smaller.
+  const [minW, minH] = islandMin();
+  w = Math.max(minW, Math.min(w, area.width - 8));
+  h = Math.max(minH, Math.min(h, area.height - 8));
   x = Math.max(4, Math.min(x, area.width - w - 4));
   y = Math.max(4, Math.min(y, area.height - h - 4));
   Object.assign(vo.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px" });
