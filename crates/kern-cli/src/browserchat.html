@@ -770,6 +770,9 @@ function islandDrag(handle, resize) {
       document.body.classList.remove("dragging");
       vo.classList.remove("moving");
       if (box) { PREFS.dock = "free"; PREFS.box = box.join("_"); savePrefs(); applyDock(); }
+      // A click with no move changes nothing (MEASURED 18/12: a click on the grip moved the
+      // island 10 px and took it off its dock).
+      else applyDock();
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
@@ -3418,7 +3421,7 @@ function isStopWords(said) {
 let liveQueue = [];
 let loginSaid = false;
 function sayLive(text) {
-  if (PREFS.speaker === "off" || !(voiceMode || talking || $("speak").checked)) return;
+  if (PREFS.speaker === "off" || !(voiceMode || talking || talkMode() === "ptt" || $("speak").checked)) return;
   if (!speaking) { say(text, true); return; }
   liveQueue.push(text);
   if (liveQueue.length > 2) liveQueue.shift();
@@ -3428,12 +3431,18 @@ function sayNextLive() {
 }
 function say(text, live) {
   if (PREFS.speaker === "off") return;
+  // While the person holds push to talk nothing is read, and what they are saying is never
+  // dropped for it (MEASURED by its owner on 18/12: a reading starting meanwhile cancelled the
+  // sentence being said).
+  if (pttHeld) return;
   if (!live) liveQueue = [];
   if (speaking) hush();
   // A sentence being recorded now would hold the answer's own voice: it is dropped.
   if (recording && recording.cancel) recording.cancel();
   const turn = ++sayTurn;
-  if (!(voiceMode || talking || $("speak").checked)) return;
+  // In push to talk the voice is on: answers are read (MEASURED 18/12: they were not, as no
+  // conversation was going on).
+  if (!(voiceMode || talking || talkMode() === "ptt" || $("speak").checked)) return;
   // Read the words, not the formatting: **bold**, # titles, `code`, list dashes, links' addresses.
   text = String(text)
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
@@ -3985,7 +3994,8 @@ function listen() {
 // so nothing of it is heard, and nothing is heard while not pressed. Keys reach this page when it
 // has the focus (a page in the isolated browser takes them when you work in it).
 let pttHeld = false;
-function talkMode() { return PREFS.talk === "ptt" ? "ptt" : "conversation"; }
+// Push to talk is the default (its owner, 18/12): the conversation that listens by itself is a choice.
+function talkMode() { return PREFS.talk === "conversation" ? "conversation" : "ptt"; }
 function pttKey() { return PREFS.pttkey || "Ctrl+Space"; }
 function comboOf(e) {
   const mods = [];
