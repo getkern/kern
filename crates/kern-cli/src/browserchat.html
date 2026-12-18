@@ -2910,7 +2910,112 @@ async function sayGemini(text, turn) {
       sayAudio = null;
       speakingNow(false);
       if (liveQueue.length) setTimeout(sayNextLive, 50);
-      else setTimeout(voiceLoop, 250);
+      // Listening again right after the answer (was 250 ms): the speakers are quiet once the audio
+      // has ended, and the first 0.3 s only measure the room (what is said there is recorded).
+      else setTimeout(voiceLoop, 80);
+    }
+  }
+}
+// THE READING STREAMED: each piece of a sentence plays as it comes, once kern checked the words it
+// carries against the answer (see `stream_openrouter` in the server). MEASURED 18/12: the first
+// sound of a sentence came about 0.5 s sooner than when the whole sentence was awaited. The pieces
+// are played back to back through WebAudio; ⏹, Esc and talking over it stop them at once.
+let playCtx = null;
+function playContext() {
+  if (!playCtx || playCtx.state === "closed") playCtx = new AudioContext();
+  if (playCtx.state === "suspended") playCtx.resume();
+  return playCtx;
+}
+// 16-bit little-endian PCM (base64) as an AudioBuffer; an odd byte left over goes to the next piece.
+function pcmBuffer(ctx, b64, rate, carry) {
+  const bin = carry.byte + atob(b64);
+  const n = bin.length >> 1;
+  carry.byte = bin.length & 1 ? bin.slice(-1) : "";
+  const buf = ctx.createBuffer(1, Math.max(n, 1), rate);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) {
+    let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+    if (v >= 32768) v -= 65536;
+    ch[i] = v / 32768;
+  }
+  return buf;
+}
+async function sayStream(text, turn) {
+  const queue = sentences(text);
+  const ctx = playContext();
+  const sources = [];
+  const abort = new AbortController();
+  let at = ctx.currentTime + 0.05;
+  speaking = true;
+  speakingNow(true);
+  // What hush() stops: every piece scheduled, and the request under way.
+  sayAudio = {
+    pause() { abort.abort(); for (const s of sources) { try { s.stop(); } catch (e) { /* not started */ } } },
+    dispatchEvent() {},
+  };
+  try {
+    for (let i = 0; i < queue.length; i++) {
+      if (turn !== sayTurn) return;
+      const r = await fetch("/api/speakstream", { method: "POST", headers: { "X-Kern-Token": CFG.token }, body: queue[i], signal: abort.signal });
+      if (!r.ok || !r.body) { if (i === 0) throw new Error("no natural voice"); return; }
+      const reader = r.body.getReader();
+      const dec = new TextDecoder();
+      const mine = [];
+      const carry = { byte: "" };
+      let rate = 24000;
+      let got = false;
+      let buf = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          if (!line.trim()) continue;
+          let m;
+          try { m = JSON.parse(line); } catch (e) { continue; }
+          if (turn !== sayTurn) return;
+          if (m.rate) rate = m.rate;
+          if (m.restart) {
+            // Kern found words that differ after some audio went out: that sentence is dropped
+            // and comes again whole, checked.
+            for (const s of mine) { try { s.stop(); } catch (e) { /* not started */ } }
+            mine.length = 0;
+            carry.byte = "";
+            at = ctx.currentTime + 0.05;
+          }
+          if (m.error) { if (i === 0 && !got) throw new Error(m.error); return; }
+          if (m.pcm) {
+            const src = ctx.createBufferSource();
+            src.buffer = pcmBuffer(ctx, m.pcm, rate, carry);
+            src.connect(ctx.destination);
+            at = Math.max(at, ctx.currentTime + 0.02);
+            src.start(at);
+            at += src.buffer.duration;
+            mine.push(src);
+            sources.push(src);
+            got = true;
+          }
+        }
+      }
+      if (i === 0 && !got) throw new Error("no natural voice");
+    }
+    // Until the last piece has played.
+    while (turn === sayTurn && speaking && ctx.currentTime < at) {
+      await new Promise((res) => setTimeout(res, Math.min(200, (at - ctx.currentTime) * 1000 + 10)));
+    }
+  } catch (e) {
+    if (e.name === "AbortError") return;
+    throw e;
+  } finally {
+    if (turn === sayTurn) {
+      speaking = false;
+      sayAudio = null;
+      speakingNow(false);
+      if (liveQueue.length) setTimeout(sayNextLive, 50);
+      else setTimeout(voiceLoop, 80);
     }
   }
 }
@@ -3007,7 +3112,8 @@ function say(text, live) {
   if (!text) return;
   if (GEMINI_TTS || /Gemini/.test(VOICE || "")) {
     speaking = true;
-    sayGemini(text, turn).catch(() => { if (turn === sayTurn) { speaking = false; saySystem(text); } });
+    const natural = window.ReadableStream && "getReader" in ReadableStream.prototype ? sayStream : sayGemini;
+    natural(text, turn).catch(() => { if (turn === sayTurn) { speaking = false; saySystem(text); } });
     return;
   }
   saySystem(text);
@@ -3045,7 +3151,7 @@ function saySystem(text) {
     speaking = false;
     speakingNow(false);
     if (liveQueue.length) setTimeout(sayNextLive, 50);
-    else setTimeout(voiceLoop, 250);
+    else setTimeout(voiceLoop, 80);
   };
   const guard = setTimeout(done, 4000 + text.length * 90);
   u.onend = u.onerror = done;
@@ -3218,6 +3324,13 @@ async function recordAndTranscribe(quiet, onText) {
   let lastSoft = 0;
   let meter = "";
   let lastBars = 0;
+  // WRITTEN DOWN WHILE STILL LISTENING. MEASURED 18/12: the sentence used to end 1.8 s after the
+  // voice stopped, and only then went to be written down (Parakeet 0.2 s, online 1.3 to 1.8 s).
+  // Now at 0.7 s of quiet what was said goes to be written down while the microphone keeps
+  // listening: if the voice comes back it is thrown away; if the quiet lasts (1 s) and the words
+  // end a sentence (. ? !), they are used at once; at 1.8 s they are used as they are, with no
+  // second request.
+  let early = null;
   recording = { stop: null };
   const finish = async (why) => {
     if (!recording) return;
@@ -3246,16 +3359,12 @@ async function recordAndTranscribe(quiet, onText) {
     }
     voiceStatus("turning speech into text…", true);
     showVoiceState("💭 Turning it into text…", true);
-    const wav = toWav(chunks, rate, 16000);
     try {
-      // Automatic: Whisper tells the language by itself (given one, it would translate into it).
-      const chosenLang = (PREFS.lang || "").slice(0, 2);
-      const r = await fetch("/api/transcribe?lang=" + encodeURIComponent(chosenLang), {
-        method: "POST", headers: { "X-Kern-Token": CFG.token, "Content-Type": "audio/wav" }, body: wav,
-      });
-      const d = await r.json().catch(() => ({}));
+      // The words written down at the first quiet, when nothing was said after it.
+      const kept = early && early.voiceAt === lastVoice ? await early.p : null;
+      const { ok, status, d } = kept && kept.ok ? kept : await transcribeWav(toWav(chunks, rate, 16000));
       voiceStatus("", false);
-      if (!r.ok) { showVoiceState(talking ? "🎙 Listening" : "", false, 0); add("err", "Speech to text did not work: " + (d.error || r.status)); return; }
+      if (!ok) { showVoiceState(talking ? "🎙 Listening" : "", false, 0); add("err", "Speech to text did not work: " + (d.error || status)); return; }
       let said = String(d.text || "").trim();
       showVoiceState(talking ? "🎙 Listening" : "", false, 0);
       // MADE-UP WORDS: on a noise or a breath the voice models write a word nobody said (MEASURED:
@@ -3353,7 +3462,14 @@ async function recordAndTranscribe(quiet, onText) {
       loudMs += (d.length / ctx.sampleRate) * 1000;
       if (loudMs >= 300) spoke = true;
       lastVoice = now;
+      if (early) early = null;
     }
+    if (spoke && !early && now - lastVoice > 700) {
+      const e = { voiceAt: lastVoice, res: null };
+      e.p = transcribeWav(toWav(chunks, ctx.sampleRate, 16000)).then((res) => { e.res = res; return res; });
+      early = e;
+    }
+    if (early && early.res && early.res.ok && now - lastVoice > 1000 && endsSentence(early.res.d.text)) { finish("early"); return; }
     // A sentence asked for with 🎤 also ends 1.8 s after a softer voice (twice the room): a quiet
     // microphone is not left listening for 7 s.
     if (!quiet && rms > Math.max(0.003, floor * 2)) { softVoice = true; lastSoft = now; }
@@ -3366,6 +3482,24 @@ async function recordAndTranscribe(quiet, onText) {
   proc.connect(ctx.destination);
   micOn(true);
   voiceStatus("Listening… speak now (it stops when you stop)", true);
+}
+// One recording written down: `{ok, status, d}` (d: the server's answer); never throws.
+async function transcribeWav(wav) {
+  try {
+    // Automatic: Whisper tells the language by itself (given one, it would translate into it).
+    const chosenLang = (PREFS.lang || "").slice(0, 2);
+    const r = await fetch("/api/transcribe?lang=" + encodeURIComponent(chosenLang), {
+      method: "POST", headers: { "X-Kern-Token": CFG.token, "Content-Type": "audio/wav" }, body: wav,
+    });
+    const d = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, d };
+  } catch (e) {
+    return { ok: false, status: 0, d: { error: e.message } };
+  }
+}
+// Whether written-down words end a sentence (the speech-to-text puts the full stop).
+function endsSentence(t) {
+  return /[.?!…。？！]["')\]»]*\s*$/.test(String(t || "").trim());
 }
 // Mono float chunks at `from` Hz, as a 16-bit PCM WAV at `to` Hz.
 function toWav(chunks, from, to) {

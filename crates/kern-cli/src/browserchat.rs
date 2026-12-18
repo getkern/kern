@@ -233,6 +233,11 @@ struct Ctx {
     keys: RwLock<Vec<(String, String)>>,
     /// The page's language and search engine, as JSON (see [`clean_prefs`]).
     prefs: RwLock<String>,
+    /// Playwright's MCP server kept running for Claude Code (see [`keep_mcp`]): its port (0 while
+    /// none answers), the DevTools port it drives, and whether one is wanted (Claude Code in use).
+    mcp_port: std::sync::atomic::AtomicU16,
+    mcp_cdp: std::sync::atomic::AtomicU16,
+    mcp_wanted: std::sync::atomic::AtomicBool,
 }
 
 /// One Claude Code run and what it said so far, as events the page reads.
@@ -496,7 +501,18 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         agent: Arc::new(std::sync::Mutex::new(AgentRun::default())),
         keys: RwLock::new(load_keys()),
         prefs: RwLock::new(load_prefs()),
+        mcp_port: std::sync::atomic::AtomicU16::new(0),
+        mcp_cdp: std::sync::atomic::AtomicU16::new(0),
+        mcp_wanted: std::sync::atomic::AtomicBool::new(
+            model.as_ref().is_some_and(|m| m.api == Api::ClaudeCode),
+        ),
     });
+    // Its own thread for the whole run: the server it starts is tied to that thread's life (see
+    // `keep_mcp`), so a short-lived thread must not start it.
+    {
+        let ctx = Arc::clone(&ctx);
+        std::thread::spawn(move || keep_mcp(&ctx));
+    }
 
     {
         let ctx = Arc::clone(&ctx);
@@ -1627,6 +1643,80 @@ fn https_post_bytes(
     result
 }
 
+/// POST a JSON body over HTTPS and hand each line of the answer to `line` AS IT ARRIVES (a stream
+/// of server-sent events); `line` returning `false` stops reading and ends curl. Headers go
+/// through a file of mode 0600, as in [`https_post_bytes`].
+fn https_post_lines(
+    url: &str,
+    headers: &[String],
+    body: &str,
+    mut line: impl FnMut(&str) -> bool,
+) -> Result<(), String> {
+    use std::io::BufRead;
+    let path = std::env::temp_dir().join(format!(
+        ".kern-agent-headers-{}-{}",
+        std::process::id(),
+        random_token().map_err(|e| e.to_string())?
+    ));
+    let mut text = "Content-Type: application/json\n".to_string();
+    for h in headers {
+        text.push_str(h);
+        text.push('\n');
+    }
+    write_private(&path, &text)?;
+    let result = (|| {
+        let mut child = Command::new("curl")
+            .args([
+                "--silent",
+                "--show-error",
+                "--no-buffer",
+                "--proto",
+                "=https",
+                "--max-time",
+                "120",
+                "--data-binary",
+                "@-",
+            ])
+            .arg("-H")
+            .arg(format!("@{}", path.display()))
+            .arg(url)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("curl: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(body.as_bytes()).map_err(|e| format!("curl: {e}"))?;
+        }
+        let mut stopped = false;
+        if let Some(out) = child.stdout.take() {
+            for l in std::io::BufReader::new(out).lines() {
+                let Ok(l) = l else { break };
+                if !line(&l) {
+                    stopped = true;
+                    break;
+                }
+            }
+        }
+        if stopped {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(());
+        }
+        let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "could not reach the model's server: {}",
+                clip(String::from_utf8_lossy(&out.stderr).trim())
+            ))
+        }
+    })();
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
 /// Create `path` with mode 0600 and `text` in it; refused if it exists.
 fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -1825,6 +1915,201 @@ fn speak_openrouter(key: &str, model: &str, text: &str) -> Result<(Vec<String>, 
         "OpenRouter's voice did not read the answer as written (it said: {})",
         clip(&last)
     ))
+}
+
+/// How far the words a voice has spoken so far (`said`, complete words only) are from `reference`:
+/// `(from its best-matching start, from all of it)`, in words (edit distance).
+fn reading_distance(reference: &[String], said: &[String]) -> (usize, usize) {
+    let n = reference.len();
+    // dist[j]: edit distance between `said` (so far) and the reference's first j words.
+    let mut dist: Vec<usize> = (0..=n).collect();
+    for (i, w) in said.iter().enumerate() {
+        let mut next = Vec::with_capacity(n + 1);
+        next.push(i + 1);
+        for j in 1..=n {
+            let sub = dist.get(j - 1).copied().unwrap_or(usize::MAX - 1)
+                + usize::from(reference.get(j - 1) != Some(w));
+            let del = dist.get(j).copied().unwrap_or(usize::MAX - 1) + 1;
+            let ins = next.get(j - 1).copied().unwrap_or(usize::MAX - 1) + 1;
+            next.push(sub.min(del).min(ins));
+        }
+        dist = next;
+    }
+    let best = dist.iter().copied().min().unwrap_or(usize::MAX);
+    let all = dist.last().copied().unwrap_or(usize::MAX);
+    (best, all)
+}
+
+/// `(agrees, covers)`: the words spoken so far differ from the start of `reference` by at most 1
+/// word plus 1 in 5 (a number read as words, "ok" for "okay"); they cover it when that start is all
+/// of it. A reading that stops agreeing is stopped.
+fn reading_agrees(reference: &[String], said: &[String]) -> (bool, bool) {
+    let allowed = 1 + said.len() / 5;
+    let (best, all) = reading_distance(reference, said);
+    (best <= allowed, all <= allowed)
+}
+
+/// Whether audio may be heard: the words spoken so far match the start of `reference` exactly up to
+/// 3 words, then with 1 word in 4 off. Stricter than [`reading_agrees`]: a first "Certo" of an
+/// answer is held, not heard.
+fn reading_releases(reference: &[String], said: &[String]) -> bool {
+    !said.is_empty() && reading_distance(reference, said).0 <= said.len() / 4
+}
+
+/// The complete words of a transcript being streamed: the last one is left out while it may still
+/// grow ("Dom" before "ani").
+fn complete_words(said: &str, finished: bool) -> Vec<String> {
+    let mut w = spoken_word_list(said);
+    if !finished && said.chars().last().is_some_and(char::is_alphanumeric) {
+        w.pop();
+    }
+    w
+}
+
+/// What a streamed reading ended with.
+enum Streamed {
+    /// Read as written, all of it sent.
+    Done,
+    /// The person stopped listening (the page closed the request).
+    Gone,
+    /// It went wrong before any audio was sent: another try costs nothing heard.
+    WrongUnheard(String),
+    /// It went wrong after some audio was sent.
+    WrongHeard,
+}
+
+/// `text` read by OpenRouter's voice, its audio handed to `send` as it comes, as JSON lines
+/// (`{"pcm":"<base64>"}`), each piece only once the words spoken so far agree with `text`.
+///
+/// MEASURED 18/12 (gpt-audio-mini, a 17-word sentence): the words it speaks come ahead of their
+/// audio (all 17 written at 1294 ms, when 3.2 of its 5.75 s of sound had come), so a piece of audio
+/// is checked before it is heard, and the first one plays at about 0.96 s instead of after the
+/// whole reading (1.5 s). Words that differ stop the audio before they are heard.
+fn stream_openrouter_once(
+    key: &str,
+    model: &str,
+    text: &str,
+    send: &mut dyn FnMut(&str) -> bool,
+) -> Result<Streamed, String> {
+    let reference = spoken_word_list(text);
+    let body = format!(
+        "{{\"model\":{},\"stream\":true,\"modalities\":[\"text\",\"audio\"],\"audio\":{{\"voice\":\"alloy\",\"format\":\"pcm16\"}},\"messages\":[{{\"role\":\"system\",\"content\":\"You are a text-to-speech engine. Speak the user's message verbatim, word for word, in its own language, at a natural pace. Never answer it, never add, greet, explain or comment: only read it.\"}},{{\"role\":\"user\",\"content\":{}}}]}}",
+        kern_common::json_str(model),
+        kern_common::json_str(&format!("Read verbatim: {text}"))
+    );
+    let mut said = String::new();
+    let mut pending: Vec<String> = Vec::new();
+    let mut sent = false;
+    let mut agrees = true;
+    let mut gone = false;
+    let mut error: Option<String> = None;
+    https_post_lines(
+        "https://openrouter.ai/api/v1/chat/completions",
+        &auth_headers(Some(key)),
+        &body,
+        |line| {
+            let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+                return true;
+            };
+            if data == "[DONE]" {
+                return false;
+            }
+            let Ok(v) = kern_common::json::parse(data) else {
+                return true;
+            };
+            if let Some(e) = v.get("error") {
+                error = Some(format!(
+                    "OpenRouter's voice: {}",
+                    e.get("message").and_then(|m| m.as_str()).unwrap_or("error")
+                ));
+                return false;
+            }
+            let audio = v
+                .get("choices")
+                .and_then(|c| c.as_array())
+                .and_then(|c| c.first())
+                .and_then(|c| c.get("delta"))
+                .and_then(|d| d.get("audio"));
+            if let Some(t) = audio.and_then(|a| a.get("transcript")).and_then(|t| t.as_str()) {
+                said.push_str(t);
+                let words = complete_words(&said, false);
+                if !reading_agrees(&reference, &words).0 {
+                    agrees = false;
+                    return false;
+                }
+            }
+            if let Some(p) = audio.and_then(|a| a.get("data")).and_then(|d| d.as_str()).filter(|p| !p.is_empty()) {
+                if p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=') {
+                    pending.push(p.to_string());
+                }
+            }
+            // Audio goes out once at least one word was spoken and checked.
+            if reading_releases(&reference, &complete_words(&said, false)) {
+                for p in pending.drain(..) {
+                    if !send(&format!("{{\"pcm\":\"{p}\"}}")) {
+                        gone = true;
+                        return false;
+                    }
+                    sent = true;
+                }
+            }
+            true
+        },
+    )?;
+    if gone {
+        return Ok(Streamed::Gone);
+    }
+    if let Some(e) = error {
+        return if sent { Ok(Streamed::WrongHeard) } else { Err(e) };
+    }
+    let words = complete_words(&said, true);
+    let (ok, covers) = reading_agrees(&reference, &words);
+    let why = format!("it said: {}", clip(&said));
+    if !agrees || !ok || !covers {
+        return Ok(if sent { Streamed::WrongHeard } else { Streamed::WrongUnheard(why) });
+    }
+    for p in pending.drain(..) {
+        if !send(&format!("{{\"pcm\":\"{p}\"}}")) {
+            return Ok(Streamed::Gone);
+        }
+    }
+    Ok(Streamed::Done)
+}
+
+/// `text` read by OpenRouter's voice for the page, streamed (see [`stream_openrouter_once`]):
+/// `{"rate":24000}`, then `{"pcm":...}` lines. A reading that goes wrong unheard is asked again
+/// (3 tries); one that goes wrong after some audio was heard is replaced: `{"restart":true}` tells
+/// the page to drop it, and the whole sentence comes again, checked before it is sent.
+fn stream_openrouter(
+    key: &str,
+    model: &str,
+    text: &str,
+    send: &mut dyn FnMut(&str) -> bool,
+) -> Result<(), String> {
+    let model = if is_voice_model(model) { model } else { OPENROUTER_TTS_MODEL };
+    if !send("{\"rate\":24000}") {
+        return Ok(());
+    }
+    let mut last = String::new();
+    for _ in 0..3 {
+        match stream_openrouter_once(key, model, text, send)? {
+            Streamed::Done | Streamed::Gone => return Ok(()),
+            Streamed::WrongUnheard(why) => last = why,
+            Streamed::WrongHeard => {
+                if !send("{\"restart\":true}") {
+                    return Ok(());
+                }
+                let (parts, _) = speak_openrouter(key, model, text)?;
+                for p in parts {
+                    if !send(&format!("{{\"pcm\":\"{p}\"}}")) {
+                        return Ok(());
+                    }
+                }
+                return Ok(());
+            }
+        }
+    }
+    Err(format!("OpenRouter's voice did not read the answer as written ({last})"))
 }
 
 /// One reading: the audio's base64 pieces and the words the model says it spoke.
@@ -2306,14 +2591,149 @@ answer with the text itself. You can only use this browser: you cannot write fil
 websites; when the user says to make, do or open a site (\"fai un sito di quiz\"), find one online and \
 open it. If you have no kern-browser tools, say exactly that and nothing else.";
 
+/// The path of Playwright's MCP server program (`playwright-mcp` in npx's cache), resolved once:
+/// started by that path it is one process. MEASURED 18/12: started through `npx`, it is three
+/// (npm exec, sh, node), and ending npm's left node running.
+fn playwright_mcp_bin() -> Option<std::path::PathBuf> {
+    let out = Command::new("npx")
+        .args(["-y", "-p", "@playwright/mcp", "sh", "-c", "command -v playwright-mcp"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let path = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    (out.status.success() && path.is_absolute() && path.is_file()).then_some(path)
+}
+
+/// A free port on this host's loopback.
+fn free_loopback_port() -> Option<u16> {
+    TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|l| l.local_addr())
+        .ok()
+        .map(|a| a.port())
+}
+
+/// Start Playwright's MCP server at `port` on this host's loopback, driving the browser at `cdp`.
+/// It ends with this thread (the kernel sends it SIGTERM): a chat killed outright leaves no server.
+fn spawn_mcp(bin: &std::path::Path, cdp: u16, port: u16) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(bin);
+    cmd.args([
+        "--cdp-endpoint",
+        &format!("http://127.0.0.1:{cdp}"),
+        "--port",
+        &port.to_string(),
+        "--host",
+        "127.0.0.1",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    if let Ok(dir) = agent_dir() {
+        cmd.current_dir(dir);
+    }
+    let parent = std::process::id();
+    // SAFETY: `prctl(PR_SET_PDEATHSIG)` and `getppid` are async-signal-safe system calls that read
+    // and write no memory of this process; nothing is allocated between fork and exec. The parent
+    // check closes the window where the parent ended before the signal was asked for.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if u32::try_from(libc::getppid()).ok() != Some(parent) {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+    cmd.spawn()
+}
+
+/// Keep Playwright's MCP server running while Claude Code drives the browser, started again when
+/// the browser is (a new DevTools port) or when it ends.
+///
+/// ONE SERVER FOR THE WHOLE CHAT, NOT ONE A TURN. MEASURED 18/12 (Claude Code, Haiku 5.5, a turn
+/// that opens a page, 3 runs): started with each turn through `npx`, the tools were ready 544 ms
+/// after Claude Code started and the turn took 2822 ms; with this server already up, 106 ms and
+/// 1967 ms. Until it answers (the first seconds, or with no `npx`), turns start their own as before.
+fn keep_mcp(ctx: &Ctx) {
+    use std::sync::atomic::Ordering;
+    let mut bin: Option<std::path::PathBuf> = None;
+    loop {
+        if !ctx.mcp_wanted.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+        if bin.is_none() {
+            bin = playwright_mcp_bin();
+        }
+        let Some(path) = bin.as_deref() else {
+            // No npx, or the package cannot be had: every turn starts its own (and says why).
+            return;
+        };
+        let cdp = ctx.cdp_port.load(Ordering::Acquire);
+        let port = match free_loopback_port() {
+            Some(p) if cdp != 0 => p,
+            _ => {
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+        };
+        let mut child = match spawn_mcp(path, cdp, port) {
+            Ok(c) => c,
+            Err(_) => {
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        let t0 = std::time::Instant::now();
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let mut up = false;
+        while t0.elapsed() < Duration::from_secs(20) {
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok() {
+                up = true;
+                break;
+            }
+            if !matches!(child.try_wait(), Ok(None)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if up {
+            ctx.mcp_cdp.store(cdp, Ordering::Release);
+            ctx.mcp_port.store(port, Ordering::Release);
+            while matches!(child.try_wait(), Ok(None))
+                && ctx.cdp_port.load(Ordering::Acquire) == cdp
+            {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            ctx.mcp_port.store(0, Ordering::Release);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        if !up {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+}
+
 /// Start Claude Code on `goal`, driving the browser at `cdp_port`; its steps and answer become the
 /// run's events. A run still going is stopped first.
 fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
     stop_agent(&ctx.agent);
-    let mcp = format!(
-        "{{\"mcpServers\":{{\"kern-browser\":{{\"command\":\"npx\",\"args\":[\"-y\",\"@playwright/mcp\",\"--cdp-endpoint\",\"http://127.0.0.1:{}\"]}}}}}}",
-        ctx.cdp_port.load(std::sync::atomic::Ordering::Relaxed)
-    );
+    ctx.mcp_wanted.store(true, Ordering::Release);
+    let cdp = ctx.cdp_port.load(Ordering::Acquire);
+    let kept = ctx.mcp_port.load(Ordering::Acquire);
+    // The kept server, when it drives this browser (not one started before the browser was).
+    let mcp = if kept != 0 && ctx.mcp_cdp.load(Ordering::Acquire) == cdp {
+        format!("{{\"mcpServers\":{{\"kern-browser\":{{\"type\":\"http\",\"url\":\"http://127.0.0.1:{kept}/mcp\"}}}}}}")
+    } else {
+        format!(
+            "{{\"mcpServers\":{{\"kern-browser\":{{\"command\":\"npx\",\"args\":[\"-y\",\"@playwright/mcp\",\"--cdp-endpoint\",\"http://127.0.0.1:{cdp}\"]}}}}}}"
+        )
+    };
     let session = lock_agent(&ctx.agent).session.clone();
     let mut cmd = Command::new(&m.base);
     cmd.arg("-p")
@@ -3155,6 +3575,51 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
             }
             respond(&mut s, "502 Bad Gateway", json, &error_json(&errors.join("; ")))
         }
+        // The same, streamed as JSON lines: the page plays each piece as it comes (see
+        // `stream_openrouter`). Gemini's voice comes whole, in the same shape.
+        ("POST", "/api/speakstream") if header_ok => {
+            let text: String = String::from_utf8_lossy(&req.body)
+                .chars()
+                .take(2000)
+                .collect();
+            let speakers = speakers(ctx);
+            if speakers.is_empty() {
+                return respond(&mut s, "409 Conflict", json, &error_json("no natural voice: no Gemini or OpenRouter key"));
+            }
+            s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-store\r\n\
+                  X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
+            )?;
+            let _ = s.set_nodelay(true);
+            let mut out = s.try_clone()?;
+            let mut send = |line: &str| -> bool {
+                out.write_all(line.as_bytes())
+                    .and_then(|()| out.write_all(b"\n"))
+                    .and_then(|()| out.flush())
+                    .is_ok()
+            };
+            let mut errors = Vec::new();
+            for speaker in speakers {
+                let done = match &speaker {
+                    Speaker::OpenRouter(k) => {
+                        stream_openrouter(k, &ctx.voice_pref().speaker, &text, &mut send)
+                    }
+                    Speaker::Gemini(k) => speak_gemini(k, &text).map(|(pcm, rate)| {
+                        let _ = send(&format!("{{\"rate\":{rate}}}"))
+                            && send(&format!("{{\"pcm\":\"{pcm}\"}}"));
+                    }),
+                };
+                match done {
+                    Ok(()) => {
+                        let _ = send("{\"end\":true}");
+                        return Ok(());
+                    }
+                    Err(e) => errors.push(e),
+                }
+            }
+            let _ = send(&error_json(&errors.join("; ")));
+            Ok(())
+        }
         ("POST", "/api/prefs") if header_ok => {
             let Some(prefs) = clean_prefs(&String::from_utf8_lossy(&req.body)) else {
                 return respond(&mut s, "400 Bad Request", json, &error_json("not prefs"));
@@ -3426,6 +3891,24 @@ mod tests {
         // Where the person put it: told to Chrome as it was.
         assert_eq!(window_to_set(&dir, (2560, 1440)), Some((100, 100, 1900, 1200)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_streamed_reading_is_checked_as_it_comes() {
+        let r = spoken_word_list("Domani a Lecce sarà soleggiato, con una massima di quindici gradi.");
+        // The start, word by word: it agrees, it does not cover yet.
+        assert_eq!(reading_agrees(&r, &complete_words("Domani a Lec", false)), (true, false));
+        assert_eq!(complete_words("Domani a Lec", false), vec!["domani", "a"]);
+        // All of it: covers.
+        assert_eq!(reading_agrees(&r, &complete_words("Domani a Lecce sarà soleggiato, con una massima di quindici gradi.", true)), (true, true));
+        // A number read in words is one word off: still agrees.
+        assert!(reading_agrees(&r, &spoken_word_list("Domani a Lecce sarà soleggiato, con una massima di 15 gradi")).1);
+        // An answer instead of the text: its first word is not heard, and it stops at once.
+        assert!(!reading_releases(&r, &spoken_word_list("Certo")));
+        assert!(reading_releases(&r, &spoken_word_list("Domani")));
+        assert!(!reading_agrees(&r, &spoken_word_list("Certo! Ecco le previsioni")).0);
+        // Words added after the end: not covered.
+        assert!(!reading_agrees(&r, &spoken_word_list("Domani a Lecce sarà soleggiato, con una massima di quindici gradi. Fammi sapere se vuoi altro su Lecce")).0);
     }
 
     #[test]
