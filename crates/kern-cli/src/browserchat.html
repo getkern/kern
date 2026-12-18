@@ -331,10 +331,10 @@
 
 <div class="modal" id="isoInfo"><div class="box">
   <h2>🔒 An isolated browser</h2>
-  <p>The browser on the left (the one the AI drives) runs in a <b>kern container</b> called <code>kern-browser</code>, not on your computer:</p>
+  <p>The browser on the left (the one the AI drives) runs <b>on your computer, inside a kern container</b> called <code>kern-browser</code>, apart from the rest of it:</p>
   <ul>
     <li>it cannot read your files, your passwords or your other browser's sessions;</li>
-    <li>what it downloads stays inside it, and it is thrown away when Kern Browser closes.</li>
+    <li>what it downloads is copied to your Downloads folder (Settings, Downloads); everything else in it is thrown away when Kern Browser closes.</li>
   </ul>
   <p>See it like any kern box, in a terminal:</p>
   <div class="cmd"><code>kern ps</code><span class="note">listed, with its ports</span></div>
@@ -677,7 +677,7 @@ function savePrefs() { api("/api/prefs", PREFS).catch(() => {}); }
   quit.textContent = "⏻";
   quit.title = "Quit Kern Browser (the isolated browser closes too)";
   quit.onclick = async () => {
-    if (!confirm("Quit Kern Browser? The isolated browser closes too.")) return;
+    if (!confirm(trWord("Quit Kern Browser? The isolated browser closes too."))) return;
     await api("/api/quit", {}).catch(() => {});
     // The window goes too (Chrome lets a window of its own with one page close itself); where a
     // browser does not, it says the window can be closed.
@@ -1137,7 +1137,7 @@ async function drawParakeet(box) {
     b.className = alt ? "btn alt" : "btn";
     b.textContent = label;
     b.onclick = async () => {
-      if (action === "remove" && !confirm("Delete Parakeet's download (about 810 MB)? You can download it again later.")) return;
+      if (action === "remove" && !confirm(trWord("Delete Parakeet's download (about 810 MB)? You can download it again later."))) return;
       b.disabled = true;
       await api("/api/localvoice", { action });
       if (action === "remove") { PREFS.voice = "auto"; await api("/api/prefs", PREFS); await refreshModel(); drawVoiceChoices(); return; }

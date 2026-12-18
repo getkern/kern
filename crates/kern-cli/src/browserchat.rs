@@ -1025,11 +1025,26 @@ app=$(cd "$(dirname "$0")/../.." && pwd)
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" >/dev/null 2>&1 &
 # Detached, so this app ends once the page is open: a second click then runs this again (macOS only
 # brings a running app forward), and kern gives the open page's link. ⏻ in the page quits it.
-# A SESSION OF ITS OWN (perl's setsid, on every Mac): macOS ends what an app started when the app
-# ends, and nohup does not keep it (MEASURED 18/12: "ended by SIGTERM" seconds after the click).
-detach() { /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$@"; }
-detach "$kern" browser > "$log" 2>&1 < /dev/null &
-pid=$!
+# A LAUNCHD JOB OF ITS OWN: macOS ends what an app started when the app ends, nohup and setsid
+# included (MEASURED 18/12: "ended by SIGTERM" seconds, then minutes, after the click). Kern Browser
+# already open: this start only gives its page again, and needs no job.
+uid=$(id -u); job=dev.getkern.browser
+if launchctl print "gui/$uid/$job" 2>/dev/null | grep -q "state = running"; then
+  "$kern" browser > "$log" 2>&1 < /dev/null &
+  pid=$!
+else
+  pid=""
+  mkdir -p "$HOME/Library/LaunchAgents"
+  jp="$HOME/Library/LaunchAgents/$job.plist"
+  printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+    "<plist version=\"1.0\"><dict><key>Label</key><string>$job</string>" \
+    "<key>ProgramArguments</key><array><string>/bin/sh</string><string>$app/Contents/Resources/run-browser.sh</string><string>$kern</string><string>$log</string></array>" \
+    '<key>RunAtLoad</key><true/></dict></plist>' > "$jp"
+  : > "$log"
+  launchctl bootout "gui/$uid/$job" 2>/dev/null
+  launchctl bootstrap "gui/$uid" "$jp"
+fi
 i=0
 while [ $i -lt 300 ]; do
   url=$(sed -n 's#.*\(http://127\.0\.0\.1:[0-9]*/?t=[0-9a-f]*\).*#\1#p' "$log" | head -n 1)
@@ -1059,7 +1074,7 @@ while [ $i -lt 300 ]; do
     open -a Safari "$url" || open "$url"
     break
   fi
-  kill -0 "$pid" 2>/dev/null || break
+  { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; } || launchctl print "gui/$uid/$job" 2>/dev/null | grep -q "state = running" || break
   sleep 0.5
   i=$((i + 1))
 done
@@ -1078,6 +1093,15 @@ rm -f "$HOME/Library/LaunchAgents/dev.getkern.browser-open.plist"
 launchctl bootout "gui/$(id -u)/dev.getkern.browser-open" 2>/dev/null
 "#;
 
+/// Kern Browser on the Mac, as a launchd job of its own (see [`MAC_APP_SCRIPT`]): runs `kern browser`
+/// with its output in the log the app reads, and when it ends takes itself out of launchd, its file
+/// with it.
+const MAC_RUN_BROWSER: &str = r#"#!/bin/sh
+"$1" browser > "$2" 2>&1 < /dev/null
+rm -f "$HOME/Library/LaunchAgents/dev.getkern.browser.plist"
+launchctl bootout "gui/$(id -u)/dev.getkern.browser" 2>/dev/null
+"#;
+
 /// In the Mac's VM: `~/Applications/Kern Browser.app` in the Mac's own home (mounted writable at
 /// the same path), with the icon; written again when this kern's copy differs.
 fn install_mac_app(home: &std::path::Path) {
@@ -1087,6 +1111,8 @@ fn install_mac_app(home: &std::path::Path) {
     if std::fs::read_to_string(&script).is_ok_and(|t| t == MAC_APP_SCRIPT)
         && std::fs::read_to_string(app.join("Contents/Resources/open-watcher.sh"))
             .is_ok_and(|t| t == MAC_OPEN_WATCHER)
+        && std::fs::read_to_string(app.join("Contents/Resources/run-browser.sh"))
+            .is_ok_and(|t| t == MAC_RUN_BROWSER)
     {
         return;
     }
@@ -1099,7 +1125,8 @@ fn install_mac_app(home: &std::path::Path) {
 <key>CFBundleExecutable</key><string>kern-browser</string>\n\
 <key>CFBundleIconFile</key><string>kern-browser</string>\n\
 <key>CFBundlePackageType</key><string>APPL</string>\n\
-<key>CFBundleVersion</key><string>1</string>\n\
+<key>CFBundleVersion</key><string>2</string>\n\
+<key>LSUIElement</key><true/>\n\
 </dict></plist>\n";
     let ok = std::fs::create_dir_all(app.join("Contents/MacOS")).is_ok()
         && std::fs::create_dir_all(app.join("Contents/Resources")).is_ok()
@@ -1113,6 +1140,11 @@ fn install_mac_app(home: &std::path::Path) {
         && std::fs::write(
             app.join("Contents/Resources/open-watcher.sh"),
             MAC_OPEN_WATCHER,
+        )
+        .is_ok()
+        && std::fs::write(
+            app.join("Contents/Resources/run-browser.sh"),
+            MAC_RUN_BROWSER,
         )
         .is_ok()
         && std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).is_ok();
