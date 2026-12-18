@@ -1031,12 +1031,17 @@ i=0
 while [ $i -lt 300 ]; do
   url=$(sed -n 's#.*\(http://127\.0\.0\.1:[0-9]*/?t=[0-9a-f]*\).*#\1#p' "$log" | head -n 1)
   if [ -n "$url" ]; then
-    # "Open the folder" in the page: kern's VM cannot open the Finder, so it says which folder in its
-    # log and this opens it, for as long as that Kern Browser runs.
-    nohup sh -c 'tail -n 0 -F "$1" 2>/dev/null | while IFS= read -r l; do
-      case "$l" in "kern: open folder "*) open "${l#kern: open folder }" ;; esac
-      kill -0 "$2" 2>/dev/null || exit 0
-    done' sh "$log" "$pid" > /dev/null 2>&1 &
+    # "Open the folder" in the page: kern's VM cannot open the Finder, so it writes the folder in a
+    # file and this opens it. One watcher at a time, for as long as Kern Browser answers.
+    req="$HOME/Library/Logs/kern-browser-open.txt"; wpid="$HOME/Library/Logs/kern-browser-open.pid"
+    if ! { [ -f "$wpid" ] && kill -0 "$(cat "$wpid")" 2>/dev/null; }; then
+      touch "$req"
+      nohup sh -c 'echo $$ > "$2"; tail -n 0 -F "$1" 2>/dev/null | while IFS= read -r l; do
+        [ -d "$l" ] && open "$l"
+      done & t=$!
+      while nc -z 127.0.0.1 47807 2>/dev/null; do sleep 5; done
+      kill $t 2>/dev/null; pkill -P $t 2>/dev/null; rm -f "$2"' sh "$req" "$wpid" > /dev/null 2>&1 &
+    fi
     # A Chrome-family browser as an app window when there is one (voices, microphone, clipboard),
     # else Safari, else the default (MEASURED 18/12: the default here, Firefox, never loaded it).
     for b in "Google Chrome" "Microsoft Edge" "Brave Browser" "Chromium"; do
@@ -4952,7 +4957,22 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                     // On Windows kern.exe opens it (this distro may not start Windows programs): it
                     // reads this line on kern's output.
                     // On the Mac its app does, the same way (kern's VM cannot open the Finder).
-                    let opened = if matches!(crate::localmodel::host_os(), "windows" | "mac") {
+                    let os = crate::localmodel::host_os();
+                    // THE MAC: a request in a file the Mac's app watches, whoever started this
+                    // Kern Browser (MEASURED 18/12: started from the Terminal, the line went to
+                    // that terminal and the app never saw it).
+                    if let Some(home) = (os == "mac").then(mac_home).flatten() {
+                        use std::io::Write as _;
+                        let f = home.join("Library/Logs/kern-browser-open.txt");
+                        if let Ok(mut h) = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(&f)
+                        {
+                            let _ = writeln!(h, "{}", dir.display());
+                        }
+                    }
+                    let opened = if matches!(os, "windows" | "mac") {
                         println!("kern: open folder {}", dir.display());
                         let _ = std::io::stdout().flush();
                         true
