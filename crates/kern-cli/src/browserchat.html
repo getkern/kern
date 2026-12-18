@@ -337,6 +337,12 @@
   <div id="switchList"></div>
   <div class="row"><button class="btn alt" id="switchMore">More in Settings…</button><button class="btn alt" id="switchClose">Close</button></div>
 </div></div>
+<div class="modal" id="lmWiz"><div class="box">
+  <h2>An AI on this computer, step by step</h2>
+  <p class="hint">Free and private: it runs here, nothing you do goes online. It takes a few minutes the first time.</p>
+  <div id="lmSteps"></div>
+  <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn alt" id="lmClose">Close</button></div>
+</div></div>
 <div class="modal" id="addModel"><div class="box">
   <h2>Add an AI on this computer</h2>
   <ol>
@@ -1560,22 +1566,30 @@ function drawChoice(box, p) {
       const how = document.createElement("div");
       how.className = "hint";
       how.style.marginTop = "6px";
-      how.textContent = ollamaHere
+      how.textContent = "";
+      const guide = document.createElement("button");
+      guide.className = "btn";
+      guide.style.margin = "4px 0";
+      guide.textContent = "🧭 Set it up step by step";
+      guide.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openLmWiz(); };
+      how.appendChild(guide);
+      how.appendChild(document.createElement("br"));
+      how.appendChild(document.createTextNode(ollamaHere
         ? "Ollama is installed here but not running: open the Ollama app, or run  ollama serve  in a terminal, then press Look again."
-        : "Not installed yet: ";
+        : "Not installed yet: "));
       if (ollamaHere) {
         const again = document.createElement("a");
         again.href = "#";
         again.style.marginLeft = "6px";
         again.textContent = "Look again";
-        again.onclick = async (e) => { e.preventDefault(); e.stopPropagation(); await loadSettings(); chosen = "local"; drawChoices(); };
+        again.onclick = async (e) => { e.preventDefault(); e.stopPropagation(); again.textContent = "looking…"; await loadSettings(); chosen = "local"; drawChoices(); };
         how.appendChild(again);
       }
       if (!ollamaHere) {
         const a = document.createElement("a");
         a.href = "#";
         a.textContent = "see how to add one (free, about 5 minutes) ›";
-        a.onclick = (e) => { e.preventDefault(); e.stopPropagation(); $("addModel").classList.add("on"); };
+        a.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openLmWiz(); };
         how.appendChild(a);
       }
       c.appendChild(how);
@@ -1940,6 +1954,96 @@ $("switchClose").onclick = () => $("switcher").classList.remove("on");
 $("switcher").onclick = (e) => { if (e.target === $("switcher")) $("switcher").classList.remove("on"); };
 $("switchMore").onclick = () => { $("switcher").classList.remove("on"); if (voiceMode) setVoice(false); tab("set"); };
 $("anyModel").oninput = () => { $("anyCmd").textContent = "ollama pull " + ($("anyModel").value.trim() || "…"); };
+// ---------------------------------------------------------------- a model on this computer, step by step
+// For someone who has never done it (its owner, 18/12): each step says whether it is done (checked
+// every 2 s while this is open), and its button does it, or opens the one page needed.
+const LM_PICKS = [
+  ["qwen2.5vl:7b", "Sees the screen: games, buttons without text · about 6 GB"],
+  ["gemma3:4b", "Sees the screen, smaller and quicker · about 3.3 GB"],
+  ["qwen2.5:7b", "Reads pages only · about 4.7 GB"],
+];
+let lmTimer = null;
+let lmBusy = "";
+function openLmWiz() { lmBusy = ""; $("lmWiz").classList.add("on"); drawLmWiz(); }
+$("lmClose").onclick = () => { $("lmWiz").classList.remove("on"); clearTimeout(lmTimer); };
+async function drawLmWiz() {
+  clearTimeout(lmTimer);
+  if (!$("lmWiz").classList.contains("on")) return;
+  const r = await api("/api/localmodel");
+  const st = r.ok ? r.data : { installed: false, running: false, models: [] };
+  const box = $("lmSteps");
+  box.textContent = "";
+  const step = (n, done, title, text, buttons) => {
+    const d = document.createElement("div");
+    d.className = "info";
+    d.style.cssText = "margin:8px 0;" + (done ? "opacity:.75" : "border-color:#3b82f6");
+    const h = document.createElement("b");
+    h.textContent = (done ? "✅ " : n + ". ") + title;
+    d.appendChild(h);
+    if (text) { const p = document.createElement("div"); p.className = "hint"; p.textContent = text; d.appendChild(p); }
+    for (const el of buttons || []) d.appendChild(el);
+    box.appendChild(d);
+  };
+  const button = (label, onclick, alt) => {
+    const b = document.createElement("button");
+    b.className = alt ? "btn alt" : "btn";
+    b.style.margin = "6px 6px 0 0";
+    b.textContent = label;
+    b.onclick = onclick;
+    return b;
+  };
+  const models = st.models || [];
+  if (!st.installed) {
+    step(1, false, "Install Ollama", "Ollama is the free program that runs AI models on this computer. Download it, install it as any program, then come back: this page sees it by itself.", [
+      button("⬇ Download Ollama", () => window.open("https://ollama.com/download", "_blank", "noopener")),
+      button("📋 Copy the Linux command", () => { navigator.clipboard.writeText("curl -fsSL https://ollama.com/install.sh | sh"); lmBusy = "Copied: paste it in a terminal."; drawLmWiz(); }, true),
+    ]);
+  } else step(1, true, "Ollama is installed", "", []);
+  if (st.installed && !st.running) {
+    step(2, false, "Start Ollama", "It is installed but not running.", [
+      button("▶ Start it for me", async () => {
+        lmBusy = "Starting Ollama…"; drawLmWiz();
+        const s2 = await api("/api/localmodel", { action: "start" });
+        lmBusy = s2.ok ? "" : "It did not start: " + (s2.data.error || s2.status) + ". Open the Ollama app instead.";
+        drawLmWiz();
+      }),
+    ]);
+  } else if (st.running) step(2, true, "Ollama is running", "", []);
+  else step(2, false, "Start Ollama", "After step 1.", []);
+  const pull = st.pull;
+  if (pull && !pull.finished) {
+    const pct = pull.total ? Math.round((pull.done / pull.total) * 100) : 0;
+    const bar = document.createElement("div");
+    bar.style.cssText = "height:8px;background:#22314a;border-radius:6px;margin-top:6px;overflow:hidden";
+    const fill = document.createElement("div");
+    fill.style.cssText = "height:100%;background:#3b82f6;width:" + pct + "%";
+    bar.appendChild(fill);
+    step(3, false, "Downloading " + pull.model, (pull.total ? (pull.done / 1e9).toFixed(1) + " of " + (pull.total / 1e9).toFixed(1) + " GB · " + pct + "%" : pull.status) + " (you can close this: it goes on)", [bar]);
+  } else if (st.running && !models.length) {
+    step(3, false, "Download a model", (pull && pull.error ? "The last download failed: " + pull.error + ". " : "") + "Choose one; the first is the best at games and pages. It downloads once.",
+      LM_PICKS.map(([m, why]) => button("⬇ " + m + " · " + why, async () => {
+        lmBusy = "Asking Ollama to download " + m + "…"; drawLmWiz();
+        const s2 = await api("/api/localmodel", { action: "pull", model: m });
+        lmBusy = s2.ok ? "" : "It did not start: " + (s2.data.error || s2.status);
+        drawLmWiz();
+      }, true)));
+  } else if (models.length) step(3, true, "A model is here: " + models.join(", "), "", []);
+  else step(3, false, "Download a model", "After step 2.", []);
+  if (models.length) {
+    step(4, false, "Use it", "It drives the browser from now on; you can switch back any time.", models.map((m) => button("✔ Use " + m, async () => {
+      lmBusy = "Switching to " + m + "…"; drawLmWiz();
+      const s2 = await api("/api/settings", { provider: "local", model: m, base: "http://127.0.0.1:11434/v1" });
+      if (!s2.ok) { lmBusy = "Could not switch: " + (s2.data.error || s2.status); drawLmWiz(); return; }
+      $("lmWiz").classList.remove("on");
+      await refreshModel();
+      await loadSettings();
+      add("think idle", "Now using " + MODEL.label + ".");
+    })));
+  }
+  if (lmBusy) { const p = document.createElement("p"); p.className = "hint"; p.style.color = "#8fb4ff"; p.textContent = lmBusy; box.appendChild(p); }
+  translateAll(box);
+  lmTimer = setTimeout(drawLmWiz, 2000);
+}
 $("addModelClose").onclick = () => $("addModel").classList.remove("on");
 $("addModel").onclick = (e) => { if (e.target === $("addModel")) $("addModel").classList.remove("on"); };
 $("addModelAgain").onclick = async () => { await loadSettings(); $("addModel").classList.remove("on"); chosen = "local"; drawChoices(); };

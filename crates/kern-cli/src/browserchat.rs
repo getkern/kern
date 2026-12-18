@@ -4366,6 +4366,28 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
             }
             respond(&mut s, "200 OK", json, "{\"ok\":true}")
         }
+        // The guide to a model on this computer: Ollama installed, running, its models, a download.
+        ("GET", "/api/localmodel") if header_ok => {
+            respond(&mut s, "200 OK", json, &crate::localmodel::status_json())
+        }
+        ("POST", "/api/localmodel") if header_ok => {
+            let body = String::from_utf8_lossy(&req.body).to_string();
+            let v = kern_common::json::parse(&body).ok();
+            let get = |k: &str| {
+                v.as_ref()
+                    .and_then(|v| v.get(k).and_then(|x| x.as_str()).map(str::to_string))
+                    .unwrap_or_default()
+            };
+            let done = match get("action").as_str() {
+                "start" => crate::localmodel::start(),
+                "pull" => crate::localmodel::pull(&get("model")),
+                _ => Err("action: start or pull".into()),
+            };
+            match done {
+                Ok(()) => respond(&mut s, "200 OK", json, &crate::localmodel::status_json()),
+                Err(e) => respond(&mut s, "409 Conflict", json, &error_json(&e)),
+            }
+        }
         // Parakeet on this computer: its state, and the person's Download / Stop / Remove.
         ("GET", "/api/localvoice") if header_ok => {
             respond(&mut s, "200 OK", json, &crate::localvoice::status_json())

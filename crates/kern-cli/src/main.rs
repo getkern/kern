@@ -342,6 +342,7 @@ use kern_compose as compose;
 mod browserchat;
 mod browsercli;
 mod localvoice;
+mod localmodel;
 mod httpspool;
 mod cdi;
 mod config;
