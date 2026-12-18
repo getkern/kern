@@ -3150,6 +3150,10 @@ fn agent_events(line: &str) -> Vec<AgentEvent> {
             if let Some(sid) = s(&v, "session_id") {
                 out.push(AgentEvent::Session(sid));
             }
+            // Started: from here the model is thinking (the page says so, not "starting").
+            if s(&v, "subtype").as_deref() == Some("init") {
+                out.push(AgentEvent::Show("ready", String::new()));
+            }
             // MEASURED by its owner: with the browser's link not up, Claude Code had no browser
             // tools and made up a reason. The start says the link's state: anything but
             // "connected" is said plainly (the page tries once more).
@@ -3161,7 +3165,10 @@ fn agent_events(line: &str) -> Vec<AgentEvent> {
                         .find(|x| s(x, "name").as_deref() == Some("kern-browser"))
                         .and_then(|x| s(x, "status"))
                 });
-            if let Some(status) = link.filter(|st| st != "connected") {
+            // "pending" is a link still being made: the kept server (`keep_mcp`) is reached over
+            // HTTP, and Claude Code says "pending" at its start (MEASURED 18/12; through its own
+            // npx it said "connected"). Only a link that failed is said.
+            if let Some(status) = link.filter(|st| st != "connected" && st != "pending") {
                 out.push(AgentEvent::Show(
                     "error",
                     format!("BROWSER-LINK: Claude Code could not reach the isolated browser ({status})"),

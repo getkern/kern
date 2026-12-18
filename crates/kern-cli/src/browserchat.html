@@ -2634,6 +2634,10 @@ async function runAgent(goal, quietYou) {
           }
           continue;
         }
+        if (ev.kind === "ready") {
+          if (!n) thinking.textContent = "Claude Code is thinking";
+          continue;
+        }
         if (ev.kind === "thought") {
           add("thought", "💭 " + ev.text);
           continue;
@@ -3596,6 +3600,8 @@ async function recordAndTranscribe(quiet, onText) {
   // talking (noise brings no words), and they are used at once.
   let steadyText = "";
   let steadySince = 0;
+  let steadyCount = 0;
+  let countSince = 0;
   const partial = async () => {
     // What has been said so far, written down while you speak (every 0.8 s with a speech-to-text on
     // this computer): shown in the box, and its words ending the sentence once they stay the same.
@@ -3610,8 +3616,15 @@ async function recordAndTranscribe(quiet, onText) {
         $("q").value = d.text + " …";
         if (voiceMode) $("voYou").textContent = d.text + " …";
         const now = performance.now();
-        if (d.text !== steadyText) { steadyText = d.text; steadySince = now; }
-        else if (r.ok && now - steadySince >= 1200) {
+        // The same WORDS (MEASURED by its owner: "Ci si." and "Ci sei?" in turn kept "Ci sei"
+        // from ever being sent): punctuation and capitals do not count.
+        const words = d.text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+        const count = words ? words.split(" ").length : 0;
+        if (count !== steadyCount) { steadyCount = count; countSince = now; }
+        if (words !== steadyText) { steadyText = words; steadySince = now; }
+        // The same words for 1.2 s, or as many words for 2 s (the last one may change as it is
+        // written again: no new word means the person stopped).
+        if (r.ok && (now - steadySince >= 1200 || now - countSince >= 2000)) {
           const res = { ok: true, status: 200, d };
           early = { voiceAt: lastVoice, res, p: Promise.resolve(res) };
           finish("steady");
