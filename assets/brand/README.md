@@ -7,9 +7,11 @@ to use them for a fork, a modified build, or a competing product or service. See
 
 ## Files
 - `kern-icon.png` . the K alone, 512x512 square, transparent - the avatar/profile mark (GitHub org
-  and repo, favicons, anywhere the wordmark is too wide to read). Cut from the wordmark, so it is the
-  same stencil and the same teal, not a second drawing that can drift from it.
+  and repo, favicons, anywhere the wordmark is too wide to read). The wordmark's stencil, closed on
+  its right side (no inner bar, no ticks past the diagonals), in celeste `#38b6e6`.
 - `kern-icon-dark.png` . the same square on `#0d1117`, for a surface that needs an opaque tile
+- `browser-icon/` . Kern Browser's app icon (the same K, celeste on a white rounded tile), in the
+  sizes Linux, Windows and the Mac ask for
 - `kern-logo.png` . stencil KERN wordmark, transparent background (works on light or dark)
 - `kern-logo-dark.png` . stencil KERN wordmark on dark (`#0d1117`)
 - `kern-banner.png` . 1500x500 header (X / social banner)
