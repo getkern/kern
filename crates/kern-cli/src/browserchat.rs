@@ -1035,17 +1035,19 @@ while [ $i -lt 300 ]; do
   url=$(sed -n 's#.*\(http://127\.0\.0\.1:[0-9]*/?t=[0-9a-f]*\).*#\1#p' "$log" | head -n 1)
   if [ -n "$url" ]; then
     # "Open the folder" in the page: kern's VM cannot open the Finder, so it writes the folder in a
-    # file and this opens it. One watcher at a time, for as long as Kern Browser answers.
-    req="$HOME/Library/Logs/kern-browser-open.txt"; wpid="$HOME/Library/Logs/kern-browser-open.pid"
-    if ! { [ -f "$wpid" ] && kill -0 "$(cat "$wpid")" 2>/dev/null; }; then
-      touch "$req"
-      detach sh -c 'echo $$ > "$2"; tail -n 0 -F "$1" 2>/dev/null | while IFS= read -r l; do
-        [ -d "$l" ] && open "$l"
-      done & t=$!
-      # Lima carries the port to the Mac a few seconds after kern opens it: waited for first.
-      i=0; while [ $i -lt 60 ] && ! nc -z 127.0.0.1 47807 2>/dev/null; do sleep 1; i=$((i + 1)); done
-      while nc -z 127.0.0.1 47807 2>/dev/null; do sleep 5; done
-      kill $t 2>/dev/null; pkill -P $t 2>/dev/null; rm -f "$2"' sh "$req" "$wpid" > /dev/null 2>&1 &
+    # file, and a launchd job of its own opens it while Kern Browser runs (MEASURED 18/12: anything
+    # this app starts is ended with it, setsid included). The job removes itself when it ends.
+    w="$app/Contents/Resources/open-watcher.sh"
+    p="$HOME/Library/LaunchAgents/dev.getkern.browser-open.plist"
+    if ! launchctl print "gui/$(id -u)/dev.getkern.browser-open" 2>/dev/null | grep -q "state = running"; then
+      mkdir -p "$HOME/Library/LaunchAgents"
+      printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+        '<plist version="1.0"><dict><key>Label</key><string>dev.getkern.browser-open</string>' \
+        "<key>ProgramArguments</key><array><string>/bin/sh</string><string>$w</string></array>" \
+        '<key>RunAtLoad</key><true/></dict></plist>' > "$p"
+      launchctl bootout "gui/$(id -u)/dev.getkern.browser-open" 2>/dev/null
+      launchctl bootstrap "gui/$(id -u)" "$p" 2>/dev/null
     fi
     # A Chrome-family browser as an app window when there is one (voices, microphone, clipboard),
     # else Safari, else the default (MEASURED 18/12: the default here, Firefox, never loaded it).
@@ -1063,13 +1065,29 @@ while [ $i -lt 300 ]; do
 done
 "#;
 
+/// The Mac app's folder opener, run as a launchd job of its own (see [`MAC_APP_SCRIPT`]): it opens
+/// the folders Kern Browser writes in its request file while Kern Browser answers, then ends and
+/// takes itself out of launchd, its file with it, so nothing is left running or to start again.
+const MAC_OPEN_WATCHER: &str = r#"#!/bin/sh
+req="$HOME/Library/Logs/kern-browser-open.txt"; touch "$req"
+tail -n 0 -F "$req" 2>/dev/null | while IFS= read -r l; do [ -d "$l" ] && open "$l"; done & t=$!
+i=0; while [ $i -lt 60 ] && ! nc -z 127.0.0.1 47807 2>/dev/null; do sleep 1; i=$((i + 1)); done
+while nc -z 127.0.0.1 47807 2>/dev/null; do sleep 5; done
+kill $t 2>/dev/null; pkill -P $t 2>/dev/null
+rm -f "$HOME/Library/LaunchAgents/dev.getkern.browser-open.plist"
+launchctl bootout "gui/$(id -u)/dev.getkern.browser-open" 2>/dev/null
+"#;
+
 /// In the Mac's VM: `~/Applications/Kern Browser.app` in the Mac's own home (mounted writable at
 /// the same path), with the icon; written again when this kern's copy differs.
 fn install_mac_app(home: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
     let app = home.join("Applications").join("Kern Browser.app");
     let script = app.join("Contents/MacOS/kern-browser");
-    if std::fs::read_to_string(&script).is_ok_and(|t| t == MAC_APP_SCRIPT) {
+    if std::fs::read_to_string(&script).is_ok_and(|t| t == MAC_APP_SCRIPT)
+        && std::fs::read_to_string(app.join("Contents/Resources/open-watcher.sh"))
+            .is_ok_and(|t| t == MAC_OPEN_WATCHER)
+    {
         return;
     }
     let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -1092,6 +1110,11 @@ fn install_mac_app(home: &std::path::Path) {
         )
         .is_ok()
         && std::fs::write(&script, MAC_APP_SCRIPT).is_ok()
+        && std::fs::write(
+            app.join("Contents/Resources/open-watcher.sh"),
+            MAC_OPEN_WATCHER,
+        )
+        .is_ok()
         && std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).is_ok();
     if ok {
         // A new date on the app, so the Finder reads its icon again (it keeps the one it saw first).
