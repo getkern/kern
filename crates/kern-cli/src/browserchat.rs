@@ -526,10 +526,13 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         Some(m) => println!("AI that drives the browser: {}", m.label()),
         None => println!("AI that drives the browser: none yet; choose one in the page's Settings"),
     }
-    // Where the browser runs, said once: a kern box, seen like any other.
-    println!(
-        "The browser runs isolated, in the kern box `{CHAT_BROWSER}`: `kern ps` lists it, `kern top` shows it live, `kern logs {CHAT_BROWSER}` its log."
-    );
+    // What kern is and where the browser runs, said once in plain words: a kern sandbox, by name,
+    // and the commands that show it.
+    println!("kern runs apps and AI agents in isolated sandboxes (containers and microVMs): https://getkern.dev");
+    println!("Sandbox: {CHAT_BROWSER} (the browser the AI drives runs in it, apart from your files and sessions)");
+    println!("  kern ps              lists it");
+    println!("  kern top             shows it live");
+    println!("  kern logs {CHAT_BROWSER}  its log");
     println!("Ctrl-C (or ⏻ in its panel) closes it.");
     let _ = std::io::stdout().flush();
     if !open_chat_window(&url) && !crate::browsercli::open_in_browser(&url) {
@@ -795,8 +798,30 @@ fn window_to_set(dir: &std::path::Path, (mw, mh): (u32, u32)) -> Option<(i64, i6
             .rsplit('-')
             .next()
             .and_then(|p| p.parse::<u32>().ok());
-        if pid.is_some_and(|p| std::path::Path::new(&format!("/proc/{p}")).exists()) {
-            return None;
+        // MEASURED by its owner: a Chrome of this profile left running from before (its window
+        // closed) took the new window in, at its own old size. The profile is Kern Browser's
+        // alone: that Chrome is ended (it saves its state as it goes), then a fresh one starts.
+        if let Some(p) = pid.filter(|p| std::path::Path::new(&format!("/proc/{p}")).exists()) {
+            let comm = std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap_or_default();
+            if !comm.trim().starts_with("chrom") && !comm.trim().starts_with("msedge") && !comm.trim().starts_with("brave") {
+                return None;
+            }
+            if let Ok(raw) = i32::try_from(p) {
+                // SAFETY: kill(2) with a PID read from this profile's own lock and checked to be a
+                // Chrome-family process just above; SIGTERM lets it save and exit.
+                unsafe {
+                    libc::kill(raw, libc::SIGTERM);
+                }
+            }
+            for _ in 0..30 {
+                if !std::path::Path::new(&format!("/proc/{p}")).exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if std::path::Path::new(&format!("/proc/{p}")).exists() {
+                return None;
+            }
         }
     }
     let prefs = dir.join("Default").join("Preferences");
