@@ -1509,7 +1509,7 @@ function welcome() {
     w.className = "warn";
     // Each piece through the page's language (the card's markup kept the whole-text match from it).
     w.innerHTML = "<b>" + trWord("Choose the AI that drives this browser.") + "</b><br><br>" +
-      "• <b>" + trWord("Claude, ChatGPT or Gemini") + "</b>: " + trWord("paste your key, it works at once and can play games.") + "<br>" +
+      "• <b>" + trWord("Claude, ChatGPT or Gemini") + "</b>: " + trWord("paste your key and it works at once.") + "<br>" +
       "• <b>" + trWord("An AI on this computer") + "</b>: " + trWord("free and private, with Ollama or LM Studio.") + "<br><br>";
     const b = document.createElement("button");
     b.textContent = trWord("Open the settings");
@@ -1548,13 +1548,13 @@ const agentName = () => (MODEL && MODEL.api === "codex" ? "Codex" : "Claude Code
 const PROVIDERS = [
   { id: "claudecode", name: "Claude Code", by: "your subscription", noKey: true,
     note: "Uses the Claude Code on this computer and your Claude plan: no key, no extra cost. It can only use this browser, nothing else on your computer.",
-    models: [["default", "Your plan's default model"], ["claude-fable-5-2", "Claude Fable 5.2 (Anthropic's most capable, effort medium)"], ["claude-opus-5-5", "Claude Opus 5.5 (very capable, effort medium)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (quicker, effort medium)"], ["claude-haiku-5-5", "Claude Haiku 5.5 (the quickest)"]] },
+    models: [["default", "Your plan's default model"], ["claude-fable-5-2", "Claude Fable 5.2"], ["claude-opus-5-5", "Claude Opus 5.5"], ["claude-sonnet-5-5", "Claude Sonnet 5.5"], ["claude-haiku-5-5", "Claude Haiku 5.5"]] },
   { id: "codex", name: "ChatGPT via Codex", by: "your subscription", noKey: true,
     note: "Uses Codex on this computer and your ChatGPT plan: no key, no extra cost. It can only use this browser, nothing else on your computer.",
     models: [["default", "Your plan's default model"]] },
-  { id: "anthropic", name: "Claude", by: "Anthropic", note: "Very good at using a browser; sees the screen.",
+  { id: "anthropic", name: "Claude", by: "Anthropic", note: "Sees the screen.",
     keyUrl: "https://console.anthropic.com/settings/keys", keyBy: "Anthropic",
-    models: [["claude-opus-5-5", "Claude Opus 5.5 (best)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (faster, cheaper)"], ["claude-haiku-5-5", "Claude Haiku 5.5 (fastest, cheapest)"]] },
+    models: [["claude-opus-5-5", "Claude Opus 5.5"], ["claude-sonnet-5-5", "Claude Sonnet 5.5"], ["claude-haiku-5-5", "Claude Haiku 5.5"]] },
   { id: "openai", name: "ChatGPT", by: "OpenAI", note: "Sees the screen.",
     keyUrl: "https://platform.openai.com/api-keys", keyBy: "OpenAI", models: [["gpt-4.1-mini", "gpt-4.1-mini"]], free: true },
   { id: "google", name: "Gemini", by: "Google", note: "Sees the screen.",
@@ -2012,10 +2012,10 @@ async function openSwitcher() {
   drawSwitchVoice(d);
   const items = [];
   if (d.claudeCode) {
-    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Fable 5.2", "Anthropic's most capable · effort medium · sees the screen", { provider: "claudecode", model: "claude-fable-5-2" }]);
-    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Opus 5.5", "very capable · effort medium · sees the screen", { provider: "claudecode", model: "claude-opus-5-5" }]);
-    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Sonnet 5.5", "quicker, a little less capable · effort medium · sees the screen", { provider: "claudecode", model: "claude-sonnet-5-5" }]);
-    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Haiku 5.5", "the quickest · sees the screen", { provider: "claudecode", model: "claude-haiku-5-5" }]);
+    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Fable 5.2", "effort medium · sees the screen", { provider: "claudecode", model: "claude-fable-5-2" }]);
+    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Opus 5.5", "effort medium · sees the screen", { provider: "claudecode", model: "claude-opus-5-5" }]);
+    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Sonnet 5.5", "effort medium · sees the screen", { provider: "claudecode", model: "claude-sonnet-5-5" }]);
+    items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Haiku 5.5", "sees the screen", { provider: "claudecode", model: "claude-haiku-5-5" }]);
   }
   if (d.codex) items.push(["⭐ Your subscription · ChatGPT via Codex on this computer, the browser only", "ChatGPT via Codex", "your plan's default model · sees the screen", { provider: "codex", model: "default" }]);
   // The subscription first, then this computer, then the online services (its owner, 18/12).

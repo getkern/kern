@@ -3636,11 +3636,60 @@ open it. If you have no kern-browser tools, say exactly that and nothing else.";
 /// The path of Playwright's MCP server program (`playwright-mcp` in npx's cache), resolved once:
 /// started by that path it is one process. MEASURED 18/12: started through `npx`, it is three
 /// (npm exec, sh, node), and ending npm's left node running.
+/// The PATH the agent's programs get: this one, with Node.js's folder in front when Node is not on
+/// it. MEASURED 18/12: Node from nvm is on the PATH of a terminal only, so Kern Browser started
+/// from its desktop icon had no Node, and the browser link of Claude Code or Codex failed. Looked
+/// for where nvm, fnm, volta and Homebrew put it (the newest nvm one).
+fn agent_path() -> String {
+    static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let path = env_value("PATH").unwrap_or_default();
+        let has_node = |d: &std::path::Path| d.join("node").is_file();
+        if path
+            .split(':')
+            .any(|d| !d.is_empty() && has_node(std::path::Path::new(d)))
+        {
+            return path;
+        }
+        let home = std::path::PathBuf::from(env_value("HOME").unwrap_or_default());
+        let mut nvm: Vec<std::path::PathBuf> = std::fs::read_dir(home.join(".nvm/versions/node"))
+            .map(|r| r.flatten().map(|e| e.path().join("bin")).collect())
+            .unwrap_or_default();
+        // Newest first: v22.22.2 before v20.1.0 (by the numbers, not the text).
+        let ver = |p: &std::path::Path| -> Vec<u32> {
+            p.parent()
+                .and_then(|v| v.file_name())
+                .map(|n| {
+                    n.to_string_lossy()
+                        .trim_start_matches('v')
+                        .split('.')
+                        .map(|x| x.parse().unwrap_or(0))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        nvm.sort_by_key(|p| std::cmp::Reverse(ver(p)));
+        let more = [
+            home.join(".volta/bin"),
+            home.join(".local/share/fnm/aliases/default/bin"),
+            std::path::PathBuf::from("/opt/homebrew/bin"),
+            std::path::PathBuf::from("/usr/local/bin"),
+        ];
+        match nvm.into_iter().chain(more).find(|d| has_node(d)) {
+            Some(d) if path.is_empty() => d.display().to_string(),
+            Some(d) => format!("{}:{path}", d.display()),
+            None => path,
+        }
+    })
+    .clone()
+}
+
 /// Why Playwright's MCP server cannot run here, when it cannot: it needs Node.js 20 or newer
 /// (MEASURED 18/12 in the Mac's VM: Node 18.19 refused it, and Claude Code only said it "could not
 /// reach the isolated browser"). `None` when Node is fine.
 fn node_problem() -> Option<String> {
     let out = Command::new("node")
+        .env("PATH", agent_path())
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -3672,6 +3721,7 @@ fn node_fix() -> &'static str {
 
 fn playwright_mcp_bin() -> Option<std::path::PathBuf> {
     let out = Command::new("npx")
+        .env("PATH", agent_path())
         .args([
             "-y",
             "-p",
@@ -3701,6 +3751,7 @@ fn free_loopback_port() -> Option<u16> {
 fn spawn_mcp(bin: &std::path::Path, cdp: u16, port: u16) -> std::io::Result<std::process::Child> {
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new(bin);
+    cmd.env("PATH", agent_path());
     cmd.args([
         "--cdp-endpoint",
         &format!("http://127.0.0.1:{cdp}"),
@@ -3925,6 +3976,7 @@ fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), S
     };
     let session = lock_agent(&ctx.agent).session.clone();
     let mut cmd = Command::new(&m.base);
+    cmd.env("PATH", agent_path());
     cmd.arg("-p")
         .arg(goal)
         .args([
@@ -4062,7 +4114,6 @@ fn start_codex(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), S
         .store(ctx.started.elapsed().as_secs(), Ordering::Release);
     ctx.mcp_wanted.store(true, Ordering::Release);
     let cdp = ctx.cdp_port.load(Ordering::Acquire);
-    let kept = ctx.mcp_port.load(Ordering::Acquire);
     let list = |names: &[&str]| {
         format!(
             "[{}]",
@@ -4074,29 +4125,26 @@ fn start_codex(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), S
         )
     };
     let mut cmd = Command::new(&m.base);
+    cmd.env("PATH", agent_path());
     cmd.arg("exec");
     let session = lock_agent(&ctx.agent).session.clone();
     let mut conf: Vec<String> = Vec::new();
-    if kept != 0 && ctx.mcp_cdp.load(Ordering::Acquire) == cdp {
-        conf.push(format!(
-            "mcp_servers.kern-browser.url={}",
-            toml_str(&format!("http://127.0.0.1:{kept}/mcp"))
-        ));
-    } else {
-        conf.push(format!(
-            "mcp_servers.kern-browser.command={}",
-            toml_str("npx")
-        ));
-        conf.push(format!(
-            "mcp_servers.kern-browser.args={}",
-            list(&[
-                "-y",
-                "@playwright/mcp",
-                "--cdp-endpoint",
-                &format!("http://127.0.0.1:{cdp}")
-            ])
-        ));
-    }
+    // Its own Playwright server, over stdio (MEASURED 18/12: with the kept one over HTTP, Codex 0.178
+    // stopped after its first message and never called a tool; over stdio it drove the browser).
+    conf.push(format!(
+        "mcp_servers.kern-browser.command={}",
+        toml_str("npx")
+    ));
+    conf.push(format!(
+        "mcp_servers.kern-browser.args={}",
+        list(&[
+            "-y",
+            "@playwright/mcp",
+            "--cdp-endpoint",
+            &format!("http://127.0.0.1:{cdp}")
+        ])
+    ));
+
     conf.push(format!(
         "mcp_servers.kern-browser.enabled_tools={}",
         list(AGENT_TOOLS)
@@ -4105,6 +4153,24 @@ fn start_codex(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), S
         "mcp_servers.kern-browser.disabled_tools={}",
         list(AGENT_TOOLS_REFUSED)
     ));
+    // Its browser tools (only those above) run without asking: there is no one to ask in `exec`
+    // (MEASURED 18/12: "MCP tool call requires approval, but approval policy is never").
+    conf.push(format!(
+        "mcp_servers.kern-browser.default_tools_approval_mode={}",
+        toml_str("approve")
+    ));
+    // Its server may take a while the first time (npx fetches it): MEASURED 18/12, a run that
+    // started without its tools answered with a line of these rules.
+    conf.push("mcp_servers.kern-browser.startup_timeout_sec=60".to_string());
+    conf.push("mcp_servers.kern-browser.tool_timeout_sec=120".to_string());
+    // The rules as its developer instructions, not mixed into the goal.
+    conf.push(format!(
+        "developer_instructions={}",
+        toml_str(&agent_rules(ctx, language))
+    ));
+    // ITS OWN WEB SEARCH OFF: MEASURED 18/12, with it on, Codex opened the page through its own
+    // search tool, outside the isolated browser, and never used the browser at all.
+    conf.push(format!("web_search={}", toml_str("disabled")));
     let effort = env_value("KERN_BROWSER_EFFORT")
         .filter(|e| ["low", "medium", "high"].contains(&e.as_str()))
         .or_else(|| chosen_effort(ctx, m))
@@ -4132,7 +4198,7 @@ fn start_codex(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), S
     }
     let dir = agent_dir()?;
     cmd.arg("-C").arg(&dir);
-    let prompt = format!("{}\n\n{goal}", agent_rules(ctx, language));
+    let prompt = goal.to_string();
     if let Some(sid) = session {
         cmd.args(["resume", &sid]);
     }
@@ -4274,6 +4340,22 @@ fn codex_events(line: &str) -> Vec<CodexEvent> {
                     out.push(CodexEvent::Step(
                         format!("{short} {}", clip(&detail)).trim().to_string(),
                     ));
+                }
+                // A browser tool that failed: said (with why), not hidden behind a made-up reason.
+                Some("mcp_tool_call") if kind == "item.completed" => {
+                    if s(item, "status").as_deref() == Some("failed") {
+                        let why = item
+                            .get("error")
+                            .and_then(|e| {
+                                s(e, "message").or_else(|| e.as_str().map(str::to_string))
+                            })
+                            .unwrap_or_else(|| "failed".into());
+                        out.push(CodexEvent::Thought(format!(
+                            "{} failed: {}",
+                            s(item, "tool").unwrap_or_default(),
+                            clip(&why)
+                        )));
+                    }
                 }
                 Some("reasoning") if kind == "item.completed" => {
                     if let Some(t) = s(item, "text").filter(|t| !t.trim().is_empty()) {
@@ -5827,6 +5909,42 @@ mod tests {
             Some("{}")
         );
         assert!(clean_prefs("nope").is_none());
+    }
+
+    #[test]
+    fn codexs_lines_become_steps_thoughts_and_an_answer() {
+        let lines = [
+            r#"{"type":"thread.started","thread_id":"01a28a9b"}"#,
+            r#"{"type":"turn.started"}"#,
+            r#"{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"I'll open the page.","phase":"commentary"}}"#,
+            r#"{"type":"item.started","item":{"id":"item_2","type":"mcp_tool_call","server":"kern-browser","tool":"browser_navigate","arguments":{"url":"https://example.com"},"result":null,"error":null,"status":"in_progress"}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"The title is Example Domain.","phase":"final_answer"}}"#,
+            r#"{"type":"turn.completed","usage":{"input_tokens":1}}"#,
+        ];
+        let kinds: Vec<String> = lines
+            .iter()
+            .flat_map(|l| codex_events(l))
+            .map(|e| match e {
+                CodexEvent::Thread(_) => "thread".to_string(),
+                CodexEvent::Ready => "ready".into(),
+                CodexEvent::Step(t) => format!("step:{t}"),
+                CodexEvent::Thought(t) => format!("thought:{t}"),
+                CodexEvent::Said(t) => format!("said:{t}"),
+                CodexEvent::Done => "done".into(),
+                CodexEvent::Failed(t) => format!("failed:{t}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "thread",
+                "ready",
+                "said:I'll open the page.",
+                "step:navigate https://example.com",
+                "said:The title is Example Domain.",
+                "done"
+            ]
+        );
     }
 
     #[test]
