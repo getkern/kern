@@ -1009,7 +1009,17 @@ pid=$!
 i=0
 while [ $i -lt 300 ]; do
   url=$(sed -n 's#.*\(http://127\.0\.0\.1:[0-9]*/?t=[0-9a-f]*\).*#\1#p' "$log" | head -n 1)
-  if [ -n "$url" ]; then open "$url"; break; fi
+  if [ -n "$url" ]; then
+    # A Chrome-family browser as an app window when there is one (voices, microphone, clipboard),
+    # else Safari, else the default (MEASURED 18/12: the default here, Firefox, never loaded it).
+    for b in "Google Chrome" "Microsoft Edge" "Brave Browser" "Chromium"; do
+      if [ -d "/Applications/$b.app" ] || [ -d "$HOME/Applications/$b.app" ]; then
+        open -na "$b" --args --app="$url" && break 2
+      fi
+    done
+    open -a Safari "$url" || open "$url"
+    break
+  fi
   kill -0 "$pid" 2>/dev/null || break
   sleep 0.5
   i=$((i + 1))
