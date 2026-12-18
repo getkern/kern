@@ -528,7 +528,7 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     }
     // What kern is and where the browser runs, said once in plain words: a kern sandbox, by name,
     // and the commands that show it.
-    println!("kern runs apps and AI agents in isolated sandboxes (containers and microVMs): https://getkern.dev");
+    println!("kern runs apps and AI agents in isolated sandboxes: https://getkern.dev");
     println!("Sandbox: {CHAT_BROWSER} (the browser the AI drives runs in it, apart from your files and sessions)");
     println!("  kern ps              lists it");
     println!("  kern top             shows it live");
