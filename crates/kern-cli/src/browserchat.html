@@ -2921,6 +2921,48 @@ async function sayGemini(text, turn) {
 // sound of a sentence came about 0.5 s sooner than when the whole sentence was awaited. The pieces
 // are played back to back through WebAudio; ⏹, Esc and talking over it stop them at once.
 let playCtx = null;
+// The pieces scheduled lately ({at: their start on playCtx's clock, buf}), to tell their echo.
+const played = [];
+// Loudness every 10 ms of `samples` (at `rate`) from `t0` for `secs`, `t0` on the same clock.
+function envelope(get, t0, secs) {
+  const out = [];
+  for (let k = 0; k < secs * 100; k++) out.push(get(t0 + k / 100));
+  return out;
+}
+// What was played around playCtx time `t` (10 ms of it): its loudness.
+function playedLevel(t) {
+  for (const p of played) {
+    if (t >= p.at && t < p.at + p.buf.duration) {
+      const d = p.buf.getChannelData(0), r = p.buf.sampleRate;
+      const i0 = Math.floor((t - p.at) * r), n = Math.floor(r / 100);
+      let sum = 0;
+      for (let i = i0; i < Math.min(i0 + n, d.length); i++) sum += d[i] * d[i];
+      return Math.sqrt(sum / n);
+    }
+  }
+  return 0;
+}
+function correlation(a, b) {
+  const n = Math.min(a.length, b.length);
+  if (n < 20) return 0;
+  let ma = 0, mb = 0;
+  for (let i = 0; i < n; i++) { ma += a[i]; mb += b[i]; }
+  ma /= n; mb /= n;
+  let ab = 0, aa = 0, bb = 0;
+  for (let i = 0; i < n; i++) { const x = a[i] - ma, y = b[i] - mb; ab += x * y; aa += x * x; bb += y * y; }
+  return aa > 0 && bb > 0 ? ab / Math.sqrt(aa * bb) : 0;
+}
+// Whether the microphone's last `secs` (its loudness every 10 ms, `mic`) follow what was played:
+// the best match with the microphone 0 to 0.5 s behind (an echo comes after its sound).
+function followsPlayed(mic) {
+  if (!playCtx || !played.length) return 0;
+  const secs = mic.length / 100, now = playCtx.currentTime;
+  let best = 0;
+  for (let lag = 0; lag <= 0.5; lag += 0.01) {
+    best = Math.max(best, correlation(mic, envelope(playedLevel, now - secs - lag, secs)));
+  }
+  return best;
+}
 function playContext() {
   if (!playCtx || playCtx.state === "closed") playCtx = new AudioContext();
   if (playCtx.state === "suspended") playCtx.resume();
@@ -2993,6 +3035,8 @@ async function sayStream(text, turn) {
             src.connect(ctx.destination);
             at = Math.max(at, ctx.currentTime + 0.02);
             src.start(at);
+            played.push({ at, buf: src.buffer });
+            while (played.length > 40) played.shift();
             at += src.buffer.duration;
             mine.push(src);
             sources.push(src);
@@ -3041,10 +3085,46 @@ async function bargeIn() {
   const proc = ctx.createScriptProcessor(2048, 1, 1);
   const t0 = performance.now();
   let floor = 0, n = 0, loudMs = 0;
+  // THE WORDS DECIDE, NOT THE LEVEL. MEASURED by its owner on 18/12: the answer stopped by itself
+  // in the middle; the answer's own voice, back from the speakers, was loud enough to count as
+  // someone talking. When the level says "talking", the last 1.5 s are written down: the answer's
+  // own words (an echo) or nothing (noise) let it go on; other words, or a stop word, cut it.
+  const recent = [];
+  let checking = false;
   const end = () => { proc.disconnect(); src.disconnect(); };
+  const cut = () => { end(); hush(); setTimeout(voiceLoop, 100); };
+  const check = async () => {
+    checking = true;
+    // The answer's own echo, told by its loudness following what is played: no request at all.
+    const mic = [];
+    const all = new Float32Array(recent.reduce((k, c) => k + c.length, 0));
+    let off = 0;
+    for (const c of recent) { all.set(c, off); off += c.length; }
+    const per = Math.floor(ctx.sampleRate / 100);
+    for (let i = 0; i + per <= all.length; i += per) {
+      let sum = 0;
+      for (let j = i; j < i + per; j++) sum += all[j] * all[j];
+      mic.push(Math.sqrt(sum / per));
+    }
+    lastEcho = followsPlayed(mic);
+    if (lastEcho >= ECHO_MATCH) { checking = false; loudMs = 0; floor = Math.max(floor, echoLevel); return; }
+    // Not the echo: someone may be starting to talk. 0.7 s more of it, then its words decide.
+    await new Promise((r) => setTimeout(r, 700));
+    if (!speaking) { checking = false; return; }
+    const res = await transcribeWav(toWav(recent, ctx.sampleRate, 16000));
+    checking = false;
+    if (!speaking) return;
+    const heard = String((res.ok && res.d.text) || "");
+    if (heard && (isStopWords(heard) || !isEcho(heard, sayingText))) { cut(); return; }
+    // Nothing said (a noise) or the answer's own words: it goes on.
+    loudMs = 0;
+  };
+  let echoLevel = 0;
   proc.onaudioprocess = (e) => {
     if (!speaking) { end(); return; }
     const d = e.inputBuffer.getChannelData(0);
+    recent.push(new Float32Array(d));
+    while (recent.length * d.length > ctx.sampleRate * 1.5) recent.shift();
     let sum = 0;
     for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
     const rms = Math.sqrt(sum / d.length);
@@ -3055,10 +3135,23 @@ async function bargeIn() {
     floor = floor * 0.995 + Math.min(rms, floor * 3 + 0.002) * 0.005;
     if (rms > Math.max(0.012, floor * 2.2)) loudMs += (d.length / ctx.sampleRate) * 1000;
     else loudMs = Math.max(0, loudMs - 25);
-    if (loudMs >= 250) { end(); hush(); setTimeout(voiceLoop, 100); }
+    if (loudMs >= 250 && !checking) { echoLevel = rms; check(); }
   };
   src.connect(proc);
   proc.connect(ctx.destination);
+}
+// What is being read aloud now, to tell its echo from someone talking; how much the last loud
+// moment followed it.
+let sayingText = "";
+let lastEcho = 0;
+const ECHO_MATCH = 0.7;
+// Whether written-down words are the answer's own (mostly words of `said`): its echo.
+function isEcho(heard, said) {
+  const words = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
+  const h = words(heard);
+  if (!h.length) return true;
+  const own = new Set(words(said));
+  return h.filter((w) => own.has(w)).length / h.length >= 0.6;
 }
 function hush() {
   // A new turn: the sentence queue of the answer being read stops at once.
@@ -3110,6 +3203,7 @@ function say(text, live) {
     .replace(/\s+/g, " ")
     .trim();
   if (!text) return;
+  sayingText = text;
   if (GEMINI_TTS || /Gemini/.test(VOICE || "")) {
     speaking = true;
     const natural = window.ReadableStream && "getReader" in ReadableStream.prototype ? sayStream : sayGemini;
