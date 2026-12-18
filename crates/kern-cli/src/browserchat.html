@@ -2139,14 +2139,30 @@ async function drawLmWiz() {
     else step(3, false, "Download a model", failed + lmMachine(st) + ". " + trWord("Choose one; it downloads once."), pickButtons);
   } else step(3, false, "Download a model", "After step 2.", []);
   if (models.length) {
-    step(4, false, "Use it", "It drives the browser from now on; you can switch back any time.", models.map((m) => button("✔ " + trWord("Use") + " " + m, async () => {
-      lmBusy = trWord("Switching to") + " " + m + "…"; drawLmWiz();
-      const s2 = await api("/api/settings", { provider: "local", model: m, base: "http://127.0.0.1:11434/v1" });
-      if (!s2.ok) { lmBusy = "Could not switch: " + (s2.data.error || s2.status); drawLmWiz(); return; }
-      await refreshModel();
-      await loadSettings();
-      saidNowUsing();
-    })));
+    // Newest download first (the server sorts them), each with its date and size; the one in use is
+    // green and says so (its owner, 18/12: which one was chosen could not be told apart).
+    const info = {};
+    for (const d of st.detail || []) info[d.name] = d;
+    const day = (at) => { const t = new Date(at); return isNaN(t) ? "" : t.toLocaleDateString(document.documentElement.lang || undefined, { day: "numeric", month: "short", year: "numeric" }); };
+    const inUse = (m) => MODEL && MODEL.provider === "local" && MODEL.model === m;
+    step(4, false, "Use it", "It drives the browser from now on; you can switch back any time.", models.map((m) => {
+      const d = info[m] || {};
+      const facts = [day(d.at) && "⬇ " + day(d.at), d.size ? (d.size / 1e9).toFixed(1) + " GB" : ""].filter(Boolean).join(" · ");
+      const label = (inUse(m) ? "✓ " + m + " · " + trWord("in use") : "✔ " + trWord("Use") + " " + m) + (facts ? "   " + facts : "");
+      const b = button(label, async () => {
+        if (inUse(m)) return;
+        lmBusy = trWord("Switching to") + " " + m + "…"; drawLmWiz();
+        const s2 = await api("/api/settings", { provider: "local", model: m, base: "http://127.0.0.1:11434/v1" });
+        if (!s2.ok) { lmBusy = "Could not switch: " + (s2.data.error || s2.status); drawLmWiz(); return; }
+        await refreshModel();
+        await loadSettings();
+        saidNowUsing();
+        lmBusy = ""; drawLmWiz();
+      });
+      b.style.display = "block";
+      if (inUse(m)) { b.style.background = "#1f8f4e"; b.style.cursor = "default"; b.style.boxShadow = "0 0 0 2px #3ddc84"; }
+      return b;
+    }));
   }
   if (lmBusy) { const p = document.createElement("p"); p.className = "hint"; p.style.color = "#8fb4ff"; p.textContent = lmBusy; box.appendChild(p); }
   translateAll(box);

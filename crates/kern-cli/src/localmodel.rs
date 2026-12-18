@@ -90,8 +90,9 @@ pub fn running() -> bool {
     ask("GET", "/api/version", None, Duration::from_secs(1)).is_some_and(|(st, _)| st == 200)
 }
 
-/// The models Ollama has, by name.
-pub fn models() -> Vec<String> {
+/// The models Ollama has, newest download first: name, when it was downloaded (Ollama's
+/// `modified_at`, RFC 3339) and its size in bytes.
+pub fn models_detail() -> Vec<(String, String, u64)> {
     let Some((200, body)) = ask("GET", "/api/tags", None, Duration::from_secs(2)) else {
         return Vec::new();
     };
@@ -106,22 +107,79 @@ pub fn models() -> Vec<String> {
         .and_then(|v| {
             v.get("models").and_then(|m| m.as_array()).map(|a| {
                 a.iter()
-                    .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(str::to_string))
-                    .collect()
+                    .filter_map(|m| {
+                        let name = m.get("name").and_then(|n| n.as_str())?.to_string();
+                        let at = m.get("modified_at").and_then(|n| n.as_str()).unwrap_or("");
+                        let size = m.get("size").and_then(|n| n.as_f64()).unwrap_or(0.0);
+                        Some((name, at.to_string(), size as u64))
+                    })
+                    .collect::<Vec<_>>()
             })
         })
+        .map(newest_first)
         .unwrap_or_default()
+}
+
+/// Sorted by download time, newest first. The times carry their own UTC offset (a model downloaded
+/// in summer is +02:00, in winter +01:00), so they are compared as instants, not as text.
+fn newest_first(mut list: Vec<(String, String, u64)>) -> Vec<(String, String, u64)> {
+    list.sort_by_key(|m| std::cmp::Reverse(instant(&m.1)));
+    list
+}
+
+/// Seconds since 1970 of an RFC 3339 time (`2026-12-18T17:05:31.77+01:00`); 0 when it is not one.
+fn instant(t: &str) -> i64 {
+    let num = |a: usize, b: usize| t.get(a..b).and_then(|x| x.parse::<i64>().ok());
+    let (Some(y), Some(mo), Some(d), Some(h), Some(mi), Some(se)) = (
+        num(0, 4),
+        num(5, 7),
+        num(8, 10),
+        num(11, 13),
+        num(14, 16),
+        num(17, 19),
+    ) else {
+        return 0;
+    };
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let (y2, m2) = if mo <= 2 {
+        (y - 1, mo + 9)
+    } else {
+        (y, mo - 3)
+    };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * m2 + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    let tail = t.get(19..).unwrap_or("");
+    let offset = tail
+        .find(['+', '-'])
+        .and_then(|i| {
+            let sign = if tail[i..].starts_with('-') { -1 } else { 1 };
+            let oh = tail.get(i + 1..i + 3)?.parse::<i64>().ok()?;
+            let om = tail.get(i + 4..i + 6)?.parse::<i64>().ok()?;
+            Some(sign * (oh * 3600 + om * 60))
+        })
+        .unwrap_or(0);
+    days * 86_400 + h * 3600 + mi * 60 + se - offset
 }
 
 /// The guide's view: `{"installed","running","models":[..],"pull":{..}|null}`.
 pub fn status_json() -> String {
     let inst = installed();
     let run = running();
-    let models: Vec<String> = if run {
-        models().iter().map(|m| kern_common::json_str(m)).collect()
-    } else {
-        Vec::new()
-    };
+    let detail = if run { models_detail() } else { Vec::new() };
+    let models: Vec<String> = detail.iter().map(|m| kern_common::json_str(&m.0)).collect();
+    let when: Vec<String> = detail
+        .iter()
+        .map(|m| {
+            format!(
+                "{{\"name\":{},\"at\":{},\"size\":{}}}",
+                kern_common::json_str(&m.0),
+                kern_common::json_str(&m.1),
+                m.2
+            )
+        })
+        .collect();
     let pull = pull_state().map_or_else(
         || "null".to_string(),
         |p| {
@@ -139,10 +197,11 @@ pub fn status_json() -> String {
     );
     let (mem, kind) = graphics_memory();
     format!(
-        "{{\"installed\":{inst},\"running\":{run},\"models\":[{}],\"pull\":{pull},\"gpu_mb\":{mem},\"gpu_kind\":{},\"models_dir\":{}}}",
+        "{{\"installed\":{inst},\"running\":{run},\"models\":[{}],\"pull\":{pull},\"gpu_mb\":{mem},\"gpu_kind\":{},\"models_dir\":{},\"detail\":[{}]}}",
         models.join(","),
         kern_common::json_str(kind),
-        kern_common::json_str(&models_dir())
+        kern_common::json_str(&models_dir()),
+        when.join(",")
     )
 }
 
@@ -357,6 +416,24 @@ mod tests {
         assert!(worth_retrying("unexpected EOF"));
         assert!(!worth_retrying("pull model manifest: file does not exist"));
         assert!(!worth_retrying("model \"x\" not found"));
+    }
+
+    #[test]
+    fn the_newest_download_comes_first_across_utc_offsets() {
+        let l = newest_first(vec![
+            ("summer".into(), "2026-08-28T14:35:31.9+02:00".into(), 1),
+            ("winter".into(), "2026-12-18T17:05:31.7+01:00".into(), 2),
+            (
+                "same-hour-later".into(),
+                "2026-12-18T17:30:00+02:00".into(),
+                3,
+            ),
+            ("bad".into(), String::new(), 4),
+        ]);
+        let names: Vec<&str> = l.iter().map(|m| m.0.as_str()).collect();
+        assert_eq!(names, ["winter", "same-hour-later", "summer", "bad"]);
+        assert_eq!(instant("1970-01-01T00:00:00Z"), 0);
+        assert_eq!(instant("1970-01-02T01:00:00+01:00"), 86_400);
     }
 
     #[test]
