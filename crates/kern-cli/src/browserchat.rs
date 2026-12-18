@@ -378,11 +378,23 @@ fn icns_bytes() -> Vec<u8> {
 /// `kern browser --launcher`: Kern Browser in the desktop's applications menu (Linux), started
 /// with no terminal; a second click shows its window again, ⏻ in its panel quits it.
 fn install_launcher(quiet: bool) -> Result<i32, Error> {
-    if crate::global_env("WSL_DISTRO_NAME").is_some() {
-        if !quiet {
-            eprintln!("kern: on Windows (WSL) run `kern browser` from the terminal; a Windows shortcut is not made from here");
+    // Windows (kern in WSL) and the Mac (kern in its VM): their own launcher, made now.
+    if crate::localmodel::host_os() == "windows" {
+        if let Some(m) = crate::kern_xdg_root("XDG_CACHE_HOME", ".cache")
+            .map(|d| d.join(format!("windows-shortcut-{}", ico_bytes().len())))
+        {
+            let _ = std::fs::remove_file(m);
         }
-        return Ok(1);
+        install_windows_shortcut();
+        println!("Kern Browser is in the Windows Start menu (it starts `kern.exe browser`).");
+        return Ok(0);
+    }
+    if let Some(mac) = mac_home() {
+        let _ = std::fs::remove_file(
+            mac.join("Applications/Kern Browser.app/Contents/MacOS/kern-browser"),
+        );
+        install_mac_app(&mac);
+        return Ok(0);
     }
     let home = env_value("HOME")
         .ok_or_else(|| Error::Cli("browser --launcher: no home directory".into()))?;
