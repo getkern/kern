@@ -1449,7 +1449,7 @@ function showPill() {
   if (!pill) return;
   pill.className = MODEL ? "pill" : "pill none";
   const effortName = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra", max: "Max" }[PREFS.effort || "medium"];
-  $("pillText").textContent = (MODEL ? MODEL.label.split(",")[0] + (MODEL.provider !== "local" ? " · " + effortName : "") : "no AI chosen") + " ▾";
+  $("pillText").textContent = (MODEL ? MODEL.label.split(",")[0] + (MODEL.provider !== "local" ? " · " + effortName : "") : trWord("no AI chosen")) + " ▾";
   // Who hears and who reads, apart: "🔇 silent" when the answers are not read aloud.
   const hears = VOICE ? VOICE.split(" (")[0].replace(/^OpenRouter · (\w+\/)?/, "") : "no voice";
   const reads = PREFS.speaker === "off" ? "🔇 silent"
@@ -1480,11 +1480,12 @@ function welcome() {
   if (!MODEL) {
     const w = document.createElement("div");
     w.className = "warn";
-    w.innerHTML = "<b>Choose the AI that drives this browser.</b><br><br>" +
-      "• <b>Claude, ChatGPT or Gemini</b>: paste your key, it works at once and can play games.<br>" +
-      "• <b>An AI on this computer</b>: free and private, with Ollama or LM Studio.<br><br>";
+    // Each piece through the page's language (the card's markup kept the whole-text match from it).
+    w.innerHTML = "<b>" + trWord("Choose the AI that drives this browser.") + "</b><br><br>" +
+      "• <b>" + trWord("Claude, ChatGPT or Gemini") + "</b>: " + trWord("paste your key, it works at once and can play games.") + "<br>" +
+      "• <b>" + trWord("An AI on this computer") + "</b>: " + trWord("free and private, with Ollama or LM Studio.") + "<br><br>";
     const b = document.createElement("button");
-    b.textContent = "Open the settings";
+    b.textContent = trWord("Open the settings");
     b.onclick = () => tab("set");
     w.appendChild(b);
     log.appendChild(w);
