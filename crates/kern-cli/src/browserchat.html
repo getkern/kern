@@ -346,8 +346,8 @@
 <div class="modal" id="switcher"><div class="box">
   <h2>Switch AI</h2>
   <div class="hint">One click: the next request uses it.</div>
-  <div id="switchVoice"></div>
   <div id="switchList"></div>
+  <div id="switchVoice"></div>
   <div class="row"><button class="btn alt" id="switchMore">More in Settings…</button><button class="btn alt" id="switchClose">Close</button></div>
 </div></div>
 <div class="modal" id="lmWiz"><div class="box">
@@ -1954,6 +1954,7 @@ for (const b of document.querySelectorAll("[data-copy]")) {
 function drawSwitchVoice(d) {
   const box = $("switchVoice");
   box.textContent = "";
+  box.style.cssText = "margin-top:14px;padding-top:4px;border-top:1px solid #2a3140";
   const keys = d.savedKeys || {};
   const row = (title, opts, cur, pick, more) => {
     const h = document.createElement("div");
@@ -2003,11 +2004,6 @@ function drawSwitchVoice(d) {
     const names = { low: "Low", medium: "Medium · recommended", high: "High", xhigh: "Extra", max: "Max · uses 4× or more" };
     row("⚡ Effort: more is more careful, slower, and uses more of your limits", levels.map((e) => [e, names[e] || e]), levels.includes(PREFS.effort) ? PREFS.effort : "medium", (id) => { PREFS.effort = id; });
   }
-  const h = document.createElement("div");
-  h.className = "hint";
-  h.style.margin = "12px 0 4px";
-  h.textContent = "🧠 Who drives the browser";
-  box.appendChild(h);
 }
 async function openSwitcher() {
   const r = await api("/api/settings");
@@ -2043,6 +2039,14 @@ async function openSwitcher() {
   }
   const box = $("switchList");
   box.textContent = "";
+  // WHO DRIVES COMES FIRST (its owner, 18/12): the main choice; who hears and who reads follow it.
+  {
+    const h = document.createElement("div");
+    h.className = "hint";
+    h.style.margin = "4px 0 4px";
+    h.textContent = "🧠 Who drives the browser";
+    box.appendChild(h);
+  }
   // "+ Add" under its group: a model on this computer opens the guide in Settings (downloads
   // sized to this computer), an online one opens the keys in Settings.
   const LOCAL = "🖥 On this computer · free, private, nothing leaves it";
