@@ -1897,20 +1897,19 @@ fn speakers(ctx: &Ctx) -> Vec<Speaker> {
     if chosen == "computer" || chosen == "off" {
         return Vec::new();
     }
+    // ONE VOICE, THE CHOSEN ONE (its owner, 18/12: a second voice reading part of an answer is
+    // not wanted). The other natural voice is used only when none was chosen and the first is not
+    // at hand, never as a stand-in when the chosen one fails.
     let mut out = Vec::new();
     if chosen == "gemini" {
         if let Some(k) = gemini_key(ctx) {
             out.push(Speaker::Gemini(k));
         }
-        if let Some(k) = openrouter {
-            out.push(Speaker::OpenRouter(k));
-        }
         return out;
     }
     if let Some(k) = openrouter {
         out.push(Speaker::OpenRouter(k));
-    }
-    if let Some(k) = gemini_key(ctx) {
+    } else if let Some(k) = gemini_key(ctx).filter(|_| chosen.is_empty()) {
         out.push(Speaker::Gemini(k));
     }
     out
@@ -2115,14 +2114,28 @@ fn stream_openrouter(
     send: &mut dyn FnMut(&str) -> bool,
 ) -> Result<(), String> {
     let model = if is_voice_model(model) { model } else { OPENROUTER_TTS_MODEL };
-    if !send("{\"rate\":24000}") {
+    if !send(&format!("{{\"rate\":24000,\"voice\":{}}}", kern_common::json_str(model))) {
         return Ok(());
     }
     let mut last = String::new();
-    for _ in 0..3 {
-        match stream_openrouter_once(key, model, text, send)? {
+    let mut unreachable = false;
+    for attempt in 0..3 {
+        // A failed call (network, the service busy) is tried again with the same voice.
+        let streamed = match stream_openrouter_once(key, model, text, send) {
+            Ok(s) => s,
+            Err(e) => {
+                last = e;
+                unreachable = true;
+                std::thread::sleep(Duration::from_millis(300 * (attempt + 1)));
+                continue;
+            }
+        };
+        match streamed {
             Streamed::Done | Streamed::Gone => return Ok(()),
-            Streamed::WrongUnheard(why) => last = why,
+            Streamed::WrongUnheard(why) => {
+                last = why;
+                unreachable = false;
+            }
             Streamed::WrongHeard => {
                 if !send("{\"restart\":true}") {
                     return Ok(());
@@ -2137,7 +2150,11 @@ fn stream_openrouter(
             }
         }
     }
-    Err(format!("OpenRouter's voice did not read the answer as written ({last})"))
+    Err(if unreachable {
+        format!("OpenRouter's voice did not answer: {last}")
+    } else {
+        format!("OpenRouter's voice did not read the answer as written ({last})")
+    })
 }
 
 /// One reading: the audio's base64 pieces and the words the model says it spoke.
@@ -3660,7 +3677,7 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                         stream_openrouter(k, &ctx.voice_pref().speaker, &text, &mut send)
                     }
                     Speaker::Gemini(k) => speak_gemini(k, &text).map(|(pcm, rate)| {
-                        let _ = send(&format!("{{\"rate\":{rate}}}"))
+                        let _ = send(&format!("{{\"rate\":{rate},\"voice\":\"gemini\"}}"))
                             && send(&format!("{{\"pcm\":\"{pcm}\"}}"));
                     }),
                 };

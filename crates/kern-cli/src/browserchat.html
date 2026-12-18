@@ -2957,7 +2957,7 @@ async function sayStream(text, turn) {
     for (let i = 0; i < queue.length; i++) {
       if (turn !== sayTurn) return;
       const r = await fetch("/api/speakstream", { method: "POST", headers: { "X-Kern-Token": CFG.token }, body: queue[i], signal: abort.signal });
-      if (!r.ok || !r.body) { if (i === 0) throw new Error("no natural voice"); return; }
+      if (!r.ok || !r.body) throw new Error("no answer from the voice (HTTP " + r.status + ")");
       const reader = r.body.getReader();
       const dec = new TextDecoder();
       const mine = [];
@@ -2986,7 +2986,7 @@ async function sayStream(text, turn) {
             carry.byte = "";
             at = ctx.currentTime + 0.05;
           }
-          if (m.error) { if (i === 0 && !got) throw new Error(m.error); return; }
+          if (m.error) throw new Error(m.error);
           if (m.pcm) {
             const src = ctx.createBufferSource();
             src.buffer = pcmBuffer(ctx, m.pcm, rate, carry);
@@ -3000,7 +3000,7 @@ async function sayStream(text, turn) {
           }
         }
       }
-      if (i === 0 && !got) throw new Error("no natural voice");
+      if (!got) throw new Error("the voice gave no audio");
     }
     // Until the last piece has played.
     while (turn === sayTurn && speaking && ctx.currentTime < at) {
@@ -3113,7 +3113,13 @@ function say(text, live) {
   if (GEMINI_TTS || /Gemini/.test(VOICE || "")) {
     speaking = true;
     const natural = window.ReadableStream && "getReader" in ReadableStream.prototype ? sayStream : sayGemini;
-    natural(text, turn).catch(() => { if (turn === sayTurn) { speaking = false; saySystem(text); } });
+    // ONE VOICE: the chosen one reads, or nothing does (never this computer's as a stand-in). An
+    // answer it could not read stays written in the chat, and a line says so; a live note is let go.
+    natural(text, turn).catch((e) => {
+      if (turn !== sayTurn) return;
+      speaking = false;
+      if (!live) add("think idle", "🔇 The voice did not read this answer (" + String(e && e.message || e).slice(0, 140) + "); it is written above.");
+    });
     return;
   }
   saySystem(text);
