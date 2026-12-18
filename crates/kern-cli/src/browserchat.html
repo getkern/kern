@@ -2092,6 +2092,63 @@ function engineRedirect() {
     "if (q && !p.has('kern')) location.replace(" + JSON.stringify(engine()[2]) + " + encodeURIComponent(q)); " +
     "else if (!q && history.length <= 1 && !document.referrer) location.replace(" + JSON.stringify(home) + "); } } catch (e) {} })();";
 }
+// PUSH TO TALK INSIDE THE ISOLATED BROWSER (its owner, 18/12: the shortcut worked only with the
+// mouse over the chat; over the browser its screen takes the keys). Each page gets a listener for
+// the shortcut in a world of its own ("kernPtt"): the site's scripts neither see it nor can call
+// it, and only real key presses count (a script's made-up key event is not trusted), so a page
+// cannot switch the microphone on.
+function pttTap() {
+  const key = talkMode() === "ptt" ? pttKey() : "";
+  return "window.__kernPttKey = " + JSON.stringify(key) + ";" + PTT_TAP;
+}
+const PTT_TAP = `(() => {
+  if (window.__kernPttTap) return;
+  window.__kernPttTap = true;
+  const name = (e) => { const c = e.code || ""; return c.startsWith("Key") ? c.slice(3) : c.startsWith("Digit") ? c.slice(5) : c; };
+  const combo = (e) => { const m = []; if (e.ctrlKey) m.push("Ctrl"); if (e.altKey) m.push("Alt"); if (e.shiftKey) m.push("Shift"); if (e.metaKey) m.push("Meta"); return m.concat([name(e)]).join("+"); };
+  const mods = { ControlLeft: "Ctrl", ControlRight: "Ctrl", AltLeft: "Alt", AltRight: "Alt", ShiftLeft: "Shift", ShiftRight: "Shift", MetaLeft: "Meta", MetaRight: "Meta" };
+  let held = false;
+  const say = (what) => { try { __kernPtt(what); } catch (x) { /* kern's link not here */ } };
+  addEventListener("keydown", (e) => {
+    if (!e.isTrusted || !window.__kernPttKey || combo(e) !== window.__kernPttKey) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (!held) { held = true; say("down"); }
+  }, true);
+  addEventListener("keyup", (e) => {
+    if (!held || !e.isTrusted) return;
+    const keys = window.__kernPttKey.split("+");
+    if (keys.includes(name(e)) || (mods[e.code] && keys.includes(mods[e.code]))) { held = false; e.preventDefault(); say("up"); }
+  }, true);
+  addEventListener("blur", () => { if (held) { held = false; say("up"); } });
+})();`;
+async function tapPtt(sessionId) {
+  soundSend("Runtime.addBinding", { name: "__kernPtt", executionContextName: "kernPtt" }, sessionId);
+  const added = await soundSend("Page.addScriptToEvaluateOnNewDocument", { source: pttTap(), worldName: "kernPtt" }, sessionId);
+  if (added && added.identifier) pttScripts.set(sessionId, added.identifier);
+  const tree = await soundSend("Page.getFrameTree", {}, sessionId);
+  const frameId = tree && tree.frameTree && tree.frameTree.frame && tree.frameTree.frame.id;
+  if (!frameId) return;
+  const w = await soundSend("Page.createIsolatedWorld", { frameId, worldName: "kernPtt" }, sessionId);
+  if (w && w.executionContextId) {
+    pttWorlds.set(sessionId, w.executionContextId);
+    soundSend("Runtime.evaluate", { expression: pttTap(), contextId: w.executionContextId }, sessionId);
+  }
+}
+// The shortcut changed, or push to talk turned on or off: every tab hears it at once.
+const pttWorlds = new Map();
+const pttScripts = new Map();
+function pttTapUpdate() {
+  const key = talkMode() === "ptt" ? pttKey() : "";
+  // The pages opened from now on get the new shortcut too.
+  for (const [sid, ident] of pttScripts) {
+    soundSend("Page.removeScriptToEvaluateOnNewDocument", { identifier: ident }, sid);
+    soundSend("Page.addScriptToEvaluateOnNewDocument", { source: pttTap(), worldName: "kernPtt" }, sid)
+      .then((a) => { if (a && a.identifier) pttScripts.set(sid, a.identifier); });
+  }
+  for (const [sid, ctxId] of pttWorlds) {
+    soundSend("Runtime.evaluate", { expression: "window.__kernPttKey = " + JSON.stringify(key), contextId: ctxId }, sid);
+  }
+}
 function tapSession(sessionId) {
   soundSessions.add(sessionId);
   const redirect = engineRedirect();
@@ -2102,6 +2159,7 @@ function tapSession(sessionId) {
   soundSend("Runtime.addBinding", { name: "__kernSound" }, sessionId);
   soundSend("Page.addScriptToEvaluateOnNewDocument", { source: SOUND_TAP }, sessionId);
   soundSend("Runtime.evaluate", { expression: SOUND_TAP }, sessionId);
+  tapPtt(sessionId);
   // Frames of other sites (a game on itch.io, a video embedded from another site) run in a
   // process of their own: each comes as a target of its own and is tapped the same way.
   soundSend("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
@@ -2139,6 +2197,11 @@ async function soundLink() {
     const d = JSON.parse(m.data);
     if (d.id && soundWait.has(d.id)) { const w = soundWait.get(d.id); soundWait.delete(d.id); w(d.result || null); return; }
     if (d.method === "Runtime.bindingCalled" && d.params.name === "__kernSound") { playSound(d.params.payload); return; }
+    if (d.method === "Runtime.bindingCalled" && d.params.name === "__kernPtt" && talkMode() === "ptt") {
+      if (d.params.payload === "down") pttStart(); else pttStop();
+      return;
+    }
+    if (d.method === "Target.detachedFromTarget") pttWorlds.delete(d.params.sessionId);
     if (d.method === "Target.targetCreated" && d.params.targetInfo.type === "page") {
       soundSend("Target.attachToTarget", { targetId: d.params.targetInfo.targetId, flatten: true });
       return;
@@ -4069,7 +4132,7 @@ function drawTalkMode() {
     b.onclick = () => {
       PREFS.talk = id;
       if (id === "ptt" && talking) $("voMic").onclick();
-      savePrefs(); drawTalkMode();
+      savePrefs(); drawTalkMode(); pttTapUpdate();
     };
     box.appendChild(b);
   }
@@ -4084,7 +4147,7 @@ $("pttKey").onkeydown = (e) => {
   // A modifier alone waits for the key that goes with it; Escape cancels.
   if (e.code === "Escape") { $("pttKey").blur(); return; }
   if (!c || /^(Ctrl|Alt|Shift|Meta)(\+(Ctrl|Alt|Shift|Meta))*$/.test(c)) { $("pttKey").value = (c || "") + "+…"; return; }
-  PREFS.pttkey = c; savePrefs(); $("pttKey").blur();
+  PREFS.pttkey = c; savePrefs(); $("pttKey").blur(); pttTapUpdate();
 };
 drawTalkMode();
 $("mic").title = "Speak: it stops when you stop.";

@@ -16,6 +16,18 @@ DATA = "/data"
 PY = os.path.join(DATA, "py")
 HF = os.path.join(DATA, "hf")
 MODEL = "nemo-parakeet-tdt-0.6b-v3"
+# THE MODEL KERN CHECKED, BYTE FOR BYTE: its repository's revision and each file's SHA-256 (measured
+# 18/12 on the files this model ran with). A revision that is gone is not the end: the branch's
+# files are taken if they are the same bytes, never otherwise.
+REPO = "istupakov/parakeet-tdt-0.6b-v3-onnx"
+REVISION = "12905fe4f1766394867ef901b8ef4673a1f4fe2b"
+FILES = {
+    "config.json": "eaab520009b972fb278a2ecdadb80661031aac7d14cda8b23b6a89eefe1ddd1c",
+    "vocab.txt": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+    "encoder-model.int8.onnx": "e8d4ad9e39f32d3fa75d7b688bd125fb9e4e471f84ef633254d8407982c80642",
+    "decoder_joint-model.int8.onnx": "f47653b884df8e3ff8fb8153140398c2e3cbc76ef90d1265e2051041e6822c2c",
+}
+VERIFIED = os.path.join(DATA, "verified-" + REVISION)
 PACKAGES = ["onnx-asr[cpu,hub]==0.13.0"]
 MODEL_BYTES = 666_525_000  # MEASURED 18/12: the int8 files' size on disk
 sys.path.insert(0, PY)
@@ -45,6 +57,46 @@ def bytes_under(path):
     return total
 
 
+def sha256_of(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def stamp_of(path):
+    """What the files are now (name, size, time): the full check is not done again while it holds."""
+    return "\n".join(
+        f"{n} {os.stat(os.path.join(path, n)).st_size} {int(os.stat(os.path.join(path, n)).st_mtime)}" for n in sorted(FILES)
+    )
+
+
+def fetch_model():
+    """The model's folder, its files checked against FILES; an error that says why otherwise."""
+    from huggingface_hub import snapshot_download
+    last = None
+    for rev in (REVISION, None):
+        try:
+            path = snapshot_download(REPO, revision=rev, allow_patterns=list(FILES))
+        except Exception as e:  # a revision gone (404), the network: the next way is tried
+            last = e
+            continue
+        try:
+            if open(VERIFIED).read() == path + "\n" + stamp_of(path):
+                return path
+        except OSError:
+            pass
+        bad = [n for n, want in FILES.items() if not os.path.exists(os.path.join(path, n)) or sha256_of(os.path.join(path, n)) != want]
+        if not bad:
+            with open(VERIFIED, "w") as f:
+                f.write(path + "\n" + stamp_of(path))
+            return path
+        last = RuntimeError("files differ from the ones kern checked: " + ", ".join(bad))
+    raise RuntimeError(f"Parakeet could not be had as kern checked it ({last}); kern's next version may name another")
+
+
 def prepare():
     global ASR
     try:
@@ -72,7 +124,8 @@ def prepare():
         so.inter_op_num_threads = 1
         so.enable_cpu_mem_arena = False
         so.enable_mem_pattern = False
-        model = onnx_asr.load_model(MODEL, quantization="int8", sess_options=so)
+        path = fetch_model()
+        model = onnx_asr.load_model(MODEL, path=path, quantization="int8", sess_options=so)
         # One run on a second of silence: the first recognition pays the session's warm-up.
         import numpy as np
         model.recognize(np.zeros(16000, dtype=np.float32))
