@@ -145,7 +145,24 @@ fn open_page(url: &str) {
 /// printed as it comes, and the first link to the page is opened here. The exit code is kern's.
 pub fn forward_chat(wsl_argv: &[String]) -> std::io::Result<std::process::ExitStatus> {
     std::thread::spawn(ensure_shortcut);
-    let mut child = Command::new("wsl.exe")
+    let mut cmd = Command::new("wsl.exe");
+    // DOWNLOADS INTO WINDOWS' OWN FOLDER, not one inside WSL the person cannot see (MEASURED 18/12 on
+    // Windows 11: "/home/kern/Downloads/Kern Browser"). WSLENV's `/p` hands it over as a WSL path;
+    // a folder chosen in Settings still wins.
+    if let Some(profile) = env_path("USERPROFILE") {
+        let wslenv = std::env::var("WSLENV").unwrap_or_default();
+        let joined = if wslenv.is_empty() {
+            "KERN_BROWSER_WIN_DOWNLOADS/p".to_string()
+        } else {
+            format!("{wslenv}:KERN_BROWSER_WIN_DOWNLOADS/p")
+        };
+        cmd.env(
+            "KERN_BROWSER_WIN_DOWNLOADS",
+            profile.join("Downloads").join("Kern Browser"),
+        )
+        .env("WSLENV", joined);
+    }
+    let mut child = cmd
         .args(wsl_argv)
         .stdin(Stdio::inherit())
         .stdout(Stdio::piped())

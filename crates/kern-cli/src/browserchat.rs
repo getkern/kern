@@ -996,10 +996,15 @@ fn chat_url_path() -> Option<std::path::PathBuf> {
 /// browser; a second click opens the page already there.
 const MAC_APP_SCRIPT: &str = r#"#!/bin/sh
 # Kern Browser: starts `kern browser` (in kern's VM) and opens its page in this Mac's browser.
-export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+# The kern the person's Terminal runs (MEASURED 18/12: ~/.local/bin held an older native kern,
+# found first, which did not know the chat): asked of their login shell, else the usual places.
+kern=$(/bin/zsh -lc 'command -v kern' 2>/dev/null)
+for k in "$kern" /opt/homebrew/bin/kern /usr/local/bin/kern "$HOME/.local/bin/kern"; do
+  [ -n "$k" ] && [ -x "$k" ] && { kern=$k; break; }
+done
 mkdir -p "$HOME/Library/Logs"
 log="$HOME/Library/Logs/kern-browser.log"
-kern browser > "$log" 2>&1 < /dev/null &
+"$kern" browser > "$log" 2>&1 < /dev/null &
 pid=$!
 i=0
 while [ $i -lt 300 ]; do
@@ -1623,6 +1628,10 @@ fn downloads_dir(prefs: &str) -> Option<std::path::PathBuf> {
     // path (`/Users/<name>`), so files go where the Finder shows them.
     if let Some(mac) = mac_home() {
         return Some(mac.join("Downloads").join("Kern Browser"));
+    }
+    // ON WINDOWS kern.exe hands over Windows' own Downloads folder (as /mnt/c/...).
+    if let Some(win) = env_value("KERN_BROWSER_WIN_DOWNLOADS").filter(|d| d.starts_with("/mnt/")) {
+        return Some(std::path::PathBuf::from(win));
     }
     let home = std::path::PathBuf::from(env_value("HOME")?);
     let base = crate::kern_xdg_root("XDG_CONFIG_HOME", ".config")
