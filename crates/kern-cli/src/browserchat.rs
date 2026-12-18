@@ -825,9 +825,11 @@ fn open_chat_window(url: &str) -> bool {
         .and_then(|v| v.get("openin").and_then(|x| x.as_str()).map(str::to_string));
     if env_value("KERN_BROWSER_OPEN").is_some_and(|v| v == "default")
         || chosen.as_deref() == Some("default")
-        || crate::global_env("WSL_DISTRO_NAME").is_some()
     {
         return false;
+    }
+    if crate::global_env("WSL_DISTRO_NAME").is_some() {
+        return open_windows_app_window(url);
     }
     let Some(path) = env_value("PATH") else {
         return false;
@@ -893,6 +895,32 @@ fn open_chat_window(url: &str) -> bool {
         }
     }
     false
+}
+
+/// Under WSL: Windows' own Chrome, else Edge (on every Windows 11), as an app window, maximized
+/// (its owner, 18/12 on Windows 11: the chat opened in half the screen, the isolated browser small
+/// in it). Started through WSL's interop, so the address is the one Windows reaches (WSL forwards
+/// its loopback). False when neither is there: the caller opens the default browser as before.
+fn open_windows_app_window(url: &str) -> bool {
+    const BROWSERS: [&str; 3] = [
+        "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+        "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+        "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe",
+    ];
+    BROWSERS
+        .iter()
+        .map(std::path::Path::new)
+        .filter(|p| p.is_file())
+        .any(|p| {
+            Command::new(p)
+                .arg(format!("--app={url}"))
+                .arg("--start-maximized")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+        })
 }
 
 /// Where Kern Browser writes why it ended, when it did by itself: `~/.cache/kern/browser-chat.log`.
