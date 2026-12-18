@@ -1039,6 +1039,8 @@ while [ $i -lt 300 ]; do
       nohup sh -c 'echo $$ > "$2"; tail -n 0 -F "$1" 2>/dev/null | while IFS= read -r l; do
         [ -d "$l" ] && open "$l"
       done & t=$!
+      # Lima carries the port to the Mac a few seconds after kern opens it: waited for first.
+      i=0; while [ $i -lt 60 ] && ! nc -z 127.0.0.1 47807 2>/dev/null; do sleep 1; i=$((i + 1)); done
       while nc -z 127.0.0.1 47807 2>/dev/null; do sleep 5; done
       kill $t 2>/dev/null; pkill -P $t 2>/dev/null; rm -f "$2"' sh "$req" "$wpid" > /dev/null 2>&1 &
     fi
@@ -4021,7 +4023,9 @@ fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), S
                 rules.push_str(&format!(" To search the web, open {url}<your words> (the search engine the user chose); do not type searches into the address bar."));
             }
             if !language.is_empty() {
-                rules.push_str(&format!(" Answer in {language}."));
+                rules.push_str(&format!(
+                " Always answer in {language}, whatever language earlier messages in this conversation used."
+            ));
             }
             rules
         })
@@ -4106,7 +4110,9 @@ fn agent_rules(ctx: &Ctx, language: &str) -> String {
         rules.push_str(&format!(" To search the web, open {url}<your words> (the search engine the user chose); do not type searches into the address bar."));
     }
     if !language.is_empty() {
-        rules.push_str(&format!(" Answer in {language}."));
+        rules.push_str(&format!(
+                " Always answer in {language}, whatever language earlier messages in this conversation used."
+            ));
     }
     rules
 }
