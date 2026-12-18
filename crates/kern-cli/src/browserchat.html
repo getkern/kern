@@ -413,6 +413,13 @@
 
         <h3>Voice</h3>
         <p class="hint">Only for talking instead of typing: it writes down what you say and reads the answer aloud. It does not change the AI above, which still drives the browser.</p>
+        <label class="f">How you talk</label>
+        <div id="talkMode" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px"></div>
+        <div class="row" id="pttRow" hidden style="gap:6px;align-items:center;margin-bottom:8px">
+          <span class="hint">Shortcut (click, then press it):</span>
+          <input id="pttKey" style="width:160px" readonly>
+          <span class="hint">Hold it, or hold 🎤, to talk; let go to send. While you work inside the isolated browser it takes the keys: hold 🎤 there, or move the mouse out of it.</span>
+        </div>
         <div id="voiceChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"></div>
         <div id="voiceExtra"></div>
         <label class="f">🔊 Who reads the answers aloud</label>
@@ -2835,6 +2842,7 @@ async function refreshModel() {
       PREFS = r.data.prefs;
       applyGuard();
       drawLoop();
+      if (typeof drawTalkMode === "function") drawTalkMode();
       drawStarts();
       soundOn = PREFS.sound !== "off";
       soundButton();
@@ -3171,17 +3179,31 @@ async function bargeIn() {
   //   Claude Haiku through Claude Code 60 of 60 in about 1.6 s; its misses were stop words, which
   //   go first): "stop" stops it; the person's own words stop it and it listens to the rest of
   //   their sentence; nothing (echo, a cough, a made-up phrase) lets it go on.
-  let floor = 0, n = 0, loudMs = 0, busy = false, lastCheck = 0, again = false;
-  const recent = [];
+  // A WHOLE SENTENCE IS JUDGED, NOT ITS FIRST 0.3 s (MEASURED 18/12 on the voice bench, with the
+  // echo this computer really has, about 2%: judged on what had been said when the microphone
+  // first got loud, "Aspetta, quanto tempo per le cipolle?" was "Aspetta, quan..." and let go).
+  // When the microphone gets loud, what is said is kept (from 0.5 s before) up to 0.7 s of quiet
+  // (6 s at most) and judged whole; at 0.9 s it is also looked at once, for a stop word only, so
+  // "stop" acts at once and the rest of the sentence (a command) is heard by the next recording.
+  let floor = 0, n = 0, loudMs = 0, busy = false;
+  let inSentence = false, sentenceAt = 0, lastLoudAt = 0, earlyDone = false, waiting = null;
+  const before = [];
+  let sentence = [];
   const end = () => { proc.disconnect(); src.disconnect(); };
   const local = () => /this computer|speech server/.test(VOICE || "");
-  const check = async () => {
+  const stopNowWith = (parts, rest, why) => {
+    window.__lastJudge = why;
+    end();
+    hush();
+    carryWords = rest;
+    preroll = parts.slice();
+    setTimeout(voiceLoop, 80);
+  };
+  const check = async (parts, whole) => {
     busy = true;
-    lastCheck = performance.now();
     try {
-      const parts = recent.slice();
-      if (!local()) {
-        // Online, each request costs: a moment that clearly follows what is played is its echo.
+      if (whole && !local()) {
+        // Online, each request costs: a sentence that clearly follows what is played is its echo.
         const all = new Float32Array(parts.reduce((k, c) => k + c.length, 0));
         let off = 0;
         for (const c of parts) { all.set(c, off); off += c.length; }
@@ -3197,65 +3219,78 @@ async function bargeIn() {
       const res = await transcribeWav(toWav(parts, ctx.sampleRate, 16000));
       const heard = String((res.ok && res.d.text) || "").trim();
       window.__lastHeard = heard;
+      const t0c = performance.now();
+      const logIt = (what) => fetch("/api/voicelog", { method: "POST", headers: { "X-Kern-Token": CFG.token }, body: JSON.stringify({ heard, whole, decided: what, ms: Math.round(performance.now() - t0c), reading: sayingText.slice(0, 120) }) }).catch(() => {});
+      setTimeout(() => logIt(typeof window.__lastJudge === "string" ? window.__lastJudge : JSON.stringify(window.__lastJudge || "none")), 3000);
       if (!heard || !speaking) return;
-      // A stop word stops the reading AT ONCE; what was said with it still goes to the judge
-      // (MEASURED by its owner on 18/12: "basta basta, vai al sudoku online adesso" stopped
-      // nothing and did nothing: "basta" was in the poem being read, and a command after a stop
-      // was dropped).
       const reading = sayingText;
       const intent = stopIntent(heard, reading);
-      if (intent.stop) {
-        // Decided here, at once, in any of the six languages; a command with it is sent. The
-        // next recording starts with these seconds of sound: a command said right after the stop
-        // word ("basta basta, vai al sudoku") is heard whole (MEASURED 18/12: it was lost). What
-        // follows the stop word is a command only if it is not the reading's own echo (MEASURED
-        // 18/12: "stop" over the reading sent "È però ancora piccolo").
-        if (intent.rest && (plainEcho(intent.rest, reading) || isEcho(intent.rest, reading) || wordsOfReading(intent.rest, reading))) intent.rest = "";
-        window.__lastJudge = "stop word" + (intent.rest ? " + command" : "");
-        end();
-        hush();
-        if (intent.rest) { carryWords = intent.rest; } else { preroll = recent.slice(); }
-        setTimeout(voiceLoop, 80);
+      // What follows a stop word is a command only if it is not the reading's own echo (MEASURED
+      // 18/12: "stop" over the reading sent "È però ancora piccolo").
+      if (intent.rest && (plainEcho(intent.rest, reading) || isEcho(intent.rest, reading) || wordsOfReading(intent.rest, reading))) intent.rest = "";
+      if (!whole) {
+        // The early look: a stop word acts now; the next recording hears the rest.
+        if (intent.stop) stopNowWith(parts, "", "stop word (early)");
         return;
       }
-      const stopWord = false;
+      if (intent.stop) { stopNowWith(parts, intent.rest, "stop word" + (intent.rest ? " + command" : "")); return; }
       if (plainEcho(heard, reading)) { window.__lastJudge = "plain echo"; return; }
       const r = await api("/api/heard", { reading, heard });
       window.__lastJudge = r.ok ? r.data : r.data;
-      if (r.ok && r.data.kind === "request" && r.data.words) {
-        // Its words so far are kept; the microphone listens for the rest of the sentence, and
-        // sends them as they are if nothing more comes.
-        carryWords = r.data.words;
-        if (!stopWord) { end(); hush(); }
-        setTimeout(voiceLoop, 80);
-        return;
+      if (!r.ok || !speaking) return;
+      if (r.data.kind === "stop") { stopNowWith([], "", "judge: stop"); return; }
+      if (r.data.kind === "request" && r.data.words) {
+        // The whole sentence was heard: it is sent as it is.
+        window.__lastJudge = r.data;
+        end();
+        hush();
+        const said = r.data.words;
+        if (voiceMode) $("voYou").textContent = said;
+        lastHeardAt = Date.now();
+        submit(said);
+        setTimeout(voiceLoop, 300);
       }
-      if (stopWord || (r.ok && r.data.kind === "stop")) { if (!stopWord) { end(); hush(); } setTimeout(voiceLoop, 80); }
     } finally {
       busy = false;
-      loudMs = 0;
-      // Loud again while this one was looked at (a "stop" said meanwhile): looked at now.
-      if (again && speaking) { again = false; setTimeout(check, 0); }
-      again = false;
+      if (waiting && speaking) { const p = waiting; waiting = null; check(p, true); }
     }
   };
   proc.onaudioprocess = (e) => {
     if (!speaking) { end(); return; }
     const d = new Float32Array(e.inputBuffer.getChannelData(0));
-    recent.push(d);
-    while (recent.length * d.length > ctx.sampleRate * 2.5) recent.shift();
+    const now = performance.now();
+    const dt = (d.length / ctx.sampleRate) * 1000;
     let sum = 0;
     for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
     const rms = Math.sqrt(sum / d.length);
-    if (performance.now() - t0 < 300) { floor = (floor * n + rms) / (n + 1); n++; return; }
-    // The bar follows what comes in while the speakers play (a slow average of it): the echo
-    // canceller lowers a voice a lot meanwhile.
+    if (now - t0 < 300) { floor = (floor * n + rms) / (n + 1); n++; return; }
+    // The bar follows what comes in while the speakers play (a slow average of it).
     floor = floor * 0.995 + Math.min(rms, floor * 3 + 0.002) * 0.005;
-    if (rms > Math.max(0.012, floor * 2.2)) loudMs += (d.length / ctx.sampleRate) * 1000;
-    else loudMs = Math.max(0, loudMs - 25);
-    // 0.3 s of it, at most one look a second.
-    if (loudMs >= 300 && busy) again = true;
-    else if (loudMs >= 300 && performance.now() - lastCheck > 1000) check();
+    // The same bar as listening (0.004), not 0.012. MEASURED 18/12 on its owner's computer: with
+    // Chrome's echo canceller on, the reading's echo in the microphone was at the level of
+    // silence, and the microphone itself was quiet (silence 0.0001): a voice over the reading
+    // never reached 0.012, so "stop" was not even looked at.
+    const loud = rms > Math.max(0.004, floor * 2.2);
+    if (!inSentence) {
+      before.push(d);
+      while (before.length * d.length > ctx.sampleRate * 0.5) before.shift();
+      loudMs = loud ? loudMs + dt : Math.max(0, loudMs - 25);
+      if (loudMs >= 200) {
+        inSentence = true; sentenceAt = now; lastLoudAt = now; earlyDone = false;
+        sentence = before.splice(0);
+      }
+      return;
+    }
+    sentence.push(d);
+    if (loud) lastLoudAt = now;
+    if (!earlyDone && now - sentenceAt >= 900 && !busy) { earlyDone = true; check(sentence.slice(), false); }
+    if (now - lastLoudAt > 700 || now - sentenceAt > 6000) {
+      inSentence = false;
+      loudMs = 0;
+      const parts = sentence;
+      sentence = [];
+      if (busy) waiting = parts; else check(parts, true);
+    }
   };
   src.connect(proc);
   proc.connect(ctx.destination);
@@ -3319,7 +3354,10 @@ function stopIntent(heard, reading) {
   // A verb alone (with stop words or fillers) stops; with an object it is a command.
   if (STOP_VERB.has(words[0]) || (words.length > 1 && FILLER.has(words[0]) && STOP_VERB.has(words[1]))) {
     const others = words.filter((w) => !STOP_VERB.has(w) && !STOP_ONLY.has(w) && !FILLER.has(w));
-    return others.length ? { stop: true, rest: String(heard).trim() } : { stop: true, rest: "" };
+    // Its object is not the reading's own echo written after it (MEASURED 18/12: "Chiudi una
+    // cosa più leggera?", the last words being the answer's).
+    const objectIsEcho = others.length > 0 && wordsOfReading(others.join(" "), reading);
+    return others.length && !objectIsEcho ? { stop: true, rest: String(heard).trim() } : { stop: true, rest: "" };
   }
   return { stop: isStopWords(heard), rest: "" };
 }
@@ -3767,7 +3805,7 @@ async function recordAndTranscribe(quiet, onText) {
         if (words !== steadyText) { steadyText = words; steadySince = now; }
         // The same words for 1.2 s, or as many words for 2 s (the last one may change as it is
         // written again: no new word means the person stopped).
-        if (r.ok && (now - steadySince >= 1200 || now - countSince >= 2000)) {
+        if (r.ok && !pttHeld && (now - steadySince >= 1200 || now - countSince >= 2000)) {
           const res = { ok: true, status: 200, d };
           early = { voiceAt: lastVoice, res, p: Promise.resolve(res) };
           finish("steady");
@@ -3822,6 +3860,8 @@ async function recordAndTranscribe(quiet, onText) {
       e.p = transcribeWav(toWav(chunks, ctx.sampleRate, 16000)).then((res) => { e.res = res; return res; });
       early = e;
     }
+    // PUSH TO TALK: while the key (or 🎤) is held, only letting go ends the sentence.
+    if (pttHeld) { if (now - t0 > 60000) finish("long"); return; }
     if (early && early.res && early.res.ok && now - lastVoice > 1000 && endsSentence(early.res.d.text)) { finish("early"); return; }
     // A sentence asked for with 🎤 also ends 1.8 s after a softer voice (twice the room): a quiet
     // microphone is not left listening for 7 s.
@@ -3940,9 +3980,106 @@ function listen() {
     add("err", "The microphone did not start: " + err.message);
   }
 }
+// PUSH TO TALK (its owner, 18/12; the shortcut chosen in Settings, Ctrl+Space by default): hold
+// the keys, or 🎤, and talk; letting go sends what was said. Pressing quiets the reading at once,
+// so nothing of it is heard, and nothing is heard while not pressed. Keys reach this page when it
+// has the focus (a page in the isolated browser takes them when you work in it).
+let pttHeld = false;
+function talkMode() { return PREFS.talk === "ptt" ? "ptt" : "conversation"; }
+function pttKey() { return PREFS.pttkey || "Ctrl+Space"; }
+function comboOf(e) {
+  const mods = [];
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Meta");
+  const code = e.code || "";
+  const key = code.startsWith("Key") ? code.slice(3) : code.startsWith("Digit") ? code.slice(5) : code;
+  if (["ControlLeft", "ControlRight", "AltLeft", "AltRight", "ShiftLeft", "ShiftRight", "MetaLeft", "MetaRight"].includes(code)) return mods.join("+");
+  return mods.concat([key]).join("+");
+}
+function pttStart() {
+  if (pttHeld || !MODEL) return;
+  pttHeld = true;
+  if (speaking) hush();
+  if (recording && recording.cancel) recording.cancel();
+  micContext();
+  recordAndTranscribe(false);
+}
+function pttStop() {
+  if (!pttHeld) return;
+  pttHeld = false;
+  if (recording && recording.stop) recording.stop();
+}
+window.addEventListener("keydown", (e) => {
+  if (talkMode() !== "ptt" || e.repeat || pttCapturing) return;
+  if (comboOf(e) === pttKey()) { e.preventDefault(); e.stopPropagation(); pttStart(); }
+}, true);
+window.addEventListener("keyup", (e) => {
+  if (talkMode() !== "ptt" || !pttHeld) return;
+  // Letting go of any key of the shortcut ends it.
+  const keys = pttKey().split("+");
+  const code = e.code || "";
+  const name = code.startsWith("Key") ? code.slice(3) : code.startsWith("Digit") ? code.slice(5) : code;
+  const mod = { ControlLeft: "Ctrl", ControlRight: "Ctrl", AltLeft: "Alt", AltRight: "Alt", ShiftLeft: "Shift", ShiftRight: "Shift", MetaLeft: "Meta", MetaRight: "Meta" }[code];
+  if (keys.includes(name) || (mod && keys.includes(mod))) { e.preventDefault(); pttStop(); }
+}, true);
+window.addEventListener("blur", () => pttStop());
+// The keys reach this page only while it has the focus: the isolated browser's screen is another
+// page and keeps the keys typed in it (rightly). In push to talk the focus comes back here when the
+// mouse leaves that screen, and when the screen took it by itself (its start), not by a click.
+let overScreen = false;
+$("screen").addEventListener("mouseenter", () => { overScreen = true; });
+$("screen").addEventListener("mouseleave", () => {
+  overScreen = false;
+  if (talkMode() === "ptt" && document.activeElement === $("screen")) { $("screen").blur(); $("q").focus({ preventScroll: true }); }
+});
+window.addEventListener("blur", () => {
+  setTimeout(() => {
+    if (talkMode() === "ptt" && !overScreen && document.activeElement === $("screen")) { $("screen").blur(); $("q").focus({ preventScroll: true }); }
+  }, 50);
+});
+for (const id of ["mic", "voMic"]) {
+  const b = $(id);
+  if (!b) continue;
+  b.addEventListener("pointerdown", (e) => { if (talkMode() === "ptt") { e.preventDefault(); b.setPointerCapture(e.pointerId); pttStart(); } });
+  b.addEventListener("pointerup", () => { if (talkMode() === "ptt") pttStop(); });
+  b.addEventListener("pointercancel", () => { if (talkMode() === "ptt") pttStop(); });
+}
+// Settings: how you talk, and the shortcut (pressed to set it).
+let pttCapturing = false;
+function drawTalkMode() {
+  const box = $("talkMode");
+  if (!box) return;
+  box.textContent = "";
+  for (const [id, name] of [["conversation", "🔁 Conversation: it listens by itself"], ["ptt", "⌨️ Push to talk: hold a key"]]) {
+    const b = document.createElement("button");
+    b.className = talkMode() === id ? "btn" : "btn alt";
+    b.textContent = name;
+    b.onclick = () => {
+      PREFS.talk = id;
+      if (id === "ptt" && talking) $("voMic").onclick();
+      savePrefs(); drawTalkMode();
+    };
+    box.appendChild(b);
+  }
+  $("pttRow").hidden = talkMode() !== "ptt";
+  $("pttKey").value = pttKey();
+}
+$("pttKey").onfocus = () => { pttCapturing = true; $("pttKey").value = "press the keys…"; };
+$("pttKey").onblur = () => { pttCapturing = false; $("pttKey").value = pttKey(); };
+$("pttKey").onkeydown = (e) => {
+  e.preventDefault();
+  const c = comboOf(e);
+  // A modifier alone waits for the key that goes with it; Escape cancels.
+  if (e.code === "Escape") { $("pttKey").blur(); return; }
+  if (!c || /^(Ctrl|Alt|Shift|Meta)(\+(Ctrl|Alt|Shift|Meta))*$/.test(c)) { $("pttKey").value = (c || "") + "+…"; return; }
+  PREFS.pttkey = c; savePrefs(); $("pttKey").blur();
+};
+drawTalkMode();
 $("mic").title = "Speak: it stops when you stop.";
 // The same conversation from the small 🎤: once on, it keeps listening after every answer.
-$("mic").onclick = () => (PREFS.listen === "off" && !voiceMode ? listen() : $("voMic").onclick());
+$("mic").onclick = () => (talkMode() === "ptt" ? null : PREFS.listen === "off" && !voiceMode ? listen() : $("voMic").onclick());
 // 🔁 on (green): one press of 🎤 starts a conversation that listens again after every answer.
 function drawLoop() {
   const on = PREFS.listen !== "off";
@@ -3963,6 +4100,7 @@ $("voSetup").onclick = openVoiceSetup;
 $("voHow").onclick = () => openSwitcher();
 $("voMic").onclick = () => {
   if (!MODEL) return tab("set");
+  if (talkMode() === "ptt") return;
   micContext();
   // While it reads an answer aloud, 🎤 cuts it and listens to you.
   if (speaking) {

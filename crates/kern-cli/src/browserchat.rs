@@ -1257,6 +1257,9 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("openin", &|c| c.is_ascii_lowercase()),
         // The voice conversation: "on" (keeps listening after each answer) or "off".
         ok("listen", &|c| c.is_ascii_lowercase()),
+        // How you talk: "conversation" or "ptt" (push to talk), and its shortcut ("Ctrl+Space").
+        ok("talk", &|c| c.is_ascii_lowercase()),
+        ok_len("pttkey", 40, &|c| c.is_ascii_alphanumeric() || c == '+'),
         // The side panel while the chat floats: "open" or "closed".
         ok("panel", &|c| c.is_ascii_lowercase()),
         // The voice's model on OpenRouter ("openai/gpt-6.3-astra") and a speech server's address.
@@ -1692,7 +1695,9 @@ fn judge_heard(m: &Model, reading: &str, heard: &str) -> Result<(String, String)
          - stop: the heard text contains a word asking to stop or be quiet that is not in the reading \
          (stop, basta, fermati, zitto, para, cállate, arrête, tais-toi, stopp, hör auf, chega, enough, quiet...), \
          even if the rest is the assistant's own voice.\n\
-         - request: the user clearly speaks to the assistant (a question, an order, a correction), \
+         - request: the user speaks to the assistant: a question, an order, a correction, or a short \
+         request about what is being read (\"ok, fanne un'altra\", \"next one\", \"another\", \"read it again\", \
+         \"no, l'altro\"), \
          also right after a stop word (\"basta, vai al sudoku\" is a request: words = \"vai al sudoku\"); \
          words = only the user's own words, without the stop word.\n\
          - none: the assistant's own voice (even misheard), noise, filler sounds, or a short phrase that \
