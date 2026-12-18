@@ -1019,6 +1019,10 @@ for k in "$kern" /opt/homebrew/bin/kern /usr/local/bin/kern "$HOME/.local/bin/ke
 done
 mkdir -p "$HOME/Library/Logs"
 log="$HOME/Library/Logs/kern-browser.log"
+# Its icon shown by the Finder and the Dock: the app tells macOS about itself (kern wrote it from its
+# VM, which macOS did not see; MEASURED 18/12, the Finder kept a blank icon).
+app=$(cd "$(dirname "$0")/../.." && pwd)
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" >/dev/null 2>&1 &
 # Detached, so this app ends once the page is open: a second click then runs this again (macOS only
 # brings a running app forward), and kern gives the open page's link. ⏻ in the page quits it.
 nohup "$kern" browser > "$log" 2>&1 < /dev/null &
@@ -1080,6 +1084,10 @@ fn install_mac_app(home: &std::path::Path) {
         && std::fs::write(&script, MAC_APP_SCRIPT).is_ok()
         && std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).is_ok();
     if ok {
+        // A new date on the app, so the Finder reads its icon again (it keeps the one it saw first).
+        if let Ok(d) = std::fs::File::open(&app) {
+            let _ = d.set_modified(std::time::SystemTime::now());
+        }
         println!(
             "Kern Browser is now also in your Mac's Applications: next time, just click its icon."
         );
