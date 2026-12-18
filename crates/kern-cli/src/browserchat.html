@@ -2703,15 +2703,15 @@ document.addEventListener("pointerdown", soundUnlock, true);
 for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, () => { if (micCtx && micCtx.state !== "running") micCtx.resume().catch(() => {}); }, true);
 document.addEventListener("keydown", soundUnlock, true);
 setInterval(soundTap, 2000);
-function cdp(method, params = {}) {
+function cdp(method, params = {}, within = 20000) {
   return new Promise((resolve, reject) => {
     if (!ws) return reject(new Error("not connected to the browser"));
     const id = nextId++;
     waiting.set(id, { resolve, reject });
     ws.send(JSON.stringify({ id, method, params }));
     setTimeout(() => {
-      if (waiting.delete(id)) reject(new Error(method + " got no answer in 20 s"));
-    }, 20000);
+      if (waiting.delete(id)) reject(new Error(method + " got no answer in " + Math.round(within / 1000) + " s"));
+    }, within);
   });
 }
 async function evaluate(fn, ...args) {
@@ -2722,10 +2722,14 @@ async function evaluate(fn, ...args) {
 }
 async function settle() {
   await sleep(400);
-  for (let i = 0; i < 40; i++) {
+  // TEN SECONDS IN ALL, whatever each look costs (MEASURED 18/12 on Windows 11 with the browser
+  // stopped: 40 looks of 20 s each kept the chat on "doing it" for minutes).
+  const until = Date.now() + 10000;
+  while (Date.now() < until) {
     try {
-      if ((await evaluate(() => document.readyState)) === "complete") break;
-    } catch (e) { /* the page is changing: ask again */ }
+      const r = await cdp("Runtime.evaluate", { expression: "document.readyState", returnByValue: true }, 2000);
+      if (r && r.result && r.result.value === "complete") break;
+    } catch (e) { /* the page is changing, or the browser is slow: ask again */ }
     await sleep(250);
   }
   await sleep(300);
@@ -3209,7 +3213,9 @@ async function runAgent(goal, quietYou) {
         seen++;
         // The browser's link did not come up for Claude Code: tried once more, then said.
         if (/^BROWSER-LINK:/.test(ev.text || "")) {
-          add("err", ev.text.replace(/^BROWSER-LINK:\s*/, "") + ". Ask again; if it says so again, quit Kern Browser (⏻) and start it again.");
+          // Node.js missing or old says its own way out; a link that failed is asked again.
+          const why = ev.text.replace(/^BROWSER-LINK:\s*/, "");
+          add("err", /Node\.js/.test(why) ? why : why + ". Ask again; if it says so again, quit Kern Browser (⏻) and start it again.");
           continue;
         }
         // Claude Code not signed in here (a new computer, the Mac's VM): said plainly, with the way.
@@ -3320,7 +3326,12 @@ async function run(goal, quietYou) {
         obs = await act(step);
       } catch (e) {
         obs = "error: " + e.message;
-        if (!ws) await connect().catch(() => {});
+        // THE BROWSER ITSELF DOES NOT ANSWER (stopped, hung): said now, not tried step after step.
+        if (/got no answer|not connected to the browser|browser closed the connection/.test(e.message)) {
+          let back = false;
+          try { await connect(); await cdp("Runtime.evaluate", { expression: "1", returnByValue: true }, 3000); back = true; } catch (e2) { back = false; }
+          if (!back) { explained(add("err", ""), "could not reach the browser's DevTools (" + e.message + ")", ""); return; }
+        } else if (!ws) await connect().catch(() => {});
       }
       // Actions that take no argument are the same step whatever comment the model adds.
       const bare = ["back", "scroll", "read", "look"].includes(step.action);

@@ -3530,6 +3530,40 @@ open it. If you have no kern-browser tools, say exactly that and nothing else.";
 /// The path of Playwright's MCP server program (`playwright-mcp` in npx's cache), resolved once:
 /// started by that path it is one process. MEASURED 18/12: started through `npx`, it is three
 /// (npm exec, sh, node), and ending npm's left node running.
+/// Why Playwright's MCP server cannot run here, when it cannot: it needs Node.js 20 or newer
+/// (MEASURED 18/12 in the Mac's VM: Node 18.19 refused it, and Claude Code only said it "could not
+/// reach the isolated browser"). `None` when Node is fine.
+fn node_problem() -> Option<String> {
+    let out = Command::new("node")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let Some(out) = out.ok().filter(|o| o.status.success()) else {
+        return Some(
+            "Node.js is not installed here, and the browser link needs it (version 20 or newer)"
+                .into(),
+        );
+    };
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let major = v
+        .trim_start_matches('v')
+        .split('.')
+        .next()
+        .and_then(|m| m.parse::<u32>().ok())
+        .unwrap_or(0);
+    (major < 20)
+        .then(|| format!("the browser link needs Node.js 20 or newer, and this computer has {v}"))
+}
+
+/// How to get a newer Node.js where kern runs.
+fn node_fix() -> &'static str {
+    match crate::localmodel::host_os() {
+        "mac" => "In a Mac terminal: limactl shell kern, then: curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs",
+        _ => "Install Node.js 22 from https://nodejs.org (or your system's packages), then ask again",
+    }
+}
+
 fn playwright_mcp_bin() -> Option<std::path::PathBuf> {
     let out = Command::new("npx")
         .args([
@@ -3755,6 +3789,18 @@ const AGENT_TOOLS_REFUSED: &[&str] = &[
 fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     stop_agent(&ctx.agent);
+    // Node.js too old or missing: said now, with the way, before Claude Code starts without a
+    // browser and makes up a reason.
+    if let Some(why) = node_problem() {
+        let mut run = lock_agent(&ctx.agent);
+        run.events.clear();
+        run.events.push(format!(
+            "{{\"kind\":\"error\",\"text\":{}}}",
+            kern_common::json_str(&format!("BROWSER-LINK: {why}. {}", node_fix()))
+        ));
+        run.done = true;
+        return Ok(());
+    }
     ctx.agent_at
         .store(ctx.started.elapsed().as_secs(), Ordering::Release);
     ctx.mcp_wanted.store(true, Ordering::Release);
