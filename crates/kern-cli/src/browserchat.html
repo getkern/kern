@@ -3406,9 +3406,16 @@ async function recordAndTranscribe(quiet, onText) {
   recording.cancel = () => finish("cancel");
   let partialBusy = false;
   let lastPartial = 0;
+  // THE WORDS SAY WHEN YOU ARE DONE, NOT THE LEVEL. MEASURED by its owner on 18/12: with the
+  // agent playing a game, its sound came back through the microphone, the level never fell and
+  // the sentence never ended, though Parakeet had written it right. With a speech-to-text on this
+  // computer the recording is written down every 0.8 s; the same words for 1.2 s mean you stopped
+  // talking (noise brings no words), and they are used at once.
+  let steadyText = "";
+  let steadySince = 0;
   const partial = async () => {
-    // What has been said so far, transcribed while you speak (Whisper is not streaming: the
-    // recording so far is sent again every 1.5 s, and only shown, never sent to the agent).
+    // What has been said so far, written down while you speak (every 0.8 s with a speech-to-text on
+    // this computer): shown in the box, and its words ending the sentence once they stay the same.
     partialBusy = true;
     try {
       const chosenLang = (PREFS.lang || "").slice(0, 2);
@@ -3419,6 +3426,13 @@ async function recordAndTranscribe(quiet, onText) {
       if (recording && d.text && /[A-Za-z0-9À-ÿ]/.test(d.text)) {
         $("q").value = d.text + " …";
         if (voiceMode) $("voYou").textContent = d.text + " …";
+        const now = performance.now();
+        if (d.text !== steadyText) { steadyText = d.text; steadySince = now; }
+        else if (r.ok && now - steadySince >= 1200) {
+          const res = { ok: true, status: 200, d };
+          early = { voiceAt: lastVoice, res, p: Promise.resolve(res) };
+          finish("steady");
+        }
       }
     } catch (e) { /* the final transcription says what went wrong, if anything */ }
     partialBusy = false;
@@ -3429,7 +3443,7 @@ async function recordAndTranscribe(quiet, onText) {
     // Live words only from a Whisper on this computer: an online service would bill (and limit) a
     // request every 1.5 s.
     const local = /this computer|speech server/.test(VOICE || "");
-    if (local && spoke && !partialBusy && tnow - lastPartial > 1500) { lastPartial = tnow; partial(); }
+    if (local && spoke && !partialBusy && tnow - lastPartial > 800) { lastPartial = tnow; partial(); }
     const d = e.inputBuffer.getChannelData(0);
     chunks.push(new Float32Array(d));
     let sum = 0;
