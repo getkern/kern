@@ -1072,8 +1072,8 @@ $("voiceTest").onclick = () => {
 
 // ---------------------------------------------------------------- language
 const LANGS = [["", "Automatic (your browser's)"], ["it-IT", "Italiano"], ["en-US", "English"], ["es-ES", "Español"],
-  ["fr-FR", "Français"], ["de-DE", "Deutsch"], ["pt-PT", "Português"]];
-const LANG_NAMES = { it: "Italian", en: "English", es: "Spanish", fr: "French", de: "German", pt: "Portuguese" };
+  ["fr-FR", "Français"], ["de-DE", "Deutsch"], ["pt-PT", "Português"], ["ja-JP", "日本語"], ["zh-CN", "中文"]];
+const LANG_NAMES = { it: "Italian", en: "English", es: "Spanish", fr: "French", de: "German", pt: "Portuguese", ja: "Japanese", zh: "Chinese" };
 function lang() { return PREFS.lang || navigator.language || "en-US"; }
 function langName() { return LANG_NAMES[lang().slice(0, 2)] || "the user's language"; }
 for (const [code, name] of LANGS) {
@@ -1086,7 +1086,71 @@ $("lang").onchange = () => {
   if ($("lang").value) PREFS.lang = $("lang").value;
   else delete PREFS.lang;
   savePrefs();
+  // The page's own words change at once, live.
+  translateAll();
 };
+
+// ---------------------------------------------------------------- the page in eight languages
+// THE PAGE'S OWN WORDS, translated as they are drawn (its owner, 18/12: "multi-language, switched
+// live in Settings"): every text, title and placeholder that is one of the page's English strings is
+// shown in the chosen language; what the person writes and what the agent answers are never touched.
+// Changing the language redraws them at once, from the English kept beside each.
+const I18N = __KERN_I18N__;
+function uiLang() {
+  const l = (lang() || "en").slice(0, 2).toLowerCase();
+  return I18N[l] ? l : "en";
+}
+const SAID_BY_PEOPLE = ".you, .ai, .thought, textarea, input, #screen";
+const TEXT_EN = new WeakMap();
+const ATTR_EN = new WeakMap();
+function trWord(en) {
+  const key = en.trim();
+  const dict = I18N[uiLang()];
+  return dict && dict[key] ? en.replace(key, dict[key]) : en;
+}
+function trText(node) {
+  const el = node.parentElement;
+  if (!el || el.closest(SAID_BY_PEOPLE) || el.closest("script, style")) return;
+  const now = node.nodeValue;
+  let en = TEXT_EN.get(node);
+  // Text the page wrote anew (not the translation set here) is English again.
+  if (en === undefined || (now !== en && now !== node.__kernShown)) { en = now; TEXT_EN.set(node, en); }
+  const shown = uiLang() === "en" ? en : trWord(en);
+  if (now !== shown) { node.__kernShown = shown; node.nodeValue = shown; }
+}
+function trAttrs(el) {
+  if (el.closest(SAID_BY_PEOPLE + ", script, style") && !el.matches("textarea, input")) return;
+  let kept = ATTR_EN.get(el);
+  if (!kept) { kept = {}; ATTR_EN.set(el, kept); }
+  for (const a of ["title", "placeholder", "aria-label"]) {
+    if (!el.hasAttribute(a)) continue;
+    const now = el.getAttribute(a);
+    if (kept[a] === undefined || (now !== kept[a] && now !== kept[a + "_shown"])) kept[a] = now;
+    const shown = uiLang() === "en" ? kept[a] : trWord(kept[a]);
+    if (now !== shown) { kept[a + "_shown"] = shown; el.setAttribute(a, shown); }
+  }
+}
+function translateAll(root) {
+  const top = root || document.body;
+  if (top.nodeType === 3) { trText(top); return; }
+  if (top.nodeType !== 1) return;
+  trAttrs(top);
+  const walk = document.createTreeWalker(top, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    // A text shown translated (Japanese, Chinese: no Latin letters) is redrawn too.
+    if (n.nodeType === 3) { if (TEXT_EN.has(n) || /[A-Za-z]{2}/.test(n.nodeValue)) trText(n); }
+    else trAttrs(n);
+  }
+}
+new MutationObserver((changes) => {
+  if (uiLang() === "en") return;
+  for (const c of changes) {
+    if (c.type === "childList") c.addedNodes.forEach((n) => translateAll(n));
+    else if (c.type === "characterData") trText(c.target);
+    else if (c.type === "attributes") trAttrs(c.target);
+  }
+}).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["title", "placeholder", "aria-label"] });
+translateAll();
 
 // A provider's error as one plain sentence and, where there is one, the page that fixes it; the
 // raw text stays behind "details".
@@ -1285,7 +1349,8 @@ function showPill() {
   const pill = $("modelPill");
   if (!pill) return;
   pill.className = MODEL ? "pill" : "pill none";
-  $("pillText").textContent = (MODEL ? MODEL.label.split(",")[0] : "no AI chosen") + " ▾";
+  const effortName = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra", max: "Max" }[PREFS.effort || "medium"];
+  $("pillText").textContent = (MODEL ? MODEL.label.split(",")[0] + (MODEL.provider !== "local" ? " · " + effortName : "") : "no AI chosen") + " ▾";
   // Who hears and who reads, apart: "🔇 silent" when the answers are not read aloud.
   const hears = VOICE ? VOICE.split(" (")[0].replace(/^OpenRouter · (\w+\/)?/, "") : "no voice";
   const reads = PREFS.speaker === "off" ? "🔇 silent"
@@ -1742,6 +1807,13 @@ function drawSwitchVoice(d) {
   const avail = SPEAKER_PICKS.filter(([, , needs]) => !needs || keys[needs]).map(([id, name]) => [id, name.split(" · ").slice(0, 2).join(" · ")]);
   const curRead = avail.some(([id]) => id === PREFS.speaker) ? PREFS.speaker : (avail[0] || ["computer"])[0];
   row("🔊 Who reads the answers", avail, curRead, (id) => { PREFS.speaker = id; });
+  // ⚡ How much the model thinks before it acts, as the model's service offers it (none for a model
+  // on this computer). More effort: more careful steps, more time, more of your plan's limits.
+  const levels = d.efforts || [];
+  if (levels.length) {
+    const names = { low: "Low", medium: "Medium · recommended", high: "High", xhigh: "Extra", max: "Max · uses 4× or more" };
+    row("⚡ Effort: more is more careful, slower, and uses more of your limits", levels.map((e) => [e, names[e] || e]), levels.includes(PREFS.effort) ? PREFS.effort : "medium", (id) => { PREFS.effort = id; });
+  }
   const h = document.createElement("div");
   h.className = "hint";
   h.style.margin = "12px 0 4px";
@@ -2926,6 +2998,7 @@ async function refreshModel() {
       applyGuard();
       drawLoop();
       if (typeof drawTalkMode === "function") drawTalkMode();
+      if (typeof translateAll === "function") translateAll();
       drawStarts();
       soundOn = PREFS.sound !== "off";
       soundButton();
@@ -3412,7 +3485,11 @@ const FILLER = new Set(("ok okay ehi hey eh ah no dai ti prego please por favor 
   "un attimo momento moment sec subito now now adesso ora ya").split(" "));
 // What a sentence heard over the reading means: {stop, rest} (rest: the command after the stop
 // words, or the whole sentence for a verb with an object; "" when there is none).
+// Japanese and Chinese are written without spaces: their stop words are looked for in a short
+// utterance as they are.
+const STOP_CJK = /^(ストップ|止めて|とめて|やめて|静かに|もういい|停|停止|停下|别说了|安静|够了)[。！!、,，\s]*$/;
 function stopIntent(heard, reading) {
+  if (STOP_CJK.test(String(heard).trim())) return { stop: true, rest: "" };
   const raw = String(heard).split(/[\s\-\u2010-\u2015]+/).filter(Boolean);
   const norm = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
   const words = raw.map(norm).filter(Boolean);

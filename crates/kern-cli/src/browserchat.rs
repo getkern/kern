@@ -37,6 +37,9 @@ pub const CHAT_BROWSER: &str = "kern-browser";
 
 /// The page, its script included. Filled with the page's configuration at start.
 const PAGE: &str = include_str!("browserchat.html");
+/// The page's words in Italian, Spanish, French, German, Portuguese, Japanese and Chinese, keyed by
+/// the English they replace (the page translates as it draws; see `translateAll` in the page).
+const I18N: &str = include_str!("browserchat-i18n.json");
 
 /// Request headers larger than this are refused: the page sends a few hundred bytes.
 const MAX_HEADERS: usize = 64 << 10;
@@ -493,7 +496,9 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         )),
     );
     // `<` escaped: no value can close the page's <script> element.
-    let page = PAGE.replace("__KERN_CONFIG__", &config.replace('<', "\\u003c"));
+    let page = PAGE
+        .replace("__KERN_CONFIG__", &config.replace('<', "\\u003c"))
+        .replace("__KERN_I18N__", &I18N.replace('<', "\\u003c"));
     let ctx = Arc::new(Ctx {
         token: token.clone(),
         port: page_port,
@@ -1265,6 +1270,8 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("talk", &|c| c.is_ascii_lowercase()),
         // The speech-to-text on this computer: "parakeet" (the default) or "whisper".
         ok("voicelocal", &|c| c.is_ascii_lowercase()),
+        // How much the model thinks before it acts: "low", "medium", "high", "xhigh", "max".
+        ok("effort", &|c| c.is_ascii_lowercase()),
         ok_len("pttkey", 40, &|c| c.is_ascii_alphanumeric() || c == '+'),
         // The side panel while the chat floats: "open" or "closed".
         ok("panel", &|c| c.is_ascii_lowercase()),
@@ -1660,6 +1667,43 @@ fn relay(m: &Model, body: &str) -> Result<String, String> {
 fn test_model(m: &Model) -> Result<String, String> {
     ask_model(m, "Reply with the word OK.", 16)
         .map(|s| s.chars().take(80).collect())
+}
+
+/// The effort levels a model takes, as its service names them; none for a model on this computer
+/// (Ollama, LM Studio and the like have no such setting). Claude (Claude Code, Anthropic): its five;
+/// OpenAI, Gemini and OpenRouter: three.
+fn effort_levels(m: &Model) -> &'static [&'static str] {
+    match (m.api, m.provider.as_str()) {
+        (Api::ClaudeCode | Api::Anthropic, _) => &["low", "medium", "high", "xhigh", "max"],
+        (Api::Chat, "openai" | "google" | "openrouter") => &["low", "medium", "high"],
+        _ => &[],
+    }
+}
+
+/// The effort chosen in Settings, when the model takes it; `None`: the model's own default.
+fn chosen_effort(ctx: &Ctx, m: &Model) -> Option<String> {
+    let prefs = match ctx.prefs.read() {
+        Ok(g) => g.clone(),
+        Err(p) => p.into_inner().clone(),
+    };
+    let e = pref_value(&prefs, "effort");
+    effort_levels(m).contains(&e.as_str()).then_some(e)
+}
+
+/// `body` (a JSON object) with the effort in the field the model's service reads: Anthropic's
+/// `output_config.effort`, OpenRouter's `reasoning.effort`, OpenAI's and Gemini's `reasoning_effort`.
+fn with_effort(m: &Model, body: &str, effort: &str) -> String {
+    let field = match (m.api, m.provider.as_str()) {
+        (Api::Anthropic, _) => format!("\"output_config\":{{\"effort\":{}}}", kern_common::json_str(effort)),
+        (Api::Chat, "openrouter") => format!("\"reasoning\":{{\"effort\":{}}}", kern_common::json_str(effort)),
+        (Api::Chat, _) => format!("\"reasoning_effort\":{}", kern_common::json_str(effort)),
+        (Api::ClaudeCode, _) => return body.to_string(),
+    };
+    match body.trim_start().strip_prefix('{') {
+        Some(rest) if rest.trim_start().starts_with('}') => format!("{{{field}}}"),
+        Some(rest) => format!("{{{field},{rest}"),
+        None => body.to_string(),
+    }
 }
 
 /// The model for a small judgement (see [`judge_heard`]): none when the chosen one runs on this
@@ -2642,7 +2686,7 @@ fn settings_view(ctx: &Ctx) -> String {
     let voice = find_voice(model.as_ref(), &ctx.keys(), &ctx.voice_pref())
         .map_or_else(|| "null".to_string(), |v| kern_common::json_str(&v.label));
     format!(
-        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"chromeHere\":{},\"speaker\":{},\"geminiVoice\":{},\"claudeCode\":{},\"parakeet\":{},\"prefs\":{},\"savedKeys\":{{{}}}}}",
+        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"chromeHere\":{},\"speaker\":{},\"geminiVoice\":{},\"claudeCode\":{},\"parakeet\":{},\"efforts\":[{}],\"prefs\":{},\"savedKeys\":{{{}}}}}",
         model
             .as_ref()
             .map_or_else(|| "null".to_string(), Model::view_json),
@@ -2661,6 +2705,10 @@ fn settings_view(ctx: &Ctx) -> String {
         !speakers(ctx).is_empty(),
         find_claude_code().is_some(),
         crate::localvoice::installed(),
+        model
+            .as_ref()
+            .map(|m| effort_levels(m).iter().map(|e| format!("\"{e}\"")).collect::<Vec<_>>().join(","))
+            .unwrap_or_default(),
         match ctx.prefs.read() {
             Ok(g) => g.clone(),
             Err(p) => p.into_inner().clone(),
@@ -3282,7 +3330,14 @@ fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), S
         .args(model_flag(m))
         // Said, not left to the person's own Claude Code settings: browsing is many short steps,
         // and medium keeps each one quick. The model list in the page names it.
-        .args(["--effort", "medium"]);
+        // The effort chosen in Settings; medium when none (browsing is many short steps).
+        .args([
+            "--effort",
+            &env_value("KERN_BROWSER_EFFORT")
+                .filter(|e| ["low", "medium", "high", "xhigh", "max"].contains(&e.as_str()))
+                .or_else(|| chosen_effort(ctx, m))
+                .unwrap_or_else(|| "medium".into()),
+        ]);
     if let Some(sid) = session {
         cmd.args(["--resume", &sid]);
     }
@@ -4046,7 +4101,12 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                     &error_json("no AI model is set; open the settings"),
                 );
             };
-            match relay(&model, &String::from_utf8_lossy(&req.body)) {
+            let body = String::from_utf8_lossy(&req.body).to_string();
+            let body = match chosen_effort(ctx, &model) {
+                Some(e) => with_effort(&model, &body, &e),
+                None => body,
+            };
+            match relay(&model, &body) {
                 Ok(answer) => respond(&mut s, "200 OK", json, &answer),
                 Err(e) => respond(&mut s, "502 Bad Gateway", json, &error_json(&e)),
             }
@@ -4615,6 +4675,16 @@ mod tests {
         let (_, _, upto) = reading_progress(&r, &said);
         assert_eq!(text_after_words(t, upto), "ultimo orizzonte il guardo esclude.");
         assert_eq!(text_after_words("Ecco.", 1), "");
+    }
+
+    #[test]
+    fn the_effort_goes_where_each_service_reads_it() {
+        let m = |api, provider: &str| Model { provider: provider.into(), api, base: String::new(), name: "x".into(), key: None, vision: false };
+        assert_eq!(with_effort(&m(Api::Anthropic, "anthropic"), "{\"model\":\"x\"}", "high"), "{\"output_config\":{\"effort\":\"high\"},\"model\":\"x\"}");
+        assert_eq!(with_effort(&m(Api::Chat, "openrouter"), "{\"model\":\"x\"}", "low"), "{\"reasoning\":{\"effort\":\"low\"},\"model\":\"x\"}");
+        assert_eq!(with_effort(&m(Api::Chat, "openai"), "{}", "medium"), "{\"reasoning_effort\":\"medium\"}");
+        assert!(effort_levels(&m(Api::Chat, "local")).is_empty());
+        assert_eq!(effort_levels(&m(Api::ClaudeCode, "claudecode")).len(), 5);
     }
 
     #[test]
