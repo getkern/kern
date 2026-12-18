@@ -456,6 +456,49 @@ fn models_dir() -> String {
     if let Some(d) = crate::global_env("OLLAMA_MODELS").filter(|d| !d.is_empty()) {
         return d.to_string_lossy().into_owned();
     }
+    // OLLAMA OF WINDOWS OR THE MAC (kern in WSL or the Mac's VM): its folder is in that computer's
+    // home (MEASURED 18/12 on Windows 11: the guide named /home/kern/.ollama/models, inside WSL).
+    match host_os() {
+        "windows" => {
+            // kern.exe hands over Windows' Downloads folder: the profile is two levels up.
+            if let Some(profile) = crate::global_env("KERN_BROWSER_WIN_DOWNLOADS")
+                .map(std::path::PathBuf::from)
+                .and_then(|d| {
+                    d.parent()
+                        .and_then(|p| p.parent())
+                        .map(std::path::Path::to_path_buf)
+                })
+                .and_then(|p| {
+                    p.strip_prefix("/mnt/c")
+                        .ok()
+                        .map(std::path::Path::to_path_buf)
+                })
+            {
+                return format!(
+                    "C:\\{}\\.ollama\\models",
+                    profile
+                        .display()
+                        .to_string()
+                        .trim_start_matches('/')
+                        .replace('/', "\\")
+                );
+            }
+            return "%USERPROFILE%\\.ollama\\models".into();
+        }
+        "mac" => {
+            if let Ok(m) = std::fs::read_to_string("/proc/mounts") {
+                if let Some(home) = m.lines().find_map(|l| {
+                    let at = l.split_whitespace().nth(1)?;
+                    let name = at.strip_prefix("/Users/")?;
+                    (!name.is_empty() && !name.contains('/')).then(|| at.to_string())
+                }) {
+                    return format!("{home}/.ollama/models");
+                }
+            }
+            return "~/.ollama/models".into();
+        }
+        _ => {}
+    }
     let home =
         crate::global_env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
     let mine = std::path::Path::new(&home).join(".ollama").join("models");

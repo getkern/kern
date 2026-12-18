@@ -1044,7 +1044,8 @@ const SPEAKER_PICKS = [
   ["openai/gpt-audio-mini", "⭐ OpenRouter · gpt-audio-mini · natural, 1.5 s", "openrouter"],
   ["openai/gpt-audio", "OpenRouter · gpt-audio · natural, the larger one", "openrouter"],
   ["gemini", "Gemini's voice · natural, about 10 free a day", "google"],
-  ["computer", "This computer's voice · robotic on Linux, always there", ""],
+  // Windows and the Mac have natural voices of their own; Linux's are robotic (espeak).
+  ["computer", /Win|Mac/.test(navigator.platform) ? "This computer's voice · natural, always there" : "This computer's voice · robotic on Linux, always there", ""],
   ["off", "🔇 Don't read the answers aloud", ""],
 ];
 function drawSpeakers() {
@@ -1098,6 +1099,7 @@ async function drawParakeet(box) {
   if (!box.isConnected || PREFS.voice !== "parakeet") return;
   const st = r.ok ? r.data : { installed: false, running: false, state: "error", detail: (r.data && r.data.error) || "no answer" };
   const mb = (b) => Math.round(b / 1e6);
+  const which = st.model === "whisper" ? "whisper" : "parakeet";
   let line;
   if (st.state === "ready") line = "✅ Ready: it hears you on this computer, nothing leaves it.";
   else if (st.state === "installing") line = "⏳ Installing its packages (about 100 MB, once)…";
@@ -1105,8 +1107,8 @@ async function drawParakeet(box) {
   else if (st.state === "starting") line = "⏳ Starting…";
   else if (st.state === "error") line = "⚠️ " + (st.detail || "it did not start");
   else if (st.installed) line = "Downloaded; it starts when you use the microphone (about 2 s).";
-  else line = "Not downloaded yet.";
-  const which = st.model === "whisper" ? "whisper" : "parakeet";
+  // Said what it is (its owner, 18/12: "download what?").
+  else line = which === "whisper" ? "Whisper (your voice into text, on this computer) is not downloaded yet." : "Parakeet (your voice into text, on this computer) is not downloaded yet.";
   box.innerHTML = '<label class="f">🖥 Speech to text in a kern sandbox on this computer</label>' +
     '<div id="pkModels" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0"></div>' +
     '<div class="hint">Free and private: your voice is turned into text here, it does not go online. ' +
@@ -1143,7 +1145,7 @@ async function drawParakeet(box) {
     $("pkBtns").appendChild(b);
   };
   const busy = ["installing", "downloading", "starting"].includes(st.state);
-  if (!st.installed && !busy) btn("⬇ Download (about 810 MB, once)", false, "download");
+  if (!st.installed && !busy) btn("⬇ " + trWord(which === "whisper" ? "Download Whisper" : "Download Parakeet") + " (" + trWord("about 810 MB, once") + ")", false, "download");
   else if (!st.running && !busy) btn("▶ Start", false, "start");
   if (st.running && st.state === "ready") btn("⏹ Stop (frees its memory)", true, "stop");
   if (st.installed && !busy) btn("🗑 Delete the download", true, "remove");
@@ -1539,11 +1541,17 @@ function welcome() {
 showModel();
 welcome();
 
+// Claude Code or Codex: an agent kern runs on this computer, which drives the browser itself.
+const agentCli = () => !!MODEL && (MODEL.api === "claudecode" || MODEL.api === "codex");
+const agentName = () => (MODEL && MODEL.api === "codex" ? "Codex" : "Claude Code");
 // ---------------------------------------------------------------- settings
 const PROVIDERS = [
   { id: "claudecode", name: "Claude Code", by: "your subscription", noKey: true,
     note: "Uses the Claude Code on this computer and your Claude plan: no key, no extra cost. It can only use this browser, nothing else on your computer.",
     models: [["default", "Your plan's default model"], ["claude-fable-5-2", "Claude Fable 5.2 (Anthropic's most capable, effort medium)"], ["claude-opus-5-5", "Claude Opus 5.5 (very capable, effort medium)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (quicker, effort medium)"], ["claude-haiku-5-5", "Claude Haiku 5.5 (the quickest)"]] },
+  { id: "codex", name: "ChatGPT via Codex", by: "your subscription", noKey: true,
+    note: "Uses Codex on this computer and your ChatGPT plan: no key, no extra cost. It can only use this browser, nothing else on your computer.",
+    models: [["default", "Your plan's default model"]] },
   { id: "anthropic", name: "Claude", by: "Anthropic", note: "Very good at using a browser; sees the screen.",
     keyUrl: "https://console.anthropic.com/settings/keys", keyBy: "Anthropic",
     models: [["claude-opus-5-5", "Claude Opus 5.5 (best)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (faster, cheaper)"], ["claude-haiku-5-5", "Claude Haiku 5.5 (fastest, cheapest)"]] },
@@ -1561,6 +1569,7 @@ const PROVIDERS = [
 let chosen = null;
 let localList = [];
 let claudeCodeHere = false;
+let codexHere = false;
 let savedKeys = {};
 let ollamaHere = false; // Ollama installed on this computer (it may not be running) // provider -> the key masked ("AIza…FHRc")
 async function loadSettings() {
@@ -1569,6 +1578,7 @@ async function loadSettings() {
     MODEL = r.data.current;
     localList = r.data.local || [];
     claudeCodeHere = !!r.data.claudeCode;
+    codexHere = !!r.data.codex;
     ollamaHere = !!r.data.ollama;
     savedKeys = r.data.savedKeys || {};
     GEMINI_TTS = !!r.data.geminiVoice;
@@ -1599,7 +1609,7 @@ async function loadSettings() {
   drawChoices();
 }
 const GROUPS = [
-  ["Already on this computer: no key", ["claudecode", "local"]],
+  ["Already on this computer: no key", ["claudecode", "codex", "local"]],
   ["With a key (paste it once)", ["anthropic", "openai", "google", "zai", "openrouter"]],
   ["Other", ["custom"]],
 ];
@@ -1652,6 +1662,8 @@ function drawChoice(box, p) {
       ? (localList.length ? localList.length + " " + trWord("found here.") + " " + p.note : "None found here. " + p.note)
       : p.id === "claudecode" && !claudeCodeHere
         ? trWord("Not found on this computer. Install Claude Code (claude.com/code) and sign in, then come back.")
+        : p.id === "codex" && !codexHere
+          ? trWord("Not set up yet: click here for the steps.")
         : p.note + (savedKeys[p.id] ? "  ✓ " + trWord("key saved") : "");
     c.appendChild(b);
     c.appendChild(s);
@@ -1695,7 +1707,7 @@ function drawChoice(box, p) {
       // Nothing to paste (or the key is kept already): the choice is used at once. Otherwise the
       // key field asks for the key.
       const keptKey = !!savedKeys[p.id] || (MODEL && MODEL.provider === p.id && MODEL.hasKey);
-      if ((p.id === "claudecode" && claudeCodeHere) || (p.id === "local" && localList.length) || keptKey) {
+      if ((p.id === "claudecode" && claudeCodeHere) || (p.id === "codex" && codexHere) || (p.id === "local" && localList.length) || keptKey) {
         $("save").click();
       } else if ($("fKey")) {
         $("fKey").focus();
@@ -1726,21 +1738,13 @@ function drawFields() {
   f.textContent = "";
   const p = PROVIDERS.find((x) => x.id === chosen);
   const same = MODEL && MODEL.provider === chosen;
+  // The form's Test / Save and use are for keys and model names; the guide has its own buttons.
+  $("test").parentElement.hidden = chosen === "local" || (chosen === "codex" && !codexHere);
   if (chosen === "local") {
     // THE GUIDE, HERE ON THE PAGE (its owner, 18/12): it installs, starts, downloads and uses, each
-    // step with its button; no window over the page, no commands to copy.
-    if (localList.length) {
-      const sel = document.createElement("select");
-      sel.id = "fModel";
-      for (const m of localList) {
-        const o = document.createElement("option");
-        o.value = JSON.stringify({ base: m.base, model: m.model });
-        o.textContent = m.label + (m.vision ? " (sees the screen)" : " (reads the page)");
-        if (same && MODEL.model === m.model) o.selected = true;
-        sel.appendChild(o);
-      }
-      f.appendChild(field("Model", sel));
-    }
+    // step with its button; no window over the page, no commands to copy. Its models are used from
+    // its step 4 (MEASURED 18/12 on Windows 11: a second list here with "Test" and "Save and use"
+    // said "Choose a model first." while a model was downloading).
     const g = document.createElement("div");
     g.id = "lmInline";
     f.appendChild(g);
@@ -1748,8 +1752,31 @@ function drawFields() {
     drawLmWiz();
     return;
   }
-  if (chosen === "claudecode") {
-    if (!claudeCodeHere) {
+  // CODEX, STEP BY STEP (its owner, 18/12: "as clear as possible, for dummies"), for the system
+  // kern runs on: Codex has to be where kern is (Linux itself, the Mac's VM).
+  if (chosen === "codex" && !codexHere) {
+    const d = document.createElement("div");
+    d.className = "info";
+    const isWin = /Win/.test(navigator.platform), isMac = /Mac/.test(navigator.platform);
+    const steps = isWin
+      ? ["<b>" + trWord("Not on Windows yet.") + "</b> " + trWord("On Windows kern runs in a small Linux of its own where Codex cannot be installed for now. Use Claude Code, a key, or a model on this computer.")]
+      : [
+          trWord("Open a terminal") + (isMac ? " (" + trWord("Terminal, in Applications > Utilities") + ")" : "") + ".",
+          ...(isMac ? [trWord("Type this and press Enter, to enter kern's Linux:") + " <code>limactl shell kern</code>"] : []),
+          trWord("Install Codex (it needs Node.js 20 or newer):") + " <code>" + (isMac ? "sudo " : "") + "npm install -g @openai/codex</code>",
+          trWord("Sign in with your ChatGPT account:") + " <code>codex login --device-auth</code> " + trWord("(it shows a code: open the link it prints, sign in, type the code)."),
+          trWord("Come back here and press") + " «" + trWord("Look again") + "».",
+        ];
+    d.innerHTML = "<p><b>" + trWord("How to use your ChatGPT plan here, step by step:") + "</b></p>" + (isWin ? "<p>" + steps[0] + "</p>" : "<ol style='margin:6px 0 0 18px'>" + steps.map((t) => "<li style='margin:4px 0'>" + t + "</li>").join("") + "</ol>");
+    f.appendChild(d);
+    const again = document.createElement("button");
+    again.className = "btn alt"; again.textContent = trWord("Look again"); again.style.marginTop = "8px";
+    again.onclick = loadSettings;
+    f.appendChild(again);
+    return;
+  }
+  if (chosen === "claudecode" || chosen === "codex") {
+    if (chosen === "claudecode" && !claudeCodeHere) {
       const d = document.createElement("div");
       d.className = "info";
       d.innerHTML = '<p>Claude Code is not on this computer yet. Install it from <a href="https://claude.com/code" target="_blank" rel="noopener">claude.com/code</a>, sign in once, then press Look again.</p>';
@@ -1994,6 +2021,7 @@ async function openSwitcher() {
     items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Sonnet 5.5", "quicker, a little less capable · effort medium · sees the screen", { provider: "claudecode", model: "claude-sonnet-5-5" }]);
     items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Haiku 5.5", "the quickest · sees the screen", { provider: "claudecode", model: "claude-haiku-5-5" }]);
   }
+  if (d.codex) items.push(["⭐ Your subscription · ChatGPT via Codex on this computer, the browser only", "ChatGPT via Codex", "your plan's default model · sees the screen", { provider: "codex", model: "default" }]);
   // The subscription first, then this computer, then the online services (its owner, 18/12).
   for (const m of d.local || []) items.push(["🖥 On this computer · free, private, nothing leaves it", m.label.split(",")[0], m.vision ? "sees the screen" : "reads the page", { provider: "local", model: m.model, base: m.base }]);
   const keyed = { anthropic: ["Claude Opus 5.5 (API)", "claude-opus-5-5"], google: ["Gemini 3.5 flash-lite", "gemini-3.5-flash-lite"],
@@ -2031,7 +2059,7 @@ async function openSwitcher() {
     if (g === ONLINE) addLink("＋ " + trWord("Add an online AI with your key"), () => tab("set"));
   };
   // No model here yet: the group still shows, after the subscription, with its "+ Add".
-  if (!items.some((it) => it[0] === LOCAL)) items.splice(items.filter((it) => it[3] && it[3].provider === "claudecode").length, 0, [LOCAL, null]);
+  if (!items.some((it) => it[0] === LOCAL)) items.splice(items.filter((it) => it[3] && (it[3].provider === "claudecode" || it[3].provider === "codex")).length, 0, [LOCAL, null]);
   let group = "";
   for (const [title, name, note, body] of items) {
     if (title !== group) {
@@ -3176,7 +3204,7 @@ function stopNow() {
   if (!running) return;
   stopAsked = true;
   if (inFlight) inFlight.abort();
-  if (MODEL && MODEL.api === "claudecode") api("/api/agent/stop", {}).catch(() => {});
+  if (MODEL && agentCli()) api("/api/agent/stop", {}).catch(() => {});
 }
 $("stop").onclick = stopNow;
 // Taking over: the mouse is yours at once; the agent is stopped too, so the two do not fight.
@@ -3201,7 +3229,7 @@ async function observe(text) {
 // shows its steps and its answer as they come.
 async function runAgent(goal, quietYou) {
   if (!quietYou) add("you", goal);
-  const thinking = add("think", "Claude Code is starting");
+  const thinking = add("think", agentName() + " " + trWord("is starting"));
   try {
     const earlier = convo.slice(-5).map((c) => "- the user asked: " + c.goal + "\n  the answer was: " + c.answer).join("\n");
     const r = await api("/api/agent/start", { goal: (earlier ? "Earlier in this chat (for context):\n" + earlier + "\n\nNow: " : "") + goal, language: langName() });
@@ -3230,7 +3258,7 @@ async function runAgent(goal, quietYou) {
           continue;
         }
         if (ev.kind === "ready") {
-          if (!n) thinking.textContent = "Claude Code is thinking";
+          if (!n) thinking.textContent = agentName() + " " + trWord("is thinking");
           continue;
         }
         if (ev.kind === "thought") {
@@ -3265,7 +3293,7 @@ async function runAgent(goal, quietYou) {
 }
 
 async function run(goal, quietYou) {
-  if (MODEL.api === "claudecode") return runAgent(goal, quietYou);
+  if (agentCli()) return runAgent(goal, quietYou);
   add("you", goal);
   const thinking = add("think", "connecting to the browser");
   try {
@@ -3427,7 +3455,7 @@ async function submit(text) {
     add("think idle", "✓ got it");
     // Claude Code reads nothing while it works: it is stopped at once and goes on, in the same
     // conversation, with what you just wrote.
-    if (MODEL && MODEL.api === "claudecode") api("/api/agent/stop", {}).catch(() => {});
+    if (MODEL && agentCli()) api("/api/agent/stop", {}).catch(() => {});
     // The other models: the question in flight is dropped and asked again with the note in it, so
     // it is read now, not after a slow model's step.
     else if (inFlight) { noteAbort = true; inFlight.abort(); }
@@ -3439,7 +3467,7 @@ async function submit(text) {
   drawThumbs();
   if (pendingAttach.length) {
     add("you", "📎 " + pendingAttach.length + " image(s) attached");
-    if (MODEL.api === "claudecode") {
+    if (agentCli()) {
       add("think idle", "Claude Code cannot receive images here yet (it has no access to your files, on purpose): your text goes without them. Gemini, ChatGPT or Claude with a key see them.");
       pendingAttach = [];
     } else if (!MODEL.vision) {
@@ -3450,7 +3478,7 @@ async function submit(text) {
   busy(true);
   await run(goal);
   // Claude Code reads a message only between runs: what was written meanwhile goes next.
-  while (MODEL && MODEL.api === "claudecode" && notes.length && !stopAsked) {
+  while (MODEL && agentCli() && notes.length && !stopAsked) {
     const more = notes.splice(0).join(" / ");
     add("think idle", "changing course…");
     await run(more, true);
