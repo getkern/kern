@@ -2680,7 +2680,19 @@ async function where() {
       const captcha = !!document.querySelector("iframe[src*='recaptcha'], iframe[src*='hcaptcha'], iframe[src*='challenges.cloudflare'], #captcha-form, .g-recaptcha, .h-captcha") ||
         /unusual traffic|not a robot|verify you are human|are you a robot/i.test((document.body && document.body.innerText || "").slice(0, 3000));
       const code = (document.body && (document.body.innerText.match(/ERR_[A-Z_]+/) || [])[0]) || "";
-      return { url: location.href, title: document.title, err: !!err || location.protocol === "chrome-error:", code, captcha };
+      // MEASURED 18/12: this name was used and never defined, so the whole look failed and every step
+      // of a model without sight read "now at a page that is loading", never where it was.
+      const err = document.querySelector("#main-frame-error, body.neterror");
+      // A GRAPHIC AREA most of the window shows (a game's canvas, a frame holding one, a map, a
+      // video): its content is no text, so a model reading the page's text sees nothing there.
+      const area = innerWidth * innerHeight || 1;
+      let graphic = "";
+      for (const el of document.querySelectorAll("canvas, iframe, video, embed, object")) {
+        const r = el.getBoundingClientRect();
+        const seen = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+        if (seen / area >= 0.25) { graphic = el.tagName.toLowerCase(); break; }
+      }
+      return { url: location.href, title: document.title, err: !!err || location.protocol === "chrome-error:", code, captcha, graphic };
     });
     if (w.captcha) {
       return w.url + " - A CAPTCHA (\"prove you are human\") is on this page. You cannot solve it: answer with done and ask the user to solve it in the browser, then to tell you to go on.";
@@ -2688,6 +2700,12 @@ async function where() {
     if (w.err) {
       return w.url + " - THIS SITE COULD NOT BE REACHED" + (w.code ? " (" + w.code + ")" : "") +
         ": it may not exist, or it is not allowed. Do not guess another address: use search to find the right one.";
+    }
+    // A model that reads text only (MEASURED 18/12, qwen3:14b: it opened a solitaire, saw no text
+    // in the game's canvas and searched again, ten steps): told what the page is.
+    if (w.graphic && !MODEL.vision) {
+      return w.url + " (" + w.title + ") - MOST OF THIS PAGE IS A GRAPHIC AREA (a " + w.graphic + ": a game, a map, a video or an app drawn as an image). " +
+        "Its content is not text, so you cannot read it, and that is normal. If the goal was to find or open something like this, it is open now: answer with done and say what is open; the user uses it themselves.";
     }
     return w.url + " (" + w.title + ")";
   } catch (e) {
@@ -3196,6 +3214,10 @@ async function run(goal, quietYou) {
     let emptyDone = 0;
     let sameRow = 0;
     let lastAction = "";
+    // SEARCHES, whatever their words (its owner, 18/12: qwen3:14b searched, clicked a result, then
+    // searched again in other words, ten steps, never playing; the exact-repeat check below never
+    // fired because the words changed every time).
+    let searches = 0;
     for (let n = 1; n <= 25; n++) {
       if (stopAsked) { add("ai", "Stopped."); return; }
       if (notes.length) {
@@ -3252,6 +3274,17 @@ async function run(goal, quietYou) {
         add("ai", "I am going round in circles (" + step.action + " " + sameRow + " times), so I stopped here: " + (await where()) +
           ". Tell me more precisely what to do, or choose a stronger AI in Settings.");
         return;
+      }
+      if (step.action === "search") {
+        searches++;
+        const here = await where();
+        if (searches >= 5) {
+          add("ai", trWord("I am going round in circles, searching again and again, so I stopped here:") + " " + here + ". " +
+            trWord("The AI on this computer is weak at tasks of many steps: choose Claude or another online AI in Settings, or tell me which link to open."));
+          return;
+        }
+        if (searches >= 3) obs += " (you have searched " + searches + " times. Do not search again: the browser shows " + here +
+          ". Open one of the results on this page, act on the page, or answer with done and say what you found)";
       }
       const times = (tried.get(k) || 0) + 1;
       tried.set(k, times);
