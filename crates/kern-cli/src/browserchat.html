@@ -459,6 +459,7 @@
         <div class="info" id="voiceInfo"></div>
         <div id="ttsRow" hidden><label class="f">Voice that reads the answers (on this computer)</label>
           <div class="row"><select id="ttsVoice" style="flex:1"></select><button class="btn alt" id="ttsTry" type="button">▶ Listen</button></div>
+          <div class="row" style="align-items:center;gap:10px"><span class="hint">Speed</span><span class="hint">Slow</span><input type="range" id="ttsRate" min="0.6" max="1.6" step="0.1" value="1" style="flex:1"><span class="hint">Fast</span></div>
           <div class="hint" id="ttsHint"></div></div>
         <div class="row"><button class="btn" id="voiceTest">🎤 Test voice</button><span class="hint" id="voiceTestOut"></span></div>
 
@@ -4015,6 +4016,8 @@ function saySystem(text) {
   u.lang = lang();
   const v = answerVoice();
   if (v) u.voice = v;
+  const rate = Math.min(1.6, Math.max(0.6, Number(PREFS.ttsrate) || 1));
+  u.rate = rate;
   speaking = true;
   speakingNow(true);
   // CHROME'S LONG-ANSWER BUG: its voice stops by itself after about 15 s and never says it ended,
@@ -4030,7 +4033,7 @@ function saySystem(text) {
     if (liveQueue.length) setTimeout(sayNextLive, 50);
     else setTimeout(voiceLoop, 80);
   };
-  const guard = setTimeout(done, 4000 + text.length * 90);
+  const guard = setTimeout(done, 4000 + text.length * 90 / rate);
   u.onend = u.onerror = done;
   speechSynthesis.cancel();
   speechSynthesis.speak(u);
@@ -4719,7 +4722,12 @@ function voicesOrHide() {
 function drawTtsVoices() {
   const row = $("ttsRow");
   const all = rankedVoices();
-  row.hidden = GEMINI_TTS || /Gemini/.test(VOICE || "") || !all.length;
+  // Shown when the answers are read by this computer's voice (its owner, 18/12: the choice of the
+  // voice and its speed, as Freefall has them; this row hid behind Gemini's key until then).
+  const avail = SPEAKER_PICKS.filter(([, , needs]) => !needs || savedKeys[needs]);
+  const reader = avail.some(([id]) => id === PREFS.speaker) ? PREFS.speaker : (avail[0] || ["computer"])[0];
+  row.hidden = reader !== "computer" || !all.length;
+  $("ttsRate").value = String(Number(PREFS.ttsrate) || 1);
   if (row.hidden) return;
   const sel = $("ttsVoice");
   const cur = answerVoice();
@@ -4737,6 +4745,7 @@ function drawTtsVoices() {
     : "This browser only has robotic voices (Firefox on Linux has espeak's). Open Kern Browser in Google Chrome or Microsoft Edge for natural ones (kern does when one is installed), or use Gemini's own voice.";
 }
 $("ttsVoice").onchange = () => { PREFS.ttsvoice = $("ttsVoice").value; savePrefs(); };
+$("ttsRate").onchange = () => { PREFS.ttsrate = Number($("ttsRate").value).toFixed(1); savePrefs(); };
 $("ttsTry").onclick = () => {
   const was = $("speak").checked;
   $("speak").checked = true;

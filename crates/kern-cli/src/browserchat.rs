@@ -1455,6 +1455,8 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok_len("ttsvoice", 100, &|c| {
             c.is_alphanumeric() || " ()-_.,".contains(c)
         }),
+        // How fast this computer's voice reads, 0.6 to 1.6 ("1.2").
+        ok_len("ttsrate", 4, &|c| c.is_ascii_digit() || c == '.'),
         // Where downloads are saved on this computer (an absolute folder), or "off".
         ok_len("downloads", 300, &|c| {
             !c.is_control() && c != '"' && c != '\\'
