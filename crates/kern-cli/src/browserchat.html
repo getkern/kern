@@ -3460,6 +3460,8 @@ async function recordAndTranscribe(quiet, onText) {
     // MEASURED by its owner: at 0.01 and four times the room his microphone was never "speaking".
     if (rms > Math.max(0.004, floor * 2.5)) {
       loudMs += (d.length / ctx.sampleRate) * 1000;
+      // Talking: kern opens its connections to the voice services now (see /api/warm).
+      if (loudMs >= 300 && !spoke) fetch("/api/warm", { method: "POST", headers: { "X-Kern-Token": CFG.token } }).catch(() => {});
       if (loudMs >= 300) spoke = true;
       lastVoice = now;
       if (early) early = null;

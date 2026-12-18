@@ -1586,6 +1586,18 @@ fn https_post_bytes(
     kind: &str,
     body: &[u8],
 ) -> Result<String, String> {
+    // A kept connection first (see `httpspool`); curl when it cannot be had here.
+    let pool_why;
+    match crate::httpspool::post(url, headers, kind, body, crate::httpspool::Sink::Whole) {
+        Ok((200, answer)) => return Ok(answer),
+        Ok((code, answer)) => {
+            return Err(format!("the model's server answered HTTP {code}: {}", clip(&answer)))
+        }
+        Err(crate::httpspool::Fail::Failed(e)) => {
+            return Err(format!("could not reach the model's server: {}", clip(&e)))
+        }
+        Err(crate::httpspool::Fail::NotHere(why)) => pool_why = why,
+    }
     let path = std::env::temp_dir().join(format!(
         ".kern-agent-headers-{}-{}",
         std::process::id(),
@@ -1640,7 +1652,8 @@ fn https_post_bytes(
         }
     })();
     let _ = std::fs::remove_file(&path);
-    result
+    // Why curl was used, said with its own error.
+    result.map_err(|e| format!("{e} (kept connection: {})", clip(&pool_why)))
 }
 
 /// POST a JSON body over HTTPS and hand each line of the answer to `line` AS IT ARRIVES (a stream
@@ -1653,6 +1666,23 @@ fn https_post_lines(
     mut line: impl FnMut(&str) -> bool,
 ) -> Result<(), String> {
     use std::io::BufRead;
+    let pool_why;
+    match crate::httpspool::post(
+        url,
+        headers,
+        "application/json",
+        body.as_bytes(),
+        crate::httpspool::Sink::Lines(&mut line),
+    ) {
+        Ok((200, _)) => return Ok(()),
+        Ok((code, answer)) => {
+            return Err(format!("the model's server answered HTTP {code}: {}", clip(&answer)))
+        }
+        Err(crate::httpspool::Fail::Failed(e)) => {
+            return Err(format!("could not reach the model's server: {}", clip(&e)))
+        }
+        Err(crate::httpspool::Fail::NotHere(why)) => pool_why = why,
+    }
     let path = std::env::temp_dir().join(format!(
         ".kern-agent-headers-{}-{}",
         std::process::id(),
@@ -1714,7 +1744,8 @@ fn https_post_lines(
         }
     })();
     let _ = std::fs::remove_file(&path);
-    result
+    // Why curl was used, said with its own error.
+    result.map_err(|e| format!("{e} (kept connection: {})", clip(&pool_why)))
 }
 
 /// Create `path` with mode 0600 and `text` in it; refused if it exists.
@@ -3619,6 +3650,22 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
             }
             let _ = send(&error_json(&errors.join("; ")));
             Ok(())
+        }
+        // The person started talking: a connection to the services that will hear and read is
+        // opened now, so the sentence's own calls do not wait for one (60 to 90 ms each).
+        ("POST", "/api/warm") if header_ok => {
+            if let Some(v) = find_voice(ctx.model().as_ref(), &ctx.keys(), &ctx.voice_pref()) {
+                if v.base.starts_with("https://") {
+                    crate::httpspool::warm(&v.base);
+                }
+            }
+            for sp in speakers(ctx) {
+                crate::httpspool::warm(match sp {
+                    Speaker::OpenRouter(_) => "https://openrouter.ai/",
+                    Speaker::Gemini(_) => GEMINI_BASE,
+                });
+            }
+            respond(&mut s, "200 OK", json, "{\"ok\":true}")
         }
         ("POST", "/api/prefs") if header_ok => {
             let Some(prefs) = clean_prefs(&String::from_utf8_lossy(&req.body)) else {
