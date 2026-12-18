@@ -72,6 +72,7 @@
   .set h3:first-child { margin-top: 0; }
   .choice { display: block; background: #202020; border: 1px solid #333; border-radius: 8px; padding: 9px 11px; margin: 6px 0; cursor: pointer; }
   .choice.on { border-color: #2f6feb; background: #1d2a40; }
+  .choice.add { border-style: dashed; color: #8ab4ff; background: transparent; font-weight: 600; }
   .choice b { display: block; }
   .choice span { font-size: 13px; color: #aaa; }
   .set label.f { display: block; font-size: 13px; color: #bbb; margin: 12px 0 4px; }
@@ -1938,9 +1939,26 @@ async function openSwitcher() {
   }
   const box = $("switchList");
   box.textContent = "";
+  // "+ Add" under its group: a model on this computer opens the guide in Settings (downloads
+  // sized to this computer), an online one opens the keys in Settings.
+  const LOCAL = "🖥 On this computer · free, private, nothing leaves it";
+  const ONLINE = "☁ Online, with your key · billed by that service";
+  const addLink = (text, go) => {
+    const a = document.createElement("div");
+    a.className = "choice add";
+    a.textContent = text;
+    a.onclick = () => { $("switcher").classList.remove("on"); if (voiceMode) setVoice(false); go(); };
+    box.appendChild(a);
+  };
+  const addAfter = (g) => {
+    if (g === LOCAL) addLink("＋ " + trWord("Add a model on this computer"), openLmWiz);
+    if (g === ONLINE) addLink("＋ " + trWord("Add an online AI with your key"), () => tab("set"));
+  };
+  if (!items.some((it) => it[0] === LOCAL)) items.unshift([LOCAL, null]);
   let group = "";
   for (const [title, name, note, body] of items) {
     if (title !== group) {
+      addAfter(group);
       group = title;
       const h = document.createElement("div");
       h.className = "hint";
@@ -1948,23 +1966,25 @@ async function openSwitcher() {
       h.textContent = title;
       box.appendChild(h);
     }
+    if (!name) continue;
     const c = document.createElement("div");
     const isNow = d.current && d.current.provider === body.provider && d.current.model === body.model;
     c.className = "choice" + (isNow ? " on" : "");
-    const b = document.createElement("b"); b.textContent = name + (isNow ? "  ✓ in use" : "");
+    const b = document.createElement("b"); b.textContent = name + (isNow ? "  ✓ " + trWord("in use") : "");
     const sp = document.createElement("span"); sp.textContent = note;
     c.appendChild(b); c.appendChild(sp);
     c.onclick = async () => {
-      sp.textContent = "switching…";
+      sp.textContent = trWord("switching…");
       const s2 = await api("/api/settings", body);
-      if (!s2.ok) { sp.textContent = "could not switch: " + (s2.data.error || s2.status); return; }
+      if (!s2.ok) { sp.textContent = trWord("could not switch:") + " " + (s2.data.error || s2.status); return; }
       $("switcher").classList.remove("on");
       await refreshModel();
       saidNowUsing();
     };
     box.appendChild(c);
   }
-  if (!items.length) { const e = document.createElement("p"); e.textContent = "No AI ready yet: add one in Settings."; box.appendChild(e); }
+  addAfter(group);
+  if (group !== ONLINE) { group = ONLINE; const h = document.createElement("div"); h.className = "hint"; h.style.cssText = "margin:12px 0 2px;text-transform:uppercase;letter-spacing:.04em"; h.textContent = ONLINE; box.appendChild(h); addAfter(ONLINE); }
   $("switcher").classList.add("on");
 }
 $("switchClose").onclick = () => $("switcher").classList.remove("on");
