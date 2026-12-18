@@ -436,6 +436,7 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
             );
             return Ok(1);
         }
+        println!("Removing the isolated browser a Kern Browser left running before:");
         let _ = crate::browsercli::run(&crate::browsercli::Verb {
             action: crate::browsercli::Action::Rm(vec![CHAT_BROWSER.to_string()]),
             ..crate::browsercli::Verb::default()
@@ -525,7 +526,11 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         Some(m) => println!("AI that drives the browser: {}", m.label()),
         None => println!("AI that drives the browser: none yet; choose one in the page's Settings"),
     }
-    println!("Ctrl-C closes it.");
+    // Where the browser runs, said once: a kern box, seen like any other.
+    println!(
+        "The browser runs isolated, in the kern box `{CHAT_BROWSER}`: `kern ps` lists it, `kern top` shows it live, `kern logs {CHAT_BROWSER}` its log."
+    );
+    println!("Ctrl-C (or ⏻ in its panel) closes it.");
     let _ = std::io::stdout().flush();
     if !open_chat_window(&url) && !crate::browsercli::open_in_browser(&url) {
         eprintln!("kern: could not open a browser here; open the link above");

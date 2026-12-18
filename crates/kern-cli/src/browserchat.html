@@ -159,6 +159,10 @@
   .vo #log .you, .vo #log .ai, .vo #log .err { font-size: 13px; padding: 6px 10px; margin-top: 4px; margin-bottom: 4px; }
   body.isl .vo .vlast { display: none; }
   .vtoggle { align-self: center; background: none; border: 0; color: #9fb0c8; font-size: 12px; cursor: pointer; padding: 0 6px; }
+  .vbar { position: absolute; left: 0; right: 0; top: 0; height: 30px; cursor: grab; z-index: 0; }
+  /* What sits on the bar stays clickable above it. */
+  .vo .vtoggle, .vo .vhide, .vo .vmove, .vo .vdock { position: relative; z-index: 2; }
+  .vo .vhide, .vo .vmove, .vo .vdock { position: absolute; }
   /* Side panel: the box takes the whole width; the small buttons go on a row under it. */
   #paneChat form.chat { flex-wrap: wrap; padding: 8px 10px 4px; gap: 6px; border-top: 1px solid #333; background: #161616; }
   #paneChat form.chat input { order: 0; flex: 1 1 100%; border: 1.5px solid #3a4c66; border-radius: 12px; padding: 11px 12px; background: #0f1319; }
@@ -296,6 +300,20 @@
   .guard div { font-size: 12px; padding: 5px 12px; }
 </style>
 
+<div class="modal" id="isoInfo"><div class="box">
+  <h2>🔒 An isolated browser</h2>
+  <p>The browser on the left (the one the AI drives) runs in a <b>kern container</b> called <code>kern-browser</code>, not on your computer:</p>
+  <ul>
+    <li>it cannot read your files, your passwords or your other browser's sessions;</li>
+    <li>what it downloads stays inside it, and it is thrown away when Kern Browser closes.</li>
+  </ul>
+  <p>See it like any kern box, in a terminal:</p>
+  <div class="cmd"><code>kern ps</code><span class="note">listed, with its ports</span></div>
+  <div class="cmd"><code>kern top</code><span class="note">live: memory, CPU, its processes</span></div>
+  <div class="cmd"><code>kern logs kern-browser</code><span class="note">its log</span></div>
+  <p class="hint">More: <a href="https://getkern.dev" target="_blank" rel="noopener">getkern.dev</a> · <a href="https://github.com/getkern/kern" target="_blank" rel="noopener">github.com/getkern/kern</a></p>
+  <div class="row"><button class="btn" id="isoClose">Close</button></div>
+</div></div>
 <div class="modal" id="switcher"><div class="box">
   <h2>Switch AI</h2>
   <div class="hint">One click: the next request uses it.</div>
@@ -331,6 +349,7 @@
     <div class="badge">This is the agent's browser. Click in it to take over.</div>
     <div class="vo" id="vo">
       <button class="vhide" id="voHide" title="Hide the chat (it comes back from the tab)">▾</button>
+      <div class="vbar" id="voBar" title="Drag to move the chat"></div>
       <button class="vmove" id="voMove" title="Drag to move the chat anywhere">⠿</button>
       <button class="vdock" id="voDock" title="Where the chat sits">⧉</button>
       <div class="dockmenu" id="dockMenu"></div>
@@ -589,6 +608,14 @@ function savePrefs() { api("/api/prefs", PREFS).catch(() => {}); }
   brand.className = "brand";
   const title = document.querySelector(".title");
   for (const el of [title.querySelector("a"), title.querySelector("b"), title.querySelector(".lock")]) if (el) brand.appendChild(el);
+  // "isolated" says what it means, and where to look.
+  const lock = brand.querySelector(".lock");
+  if (lock) {
+    lock.textContent = "🔒 isolated: runs in a kern container · what is this?";
+    lock.style.cursor = "pointer";
+    lock.title = "What the isolation means, and how to see it";
+    lock.onclick = () => $("isoInfo").classList.add("on");
+  }
   // ⏻ Quit: a Kern Browser started from the desktop's icon has no terminal for Ctrl-C.
   const quit = document.createElement("button");
   quit.className = "quit";
@@ -677,7 +704,11 @@ function applyDock() {
   vo.classList.remove("d-bl", "d-br", "d-top", "d-right", "free");
   for (const k of ["left", "top", "width", "height"]) vo.style[k] = "";
   const box = String(PREFS.box || "").split("_").map(Number);
-  if (d === "free" && box.length === 4 && box.every((n) => n >= 0)) {
+  // A box saved in a bigger window (it would be pushed to a corner): the island starts centred
+  // at the bottom, compact, instead.
+  const room = vo.parentElement.getBoundingClientRect();
+  const fits = box.length === 4 && box.every((n) => n >= 0) && box[0] + box[2] <= room.width && box[1] + box[3] <= room.height;
+  if (d === "free" && fits) {
     vo.classList.add("free");
     islandBox(...box);
   } else if (d !== "c" && d !== "free") vo.classList.add("d-" + d);
@@ -725,6 +756,43 @@ $("popOut").onclick = () => { PREFS.input = islandOn() ? "side" : "island"; save
 $("islBack").onclick = (e) => { e.preventDefault(); PREFS.input = "side"; savePrefs(); drawInputChoices(); placeInput(); };
 islandDrag($("voMove"), false);
 islandDrag($("voGrip"), true);
+// THE WHOLE TOP BAR moves the island (its owner's ask), not only ⠿: pressed and moved a few
+// pixels it drags; a plain click still does what it clicks (History & steps, ▾, ⧉).
+(() => {
+  const vo = $("vo");
+  vo.addEventListener("pointerdown", (e) => {
+    const r = vo.getBoundingClientRect();
+    if (e.clientY - r.top > 30 || e.button !== 0) return;
+    if (e.target.closest("#voMove, #voGrip, #dockMenu, .dockmenu, textarea, input")) return;
+    const area = vo.parentElement.getBoundingClientRect();
+    const start = [e.clientX, e.clientY, r.left - area.left, r.top - area.top, r.width, r.height];
+    let dragging = false;
+    let box = null;
+    const move = (ev) => {
+      const dx = ev.clientX - start[0], dy = ev.clientY - start[1];
+      if (!dragging) {
+        if (Math.abs(dx) + Math.abs(dy) < 6) return;
+        dragging = true;
+        vo.classList.remove("d-bl", "d-br", "d-top", "d-right");
+        vo.classList.add("free", "moving");
+      }
+      box = islandBox(start[2] + dx, start[3] + dy, start[4], start[5]);
+    };
+    const up = () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+      if (!dragging) return;
+      vo.classList.remove("moving");
+      // The click that ends a drag is not a click on what is under it.
+      const eat = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+      document.addEventListener("click", eat, { capture: true, once: true });
+      setTimeout(() => document.removeEventListener("click", eat, { capture: true }), 50);
+      if (box) { PREFS.dock = "free"; PREFS.box = box.join("_"); savePrefs(); applyDock(); }
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+  });
+})();
 window.addEventListener("resize", () => { if (PREFS.dock === "free") applyDock(); });
 drawInputChoices();
 drawOpenChoices();
@@ -2436,6 +2504,7 @@ function stopNow() {
 }
 $("stop").onclick = stopNow;
 // Taking over: the mouse is yours at once; the agent is stopped too, so the two do not fight.
+$("isoClose").onclick = () => $("isoInfo").classList.remove("on");
 $("guardBtn").onclick = () => { PREFS.guard = PREFS.guard === "on" ? "off" : "on"; savePrefs(); applyGuard(); };
 $("takeover2").onclick = () => { document.body.classList.add("takeover"); stopNow(); };
 // A click on the protected screen is a take over: the mouse is yours at once, the agent stops.
