@@ -2353,8 +2353,8 @@ setInterval(async () => {
   if (Date.now() - goneSince < 4000) return; // a moment's hiccup is not an end
   $("goneTitle").textContent = state === "replaced" ? "This window is from an earlier Kern Browser" : "Kern Browser has stopped";
   $("goneText").innerHTML = state === "replaced"
-    ? "Kern Browser was started again and opened a new window: use that one. This one can be closed."
-    : "Its terminal was closed or got Ctrl-C. To start again, run <code>kern browser</code> in a terminal; this window can be closed.";
+    ? trWord("Kern Browser was started again and opened a new window: use that one. This one can be closed.")
+    : trWord("It was closed (⏻, its terminal, or Ctrl-C). To start it again, click the Kern Browser icon, or run kern browser in a terminal. This window can be closed.");
   $("goneBox").classList.add("on");
 }, 3000);
 

@@ -1025,7 +1025,10 @@ app=$(cd "$(dirname "$0")/../.." && pwd)
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" >/dev/null 2>&1 &
 # Detached, so this app ends once the page is open: a second click then runs this again (macOS only
 # brings a running app forward), and kern gives the open page's link. ⏻ in the page quits it.
-nohup "$kern" browser > "$log" 2>&1 < /dev/null &
+# A SESSION OF ITS OWN (perl's setsid, on every Mac): macOS ends what an app started when the app
+# ends, and nohup does not keep it (MEASURED 18/12: "ended by SIGTERM" seconds after the click).
+detach() { /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$@"; }
+detach "$kern" browser > "$log" 2>&1 < /dev/null &
 pid=$!
 i=0
 while [ $i -lt 300 ]; do
@@ -1036,7 +1039,7 @@ while [ $i -lt 300 ]; do
     req="$HOME/Library/Logs/kern-browser-open.txt"; wpid="$HOME/Library/Logs/kern-browser-open.pid"
     if ! { [ -f "$wpid" ] && kill -0 "$(cat "$wpid")" 2>/dev/null; }; then
       touch "$req"
-      nohup sh -c 'echo $$ > "$2"; tail -n 0 -F "$1" 2>/dev/null | while IFS= read -r l; do
+      detach sh -c 'echo $$ > "$2"; tail -n 0 -F "$1" 2>/dev/null | while IFS= read -r l; do
         [ -d "$l" ] && open "$l"
       done & t=$!
       # Lima carries the port to the Mac a few seconds after kern opens it: waited for first.
