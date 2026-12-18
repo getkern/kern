@@ -329,8 +329,51 @@ impl Ctx {
 /// kern's logo for a light background (teal, clear around it).
 const LIGHT_LOGO: &[u8] = include_bytes!("../../../assets/brand/kern-logo.png");
 
-/// The icon of Kern Browser in the desktop's applications.
-const LAUNCHER_ICON: &[u8] = include_bytes!("../../../assets/brand/kern-icon.png");
+/// The icon of Kern Browser: celeste on white (its owner's design, 18/12), in the sizes each system
+/// asks for. The same picture on Linux, Windows (an .ico) and the Mac (an .icns).
+const LAUNCHER_ICON: &[u8] =
+    include_bytes!("../../../assets/brand/browser-icon/kern-browser-512.png");
+const ICON_256: &[u8] = include_bytes!("../../../assets/brand/browser-icon/kern-browser-256.png");
+const ICON_128: &[u8] = include_bytes!("../../../assets/brand/browser-icon/kern-browser-128.png");
+const ICON_48: &[u8] = include_bytes!("../../../assets/brand/browser-icon/kern-browser-48.png");
+const ICON_32: &[u8] = include_bytes!("../../../assets/brand/browser-icon/kern-browser-32.png");
+const ICON_16: &[u8] = include_bytes!("../../../assets/brand/browser-icon/kern-browser-16.png");
+
+/// The window's class on Linux, which ties the open window to the launcher's icon (Chrome's
+/// `--class`, the entry's `StartupWMClass`).
+const WM_CLASS: &str = "kern-browser";
+
+/// A Windows icon: PNG images in an .ico (read by Windows Vista and later).
+fn ico_bytes() -> Vec<u8> {
+    let imgs: [(u8, &[u8]); 4] = [(0, ICON_256), (48, ICON_48), (32, ICON_32), (16, ICON_16)];
+    let mut out = vec![0, 0, 1, 0, imgs.len() as u8, 0];
+    let mut offset = 6 + 16 * imgs.len();
+    for (side, png) in imgs {
+        out.extend_from_slice(&[side, side, 0, 0, 1, 0, 32, 0]);
+        out.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(offset as u32).to_le_bytes());
+        offset += png.len();
+    }
+    for (_, png) in imgs {
+        out.extend_from_slice(png);
+    }
+    out
+}
+
+/// A Mac icon: PNG images in an .icns (`ic09` 512 px, `ic07` 128 px).
+fn icns_bytes() -> Vec<u8> {
+    let imgs: [(&[u8; 4], &[u8]); 2] = [(b"ic09", LAUNCHER_ICON), (b"ic07", ICON_128)];
+    let total = 8 + imgs.iter().map(|(_, p)| 8 + p.len()).sum::<usize>();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"icns");
+    out.extend_from_slice(&(total as u32).to_be_bytes());
+    for (kind, png) in imgs {
+        out.extend_from_slice(kind);
+        out.extend_from_slice(&((8 + png.len()) as u32).to_be_bytes());
+        out.extend_from_slice(png);
+    }
+    out
+}
 
 /// `kern browser --launcher`: Kern Browser in the desktop's applications menu (Linux), started
 /// with no terminal; a second click shows its window again, ⏻ in its panel quits it.
@@ -367,7 +410,7 @@ fn install_launcher(quiet: bool) -> Result<i32, Error> {
     let entry = apps.join("kern-browser.desktop");
     let text = format!(
         "[Desktop Entry]\nType=Application\nName=Kern Browser\nComment=An isolated browser and an AI that drives it\n\
-         Exec=\"{kern}\" browser\nIcon={}\nTerminal=false\nCategories=Network;WebBrowser;\nStartupNotify=false\n",
+         Exec=\"{kern}\" browser\nIcon={}\nTerminal=false\nCategories=Network;WebBrowser;\nStartupNotify=false\nStartupWMClass={WM_CLASS}\n",
         icon.display()
     );
     std::fs::write(&entry, text)
@@ -413,6 +456,18 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
                 .and_then(|p| p.parse::<u16>().ok())
                 .filter(|p| *p > 0)
                 .unwrap_or(CHAT_PORT);
+            // On a Mac the VM shows no window: the open page's link is said again, and the Mac's
+            // app opens it.
+            if crate::localmodel::host_os() == "mac" {
+                if let Some(url) = chat_url_path()
+                    .and_then(|f| std::fs::read_to_string(f).ok())
+                    .map(|t| t.trim().to_string())
+                    .filter(|u| u.starts_with("http://127.0.0.1:"))
+                {
+                    println!("Open Kern Browser on your Mac (Cmd+double-click): {url}");
+                    return Ok(0);
+                }
+            }
             if crate::browsercli::http_get(port, "/api/reopen").is_some() {
                 println!("Kern Browser was already open: its window is shown again.");
                 return Ok(0);
@@ -549,6 +604,18 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     std::thread::spawn(crate::localvoice::stop_when_idle);
 
     let url = format!("{origin}/?t={token}");
+    // The page's link, for a second start that cannot show the window (the Mac's app asks again):
+    // this person's only (0600), in kern's cache.
+    if let Some(f) = chat_url_path() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&f)
+            .and_then(|mut h| h.write_all(format!("{url}\n").as_bytes()));
+    }
     // --downloads DIR|off: chosen here as in Settings, and kept for the next starts.
     if let Some(d) = &v.downloads {
         let chosen = if d == "off" {
@@ -616,12 +683,23 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         let data = env_value("XDG_DATA_HOME")
             .filter(|d| d.starts_with('/'))
             .unwrap_or(format!("{h}/.local/share"));
-        std::path::Path::new(&data)
-            .join("applications/kern-browser.desktop")
-            .exists()
+        // An entry from before the window was tied to its icon is made again (new icon too).
+        std::fs::read_to_string(
+            std::path::Path::new(&data).join("applications/kern-browser.desktop"),
+        )
+        .is_ok_and(|t| t.contains(&format!("StartupWMClass={WM_CLASS}")))
     });
     if has_desktop && !entry_there {
         let _ = install_launcher(true);
+    }
+    // WINDOWS AND THE MAC get theirs from here too (its owner, 18/12: "an icon on every system"):
+    // a Start menu shortcut made through Windows' PowerShell, in the background (it takes about a
+    // second, once); an app in the Mac's ~/Applications that opens the page in the Mac's browser.
+    if crate::localmodel::host_os() == "windows" {
+        std::thread::spawn(install_windows_shortcut);
+    }
+    if let Some(mac) = mac_home() {
+        install_mac_app(&mac);
     }
     match &model {
         // The address only where the person typed it (a server of their own); the services are
@@ -871,7 +949,8 @@ fn open_chat_window(url: &str) -> bool {
         // own (two bars, MEASURED by its owner as ugly and useless). A "tab" saved before is
         // taken as a window too.
         let mut cmd = Command::new(bin);
-        cmd.arg(format!("--app={url}"));
+        cmd.arg(format!("--app={url}"))
+            .arg(format!("--class={WM_CLASS}"));
         // A Chrome profile of its own: Chrome lets no page move or size its window, and a window
         // of the person's own Chrome came back at whatever size it last had (MEASURED by its
         // owner: tall and narrow). In its own profile the first start is told where (centred, 85%
@@ -937,6 +1016,137 @@ fn open_windows_app_window(url: &str) -> bool {
 }
 
 /// Where Kern Browser writes why it ended, when it did by itself: `~/.cache/kern/browser-chat.log`.
+/// Where the open page's link is kept (see the start).
+fn chat_url_path() -> Option<std::path::PathBuf> {
+    crate::kern_xdg_root("XDG_CACHE_HOME", ".cache").map(|d| d.join("browser-chat.url"))
+}
+
+/// A Windows path (`C:\\Users\\x`) as WSL reaches it (`/mnt/c/Users/x`).
+fn wsl_path(win: &str) -> Option<std::path::PathBuf> {
+    let mut chars = win.chars();
+    let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+    if chars.next() != Some(':') {
+        return None;
+    }
+    let rest: String = chars.as_str().replace('\\', "/");
+    Some(std::path::PathBuf::from(format!(
+        "/mnt/{}{rest}",
+        drive.to_ascii_lowercase()
+    )))
+}
+
+/// Under WSL: "Kern Browser" in the Windows Start menu, starting `kern.exe browser` with its
+/// icon. Made through Windows' own PowerShell (WSL's interop); once (a marker in kern's cache),
+/// again when the icon changed. Quiet: a computer where it cannot be made keeps the terminal way.
+fn install_windows_shortcut() {
+    const PS: &str = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
+    let ico = ico_bytes();
+    let marker = crate::kern_xdg_root("XDG_CACHE_HOME", ".cache")
+        .map(|d| d.join(format!("windows-shortcut-{}", ico.len())));
+    if marker.as_ref().is_some_and(|m| m.exists()) {
+        return;
+    }
+    let ps = |script: &str| {
+        Command::new(PS)
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let Some(where_) = ps(
+        "Write-Output $env:LOCALAPPDATA; Write-Output ([Environment]::GetFolderPath('Programs'))",
+    ) else {
+        return;
+    };
+    let mut lines = where_.lines().map(|l| l.trim().to_string());
+    let (Some(local), Some(programs)) = (lines.next(), lines.next()) else {
+        return;
+    };
+    let exe = format!("{local}\\kern\\kern.exe");
+    let ico_win = format!("{local}\\kern\\kern-browser.ico");
+    let lnk = format!("{programs}\\Kern Browser.lnk");
+    // Only where kern.exe is (the Windows installer's place).
+    if !wsl_path(&exe).is_some_and(|p| p.is_file()) {
+        return;
+    }
+    if wsl_path(&ico_win).is_none_or(|p| std::fs::write(p, &ico).is_err()) {
+        return;
+    }
+    let q = |s: &str| s.replace('\'', "''");
+    let made = ps(&format!(
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.Arguments='browser';\
+         $s.IconLocation='{}';$s.WindowStyle=7;$s.Description='An isolated browser and an AI that drives it';$s.Save()",
+        q(&lnk),
+        q(&exe),
+        q(&ico_win)
+    ));
+    if made.is_some() {
+        if let Some(m) = marker {
+            let _ = std::fs::write(m, "");
+        }
+    }
+}
+
+/// The Mac app's script: starts `kern browser` (in kern's VM) and opens its page in the Mac's
+/// browser; a second click opens the page already there.
+const MAC_APP_SCRIPT: &str = r#"#!/bin/sh
+# Kern Browser: starts `kern browser` (in kern's VM) and opens its page in this Mac's browser.
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+mkdir -p "$HOME/Library/Logs"
+log="$HOME/Library/Logs/kern-browser.log"
+kern browser > "$log" 2>&1 < /dev/null &
+pid=$!
+i=0
+while [ $i -lt 300 ]; do
+  url=$(sed -n 's#.*\(http://127\.0\.0\.1:[0-9]*/?t=[0-9a-f]*\).*#\1#p' "$log" | head -n 1)
+  if [ -n "$url" ]; then open "$url"; break; fi
+  kill -0 "$pid" 2>/dev/null || break
+  sleep 0.5
+  i=$((i + 1))
+done
+wait "$pid"
+"#;
+
+/// In the Mac's VM: `~/Applications/Kern Browser.app` in the Mac's own home (mounted writable at
+/// the same path), with the icon; written again when this kern's copy differs.
+fn install_mac_app(home: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let app = home.join("Applications").join("Kern Browser.app");
+    let script = app.join("Contents/MacOS/kern-browser");
+    if std::fs::read_to_string(&script).is_ok_and(|t| t == MAC_APP_SCRIPT) {
+        return;
+    }
+    let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\"><dict>\n\
+<key>CFBundleName</key><string>Kern Browser</string>\n\
+<key>CFBundleDisplayName</key><string>Kern Browser</string>\n\
+<key>CFBundleIdentifier</key><string>dev.getkern.browser</string>\n\
+<key>CFBundleExecutable</key><string>kern-browser</string>\n\
+<key>CFBundleIconFile</key><string>kern-browser</string>\n\
+<key>CFBundlePackageType</key><string>APPL</string>\n\
+<key>CFBundleVersion</key><string>1</string>\n\
+</dict></plist>\n";
+    let ok = std::fs::create_dir_all(app.join("Contents/MacOS")).is_ok()
+        && std::fs::create_dir_all(app.join("Contents/Resources")).is_ok()
+        && std::fs::write(app.join("Contents/Info.plist"), plist).is_ok()
+        && std::fs::write(
+            app.join("Contents/Resources/kern-browser.icns"),
+            icns_bytes(),
+        )
+        .is_ok()
+        && std::fs::write(&script, MAC_APP_SCRIPT).is_ok()
+        && std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).is_ok();
+    if ok {
+        println!(
+            "Kern Browser is now also in your Mac's Applications: next time, just click its icon."
+        );
+    }
+}
+
 fn crash_log_path() -> Option<std::path::PathBuf> {
     crate::kern_xdg_root("XDG_CACHE_HOME", ".cache").map(|d| d.join("browser-chat.log"))
 }
@@ -5267,6 +5477,30 @@ mod tests {
             Some("{}")
         );
         assert!(clean_prefs("nope").is_none());
+    }
+
+    #[test]
+    fn the_icons_are_well_formed_for_windows_and_the_mac() {
+        let ico = ico_bytes();
+        assert_eq!(&ico[..6], &[0, 0, 1, 0, 4, 0]);
+        let first = u32::from_le_bytes([ico[18], ico[19], ico[20], ico[21]]) as usize;
+        assert_eq!(&ico[first..first + 8], b"\x89PNG\r\n\x1a\n");
+        let icns = icns_bytes();
+        assert_eq!(&icns[..4], b"icns");
+        assert_eq!(
+            u32::from_be_bytes([icns[4], icns[5], icns[6], icns[7]]) as usize,
+            icns.len()
+        );
+        assert_eq!(&icns[8..12], b"ic09");
+    }
+
+    #[test]
+    fn a_windows_path_is_reached_from_wsl() {
+        assert_eq!(
+            wsl_path("C:\\Users\\apoli\\AppData\\Local"),
+            Some(std::path::PathBuf::from("/mnt/c/Users/apoli/AppData/Local"))
+        );
+        assert_eq!(wsl_path("not a path"), None);
     }
 
     #[test]
