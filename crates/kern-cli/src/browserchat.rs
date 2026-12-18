@@ -4216,7 +4216,16 @@ mod tests {
     #[test]
     fn claude_code_lines_become_steps_and_an_answer() {
         let init = r#"{"type":"system","subtype":"init","session_id":"s-1"}"#;
-        assert!(matches!(agent_events(init).as_slice(), [AgentEvent::Session(s)] if s == "s-1"));
+        // Its session, and "ready": the page says "thinking" from here.
+        assert!(matches!(
+            agent_events(init).as_slice(),
+            [AgentEvent::Session(s), AgentEvent::Show("ready", _)] if s == "s-1"
+        ));
+        // A link to the kept server still being made is not an error; a failed one is.
+        let pending = r#"{"type":"system","subtype":"init","session_id":"s-1","mcp_servers":[{"name":"kern-browser","status":"pending"}]}"#;
+        assert!(!agent_events(pending).iter().any(|e| matches!(e, AgentEvent::Show("error", _))));
+        let failed = r#"{"type":"system","subtype":"init","session_id":"s-1","mcp_servers":[{"name":"kern-browser","status":"failed"}]}"#;
+        assert!(agent_events(failed).iter().any(|e| matches!(e, AgentEvent::Show("error", _))));
         let tool = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__kern-browser__browser_navigate","input":{"url":"https://example.com"}}]}}"#;
         assert!(
             matches!(agent_events(tool).as_slice(), [AgentEvent::Show("step", t)] if t == "navigate https://example.com")
