@@ -1461,13 +1461,15 @@ const PROVIDERS = [
 let chosen = null;
 let localList = [];
 let claudeCodeHere = false;
-let savedKeys = {}; // provider -> the key masked ("AIza…FHRc")
+let savedKeys = {};
+let ollamaHere = false; // Ollama installed on this computer (it may not be running) // provider -> the key masked ("AIza…FHRc")
 async function loadSettings() {
   const r = await api("/api/settings");
   if (r.ok) {
     MODEL = r.data.current;
     localList = r.data.local || [];
     claudeCodeHere = !!r.data.claudeCode;
+    ollamaHere = !!r.data.ollama;
     savedKeys = r.data.savedKeys || {};
     GEMINI_TTS = !!r.data.geminiVoice;
     SPEAKER = r.data.speaker || null;
@@ -1553,6 +1555,31 @@ function drawChoice(box, p) {
         : p.note + (savedKeys[p.id] ? "  ✓ key saved" : "");
     c.appendChild(b);
     c.appendChild(s);
+    // NONE HERE YET: how to have one, on the card itself (its owner, 18/12: "how do I install it?").
+    if (p.id === "local" && !localList.length) {
+      const how = document.createElement("div");
+      how.className = "hint";
+      how.style.marginTop = "6px";
+      how.textContent = ollamaHere
+        ? "Ollama is installed here but not running: open the Ollama app, or run  ollama serve  in a terminal, then press Look again."
+        : "Not installed yet: ";
+      if (ollamaHere) {
+        const again = document.createElement("a");
+        again.href = "#";
+        again.style.marginLeft = "6px";
+        again.textContent = "Look again";
+        again.onclick = async (e) => { e.preventDefault(); e.stopPropagation(); await loadSettings(); chosen = "local"; drawChoices(); };
+        how.appendChild(again);
+      }
+      if (!ollamaHere) {
+        const a = document.createElement("a");
+        a.href = "#";
+        a.textContent = "see how to add one (free, about 5 minutes) ›";
+        a.onclick = (e) => { e.preventDefault(); e.stopPropagation(); $("addModel").classList.add("on"); };
+        how.appendChild(a);
+      }
+      c.appendChild(how);
+    }
     c.onclick = async () => {
       chosen = p.id;
       $("result").textContent = "";

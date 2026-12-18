@@ -1557,6 +1557,16 @@ fn env_vision() -> Option<bool> {
 }
 
 /// Every model the local servers list (Ollama, llama-server, LM Studio), first server first.
+/// Whether Ollama is installed on this computer (on the PATH or where its installer puts it), running
+/// or not: the page then says how to start it instead of how to install it.
+fn ollama_installed() -> bool {
+    let on_path = env_value("PATH").is_some_and(|p| p.split(':').any(|d| std::path::Path::new(d).join("ollama").is_file()));
+    on_path
+        || ["/usr/local/bin/ollama", "/usr/bin/ollama", "/opt/homebrew/bin/ollama", "/Applications/Ollama.app"]
+            .iter()
+            .any(|p| std::path::Path::new(p).exists())
+}
+
 fn local_models() -> Vec<Model> {
     let mut out = Vec::new();
     for port in [11434u16, 8080, 1234] {
@@ -2686,7 +2696,7 @@ fn settings_view(ctx: &Ctx) -> String {
     let voice = find_voice(model.as_ref(), &ctx.keys(), &ctx.voice_pref())
         .map_or_else(|| "null".to_string(), |v| kern_common::json_str(&v.label));
     format!(
-        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"chromeHere\":{},\"speaker\":{},\"geminiVoice\":{},\"claudeCode\":{},\"parakeet\":{},\"efforts\":[{}],\"prefs\":{},\"savedKeys\":{{{}}}}}",
+        "{{\"current\":{},\"local\":[{}],\"voice\":{},\"chromeHere\":{},\"speaker\":{},\"geminiVoice\":{},\"claudeCode\":{},\"ollama\":{},\"parakeet\":{},\"efforts\":[{}],\"prefs\":{},\"savedKeys\":{{{}}}}}",
         model
             .as_ref()
             .map_or_else(|| "null".to_string(), Model::view_json),
@@ -2704,6 +2714,7 @@ fn settings_view(ctx: &Ctx) -> String {
         },
         !speakers(ctx).is_empty(),
         find_claude_code().is_some(),
+        ollama_installed(),
         crate::localvoice::installed(),
         model
             .as_ref()
