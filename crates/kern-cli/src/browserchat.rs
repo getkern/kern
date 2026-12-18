@@ -1075,7 +1075,11 @@ while [ $i -lt 300 ]; do
     open -a Safari "$url" || open "$url"
     break
   fi
-  { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; } || launchctl print "gui/$uid/$job" 2>/dev/null | grep -q "state = running" || break
+  # Given 10 s to start before it counts as ended (MEASURED 18/12: a launchd job just made is not
+  # "running" yet in its first half second, and the app stopped without opening the page).
+  if [ $i -gt 20 ]; then
+    { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; } || launchctl print "gui/$uid/$job" 2>/dev/null | grep -q "state = running" || break
+  fi
   sleep 0.5
   i=$((i + 1))
 done
