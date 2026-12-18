@@ -13,6 +13,98 @@ use std::time::Duration;
 
 const PORT: u16 = 11434;
 
+/// Where kern itself runs, for the guide's words: "windows" (in WSL: Ollama for Windows is on the
+/// Windows side), "mac" (in the Mac's Lima VM: Ollama is on the Mac), else "linux".
+pub fn host_os() -> &'static str {
+    static OS: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    OS.get_or_init(|| {
+        let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+        if release.to_ascii_lowercase().contains("microsoft") {
+            "windows"
+        } else if std::fs::read_to_string("/etc/hosts")
+            .unwrap_or_default()
+            .contains("host.lima.internal")
+        {
+            "mac"
+        } else {
+            "linux"
+        }
+    })
+}
+
+/// The addresses Ollama may answer on: this host's loopback, and the computer around kern when kern
+/// runs in a VM (MEASURED 18/12 on Windows 11: Ollama for Windows was never found from WSL, which
+/// looked only at its own loopback). In WSL that is the default gateway (Windows), in Lima the Mac
+/// (`host.lima.internal`, 192.168.5.2, which reaches the Mac's own loopback).
+fn candidates() -> Vec<std::net::SocketAddr> {
+    let mut out = vec![std::net::SocketAddr::from(([127, 0, 0, 1], PORT))];
+    match host_os() {
+        "windows" => {
+            if let Some(gw) = default_gateway() {
+                out.push(std::net::SocketAddr::from((gw, PORT)));
+            }
+        }
+        "mac" => out.push(std::net::SocketAddr::from(([192, 168, 5, 2], PORT))),
+        _ => {}
+    }
+    out
+}
+
+/// The IPv4 default gateway, from `/proc/net/route` (little-endian hex).
+fn default_gateway() -> Option<[u8; 4]> {
+    let text = std::fs::read_to_string("/proc/net/route").ok()?;
+    gateway_in(&text)
+}
+
+fn gateway_in(text: &str) -> Option<[u8; 4]> {
+    text.lines().skip(1).find_map(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.len() > 2 && f[1] == "00000000" {
+            let g = u32::from_str_radix(f[2], 16).ok()?;
+            (g != 0).then(|| g.to_le_bytes())
+        } else {
+            None
+        }
+    })
+}
+
+/// The address that answered last (0: none yet), so the usual case costs one connect.
+static FOUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A connection to Ollama, wherever it answers; the address is remembered.
+fn connect(within: Duration) -> Option<(TcpStream, std::net::SocketAddr)> {
+    use std::sync::atomic::Ordering;
+    let all = candidates();
+    let last = FOUND.load(Ordering::Relaxed);
+    let mut order: Vec<std::net::SocketAddr> = all
+        .iter()
+        .copied()
+        .filter(|a| addr_key(a) == last)
+        .collect();
+    order.extend(all.iter().copied().filter(|a| addr_key(a) != last));
+    for a in order {
+        if let Ok(s) = TcpStream::connect_timeout(&a, within) {
+            FOUND.store(addr_key(&a), Ordering::Relaxed);
+            return Some((s, a));
+        }
+    }
+    None
+}
+
+fn addr_key(a: &std::net::SocketAddr) -> u64 {
+    match a.ip() {
+        std::net::IpAddr::V4(v) => u64::from(u32::from(v)) + 1,
+        std::net::IpAddr::V6(_) => 0,
+    }
+}
+
+/// The OpenAI-compatible address of the Ollama that answers (for the model chosen in the guide).
+pub fn base() -> String {
+    let ip = connect(Duration::from_millis(400))
+        .map_or_else(|| "127.0.0.1".to_string(), |(_, a)| a.ip().to_string());
+    format!("http://{ip}:{PORT}/v1")
+}
+
 /// A download under way or just ended: the model, bytes done and in all, Ollama's words, an error.
 #[derive(Default, Clone)]
 struct Pull {
@@ -65,17 +157,27 @@ fn ollama_bin() -> Option<std::path::PathBuf> {
 }
 
 pub fn installed() -> bool {
-    ollama_bin().is_some()
+    ollama_bin().is_some() || (host_os() == "windows" && windows_ollama())
+}
+
+/// Ollama for Windows, seen from WSL: its installer puts it in each person's `AppData`.
+fn windows_ollama() -> bool {
+    std::fs::read_dir("/mnt/c/Users").is_ok_and(|users| {
+        users.flatten().any(|u| {
+            u.path()
+                .join("AppData/Local/Programs/Ollama/ollama.exe")
+                .is_file()
+        })
+    })
 }
 
 /// One plain-HTTP request to Ollama on the loopback: `(status, body)`, the body read to its end.
 fn ask(method: &str, path: &str, body: Option<&str>, within: Duration) -> Option<(u16, String)> {
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], PORT));
-    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(400)).ok()?;
+    let (mut s, addr) = connect(Duration::from_millis(400))?;
     s.set_read_timeout(Some(within)).ok()?;
     let b = body.unwrap_or_default();
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
         b.len()
     );
     s.write_all(req.as_bytes()).ok()?;
@@ -165,8 +267,9 @@ fn instant(t: &str) -> i64 {
 
 /// The guide's view: `{"installed","running","models":[..],"pull":{..}|null}`.
 pub fn status_json() -> String {
-    let inst = installed();
     let run = running();
+    // Answering is installed, wherever it is (the Mac's Ollama is not seen from its VM).
+    let inst = run || installed();
     let detail = if run { models_detail() } else { Vec::new() };
     let models: Vec<String> = detail.iter().map(|m| kern_common::json_str(&m.0)).collect();
     let when: Vec<String> = detail
@@ -197,11 +300,13 @@ pub fn status_json() -> String {
     );
     let (mem, kind) = graphics_memory();
     format!(
-        "{{\"installed\":{inst},\"running\":{run},\"models\":[{}],\"pull\":{pull},\"gpu_mb\":{mem},\"gpu_kind\":{},\"models_dir\":{},\"detail\":[{}]}}",
+        "{{\"installed\":{inst},\"running\":{run},\"models\":[{}],\"pull\":{pull},\"gpu_mb\":{mem},\"gpu_kind\":{},\"models_dir\":{},\"detail\":[{}],\"os\":{},\"base\":{}}}",
         models.join(","),
         kern_common::json_str(kind),
         kern_common::json_str(&models_dir()),
-        when.join(",")
+        when.join(","),
+        kern_common::json_str(host_os()),
+        kern_common::json_str(&if run { base() } else { String::new() })
     )
 }
 
@@ -364,9 +469,7 @@ fn models_dir() -> String {
 /// Ollama's `/api/pull`, read line by line as it streams (JSON lines; the chunk sizes between them
 /// are skipped).
 fn pull_stream(model: &str) -> Result<(), String> {
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], PORT));
-    let mut s =
-        TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
+    let (mut s, addr) = connect(Duration::from_secs(2)).ok_or("Ollama does not answer")?;
     s.set_read_timeout(Some(Duration::from_secs(300)))
         .map_err(|e| e.to_string())?;
     let body = format!(
@@ -374,7 +477,7 @@ fn pull_stream(model: &str) -> Result<(), String> {
         kern_common::json_str(model)
     );
     let req = format!(
-        "POST /api/pull HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST /api/pull HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
@@ -434,6 +537,15 @@ mod tests {
         assert_eq!(names, ["winter", "same-hour-later", "summer", "bad"]);
         assert_eq!(instant("1970-01-01T00:00:00Z"), 0);
         assert_eq!(instant("1970-01-02T01:00:00+01:00"), 86_400);
+    }
+
+    #[test]
+    fn the_default_gateway_is_read_from_the_route_table() {
+        let t = "Iface\tDestination\tGateway \tFlags\n\
+                 eth0\t00000000\t0170A8C0\t0003\n\
+                 eth0\t0070A8C0\t00000000\t0001\n";
+        assert_eq!(gateway_in(t), Some([192, 168, 112, 1]));
+        assert_eq!(gateway_in("Iface\tDestination\tGateway\n"), None);
     }
 
     #[test]

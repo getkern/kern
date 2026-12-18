@@ -1563,7 +1563,7 @@ async function loadSettings() {
   const drives = MODEL ? MODEL.label.replace(/[<&]/g, "") : "no AI chosen yet";
   $("voiceInfo").innerHTML = VOICE
     ? "<p>👂 <b>Hears you with:</b> " + hears + "</p><p>🔊 <b>Speaks the answer with:</b> " + speaks + "</p>" +
-      "<p class='hint'>🧠 Drives the browser: " + drives + " (a separate model, chosen above)</p>"
+      "<p class='hint'>🧠 " + trWord("Drives the browser") + ": " + drives + " (" + trWord("a separate model, chosen above") + ")</p>"
     : "<p><b>Voice is not set up.</b> To talk to the agent, save a <b>Gemini</b> key (free, from " +
       '<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>) or an <b>OpenAI</b> key in the list above. ' +
       "The voice then uses it, whichever AI drives the browser; with Gemini chosen, answers are read in its own voice too.</p>";
@@ -2108,11 +2108,28 @@ async function drawLmWiz() {
   const models = st.models || [];
   if (!st.installed) {
     step(1, false, "Install Ollama", "Ollama is the free program that runs AI models on this computer. Download it, install it as any program, then come back: this page sees it by itself.", [
-      button("⬇ Download Ollama", () => window.open("https://ollama.com/download", "_blank", "noopener")),
-      button("📋 Copy the Linux command", () => { navigator.clipboard.writeText("curl -fsSL https://ollama.com/install.sh | sh"); lmBusy = "Copied: paste it in a terminal."; drawLmWiz(); }, true),
+      // The person's own system (its owner, 18/12 on Windows: "why Linux?"): kern runs in WSL or the
+      // Mac's VM, and Ollama goes on Windows or the Mac.
+      ...(st.os === "windows" ? [
+        button("⬇ " + trWord("Download Ollama for Windows"), () => window.open("https://ollama.com/download/windows", "_blank", "noopener")),
+        button("📋 " + trWord("Copy the PowerShell command"), () => { navigator.clipboard.writeText("winget install Ollama.Ollama"); lmBusy = trWord("Copied: paste it in PowerShell."); drawLmWiz(); }, true),
+      ] : st.os === "mac" ? [
+        button("⬇ " + trWord("Download Ollama for Mac"), () => window.open("https://ollama.com/download/mac", "_blank", "noopener")),
+        button("📋 " + trWord("Copy the Terminal command"), () => { navigator.clipboard.writeText("brew install ollama"); lmBusy = trWord("Copied: paste it in Terminal."); drawLmWiz(); }, true),
+      ] : [
+        button("⬇ Download Ollama", () => window.open("https://ollama.com/download", "_blank", "noopener")),
+        button("📋 Copy the Linux command", () => { navigator.clipboard.writeText("curl -fsSL https://ollama.com/install.sh | sh"); lmBusy = "Copied: paste it in a terminal."; drawLmWiz(); }, true),
+      ]),
     ]);
   } else step(1, true, "Ollama is installed", "", []);
-  if (st.installed && !st.running) {
+  if (st.installed && !st.running && st.os === "windows") {
+    // Ollama for Windows answers only Windows itself unless told otherwise; kern is in WSL.
+    step(2, false, "Start Ollama", trWord("Open Ollama from the Start menu. In its Settings turn on \"Expose Ollama to the network\": kern runs in WSL and reaches it that way. This page sees it by itself."), []);
+  } else if (!st.installed && !st.running && st.os === "windows") {
+    step(2, false, "Start Ollama", trWord("After step 1: open Ollama and in its Settings turn on \"Expose Ollama to the network\"."), []);
+  } else if (!st.running && st.os === "mac") {
+    step(2, false, "Start Ollama", trWord("Open Ollama from Applications (or run: ollama serve). This page sees it by itself."), []);
+  } else if (st.installed && !st.running) {
     step(2, false, "Start Ollama", "It is installed but not running.", [
       button("▶ Start it for me", async () => {
         lmBusy = "Starting Ollama…"; drawLmWiz();
@@ -2162,7 +2179,7 @@ async function drawLmWiz() {
       const b = button(label, async () => {
         if (inUse(m)) return;
         lmBusy = trWord("Switching to") + " " + m + "…"; drawLmWiz();
-        const s2 = await api("/api/settings", { provider: "local", model: m, base: "http://127.0.0.1:11434/v1" });
+        const s2 = await api("/api/settings", { provider: "local", model: m, base: st.base || "http://127.0.0.1:11434/v1" });
         if (!s2.ok) { lmBusy = "Could not switch: " + (s2.data.error || s2.status); drawLmWiz(); return; }
         await refreshModel();
         await loadSettings();

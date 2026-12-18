@@ -1721,8 +1721,18 @@ fn ollama_installed() -> bool {
 
 fn local_models() -> Vec<Model> {
     let mut out = Vec::new();
-    for port in [11434u16, 8080, 1234] {
-        let base = format!("http://127.0.0.1:{port}/v1");
+    let mut bases: Vec<String> = [11434u16, 8080, 1234]
+        .iter()
+        .map(|port| format!("http://127.0.0.1:{port}/v1"))
+        .collect();
+    // In WSL or the Mac's VM, Ollama runs on the computer around kern (see `localmodel::base`).
+    if crate::localmodel::host_os() != "linux" {
+        let b = crate::localmodel::base();
+        if !bases.contains(&b) {
+            bases.push(b);
+        }
+    }
+    for base in bases {
         for name in list_models(&base, None) {
             let vision = env_vision().unwrap_or_else(|| sees_images(&name));
             out.push(Model {
