@@ -567,7 +567,8 @@ $("screen").addEventListener("load", () => setTimeout(hideSplash, 1600));
 setTimeout(hideSplash, 8000);
 // noVNC tries again by itself when the link drops for a moment.
 $("screen").src = CFG.desktop + (/[?&]reconnect=/.test(CFG.desktop) ? "" : (CFG.desktop.includes("?") ? "&" : "?") + "reconnect=true&reconnect_delay=1500");
-$("reach").textContent = "reaches: " + CFG.reach;
+// After the page's words are loaded (trWord reads them; at this line they are not yet).
+setTimeout(() => { $("reach").textContent = trWord("reaches:") + " " + CFG.reach; }, 0);
 $("reach2").textContent = CFG.reach;
 $("keyFile").textContent = CFG.keyFile;
 $("advFile").textContent = CFG.keyFile;
@@ -1454,7 +1455,7 @@ function tab(which) {
 $("tabChat").onclick = () => tab("chat");
 $("voToggle").onclick = () => {
   const on = $("vo").classList.toggle("expanded");
-  $("voToggle").textContent = on ? "▾ Hide history" : "▴ History & steps";
+  $("voToggle").textContent = on ? "▾ " + trWord("Hide history") : "▴ " + trWord("History & steps");
   log.scrollTop = log.scrollHeight;
 };
 $("modelPill").onclick = () => openSwitcher();
@@ -1478,17 +1479,17 @@ function showPill() {
   const effortName = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra", max: "Max" }[PREFS.effort || "medium"];
   $("pillText").textContent = (MODEL ? MODEL.label.split(",")[0] + (MODEL.provider !== "local" ? " · " + effortName : "") : trWord("no AI chosen")) + " ▾";
   // Who hears and who reads, apart: "🔇 silent" when the answers are not read aloud.
-  const hears = VOICE ? VOICE.split(" (")[0].replace(/^OpenRouter · (\w+\/)?/, "") : "no voice";
-  const reads = PREFS.speaker === "off" ? "🔇 silent"
+  const hears = VOICE ? trWord(VOICE.split(" (")[0].replace(/^OpenRouter · (\w+\/)?/, "")) : trWord("no voice");
+  const reads = PREFS.speaker === "off" ? "🔇 " + trWord("silent")
     : SPEAKER ? "🔊 " + SPEAKER.split(" (")[0].replace(/^OpenRouter · (\w+\/)?/, "")
-    : "🔊 computer voice";
+    : "🔊 " + trWord("computer voice");
   $("pillEar").textContent = MODEL ? "· 👂 " + hears + " · " + reads : "";
 }
 function showModel() {
   showPill();
   const m = $("model");
   if (MODEL) {
-    m.textContent = "● " + MODEL.label + (MODEL.vision ? " · sees the screen" : " · reads the page");
+    m.textContent = "● " + MODEL.label + " · " + trWord(MODEL.vision ? "sees the screen" : "reads the page");
     m.className = "m";
   } else {
     m.textContent = "○ no AI chosen yet";
@@ -1592,12 +1593,12 @@ async function loadSettings() {
   const hears = /Gemini/.test(VOICE || "") ? "Gemini · gemini-3.5-flash-lite"
     : /OpenAI/.test(VOICE || "") ? "OpenAI · whisper-1"
     : (VOICE || "").replace(/[<&]/g, "");
-  const speaks = PREFS.speaker === "off" ? "nobody: answers are not read aloud (your choice)"
+  const speaks = PREFS.speaker === "off" ? trWord("nobody: answers are not read aloud (your choice)")
     : SPEAKER && !geminiVoiceOut
     ? SPEAKER.replace(/[<&]/g, "") + " (if it does not answer, the next natural voice you have a key for)"
     : geminiVoiceOut ? "this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)"
     : "this computer's own voice";
-  const drives = MODEL ? MODEL.label.replace(/[<&]/g, "") : "no AI chosen yet";
+  const drives = MODEL ? trWord(MODEL.label).replace(/[<&]/g, "") : trWord("no AI chosen yet");
   $("voiceInfo").innerHTML = VOICE
     ? "<p>👂 <b>Hears you with:</b> " + hears + "</p><p>🔊 <b>Speaks the answer with:</b> " + speaks + "</p>" +
       "<p class='hint'>🧠 " + trWord("Drives the browser") + ": " + drives + " (" + trWord("a separate model, chosen above") + ")</p>"
@@ -1624,7 +1625,7 @@ function drawChoices() {
   title.style.cssText = "font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#8fb4ff;margin-bottom:6px";
   title.textContent = "In use now";
   card.appendChild(title);
-  const reads = PREFS.speaker === "off" ? "nobody (🔇 answers are not read aloud)" : (SPEAKER || "this computer's voice");
+  const reads = PREFS.speaker === "off" ? trWord("nobody") + " (🔇 " + trWord("answers are not read aloud") + ")" : (SPEAKER || "this computer's voice");
   for (const [icon, what, value] of [
     ["🧠", "Drives the browser", MODEL ? MODEL.label : "no AI chosen yet"],
     ["👂", "Hears you", VOICE || "nobody yet (choose a voice below)"],
@@ -3195,14 +3196,14 @@ function busy(on) {
   lastHeardAt = Date.now();
   document.body.classList.toggle("working", on);
   if (!on) document.body.classList.remove("takeover");
-  $("go").textContent = on ? "Send" : "Go";
+  $("go").textContent = trWord(on ? "Send" : "Go");
   $("stop").hidden = !on;
   $("takeover2").hidden = !on;
   $("voStop").hidden = !on;
   if (!on && voiceMode && !$("voAns").textContent) setStatus("", false);
   $("bar").className = on ? "bar on" : "bar";
   $("q").disabled = !MODEL;
-  $("q").placeholder = on ? "Tell it more, or say stop" : "What should the agent do?";
+  $("q").placeholder = trWord(on ? "Tell it more, or say stop" : "What should the agent do?");
 }
 function stopNow() {
   if (!running) return;
@@ -3272,7 +3273,7 @@ async function runAgent(goal, quietYou) {
         if (ev.kind === "step") {
           add("step", "› " + ev.text);
           n++;
-          thinking.textContent = "working (step " + n + ")";
+          thinking.textContent = trWord("working (step") + " " + n + ")";
           log.appendChild(thinking);
           if (voiceMode) setStatus(ev.text, true);
         } else if (ev.kind === "answer") {
@@ -3323,8 +3324,8 @@ async function run(goal, quietYou) {
         const last = history[history.length - 1];
         last.text += "\nThe user now says: " + notes.splice(0).join(" / ") + " (follow this; it may change the goal)";
       }
-      thinking.textContent = "thinking (step " + n + ")";
-      if (voiceMode) setStatus("thinking (step " + n + ")", true);
+      thinking.textContent = trWord("thinking (step") + " " + n + ")";
+      if (voiceMode) setStatus(trWord("thinking (step") + " " + n + ")", true);
       log.appendChild(thinking);
       log.scrollTop = log.scrollHeight;
       let step;
