@@ -1624,8 +1624,8 @@ function drawChoice(box, p) {
     s.textContent = p.id === "local"
       ? (localList.length ? localList.length + " " + trWord("found here.") + " " + p.note : "None found here. " + p.note)
       : p.id === "claudecode" && !claudeCodeHere
-        ? "Not found on this computer. Install Claude Code (claude.com/code) and sign in, then come back."
-        : p.note + (savedKeys[p.id] ? "  ✓ key saved" : "");
+        ? trWord("Not found on this computer. Install Claude Code (claude.com/code) and sign in, then come back.")
+        : p.note + (savedKeys[p.id] ? "  ✓ " + trWord("key saved") : "");
     c.appendChild(b);
     c.appendChild(s);
     // NONE HERE YET: how to have one, on the card itself (its owner, 18/12: "how do I install it?").
@@ -2112,7 +2112,7 @@ async function drawLmWiz() {
       // Mac's VM, and Ollama goes on Windows or the Mac.
       ...(st.os === "windows" ? [
         button("⬇ " + trWord("Download Ollama for Windows"), () => window.open("https://ollama.com/download/windows", "_blank", "noopener")),
-        button("📋 " + trWord("Copy the PowerShell command"), () => { navigator.clipboard.writeText("winget install Ollama.Ollama"); lmBusy = trWord("Copied: paste it in PowerShell."); drawLmWiz(); }, true),
+        button("📋 " + trWord("Copy the PowerShell command"), () => { navigator.clipboard.writeText("irm https://ollama.com/install.ps1 | iex"); lmBusy = trWord("Copied: paste it in PowerShell."); drawLmWiz(); }, true),
       ] : st.os === "mac" ? [
         button("⬇ " + trWord("Download Ollama for Mac"), () => window.open("https://ollama.com/download/mac", "_blank", "noopener")),
         button("📋 " + trWord("Copy the Terminal command"), () => { navigator.clipboard.writeText("brew install ollama"); lmBusy = trWord("Copied: paste it in Terminal."); drawLmWiz(); }, true),
