@@ -57,6 +57,24 @@ pub fn stop_when_idle() {
     }
 }
 
+/// The model the box runs: 0 Parakeet (the default), 1 Whisper (see `voicebox.py`'s SPECS).
+static WANTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Choose the model ("parakeet" or "whisper"; anything else is Parakeet). A box running another
+/// one is started again with it at its next start.
+pub fn set_model(name: &str) {
+    WANTED.store(u8::from(name == "whisper"), std::sync::atomic::Ordering::Release);
+}
+
+/// The chosen model's name, as the box knows it.
+pub fn model() -> &'static str {
+    if WANTED.load(std::sync::atomic::Ordering::Acquire) == 1 {
+        "whisper"
+    } else {
+        "parakeet"
+    }
+}
+
 /// What a start in progress is doing, or why the last one failed; empty when none.
 static STARTING: Mutex<String> = Mutex::new(String::new());
 
@@ -131,7 +149,8 @@ pub fn status_json() -> String {
         }
     };
     format!(
-        "{{\"installed\":{installed},\"running\":{running},\"state\":{},\"detail\":{},\"bytes\":{bytes},\"of\":{of},\"base\":{}}}",
+        "{{\"installed\":{installed},\"running\":{running},\"model\":{},\"state\":{},\"detail\":{},\"bytes\":{bytes},\"of\":{of},\"base\":{}}}",
+        kern_common::json_str(model()),
         kern_common::json_str(&state),
         kern_common::json_str(&detail),
         kern_common::json_str(&base())
@@ -170,7 +189,8 @@ fn run_argv() -> Vec<String> {
         "--tmpfs",
         "/tmp:256m",
         "--memory",
-        "3g",
+        // MEASURED 18/12: Parakeet about 1.0 GB in the box, Whisper turbo about 2.7 GB.
+        if model() == "whisper" { "4g" } else { "3g" },
         "--label",
         "kern.voice=1",
         "-e",
@@ -183,6 +203,8 @@ fn run_argv() -> Vec<String> {
         format!("127.0.0.1:{}:8000", port()),
         "-v".to_string(),
         format!("{VOLUME}:/data"),
+        "-e".to_string(),
+        format!("KERN_VOICE_MODEL={}", model()),
         "-e".to_string(),
         format!("KERN_VOICE_PY={server}"),
         IMAGE.to_string(),
@@ -198,7 +220,9 @@ fn run_argv() -> Vec<String> {
 /// the box runs; its `/status` says when it can hear. Waits on the image's download, if any.
 pub fn start(owner: u32) -> Result<(), String> {
     touch();
-    if running() && box_status().is_some() {
+    // Running the chosen model: nothing to do. Another one: started again with this one.
+    let runs = box_status().and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string));
+    if running() && runs.as_deref() == Some(model()) {
         return Ok(());
     }
     set_starting("starting");

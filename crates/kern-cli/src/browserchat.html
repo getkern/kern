@@ -904,7 +904,7 @@ function drawVoiceChoices() {
   if (savedKeys.google) opts.push(["google", "Gemini (your saved key)"]);
   if (savedKeys.openai) opts.push(["openai", "OpenAI (your saved key)"]);
   if (savedKeys.openrouter) opts.push(["openrouter", "OpenRouter (your saved key)"]);
-  opts.push(["parakeet", "🖥 Parakeet on this computer · free, private"]);
+  opts.push(["parakeet", "🖥 On this computer (Parakeet or Whisper) · free, private"]);
   opts.push(["local", "🔗 Your own speech server"]);
   // No "browser's own" choice: most browsers have no speech recognition of their own, so it only
   // switched the microphone off. A choice saved before falls back to automatic.
@@ -998,14 +998,31 @@ async function drawParakeet(box) {
   else if (st.state === "downloading") line = "⏳ Downloading the model: " + mb(st.bytes || 0) + " of " + mb(st.of || 0) + " MB (once)…";
   else if (st.state === "starting") line = "⏳ Starting…";
   else if (st.state === "error") line = "⚠️ " + (st.detail || "it did not start");
-  else if (st.installed) line = "Downloaded; it starts with Kern Browser (about 2 s).";
+  else if (st.installed) line = "Downloaded; it starts when you use the microphone (about 2 s).";
   else line = "Not downloaded yet.";
-  box.innerHTML = '<label class="f">🖥 Parakeet (NVIDIA), in a kern sandbox on this computer</label>' +
+  const which = st.model === "whisper" ? "whisper" : "parakeet";
+  box.innerHTML = '<label class="f">🖥 Speech to text in a kern sandbox on this computer</label>' +
+    '<div id="pkModels" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0"></div>' +
     '<div class="hint">Free and private: your voice is turned into text here, it does not go online. ' +
-    'Word for word in 25 languages, Italian and English included; about a quarter of a second a sentence on this computer\'s processor. ' +
-    'It needs about 810 MB on disk and 2 GB of memory while Kern Browser runs.</div>' +
+    'Parakeet is the one to use for its 25 European languages (Italian, English, Spanish, French, German, Portuguese...); Whisper hears 99 languages, more slowly. ' +
+    'Each is downloaded once, from a version kern checked byte for byte; it starts when you use the microphone and stops after 5 idle minutes.</div>' +
     '<div id="pkLine" style="margin:8px 0"></div><div id="pkBtns" style="display:flex;gap:6px;flex-wrap:wrap"></div>';
   $("pkLine").textContent = line;
+  // MEASURED 18/12 on the same 20 Italian sentences, in the box: Parakeet 20/20, about 0.15 s,
+  // about 1 GB; Whisper turbo 18/20, about 2.4 to 3.6 s, about 2.7 GB.
+  for (const [id, name] of [["parakeet", "⭐ Parakeet (NVIDIA) · 25 languages · about 0.15 s a sentence · 1 GB"], ["whisper", "Whisper turbo (OpenAI) · 99 languages · about 3 s a sentence · 2.7 GB"]]) {
+    const b = document.createElement("button");
+    b.className = which === id ? "btn" : "btn alt";
+    b.textContent = name;
+    b.onclick = async () => {
+      if (which === id) return;
+      PREFS.voicelocal = id; await api("/api/prefs", PREFS);
+      // Downloaded once (each model its own files, checked byte for byte), then started.
+      if (st.installed) await api("/api/localvoice", { action: "download" });
+      drawParakeet(box);
+    };
+    $("pkModels").appendChild(b);
+  }
   const btn = (label, alt, action) => {
     const b = document.createElement("button");
     b.className = alt ? "btn alt" : "btn";

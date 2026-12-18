@@ -504,7 +504,11 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         model: RwLock::new(model.clone()),
         agent: Arc::new(std::sync::Mutex::new(AgentRun::default())),
         keys: RwLock::new(load_keys()),
-        prefs: RwLock::new(load_prefs()),
+        prefs: RwLock::new({
+            let p = load_prefs();
+            crate::localvoice::set_model(&pref_value(&p, "voicelocal"));
+            p
+        }),
         mcp_port: std::sync::atomic::AtomicU16::new(0),
         mcp_cdp: std::sync::atomic::AtomicU16::new(0),
         mcp_wanted: std::sync::atomic::AtomicBool::new(
@@ -1259,6 +1263,8 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("listen", &|c| c.is_ascii_lowercase()),
         // How you talk: "conversation" or "ptt" (push to talk), and its shortcut ("Ctrl+Space").
         ok("talk", &|c| c.is_ascii_lowercase()),
+        // The speech-to-text on this computer: "parakeet" (the default) or "whisper".
+        ok("voicelocal", &|c| c.is_ascii_lowercase()),
         ok_len("pttkey", 40, &|c| c.is_ascii_alphanumeric() || c == '+'),
         // The side panel while the chat floats: "open" or "closed".
         ok("panel", &|c| c.is_ascii_lowercase()),
@@ -1382,6 +1388,14 @@ fn save_download(prefs: &str, guid: &str, name: &str) -> Result<std::path::PathB
         .stderr(Stdio::null())
         .status();
     Ok(dest)
+}
+
+/// One value of the page's prefs (JSON), or "".
+fn pref_value(prefs: &str, key: &str) -> String {
+    kern_common::json::parse(prefs)
+        .ok()
+        .and_then(|v| v.get(key).and_then(|x| x.as_str()).map(str::to_string))
+        .unwrap_or_default()
 }
 
 /// The keys kept per provider in the settings file.
@@ -2755,7 +2769,11 @@ fn find_voice(model: Option<&Model>, keys: &[(String, String)], pref: &VoicePref
     let parakeet = || Voice {
         base: crate::localvoice::base(),
         key: None,
-        label: "Parakeet on this computer".into(),
+        label: if crate::localvoice::model() == "whisper" {
+            "Whisper on this computer".into()
+        } else {
+            "Parakeet on this computer".into()
+        },
         gemini: false,
         chat_model: None,
     };
@@ -4269,6 +4287,7 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 }
                 let _ = std::fs::write(&path, format!("{prefs}\n"));
             }
+            crate::localvoice::set_model(&pref_value(&prefs, "voicelocal"));
             match ctx.prefs.write() {
                 Ok(mut g) => *g = prefs,
                 Err(p) => *p.into_inner() = prefs,
