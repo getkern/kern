@@ -3115,8 +3115,8 @@ async function bargeIn() {
     checking = false;
     if (!speaking) return;
     const heard = String((res.ok && res.d.text) || "");
-    if (heard && (isStopWords(heard) || !isEcho(heard, sayingText))) { cut(); return; }
-    // Nothing said (a noise) or the answer's own words: it goes on.
+    if (heard && (isStopWords(heard) || (isTalkingOver(heard) && !isEcho(heard, sayingText)))) { cut(); return; }
+    // Nothing said (a noise, a cough), a sound written as "eh", or the answer's own words: it goes on.
     loudMs = 0;
   };
   let echoLevel = 0;
@@ -3135,23 +3135,45 @@ async function bargeIn() {
     floor = floor * 0.995 + Math.min(rms, floor * 3 + 0.002) * 0.005;
     if (rms > Math.max(0.012, floor * 2.2)) loudMs += (d.length / ctx.sampleRate) * 1000;
     else loudMs = Math.max(0, loudMs - 25);
-    if (loudMs >= 250 && !checking) { echoLevel = rms; check(); }
+    // 0.4 s of it: a cough or a throat cleared is mostly shorter.
+    if (loudMs >= 400 && !checking) { echoLevel = rms; check(); }
   };
   src.connect(proc);
   proc.connect(ctx.destination);
+}
+// Whether written-down words are someone talking over the answer, not a sound: its owner, 18/12:
+// a cough or a throat cleared stopped the reading (written down as "Eh." or "Ah."). It takes a
+// word said to interrupt ("aspetta", "scusa", "senti"), or two real words; sounds do not count.
+const SOUNDS = /^(a+h*|e+h*|o+h*|u+h*|m+h*|h+m+|e*h*m+|uhm|umm?|ehm|boh|coff|cough|ahem|hm+|mhm|ah+a+|ha+h*|he+h*|eh+e+|tsk|pff+|uff+)$/;
+const OVER = /^(aspetta|aspett|scusa|scusami|senti|ascolta|ehi|hey|wait|sorry|listen|ferma|fermo|stop|basta|no)$/;
+function isTalkingOver(heard) {
+  const words = String(heard).toLowerCase().replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter((w) => w && !SOUNDS.test(w));
+  return words.some((w) => OVER.test(w)) || words.filter((w) => w.length >= 2).length >= 2;
 }
 // What is being read aloud now, to tell its echo from someone talking; how much the last loud
 // moment followed it.
 let sayingText = "";
 let lastEcho = 0;
 const ECHO_MATCH = 0.7;
-// Whether written-down words are the answer's own (mostly words of `said`): its echo.
+// Whether written-down words are the answer's own, as a speech-to-text writes an echo: mostly its
+// words, or close to some stretch of it letter by letter (MEASURED 18/12: its echo came back as
+// "vuole tentativa più leggera" for "vuoi un'alternativa più leggera").
 function isEcho(heard, said) {
-  const words = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
-  const h = words(heard);
-  if (!h.length) return true;
-  const own = new Set(words(said));
-  return h.filter((w) => own.has(w)).length / h.length >= 0.6;
+  const norm = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+  const h = norm(heard), a = norm(said);
+  if (!h) return true;
+  const hw = h.split(" "), own = new Set(a.split(" "));
+  if (hw.filter((w) => own.has(w)).length / hw.length >= 0.6) return true;
+  // The fewest edits that turn `h` into some stretch of `a` (any start, any end).
+  let prev = new Array(a.length + 1).fill(0);
+  for (let i = 1; i <= h.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= a.length; j++) {
+      cur.push(Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (h[i - 1] === a[j - 1] ? 0 : 1)));
+    }
+    prev = cur;
+  }
+  return Math.min(...prev) / h.length <= 0.35;
 }
 function hush() {
   // A new turn: the sentence queue of the answer being read stops at once.
