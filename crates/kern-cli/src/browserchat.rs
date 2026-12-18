@@ -597,7 +597,14 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
             }
         }
     }
-    println!("Kern Browser is open in your browser: {url}");
+    // ON A MAC kern runs in its Lima VM, which cannot open the Mac's browser (its owner, 18/12: "the
+    // page does not open by itself", and this line said it was open): said as a link to open.
+    let on_mac = crate::localmodel::host_os() == "mac";
+    if on_mac {
+        println!("Open Kern Browser on your Mac (Cmd+double-click): {url}");
+    } else {
+        println!("Kern Browser is open in your browser: {url}");
+    }
     match downloads_dir(&load_prefs()) {
         Some(d) => println!("Downloads are saved in: {}", d.display()),
         None => println!("Downloads stay in the isolated browser (Settings turn saving on)"),
@@ -640,7 +647,7 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     }
     println!("Ctrl-C (or ⏻ in its panel) closes it.");
     let _ = std::io::stdout().flush();
-    if !open_chat_window(&url) && !crate::browsercli::open_in_browser(&url) {
+    if !on_mac && !open_chat_window(&url) && !crate::browsercli::open_in_browser(&url) {
         eprintln!("kern: could not open a browser here; open the link above");
     }
 
@@ -1462,6 +1469,27 @@ fn clean_prefs(text: &str) -> Option<String> {
 /// The folder this computer keeps the browser's downloads in: the one chosen in Settings, else
 /// "Kern Browser" in the person's downloads folder (`XDG_DOWNLOAD_DIR`, "~/Scaricati" in Italian).
 /// `None`: downloads are kept in the box only ("off").
+/// In the Mac's Lima VM: the Mac's home, mounted at `/Users/<name>` (writable, Lima's virtiofs).
+fn mac_home() -> Option<std::path::PathBuf> {
+    if crate::localmodel::host_os() != "mac" {
+        return None;
+    }
+    let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
+    mac_home_in(&mounts)
+}
+
+fn mac_home_in(mounts: &str) -> Option<std::path::PathBuf> {
+    mounts.lines().find_map(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        let at = *f.get(1)?;
+        let name = at.strip_prefix("/Users/")?;
+        (!name.is_empty()
+            && !name.contains('/')
+            && f.get(3).is_some_and(|o| o.split(',').any(|x| x == "rw")))
+        .then(|| std::path::PathBuf::from(at))
+    })
+}
+
 fn downloads_dir(prefs: &str) -> Option<std::path::PathBuf> {
     let chosen = kern_common::json::parse(prefs)
         .ok()
@@ -1476,6 +1504,11 @@ fn downloads_dir(prefs: &str) -> Option<std::path::PathBuf> {
     }
     if chosen.starts_with('/') {
         return Some(std::path::PathBuf::from(chosen));
+    }
+    // ON A MAC the VM's home is not the person's: their Mac home is mounted in the VM at the same
+    // path (`/Users/<name>`), so files go where the Finder shows them.
+    if let Some(mac) = mac_home() {
+        return Some(mac.join("Downloads").join("Kern Browser"));
     }
     let home = std::path::PathBuf::from(env_value("HOME")?);
     let base = crate::kern_xdg_root("XDG_CONFIG_HOME", ".config")
@@ -5232,6 +5265,20 @@ mod tests {
             Some("{}")
         );
         assert!(clean_prefs("nope").is_none());
+    }
+
+    #[test]
+    fn the_macs_home_is_the_users_mount_it_can_write() {
+        let m = "lima-1 /Users/realex virtiofs rw,relatime 0 0\nproc /proc proc rw 0 0\n";
+        assert_eq!(
+            mac_home_in(m),
+            Some(std::path::PathBuf::from("/Users/realex"))
+        );
+        assert_eq!(
+            mac_home_in("lima-1 /Users/realex virtiofs ro,relatime 0 0\n"),
+            None
+        );
+        assert_eq!(mac_home_in("x /Users/a/b virtiofs rw 0 0\n"), None);
     }
 
     #[test]
