@@ -683,8 +683,6 @@ fn open_chat_window(url: &str) -> bool {
         // own (two bars, MEASURED by its owner as ugly and useless). A "tab" saved before is
         // taken as a window too.
         let mut cmd = Command::new(bin);
-        // Not maximized: the page itself puts the window where it was last (or centred, 85% of
-        // the screen, the first time).
         cmd.arg(format!("--app={url}"));
         // A Chrome profile of its own: Chrome lets no page move or size its window, and a window
         // of the person's own Chrome came back at whatever size it last had (MEASURED by its
@@ -696,18 +694,17 @@ fn open_chat_window(url: &str) -> bool {
             cmd.arg(format!("--user-data-dir={}", dir.display()))
                 .arg("--no-first-run")
                 .arg("--no-default-browser-check");
-            if let Some((mw, mh)) = monitor_size() {
-                let (w, h) = (mw * 85 / 100, mh * 85 / 100);
-                let (x, y) = ((mw - w) / 2, (mh - h) / 2);
-                if first {
+            let _ = first;
+            if let Some(mon) = monitor_size() {
+                // MEASURED by its owner: the window came back maximized, then half the screen.
+                // GNOME maximizes by itself a window over about 80% of the screen, and Chrome
+                // drops a saved place it does not trust. So: a window the person placed is kept
+                // (Chrome restores it); otherwise the saved place goes and Chrome is told where,
+                // 75% of the work area, centred.
+                if let Some((x, y, w, h)) = window_to_set(&dir, mon) {
                     cmd.arg(format!("--window-size={w},{h}"))
                         .arg(format!("--window-position={x},{y}"));
                 }
-                // MEASURED by its owner: Chrome saved the window "maximized" and brought it
-                // back so at every start, past --window-size. Before it starts, a saved window
-                // that is maximized or small (a half-screen tile) is put back centred at 85%; one
-                // the person sized and placed themselves is kept.
-                center_saved_window(&dir, (x, y, w, h), (mw, mh));
             }
         }
         let started = cmd
@@ -777,48 +774,61 @@ fn json_set(v: &mut kern_common::json::Value, path: &[&str], value: kern_common:
     }
 }
 
-/// Kern Browser's window in its own Chrome profile: Chrome keeps an app window's place under its
-/// name, "127.0.0.1_/" split at the dots. A saved one that is maximized, or smaller than half
-/// the monitor either way (a tile), is set back to `(x, y, w, h)`. Not while that Chrome runs
-/// (it would write its own over it).
-fn center_saved_window(dir: &std::path::Path, (x, y, w, h): (u32, u32, u32, u32), (mw, mh): (u32, u32)) {
+/// Kern Browser's window in its own Chrome profile, where and how big it opens. Chrome keeps an
+/// app window's place under its name ("127.0.0.1_/" split at the dots) but brought back other
+/// bounds from its session files (MEASURED: half the screen, again and again). So every start:
+/// the place the person last gave it (not maximized, at least half the monitor each way), or else
+/// 75% of the work area, centred; Chrome's own copies go, and Chrome is told that place.
+/// `None` while that Chrome runs (a new window opens in it, which keeps its own).
+fn window_to_set(dir: &std::path::Path, (mw, mh): (u32, u32)) -> Option<(i64, i64, i64, i64)> {
     use kern_common::json::Value;
-    if std::fs::symlink_metadata(dir.join("SingletonLock")).is_ok() {
-        return;
+    // MEASURED: a Chrome that was closed can leave its lock behind ("host-PID", the PID gone);
+    // only a lock whose process lives means that Chrome runs.
+    if let Ok(target) = std::fs::read_link(dir.join("SingletonLock")) {
+        let pid = target
+            .to_string_lossy()
+            .rsplit('-')
+            .next()
+            .and_then(|p| p.parse::<u32>().ok());
+        if pid.is_some_and(|p| std::path::Path::new(&format!("/proc/{p}")).exists()) {
+            return None;
+        }
     }
     let prefs = dir.join("Default").join("Preferences");
-    let Ok(text) = std::fs::read_to_string(&prefs) else {
-        return;
-    };
-    let Ok(mut v) = kern_common::json::parse(&text) else {
-        return;
-    };
+    let text = std::fs::read_to_string(&prefs).unwrap_or_default();
+    let mut v = kern_common::json::parse(&text).ok();
     let path = ["browser", "app_window_placement", "127", "0", "0", "1_/"];
-    let saved = path.iter().try_fold(&v, |node, k| node.get(k));
+    let saved = v.as_ref().and_then(|v| path.iter().try_fold(v, |node, k| node.get(k)));
     let n = |k: &str| saved.and_then(|s| s.get(k)).and_then(|x| x.as_i64()).unwrap_or(0);
     let maximized = saved.and_then(|s| s.get("maximized")).and_then(|x| x.as_bool()).unwrap_or(false);
-    let (sw, sh) = (n("right") - n("left"), n("bottom") - n("top"));
-    let deliberate = saved.is_some() && !maximized && sw * 2 >= i64::from(mw) && sh * 2 >= i64::from(mh);
-    if deliberate {
-        return;
+    let (sl, st, sw, sh) = (n("left"), n("top"), n("right") - n("left"), n("bottom") - n("top"));
+    let placed = saved.is_some() && !maximized && sw * 2 >= i64::from(mw) && sh * 2 >= i64::from(mh);
+    let (al, at, ar, ab) = if n("work_area_right") > n("work_area_left") && n("work_area_bottom") > n("work_area_top") {
+        (n("work_area_left"), n("work_area_top"), n("work_area_right"), n("work_area_bottom"))
+    } else {
+        (0, 0, i64::from(mw), i64::from(mh))
+    };
+    let had = saved.is_some();
+    if let Some(v) = v.as_mut().filter(|_| had) {
+        json_set(v, &path, Value::Null);
+        let tmp = prefs.with_extension("kern-new");
+        if std::fs::write(&tmp, json_text(v)).is_ok() {
+            let _ = std::fs::rename(&tmp, &prefs);
+        }
     }
-    let num = |x: u32| Value::Num(x.to_string());
-    let place = Value::Obj(vec![
-        ("bottom".into(), num(y + h)),
-        ("left".into(), num(x)),
-        ("maximized".into(), Value::Bool(false)),
-        ("right".into(), num(x + w)),
-        ("top".into(), num(y)),
-        ("work_area_bottom".into(), num(mh)),
-        ("work_area_left".into(), num(0)),
-        ("work_area_right".into(), num(mw)),
-        ("work_area_top".into(), num(0)),
-    ]);
-    json_set(&mut v, &path, place);
-    let tmp = prefs.with_extension("kern-new");
-    if std::fs::write(&tmp, json_text(&v)).is_ok() {
-        let _ = std::fs::rename(&tmp, &prefs);
+    if let Ok(list) = std::fs::read_dir(dir.join("Default").join("Sessions")) {
+        for e in list.flatten() {
+            if e.file_name().to_string_lossy().starts_with("Apps_") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
     }
+    if placed {
+        return Some((sl, st, sw, sh));
+    }
+    let (aw, ah) = (ar - al, ab - at);
+    let (w, h) = (aw * 3 / 4, ah * 3 / 4);
+    Some((al + (aw - w) / 2, at + (ah - h) / 2, w, h))
 }
 
 /// This computer's largest monitor, `(width, height)`, from what Linux lists; `None` where it lists
@@ -1061,8 +1071,6 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("start", &|c| c.is_ascii_lowercase()),
         // Where the chat opens: "tab" (a Chrome-family tab), "app" (its own window) or "default".
         ok("openin", &|c| c.is_ascii_lowercase()),
-        // The window's place and size, "x_y_w_h", to open it there again.
-        ok("win", &|c| c.is_ascii_digit() || c == '_' || c == '-'),
         // The voice conversation: "on" (keeps listening after each answer) or "off".
         ok("listen", &|c| c.is_ascii_lowercase()),
         // The side panel while the chat floats: "open" or "closed".
@@ -3217,23 +3225,19 @@ mod tests {
     }
 
     #[test]
-    fn a_maximized_or_tiled_window_comes_back_centred_a_placed_one_stays() {
+    fn a_maximized_or_tiled_window_is_placed_again_a_placed_one_kept() {
         let dir = std::env::temp_dir().join(format!("kern-win-{}", std::process::id()));
         let _ = std::fs::create_dir_all(dir.join("Default"));
         let prefs = dir.join("Default/Preferences");
-        let read = || {
-            let v = kern_common::json::parse(&std::fs::read_to_string(&prefs).unwrap_or_default()).ok();
-            let at = |k: &str| v.as_ref().and_then(|v| ["browser", "app_window_placement", "127", "0", "0", "1_/", k].iter().try_fold(v, |n, p| n.get(p)).and_then(|x| x.as_i64()));
-            (at("left"), at("right"))
-        };
-        let maximized = r#"{"x":1,"browser":{"app_window_placement":{"127":{"0":{"0":{"1_/":{"bottom":1440,"left":66,"maximized":true,"right":2560,"top":69}}}}}}}"#;
-        let _ = std::fs::write(&prefs, maximized);
-        center_saved_window(&dir, (192, 108, 2176, 1224), (2560, 1440));
-        assert_eq!(read(), (Some(192), Some(2368)));
+        let tiled = r#"{"browser":{"app_window_placement":{"127":{"0":{"0":{"1_/":{"bottom":1440,"left":167,"maximized":false,"right":1399,"top":69,"work_area_bottom":1440,"work_area_left":66,"work_area_right":2560,"work_area_top":32}}}}}}}"#;
+        let _ = std::fs::write(&prefs, tiled);
+        // 75% of the work area 66..2560 x 32..1440, centred.
+        assert_eq!(window_to_set(&dir, (2560, 1440)), Some((378, 208, 1870, 1056)));
+        assert!(!std::fs::read_to_string(&prefs).unwrap_or_default().contains("\"left\":167"));
         let placed = r#"{"browser":{"app_window_placement":{"127":{"0":{"0":{"1_/":{"bottom":1300,"left":100,"maximized":false,"right":2000,"top":100}}}}}}}"#;
         let _ = std::fs::write(&prefs, placed);
-        center_saved_window(&dir, (192, 108, 2176, 1224), (2560, 1440));
-        assert_eq!(read(), (Some(100), Some(2000)));
+        // Where the person put it: told to Chrome as it was.
+        assert_eq!(window_to_set(&dir, (2560, 1440)), Some((100, 100, 1900, 1200)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

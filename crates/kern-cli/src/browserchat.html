@@ -658,36 +658,6 @@ function fitScreen() {
 new ResizeObserver(fitScreen).observe($("screen").parentElement);
 fitScreen();
 
-// ---------------------------------------------------------------- the window's place
-// A window of its own opens where it was last, at the size it had; the first time centred, 85% of
-// the screen (not maximized). Moving or resizing it is remembered (a little after it stops).
-let winPlaced = false;
-function placeWindow() {
-  if (winPlaced || window.outerWidth === 0) return;
-  winPlaced = true;
-  // Only a window of its own (no tabs, no address bar) can be moved: a tab cannot.
-  if (window.toolbar && window.toolbar.visible) return;
-  const s = screen;
-  const saved = String(PREFS.win || "").split("_").map(Number);
-  let [x, y, w, h] = saved.length === 4 && saved.every((n) => Number.isFinite(n)) ? saved
-    : [0, 0, Math.round(s.availWidth * 0.85), Math.round(s.availHeight * 0.85)];
-  w = Math.max(800, Math.min(w, s.availWidth));
-  h = Math.max(560, Math.min(h, s.availHeight));
-  if (saved.length !== 4) { x = Math.round((s.availWidth - w) / 2) + (s.availLeft || 0); y = Math.round((s.availHeight - h) / 2) + (s.availTop || 0); }
-  try { window.resizeTo(w, h); window.moveTo(x, y); } catch (e) { /* the browser keeps its own */ }
-}
-let winTimer = null;
-function rememberWindow() {
-  if (window.toolbar && window.toolbar.visible) return;
-  clearTimeout(winTimer);
-  winTimer = setTimeout(() => {
-    const v = [window.screenX, window.screenY, window.outerWidth, window.outerHeight].map(Math.round).join("_");
-    if (v !== PREFS.win) { PREFS.win = v; savePrefs(); }
-  }, 1200);
-}
-window.addEventListener("resize", rememberWindow);
-setInterval(() => { if (winPlaced) { const v = [window.screenX, window.screenY, window.outerWidth, window.outerHeight].map(Math.round).join("_"); if (PREFS.win && v !== PREFS.win) rememberWindow(); } }, 3000);
-
 // ---------------------------------------------------------------- where the island sits
 // Five docks, or "free": where you dragged it, at the size you gave it (kept as x_y_w_h in px).
 const DOCKS = [["c", "⬓ Bottom, centred"], ["bl", "◣ Bottom left"], ["br", "◢ Bottom right"], ["top", "⬒ Top"], ["right", "▮ Right side, full height"]];
@@ -2651,7 +2621,6 @@ async function refreshModel() {
     // change every 5 s, redrawing the page (the box blinked, the history jumped to the top).
     if (r.data.prefs && samePrefs(r.data.prefs, PREFS) === false) {
       PREFS = r.data.prefs;
-      placeWindow();
       applyGuard();
       drawLoop();
       drawStarts();
@@ -2669,7 +2638,7 @@ async function refreshModel() {
     showMics();
   } catch (e) { /* keep what the page has */ }
 }
-refreshModel().then(() => placeWindow());
+refreshModel();
 setInterval(() => { if (!running) refreshModel(); }, 5000);
 
 async function submit(text) {
