@@ -238,6 +238,9 @@ struct Ctx {
     mcp_port: std::sync::atomic::AtomicU16,
     mcp_cdp: std::sync::atomic::AtomicU16,
     mcp_wanted: std::sync::atomic::AtomicBool,
+    /// When Claude Code last started a turn, in seconds since the chat started.
+    agent_at: std::sync::atomic::AtomicU64,
+    started: std::time::Instant,
 }
 
 /// One Claude Code run and what it said so far, as events the page reads.
@@ -506,6 +509,8 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         mcp_wanted: std::sync::atomic::AtomicBool::new(
             model.as_ref().is_some_and(|m| m.api == Api::ClaudeCode),
         ),
+        agent_at: std::sync::atomic::AtomicU64::new(0),
+        started: std::time::Instant::now(),
     });
     // Its own thread for the whole run: the server it starts is tied to that thread's life (see
     // `keep_mcp`), so a short-lived thread must not start it.
@@ -520,17 +525,9 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         let origin = origin.clone();
         std::thread::spawn(move || keep_browser(&ctx, &v, &origin));
     }
-    // Parakeet, when it is the chosen voice (or the only one) and was downloaded: started with the
-    // chat (about 2 s), ended with it.
-    {
-        let pref = ctx.voice_pref();
-        let no_key = ctx.keys().is_empty();
-        if (pref.choice == "parakeet" || no_key) && crate::localvoice::installed() {
-            std::thread::spawn(|| {
-                let _ = crate::localvoice::start(std::process::id());
-            });
-        }
-    }
+    // Parakeet is NOT started with the chat: the microphone starts it (see /api/warm), it stops
+    // after 5 idle minutes, and it ends with the chat.
+    std::thread::spawn(crate::localvoice::stop_when_idle);
 
     let url = format!("{origin}/?t={token}");
     println!("Kern Browser is open in your browser: {url}");
@@ -2681,6 +2678,16 @@ fn spawn_mcp(bin: &std::path::Path, cdp: u16, port: u16) -> std::io::Result<std:
     cmd.spawn()
 }
 
+/// How long Playwright's kept MCP server waits for a turn before it is stopped: 10 minutes
+/// (`KERN_BROWSER_MCP_IDLE`, in seconds, changes it).
+fn mcp_idle_stop() -> Duration {
+    Duration::from_secs(
+        env_value("KERN_BROWSER_MCP_IDLE")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(600),
+    )
+}
+
 /// Keep Playwright's MCP server running while Claude Code drives the browser, started again when
 /// the browser is (a new DevTools port) or when it ends.
 ///
@@ -2693,7 +2700,7 @@ fn keep_mcp(ctx: &Ctx) {
     let mut bin: Option<std::path::PathBuf> = None;
     loop {
         if !ctx.mcp_wanted.load(Ordering::Acquire) {
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_secs(1));
             continue;
         }
         if bin.is_none() {
@@ -2737,7 +2744,19 @@ fn keep_mcp(ctx: &Ctx) {
             while matches!(child.try_wait(), Ok(None))
                 && ctx.cdp_port.load(Ordering::Acquire) == cdp
             {
-                std::thread::sleep(Duration::from_millis(200));
+                // Once a second: a new browser (its DevTools port) is also checked by each turn.
+                std::thread::sleep(Duration::from_secs(1));
+                // FRUGAL: 10 minutes without a turn, the server (about 115 MB) is stopped; the next
+                // turn starts its own at once and this one again.
+                let idle = ctx
+                    .started
+                    .elapsed()
+                    .as_secs()
+                    .saturating_sub(ctx.agent_at.load(Ordering::Acquire));
+                if idle >= mcp_idle_stop().as_secs() {
+                    ctx.mcp_wanted.store(false, Ordering::Release);
+                    break;
+                }
             }
             ctx.mcp_port.store(0, Ordering::Release);
         }
@@ -2754,6 +2773,8 @@ fn keep_mcp(ctx: &Ctx) {
 fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     stop_agent(&ctx.agent);
+    ctx.agent_at
+        .store(ctx.started.elapsed().as_secs(), Ordering::Release);
     ctx.mcp_wanted.store(true, Ordering::Release);
     let cdp = ctx.cdp_port.load(Ordering::Acquire);
     let kept = ctx.mcp_port.load(Ordering::Acquire);
@@ -3489,6 +3510,9 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
             // which one heard it.
             // Parakeet not running yet (chosen while the chat ran, or ended): started now, about
             // 2 s once downloaded; a download still under way is not waited for.
+            if voice.base == crate::localvoice::base() {
+                crate::localvoice::touch();
+            }
             if voice.base == crate::localvoice::base()
                 && crate::localvoice::installed()
                 && !crate::localvoice::ready()
@@ -3657,6 +3681,15 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
             if let Some(v) = find_voice(ctx.model().as_ref(), &ctx.keys(), &ctx.voice_pref()) {
                 if v.base.starts_with("https://") {
                     crate::httpspool::warm(&v.base);
+                }
+                // Parakeet: started while the person talks (about 2 s), ready when the sentence ends.
+                if v.base == crate::localvoice::base() && crate::localvoice::installed() {
+                    crate::localvoice::touch();
+                    if !crate::localvoice::running() {
+                        std::thread::spawn(|| {
+                            let _ = crate::localvoice::start(std::process::id());
+                        });
+                    }
                 }
             }
             for sp in speakers(ctx) {

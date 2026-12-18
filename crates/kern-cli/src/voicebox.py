@@ -63,7 +63,16 @@ def prepare():
             importlib.invalidate_caches()
         import onnx_asr
         set_state("downloading", MODEL)
-        model = onnx_asr.load_model(MODEL, quantization="int8")
+        # FRUGAL. MEASURED 18/12 in this box: onnxruntime's defaults (a thread per core, its memory
+        # arena) held 1177 MB and 200 threads and wrote a sentence in 386 ms; 4 threads and no arena,
+        # 1016 MB, 56 threads, 152 ms.
+        import onnxruntime as rt
+        so = rt.SessionOptions()
+        so.intra_op_num_threads = max(1, min(4, os.cpu_count() or 1))
+        so.inter_op_num_threads = 1
+        so.enable_cpu_mem_arena = False
+        so.enable_mem_pattern = False
+        model = onnx_asr.load_model(MODEL, quantization="int8", sess_options=so)
         # One run on a second of silence: the first recognition pays the session's warm-up.
         import numpy as np
         model.recognize(np.zeros(16000, dtype=np.float32))

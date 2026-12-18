@@ -23,6 +23,40 @@ const SERVER: &str = include_str!("voicebox.py");
 /// This host's port for it, next to the chat's 47807; `KERN_VOICE_PORT` moves it.
 const DEFAULT_PORT: u16 = 47808;
 
+/// When it last wrote something down, in seconds since this process started (see [`touch`]).
+static LAST_USE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// How long it stays up with nothing to write down: then it is stopped, and its memory (about
+/// 1 GB) given back; the next microphone starts it again (about 2 s). 5 minutes;
+/// `KERN_VOICE_IDLE` (seconds) changes it.
+fn idle_stop() -> u64 {
+    crate::global_env("KERN_VOICE_IDLE")
+        .and_then(|v| v.to_str().and_then(|v| v.trim().parse::<u64>().ok()))
+        .unwrap_or(300)
+}
+
+fn now_secs() -> u64 {
+    EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs()
+}
+
+/// It was used (or is about to be): the idle stop counts from now.
+pub fn touch() {
+    LAST_USE.store(now_secs(), std::sync::atomic::Ordering::Release);
+}
+
+/// Stop the box when it was not used for [`idle_stop`]; checked every 30 s, for the whole run.
+pub fn stop_when_idle() {
+    loop {
+        let limit = idle_stop();
+        std::thread::sleep(Duration::from_secs(limit.clamp(1, 30)));
+        let idle = now_secs().saturating_sub(LAST_USE.load(std::sync::atomic::Ordering::Acquire));
+        if idle >= limit && running() && starting().is_empty() {
+            stop();
+        }
+    }
+}
+
 /// What a start in progress is doing, or why the last one failed; empty when none.
 static STARTING: Mutex<String> = Mutex::new(String::new());
 
@@ -163,6 +197,7 @@ fn run_argv() -> Vec<String> {
 /// Start the box (the first time: it downloads), and have it end with process `owner`. Returns once
 /// the box runs; its `/status` says when it can hear. Waits on the image's download, if any.
 pub fn start(owner: u32) -> Result<(), String> {
+    touch();
     if running() && box_status().is_some() {
         return Ok(());
     }
