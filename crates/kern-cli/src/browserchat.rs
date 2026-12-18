@@ -1004,7 +1004,9 @@ for k in "$kern" /opt/homebrew/bin/kern /usr/local/bin/kern "$HOME/.local/bin/ke
 done
 mkdir -p "$HOME/Library/Logs"
 log="$HOME/Library/Logs/kern-browser.log"
-"$kern" browser > "$log" 2>&1 < /dev/null &
+# Detached, so this app ends once the page is open: a second click then runs this again (macOS only
+# brings a running app forward), and kern gives the open page's link. ⏻ in the page quits it.
+nohup "$kern" browser > "$log" 2>&1 < /dev/null &
 pid=$!
 i=0
 while [ $i -lt 300 ]; do
@@ -1024,7 +1026,6 @@ while [ $i -lt 300 ]; do
   sleep 0.5
   i=$((i + 1))
 done
-wait "$pid"
 "#;
 
 /// In the Mac's VM: `~/Applications/Kern Browser.app` in the Mac's own home (mounted writable at
