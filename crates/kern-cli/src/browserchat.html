@@ -159,6 +159,10 @@
   .vo #log .you, .vo #log .ai, .vo #log .err { font-size: 13px; padding: 6px 10px; margin-top: 4px; margin-bottom: 4px; }
   body.isl .vo .vlast { display: none; }
   .vtoggle { align-self: center; background: none; border: 0; color: #9fb0c8; font-size: 12px; cursor: pointer; padding: 0 6px; }
+  /* While the island moves the isolated browser takes no mouse: passing over it, the drag went on
+     in it and the island stopped following (MEASURED by its owner). */
+  body.dragging #screen, body.dragging iframe { pointer-events: none !important; }
+  body.dragging { cursor: grabbing !important; user-select: none; }
   .vbar { position: absolute; left: 0; right: 0; top: 0; height: 30px; cursor: grab; z-index: 0; }
   /* What sits on the bar stays clickable above it. */
   .vo .vtoggle, .vo .vhide, .vo .vmove, .vo .vdock { position: relative; z-index: 2; }
@@ -733,6 +737,7 @@ function islandDrag(handle, resize) {
     const start = [e.clientX, e.clientY, r.left - area.left, r.top - area.top, r.width, r.height];
     vo.classList.remove("d-bl", "d-br", "d-top", "d-right");
     vo.classList.add("free", "moving");
+    document.body.classList.add("dragging");
     islandBox(start[2], start[3], start[4], start[5]);
     handle.setPointerCapture(e.pointerId);
     let box = null;
@@ -744,11 +749,14 @@ function islandDrag(handle, resize) {
     const up = () => {
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+      document.body.classList.remove("dragging");
       vo.classList.remove("moving");
       if (box) { PREFS.dock = "free"; PREFS.box = box.join("_"); savePrefs(); applyDock(); }
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
   });
 }
 $("sideBtn").onclick = () => { PREFS.panel = PREFS.panel === "closed" ? "open" : "closed"; savePrefs(); placeInput(); };
@@ -768,11 +776,15 @@ islandDrag($("voGrip"), true);
     const start = [e.clientX, e.clientY, r.left - area.left, r.top - area.top, r.width, r.height];
     let dragging = false;
     let box = null;
+    const held = e.target;
     const move = (ev) => {
       const dx = ev.clientX - start[0], dy = ev.clientY - start[1];
       if (!dragging) {
         if (Math.abs(dx) + Math.abs(dy) < 6) return;
         dragging = true;
+        // From here every move is the island's, wherever the pointer goes.
+        try { held.setPointerCapture(ev.pointerId); } catch (err) { /* moves still come to the page */ }
+        document.body.classList.add("dragging");
         vo.classList.remove("d-bl", "d-br", "d-top", "d-right");
         vo.classList.add("free", "moving");
       }
@@ -781,6 +793,8 @@ islandDrag($("voGrip"), true);
     const up = () => {
       document.removeEventListener("pointermove", move);
       document.removeEventListener("pointerup", up);
+      document.removeEventListener("pointercancel", up);
+      document.body.classList.remove("dragging");
       if (!dragging) return;
       vo.classList.remove("moving");
       // The click that ends a drag is not a click on what is under it.
@@ -791,6 +805,7 @@ islandDrag($("voGrip"), true);
     };
     document.addEventListener("pointermove", move);
     document.addEventListener("pointerup", up);
+    document.addEventListener("pointercancel", up);
   });
 })();
 window.addEventListener("resize", () => { if (PREFS.dock === "free") applyDock(); });
