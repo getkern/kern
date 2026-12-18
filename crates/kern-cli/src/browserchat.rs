@@ -4953,10 +4953,7 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                     &mut s,
                     "200 OK",
                     json,
-                    &format!(
-                        "{{\"path\":{}}}",
-                        kern_common::json_str(&path.to_string_lossy())
-                    ),
+                    &format!("{{\"path\":{}}}", kern_common::json_str(&shown_path(&path))),
                 ),
                 Err(e) => respond(&mut s, "500 Internal Server Error", json, &error_json(&e)),
             }

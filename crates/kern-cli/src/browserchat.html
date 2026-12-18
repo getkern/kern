@@ -2646,7 +2646,18 @@ async function drawDownloads() {
   $("dlOff").textContent = dir ? "Turn off" : "Turn on";
   $("dlOpen").hidden = !dir;
 }
-$("dlOpen").onclick = () => api("/api/downloads/open", {});
+// "Open the folder", and what happened, said under the button (MEASURED 18/12: pressed, it said
+// nothing, and on a computer that could not open it nothing at all happened).
+async function openDownloads(say) {
+  const r = await api("/api/downloads/open", {});
+  const d = await api("/api/downloads");
+  const dir = (d.ok && d.data.dir) || "";
+  if (r.ok && r.data.opened) say("📂 " + trWord("Opened:") + " " + dir);
+  else if (r.ok) say("📂 " + trWord("It does not open from here; the folder is:") + " " + dir);
+  else if (r.status === 409) say("⚠️ " + trWord("Saving downloads is off: press") + " «" + trWord("Turn on") + "».");
+  else say("⚠️ " + ((r.data && r.data.error) || r.status));
+}
+$("dlOpen").onclick = () => openDownloads((t) => { $("dlBox").textContent = t; });
 $("dlSave").onclick = async () => {
   let v = $("dlPath").value.trim();
   // A Windows folder (C:\Users\...) as kern reaches it from WSL (/mnt/c/Users/...).
@@ -2695,12 +2706,12 @@ async function soundLink() {
         downloads.delete(d.params.guid);
         api("/api/download", { guid: d.params.guid, name }).then((r) => {
           if (r.ok) {
-            const el = add("think idle", "⬇ Saved: " + r.data.path + " ");
+            const el = add("think idle", "⬇ " + trWord("Saved:") + " " + r.data.path + " ");
             const b = document.createElement("a");
-            b.href = "#"; b.textContent = "open the folder";
-            b.onclick = (e) => { e.preventDefault(); api("/api/downloads/open", {}); };
+            b.href = "#"; b.textContent = trWord("open the folder");
+            b.onclick = (e) => { e.preventDefault(); openDownloads((t) => add("think idle", t)); };
             el.appendChild(b);
-          } else add("err", "⬇ " + name + " was downloaded but not saved here: " + (r.data.error || r.status));
+          } else add("err", "⬇ " + name + " " + trWord("was downloaded but not saved here:") + " " + (r.data.error || r.status));
         });
       }
     }
