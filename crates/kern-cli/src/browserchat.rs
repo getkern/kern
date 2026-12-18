@@ -629,9 +629,15 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     // and the commands that show it.
     println!("kern runs apps and AI agents in isolated sandboxes: https://getkern.dev");
     println!("Sandbox: {CHAT_BROWSER} (the browser the AI drives runs in it, apart from your files and sessions)");
-    println!("  kern ps              lists it");
-    println!("  kern top             shows it live");
-    println!("  kern logs {CHAT_BROWSER}  its log");
+    // Aligned by width, not by spaces in the text (the same output; scripts/flat-continuation.py).
+    let logs = format!("kern logs {CHAT_BROWSER}");
+    for (cmd, what) in [
+        ("kern ps", "lists it"),
+        ("kern top", "shows it live"),
+        (logs.as_str(), "its log"),
+    ] {
+        println!("  {cmd:<20} {what}");
+    }
     println!("Ctrl-C (or ⏻ in its panel) closes it.");
     let _ = std::io::stdout().flush();
     if !open_chat_window(&url) && !crate::browsercli::open_in_browser(&url) {
