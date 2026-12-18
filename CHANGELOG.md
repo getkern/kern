@@ -19,13 +19,35 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
-## v0.63.7 - 2026-12-17
+## v0.63.7 - 2026-12-18
 
-Kern Browser starts in sight and lighter: the first download shows its progress and is 293 MB instead
-of 365 MB, `--open` puts the browser's screen in your own browser, and one example gives you a chat
-to tell an agent what to do while you watch.
+Kern Browser becomes one window you can talk to: an isolated browser and a chat that drives it with
+the AI you choose (Claude Code with your subscription, an online model with your key, or a model on
+this computer), by voice or by text, in eight languages. It starts in sight and lighter: the first
+download shows its progress and is 293 MB instead of 365 MB.
 
 ### Added
+
+- **`kern browser` with no name opens one window: the browser and a chat.** Settings choose who
+  drives it: Claude Code with your Claude plan (no key, the browser's tools only), Claude, OpenAI,
+  Gemini, OpenRouter or Z.ai with your key, or a model on this computer (Ollama, LM Studio,
+  llama-server). Effort (Low to Max) is chosen by you for the models that take one.
+- **Voice.** Push to talk by default (Ctrl+Space, or a shortcut of your own), or a hands-free
+  conversation. Speech to text on this computer with Parakeet (or Whisper for other languages),
+  downloaded only when asked and checked byte for byte, or through an online service. "Stop" and its
+  words in several languages stop the reading at once and keep a command said with them ("stop, go
+  to the sudoku"); the answer's own echo or a cough does not stop it. The voice that reads the
+  answers is chosen, and this computer's voice has its own list and speed.
+- **The page in eight languages, switched live:** English, Italian, Spanish, French, German,
+  Portuguese, Japanese and Chinese.
+- **A model on this computer, step by step, inside Settings.** It sees whether Ollama is installed
+  and running (on Windows and on a Mac too, where kern runs in WSL or its VM), suggests models that
+  fit the graphics card it finds, downloads them with their progress and goes on by itself when the
+  connection drops, and lists yours newest first with the one in use marked.
+- **Downloads reach this computer.** A file downloaded in the isolated browser is copied to
+  `~/Downloads/Kern Browser` (on a Mac, the Mac's own); `--downloads DIR|off` chooses.
+- **The chat floats over the browser** as an island you can move, dock and resize (never smaller
+  than what it holds), also in full screen.
 
 - **`kern browser NAME --open`.** Starts the browser with its desktop and opens that page in your
   own browser (`xdg-open`, or `wslview` / `explorer.exe` under WSL), so there is no link to copy.
@@ -47,6 +69,16 @@ to tell an agent what to do while you watch.
 
 ### Fixed
 
+- **A model that does not see the screen is told where it is.** After every action it read "a page
+  that is loading", never the address or the title; it now gets both, is told when a page is mostly a
+  game's canvas or a video, and a run that keeps searching in other words stops at the fifth search.
+- **The browser follows this computer to a new network.** Left open while the computer moved from
+  one network to another, it kept the old resolvers and no site opened; it now takes the new ones.
+- **On Windows the chat opens as a maximized window of Chrome or Edge**, not in half the screen.
+- **On a Mac the start line says to open the link**: kern runs in its VM, which cannot open the
+  Mac's browser.
+- **The agent gets the browser's tools only**: Playwright's tool that runs code on this computer is
+  refused.
 - **The Python and Node packages use your installed kern when it is not older than theirs.** They
   took the kern they carry first, so with a newer kern installed an example fetched a second browser
   image of the older release. `KERN_BIN` still forces any binary.
