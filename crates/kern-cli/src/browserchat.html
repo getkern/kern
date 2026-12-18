@@ -291,6 +291,9 @@
   .vo.d-right { left: auto; right: 12px; top: 12px; bottom: 12px; transform: none; width: min(420px, 40%); }
   .vo.free { transform: none; right: auto; bottom: auto; }
   .vo.d-right #log, .vo.free #log { flex: 1 1 auto; max-height: none; min-height: 40px; }
+  /* Never lower than what it holds (its owner, 18/12: with the icons on their own row, a size saved
+     before left them under the island's edge): a size chosen by hand only gives the history more. */
+  .vo.free, .vo.d-right { min-height: min-content; }
   .vo.tucked.d-bl, .vo.tucked.d-br, .vo.tucked.d-top, .vo.tucked.d-right, .vo.tucked.free { transform: none; }
   .vo.moving { transition: none; user-select: none; }
   .vmove, .vdock { position: absolute; top: 4px; background: none; border: 0; color: #9fb0c8; font-size: 15px; cursor: pointer; padding: 2px 6px; }
