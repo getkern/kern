@@ -3207,7 +3207,10 @@ async function bargeIn() {
       if (intent.stop) {
         // Decided here, at once, in any of the six languages; a command with it is sent. The
         // next recording starts with these seconds of sound: a command said right after the stop
-        // word ("basta basta, vai al sudoku") is heard whole (MEASURED 18/12: it was lost).
+        // word ("basta basta, vai al sudoku") is heard whole (MEASURED 18/12: it was lost). What
+        // follows the stop word is a command only if it is not the reading's own echo (MEASURED
+        // 18/12: "stop" over the reading sent "È però ancora piccolo").
+        if (intent.rest && (plainEcho(intent.rest, reading) || isEcho(intent.rest, reading) || wordsOfReading(intent.rest, reading))) intent.rest = "";
         window.__lastJudge = "stop word" + (intent.rest ? " + command" : "");
         end();
         hush();
@@ -3319,6 +3322,12 @@ function stopIntent(heard, reading) {
     return others.length ? { stop: true, rest: String(heard).trim() } : { stop: true, rest: "" };
   }
   return { stop: isStopWords(heard), rest: "" };
+}
+// Whether most words of a fragment (3 or more letters) are in the text being read.
+function wordsOfReading(t, reading) {
+  const words = (x) => String(x).toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter((w) => w.length >= 3);
+  const h = words(t), own = new Set(words(reading));
+  return h.length > 0 && h.filter((w) => own.has(w)).length / h.length >= 0.6;
 }
 // Plainly the answer's own echo: nearly all its words are the answer's (then nobody is asked).
 function plainEcho(heard, said) {

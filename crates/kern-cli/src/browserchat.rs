@@ -2243,6 +2243,12 @@ fn speak_openrouter(key: &str, model: &str, text: &str) -> Result<(Vec<String>, 
 /// How far the words a voice has spoken so far (`said`, complete words only) are from `reference`:
 /// `(from its best-matching start, from all of it)`, in words (edit distance).
 fn reading_distance(reference: &[String], said: &[String]) -> (usize, usize) {
+    let (best, all, _) = reading_progress(reference, said);
+    (best, all)
+}
+
+/// [`reading_distance`] and how many of the reference's words its best-matching start has.
+fn reading_progress(reference: &[String], said: &[String]) -> (usize, usize, usize) {
     let n = reference.len();
     // dist[j]: edit distance between `said` (so far) and the reference's first j words.
     let mut dist: Vec<usize> = (0..=n).collect();
@@ -2260,7 +2266,25 @@ fn reading_distance(reference: &[String], said: &[String]) -> (usize, usize) {
     }
     let best = dist.iter().copied().min().unwrap_or(usize::MAX);
     let all = dist.last().copied().unwrap_or(usize::MAX);
-    (best, all)
+    let upto = dist.iter().position(|d| *d == best).unwrap_or(0);
+    (best, all, upto)
+}
+
+/// What is left of `text` after its first `n` spoken words (see [`spoken_word_list`]).
+fn text_after_words(text: &str, n: usize) -> &str {
+    let mut seen = 0;
+    let mut in_word = false;
+    for (i, c) in text.char_indices() {
+        let w = c.is_alphanumeric();
+        if in_word && !w {
+            seen += 1;
+            if seen == n {
+                return text.get(i..).unwrap_or_default().trim_start_matches(|c: char| !c.is_alphanumeric());
+            }
+        }
+        in_word = w;
+    }
+    ""
 }
 
 /// `(agrees, covers)`: the words spoken so far differ from the start of `reference` by at most 1
@@ -2299,6 +2323,8 @@ enum Streamed {
     WrongUnheard(String),
     /// It went wrong after some audio was sent.
     WrongHeard,
+    /// It stopped early, right so far: the first `n` words were read (and sent).
+    StoppedAt(usize),
 }
 
 /// `text` read by OpenRouter's voice, its audio handed to `send` as it comes, as JSON lines
@@ -2388,6 +2414,19 @@ fn stream_openrouter_once(
     let words = complete_words(&said, true);
     let (ok, covers) = reading_agrees(&reference, &words);
     let why = format!("it said: {}", clip(&said));
+    // MEASURED 18/12: a voice model now and then stops halfway through a long line of verse
+    // ("...che da tanta parte dell'"). What it read was right: it is kept, and the rest is read.
+    if agrees && ok && !covers && !words.is_empty() {
+        for p in pending.drain(..) {
+            if !send(&format!("{{\"pcm\":\"{p}\"}}")) {
+                return Ok(Streamed::Gone);
+            }
+        }
+        let (_, _, upto) = reading_progress(&reference, &words);
+        if upto > 0 && upto < reference.len() {
+            return Ok(Streamed::StoppedAt(upto));
+        }
+    }
     if !agrees || !ok || !covers {
         return Ok(if sent { Streamed::WrongHeard } else { Streamed::WrongUnheard(why) });
     }
@@ -2415,7 +2454,8 @@ fn stream_openrouter(
     }
     let mut last = String::new();
     let mut unreachable = false;
-    for attempt in 0..3 {
+    let mut text = text;
+    for attempt in 0..4 {
         // A failed call (network, the service busy) is tried again with the same voice.
         let streamed = match stream_openrouter_once(key, model, text, send) {
             Ok(s) => s,
@@ -2431,6 +2471,13 @@ fn stream_openrouter(
             Streamed::WrongUnheard(why) => {
                 last = why;
                 unreachable = false;
+            }
+            Streamed::StoppedAt(n) => {
+                let rest = text_after_words(text, n);
+                if rest.trim().is_empty() {
+                    return Ok(());
+                }
+                text = rest;
             }
             Streamed::WrongHeard => {
                 if !send("{\"restart\":true}") {
@@ -3819,6 +3866,24 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 None => respond(&mut s, "409 Conflict", json, &error_json("downloads are off")),
             }
         }
+        // A voice decision taken in the page (what was heard over the reading, what it did, how
+        // long it took), kept on this computer only, to learn from real rooms.
+        ("POST", "/api/voicelog") if header_ok => {
+            if let Some(path) = crate::kern_xdg_root("XDG_CACHE_HOME", ".cache").map(|d| d.join("browser-voice.log")) {
+                // At most about 1 MB: the older half goes.
+                if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_000_000) {
+                    let _ = std::fs::rename(&path, path.with_extension("log.1"));
+                }
+                let line: String = String::from_utf8_lossy(&req.body).chars().filter(|c| *c != '\n').take(2000).collect();
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                    let _ = writeln!(f, "{stamp} {line}");
+                }
+            }
+            respond(&mut s, "200 OK", json, "{\"ok\":true}")
+        }
         // Heard while an answer was read aloud: stop, the person's own words, or nothing.
         ("POST", "/api/heard") if header_ok => {
             let body = String::from_utf8_lossy(&req.body).to_string();
@@ -4510,6 +4575,16 @@ mod tests {
         assert!(save_download("{}", "../../x", "a").is_err());
         assert_eq!(downloads_dir("{\"downloads\":\"off\"}"), None);
         assert_eq!(downloads_dir("{\"downloads\":\"/srv/dl\"}"), Some(std::path::PathBuf::from("/srv/dl")));
+    }
+
+    #[test]
+    fn a_reading_that_stops_early_goes_on_from_there() {
+        let t = "Sempre caro mi fu quest'ermo colle, e questa siepe, che da tanta parte dell'ultimo orizzonte il guardo esclude.";
+        let r = spoken_word_list(t);
+        let said = spoken_word_list("Sempre caro mi fu quest'ermo colle, e questa siepe, che da tanta parte dell'");
+        let (_, _, upto) = reading_progress(&r, &said);
+        assert_eq!(text_after_words(t, upto), "ultimo orizzonte il guardo esclude.");
+        assert_eq!(text_after_words("Ecco.", 1), "");
     }
 
     #[test]
