@@ -1962,13 +1962,14 @@ async function openSwitcher() {
   const d = r.data;
   drawSwitchVoice(d);
   const items = [];
-  for (const m of d.local || []) items.push(["🖥 On this computer · free, private, nothing leaves it", m.label.split(",")[0], m.vision ? "sees the screen" : "reads the page", { provider: "local", model: m.model, base: m.base }]);
   if (d.claudeCode) {
     items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Fable 5.2", "Anthropic's most capable · effort medium · sees the screen", { provider: "claudecode", model: "claude-fable-5-2" }]);
     items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Opus 5.5", "very capable · effort medium · sees the screen", { provider: "claudecode", model: "claude-opus-5-5" }]);
     items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Sonnet 5.5", "quicker, a little less capable · effort medium · sees the screen", { provider: "claudecode", model: "claude-sonnet-5-5" }]);
     items.push(["⭐ Your subscription · Claude Code on this computer, the browser only", "Claude Code · Haiku 5.5", "the quickest · sees the screen", { provider: "claudecode", model: "claude-haiku-5-5" }]);
   }
+  // The subscription first, then this computer, then the online services (its owner, 18/12).
+  for (const m of d.local || []) items.push(["🖥 On this computer · free, private, nothing leaves it", m.label.split(",")[0], m.vision ? "sees the screen" : "reads the page", { provider: "local", model: m.model, base: m.base }]);
   const keyed = { anthropic: ["Claude Opus 5.5 (API)", "claude-opus-5-5"], google: ["Gemini 3.5 flash-lite", "gemini-3.5-flash-lite"],
     openai: ["gpt-4.1-mini", "gpt-4.1-mini"], openrouter: ["OpenRouter · claude-sonnet-5.5", "anthropic/claude-sonnet-5.5"], zai: ["GLM-4.5V", "glm-4.5v"] };
   // OpenRouter: a few strong models that see the screen, from different makers, one click each
@@ -2003,7 +2004,8 @@ async function openSwitcher() {
     if (g === LOCAL) addLink("＋ " + trWord("Add a model on this computer"), openLmWiz);
     if (g === ONLINE) addLink("＋ " + trWord("Add an online AI with your key"), () => tab("set"));
   };
-  if (!items.some((it) => it[0] === LOCAL)) items.unshift([LOCAL, null]);
+  // No model here yet: the group still shows, after the subscription, with its "+ Add".
+  if (!items.some((it) => it[0] === LOCAL)) items.splice(items.filter((it) => it[3] && it[3].provider === "claudecode").length, 0, [LOCAL, null]);
   let group = "";
   for (const [title, name, note, body] of items) {
     if (title !== group) {
