@@ -1,0 +1,205 @@
+//! `kern browser` from Windows: the page opened in Windows' own browser, and Kern Browser in the
+//! Start menu. kern itself runs in WSL, whose distro has Windows interop turned off on purpose (a box
+//! must not start Windows programs), so it cannot open a Windows browser or make a shortcut: this
+//! bridge does both, on the Windows side (its owner, 18/12: "an icon on every system", and on
+//! Windows 11 nothing opened by itself).
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+/// `kern browser` with no browser name: the one-window chat (its flags may follow).
+pub fn is_chat(args: &[String]) -> bool {
+    args.first().map(String::as_str) == Some("browser")
+        && args
+            .get(1)
+            .is_none_or(|a| a.starts_with("--") && a != "--help" && a != "--launcher")
+}
+
+/// The icon, the same picture as on Linux and the Mac: PNG images in an .ico.
+fn ico_bytes() -> Vec<u8> {
+    let imgs: [(u8, &[u8]); 4] = [
+        (
+            0,
+            include_bytes!("../../../assets/brand/browser-icon/kern-browser-256.png"),
+        ),
+        (
+            48,
+            include_bytes!("../../../assets/brand/browser-icon/kern-browser-48.png"),
+        ),
+        (
+            32,
+            include_bytes!("../../../assets/brand/browser-icon/kern-browser-32.png"),
+        ),
+        (
+            16,
+            include_bytes!("../../../assets/brand/browser-icon/kern-browser-16.png"),
+        ),
+    ];
+    let mut out = vec![0, 0, 1, 0, imgs.len() as u8, 0];
+    let mut offset = 6 + 16 * imgs.len();
+    for (side, png) in imgs {
+        out.extend_from_slice(&[side, side, 0, 0, 1, 0, 32, 0]);
+        out.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(offset as u32).to_le_bytes());
+        offset += png.len();
+    }
+    for (_, png) in imgs {
+        out.extend_from_slice(png);
+    }
+    out
+}
+
+fn env_path(k: &str) -> Option<PathBuf> {
+    std::env::var_os(k)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// "Kern Browser" in this person's Start menu, starting this kern.exe with `browser`, with its icon.
+/// Made once (again when it is gone); through Windows' PowerShell. True when it is there.
+pub fn ensure_shortcut() -> bool {
+    let (Some(appdata), Ok(exe)) = (env_path("APPDATA"), std::env::current_exe()) else {
+        return false;
+    };
+    let lnk = appdata.join(r"Microsoft\Windows\Start Menu\Programs\Kern Browser.lnk");
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    let ico = dir.join("kern-browser.ico");
+    let want = ico_bytes();
+    let ico_ok = std::fs::read(&ico).is_ok_and(|b| b == want);
+    if lnk.is_file() && ico_ok {
+        return true;
+    }
+    if !ico_ok && std::fs::write(&ico, &want).is_err() {
+        return false;
+    }
+    let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
+    let script = format!(
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.Arguments='browser';\
+         $s.IconLocation='{}';$s.WindowStyle=7;$s.Description='An isolated browser and an AI that drives it';$s.Save()",
+        q(&lnk),
+        q(&exe),
+        q(&ico)
+    );
+    let ran = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    ran && lnk.is_file()
+}
+
+/// The page's link in a line kern prints (`http://127.0.0.1:PORT/?t=TOKEN`).
+pub fn page_link(line: &str) -> Option<&str> {
+    let start = line.find("http://127.0.0.1:")?;
+    let rest = &line[start..];
+    let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
+    let url = &rest[..end];
+    url.contains("/?t=").then_some(url)
+}
+
+/// Windows' Chrome, else Edge (on every Windows 11), as an app window, maximized; else the default
+/// browser.
+fn open_page(url: &str) {
+    let mut places: Vec<PathBuf> = Vec::new();
+    for (var, rel) in [
+        ("ProgramFiles", r"Google\Chrome\Application\chrome.exe"),
+        ("ProgramFiles(x86)", r"Google\Chrome\Application\chrome.exe"),
+        ("LOCALAPPDATA", r"Google\Chrome\Application\chrome.exe"),
+        (
+            "ProgramFiles(x86)",
+            r"Microsoft\Edge\Application\msedge.exe",
+        ),
+        ("ProgramFiles", r"Microsoft\Edge\Application\msedge.exe"),
+    ] {
+        if let Some(base) = env_path(var) {
+            places.push(base.join(rel));
+        }
+    }
+    for p in places.iter().filter(|p| p.is_file()) {
+        let started = Command::new(p)
+            .arg(format!("--app={url}"))
+            .arg("--start-maximized")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok();
+        if started {
+            return;
+        }
+    }
+    let _ = Command::new("cmd.exe")
+        .args(["/c", "start", "", url])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+/// Forward `kern browser` to WSL like any command, reading its output on the way: each line is
+/// printed as it comes, and the first link to the page is opened here. The exit code is kern's.
+pub fn forward_chat(wsl_argv: &[String]) -> std::io::Result<std::process::ExitStatus> {
+    std::thread::spawn(ensure_shortcut);
+    let mut child = Command::new("wsl.exe")
+        .args(wsl_argv)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    if let Some(out) = child.stdout.take() {
+        let mut opened = false;
+        let mut stdout = std::io::stdout();
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            let _ = writeln!(stdout, "{line}");
+            let _ = stdout.flush();
+            if !opened {
+                if let Some(url) = page_link(&line) {
+                    opened = true;
+                    open_page(url);
+                }
+            }
+        }
+    }
+    child.wait()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn only_the_chat_form_is_the_chat() {
+        assert!(is_chat(&a(&["browser"])));
+        assert!(is_chat(&a(&["browser", "--downloads", "off"])));
+        assert!(!is_chat(&a(&["browser", "mybox"])));
+        assert!(!is_chat(&a(&["browser", "--help"])));
+        assert!(!is_chat(&a(&["run", "alpine"])));
+    }
+
+    #[test]
+    fn the_page_link_is_found_in_kerns_lines() {
+        assert_eq!(
+            page_link("Kern Browser opens in your browser: http://127.0.0.1:47807/?t=ab12"),
+            Some("http://127.0.0.1:47807/?t=ab12")
+        );
+        assert_eq!(page_link("kern ps lists it"), None);
+        assert_eq!(page_link("desktop at http://127.0.0.1:6080/vnc.html"), None);
+    }
+
+    #[test]
+    fn the_icon_is_an_ico_of_pngs() {
+        let ico = ico_bytes();
+        assert_eq!(&ico[..6], &[0, 0, 1, 0, 4, 0]);
+        let first = u32::from_le_bytes([ico[18], ico[19], ico[20], ico[21]]) as usize;
+        assert_eq!(&ico[first..first + 4], b"\x89PNG");
+    }
+}

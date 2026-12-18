@@ -16,6 +16,8 @@ mod npipe;
 mod selfupdate;
 mod uninstall;
 
+mod browserwin;
+
 use std::env;
 use std::fs;
 use std::io::IsTerminal;
@@ -1448,6 +1450,17 @@ fn main() {
     if let Some(action) = parse_proxy(&args) {
         exit(run_proxy(&args, action));
     }
+    // `kern browser --launcher` from Windows: Kern Browser in the Start menu, made here.
+    if args.first().map(String::as_str) == Some("browser")
+        && args.get(1).map(String::as_str) == Some("--launcher")
+    {
+        if browserwin::ensure_shortcut() {
+            println!("Kern Browser is in the Start menu: next time, just click its icon.");
+            exit(0);
+        }
+        eprintln!("kern: the Start menu shortcut could not be made (PowerShell did not make it)");
+        exit(1);
+    }
     exit(forward_to_kern(&args, is_plain_doctor(&args)));
 }
 
@@ -1492,7 +1505,12 @@ fn forward_to_kern(args: &[String], doctor: bool) -> i32 {
             hint_9p_once();
         }
 
-        match forward(&target, &translated) {
+        let forwarded = if browserwin::is_chat(args) {
+            browserwin::forward_chat(&forward_argv(&target, &translated))
+        } else {
+            forward(&target, &translated)
+        };
+        match forwarded {
             // wsl.exe itself failed (code -1 = 0xFFFFFFFF - kern's own exits are 0-255): if the
             // distro came from OUR cache it may have been unregistered → clear + one fresh retry.
             Ok(s) if s.code() == Some(-1) && target.from_cache && attempt == 0 => {
