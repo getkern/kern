@@ -1028,7 +1028,7 @@ app=$(cd "$(dirname "$0")/../.." && pwd)
 # A LAUNCHD JOB OF ITS OWN: macOS ends what an app started when the app ends, nohup and setsid
 # included (MEASURED 18/12: "ended by SIGTERM" seconds, then minutes, after the click). Kern Browser
 # already open: this start only gives its page again, and needs no job.
-uid=$(id -u); job=dev.getkern.browser
+uid=$(id -u); job=dev.getkern.browser-chat
 if launchctl print "gui/$uid/$job" 2>/dev/null | grep -q "state = running"; then
   "$kern" browser > "$log" 2>&1 < /dev/null &
   pid=$!
@@ -1102,8 +1102,8 @@ const MAC_RUN_BROWSER: &str = r#"#!/bin/sh
 # without it this job ended at once and Kern Browser never started from the app).
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 "$1" browser > "$2" 2>&1 < /dev/null
-rm -f "$HOME/Library/LaunchAgents/dev.getkern.browser.plist"
-launchctl bootout "gui/$(id -u)/dev.getkern.browser" 2>/dev/null
+rm -f "$HOME/Library/LaunchAgents/dev.getkern.browser-chat.plist"
+launchctl bootout "gui/$(id -u)/dev.getkern.browser-chat" 2>/dev/null
 "#;
 
 /// In the Mac's VM: `~/Applications/Kern Browser.app` in the Mac's own home (mounted writable at
@@ -1152,6 +1152,19 @@ fn install_mac_app(home: &std::path::Path) {
         )
         .is_ok()
         && std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).is_ok();
+    // EXECUTABLE, CHECKED: MEASURED 18/12, once the app was rewritten while it ran and its script
+    // was left without its x bit, and macOS refused it ("Launchd job spawn failed").
+    let runnable = |p: &std::path::Path| {
+        std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    };
+    for _ in 0..3 {
+        if runnable(&script) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755));
+    }
+    let ok = ok && runnable(&script);
     if ok {
         // A new date on the app, so the Finder reads its icon again (it keeps the one it saw first).
         if let Ok(d) = std::fs::File::open(&app) {
