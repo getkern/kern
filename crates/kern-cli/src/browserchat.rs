@@ -444,6 +444,17 @@ fn launcher_kern_ok(entry: &str) -> bool {
     which_kern().is_none_or(|installed| installed == named)
 }
 
+/// Whether an executable `name` is on PATH.
+fn on_path(name: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    env_value("PATH").is_some_and(|path| {
+        path.split(':').filter(|d| d.starts_with('/')).any(|d| {
+            std::fs::metadata(std::path::Path::new(d).join(name))
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+    })
+}
+
 /// `kern` on PATH, when there is one.
 pub(crate) fn which_kern() -> Option<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
@@ -1024,9 +1035,9 @@ pub(crate) fn open_chat_window(url: &str) -> bool {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
-            .is_ok();
-        if started {
+            .spawn();
+        if let Ok(child) = started {
+            crate::browsercli::reap(child);
             return true;
         }
     }
@@ -1315,6 +1326,18 @@ fn json_set(v: &mut kern_common::json::Value, path: &[&str], value: kern_common:
     }
 }
 
+/// Whether process `p` still runs: there, and not a zombie (state `Z`: ended, its parent has not
+/// collected it). FOUND 19/12: the Chrome this process started had ended and was a zombie of it, so
+/// `/proc/PID` stayed, the window was opened with no size, and came up at half the screen.
+fn process_lives(p: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{p}/stat")).is_ok_and(|st| {
+        // The state follows the command's name, which is in parentheses and may hold spaces.
+        st.rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .is_some_and(|state| state != "Z" && state != "X")
+    })
+}
+
 /// Kern Browser's window in its own Chrome profile, where and how big it opens. Chrome keeps an
 /// app window's place under its name ("127.0.0.1_/" split at the dots) but brought back other
 /// bounds from its session files (MEASURED: half the screen, again and again). So every start:
@@ -1334,7 +1357,7 @@ fn window_to_set(dir: &std::path::Path, (mw, mh): (u32, u32)) -> Option<(i64, i6
         // MEASURED by its owner: a Chrome of this profile left running from before (its window
         // closed) took the new window in, at its own old size. The profile is Kern Browser's
         // alone: that Chrome is ended (it saves its state as it goes), then a fresh one starts.
-        if let Some(p) = pid.filter(|p| std::path::Path::new(&format!("/proc/{p}")).exists()) {
+        if let Some(p) = pid.filter(|p| process_lives(*p)) {
             let comm = std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap_or_default();
             if !comm.trim().starts_with("chrom")
                 && !comm.trim().starts_with("msedge")
@@ -1350,12 +1373,12 @@ fn window_to_set(dir: &std::path::Path, (mw, mh): (u32, u32)) -> Option<(i64, i6
                 }
             }
             for _ in 0..30 {
-                if !std::path::Path::new(&format!("/proc/{p}")).exists() {
+                if !process_lives(p) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            if std::path::Path::new(&format!("/proc/{p}")).exists() {
+            if process_lives(p) {
                 return None;
             }
         }
@@ -5181,11 +5204,24 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         }
         // A second start (the desktop's icon clicked again) asks for the window: shown again,
         // with its key, in this process's own browser. Nothing is answered but "ok".
-        // `opened`: whether a window or a browser was started. Over SSH with no desktop nothing
-        // can be (MEASURED 19/12 on the Jetson): the `kern browser` that asked then says the link.
+        // Answered AT ONCE, the window opened after: opening ends a Chrome of this profile still
+        // running and waits up to 3 s for it (`window_to_set`), and the `kern browser` asking gave
+        // up after 1 s and opened a second Chrome, which found the first alive and came up with
+        // no size (MEASURED 19/12: the window at half the screen, and the link said on a desktop).
+        // `opened`: whether something can open here: a desktop, and Chrome or xdg-open. Over SSH
+        // with no desktop xdg-open still started (MEASURED on the Jetson); the asking `kern
+        // browser` then says the link.
         ("GET", "/api/reopen") => {
             let url = format!("http://127.0.0.1:{}/?t={}", ctx.port, ctx.token);
-            let opened = open_chat_window(&url) || crate::browsercli::open_in_browser(&url);
+            let desktop = env_value("DISPLAY").is_some() || env_value("WAYLAND_DISPLAY").is_some();
+            let opened = desktop && (chrome_here().is_some() || on_path("xdg-open"));
+            if opened {
+                std::thread::spawn(move || {
+                    if !open_chat_window(&url) {
+                        let _ = crate::browsercli::open_in_browser(&url);
+                    }
+                });
+            }
             respond(
                 &mut s,
                 "200 OK",
@@ -5658,6 +5694,28 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zombie_does_not_count_as_running() {
+        assert!(process_lives(std::process::id()));
+        assert!(!process_lives(u32::MAX >> 1), "no such pid");
+        let child = std::process::Command::new("true")
+            .spawn()
+            .expect("spawn true");
+        let pid = child.id();
+        for _ in 0..200 {
+            if !process_lives(pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "an ended child not waited for is a zombie: still in /proc"
+        );
+        assert!(!process_lives(pid), "and does not live");
+        drop(child);
+    }
 
     #[test]
     fn a_desktop_entry_naming_a_missing_kern_is_made_again() {

@@ -1743,8 +1743,18 @@ pub(crate) fn open_in_browser(url: &str) -> bool {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
+            .map(reap)
             .is_ok()
     })
+}
+
+/// A child nobody waits for, collected when it ends: in a process that lives long (Kern Browser's
+/// service opens a window at every click) each would stay a zombie, and a zombie still has its
+/// `/proc/PID` (see `browserchat::process_lives`).
+pub(crate) fn reap(mut child: std::process::Child) {
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
 }
 
 /// Start the `--close-with` watcher, detached: a session of its own (a signal to the caller's process
