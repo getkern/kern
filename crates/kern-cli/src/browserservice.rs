@@ -23,7 +23,7 @@
 //! (MEASURED 19/12 on Windows 11). So kern.exe keeps one `kern browser __follow` running while Kern
 //! Browser does: it holds the distro up and passes on the folders to open in Explorer ([`follow`]).
 
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 use crate::browserchat;
@@ -48,6 +48,18 @@ const START_WAIT: Duration = Duration::from_secs(600);
 
 /// The last line of the service's start: the first process stops showing lines there.
 const LAST_START_LINE: &str = "closes it.";
+
+/// How often a start looks at the service's log and page. MEASURED 19/12: at 100 ms the window
+/// opened about 90 ms after the page was up; a look is a read of the log's new bytes and one
+/// loopback connection.
+const START_POLL: Duration = Duration::from_millis(10);
+
+/// How often `kern browser stop` looks whether everything ended. MEASURED 19/12: at 200 ms it
+/// returned at 602 ms for an end done at 482-495 ms.
+const STOP_POLL: Duration = Duration::from_millis(20);
+
+/// How often `kern browser __follow` looks for folders to open and for Kern Browser's end.
+const FOLLOW_POLL: Duration = Duration::from_millis(200);
 
 fn cache_file(name: &str) -> Option<std::path::PathBuf> {
     crate::kern_xdg_root("XDG_CACHE_HOME", ".cache").map(|d| d.join(name))
@@ -120,7 +132,8 @@ fn lock() -> Option<std::fs::File> {
         .write(true)
         .open(path)
         .ok()?;
-    // SAFETY: flock(2) on a descriptor this function owns, kept open by the returned file.
+    // SAFETY: flock(2) takes a descriptor and flags, no pointer: nothing is read or written in this
+    // process's memory. The descriptor is `f`'s, open for this whole call and returned with it.
     let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
     (r == 0).then_some(f)
 }
@@ -163,7 +176,7 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         show(&url, port, true);
         return Ok(0);
     }
-    start(v)
+    start()
 }
 
 /// The page of a running Kern Browser, shown as each system needs: on a Mac and on Windows a line
@@ -174,17 +187,15 @@ fn show(url: &str, port: u16, already: bool) {
         "mac" | "windows" if !already => {}
         "mac" => println!("Open Kern Browser on your Mac (Cmd+double-click): {url}"),
         "windows" => println!("Kern Browser opens in your browser: {url}"),
-        _ if already => {
-            if crate::browsercli::http_get(port, "/api/reopen").is_some() {
-                println!("Kern Browser is already running: its window is shown again.");
-            } else {
-                println!("Kern Browser is already running: {url}");
-            }
-        }
         // The window opened BY KERN BROWSER (its `/api/reopen`), not by this process: one opened
         // from a terminal is in the terminal's process group, and closing the terminal ended it
         // (MEASURED 19/12: the page's Chrome window gone with the terminal, Kern Browser alive).
-        _ if crate::browsercli::http_get(port, "/api/reopen").is_some() => {}
+        _ if crate::browsercli::http_get(port, "/api/reopen").is_some() => {
+            if already {
+                println!("Kern Browser is already running: its window is shown again.");
+            }
+        }
+        _ if already => println!("Kern Browser is already running: {url}"),
         _ => {
             if !browserchat::open_chat_window(url) && !crate::browsercli::open_in_browser(url) {
                 eprintln!("kern: could not open a browser here; open the link above");
@@ -210,23 +221,11 @@ fn own_scope() -> Option<std::path::PathBuf> {
     }
     let desktop =
         crate::global_env("DISPLAY").is_some() || crate::global_env("WAYLAND_DISPLAY").is_some();
-    // SAFETY: getuid(2) cannot fail and touches no memory.
-    let uid = unsafe { libc::getuid() };
-    let lingers = std::fs::read_to_string("/etc/passwd")
-        .ok()
-        .and_then(|t| {
-            t.lines().find_map(|l| {
-                let f: Vec<&str> = l.split(':').collect();
-                (f.get(2) == Some(&uid.to_string().as_str()))
-                    .then(|| f.first().map(|n| (*n).to_string()))
-                    .flatten()
-            })
-        })
-        .is_some_and(|name| {
-            std::path::Path::new("/var/lib/systemd/linger")
-                .join(name)
-                .exists()
-        });
+    let lingers = user_name().is_some_and(|name| {
+        std::path::Path::new("/var/lib/systemd/linger")
+            .join(name)
+            .exists()
+    });
     if !desktop && !lingers {
         return None;
     }
@@ -236,9 +235,21 @@ fn own_scope() -> Option<std::path::PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// This user's name, from /etc/passwd (systemd names its lingering users there by name).
+fn user_name() -> Option<String> {
+    // SAFETY: getuid(2) takes no argument, cannot fail and touches no memory of this process.
+    let uid = unsafe { libc::getuid() }.to_string();
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    passwd.lines().find_map(|l| {
+        let mut f = l.split(':');
+        let name = f.next()?;
+        (f.nth(1)? == uid).then(|| name.to_string())
+    })
+}
+
 /// No Kern Browser runs: start its supervisor, detached, show the service's start as it comes, and
 /// open the page once it answers.
-fn start(_v: &crate::browsercli::Verb) -> Result<i32, Error> {
+fn start() -> Result<i32, Error> {
     use std::os::unix::process::CommandExt;
     let log = log_path().ok_or_else(|| Error::Sandbox("browser: no home directory".into()))?;
     if let Some(dir) = log.parent() {
@@ -275,8 +286,10 @@ fn start(_v: &crate::browsercli::Verb) -> Result<i32, Error> {
         .stdin(std::process::Stdio::null())
         .stdout(out)
         .stderr(err);
-    // SAFETY: setsid(2) is async-signal-safe and touches no memory: the supervisor leaves this
-    // terminal's session, so closing the terminal (SIGHUP) or a Ctrl-C there does not reach it.
+    // SAFETY: the closure runs in the child between fork and exec, where only async-signal-safe
+    // calls are allowed: setsid(2) is one, takes no pointer and touches no memory; the error is
+    // built from errno only. The supervisor leaves this terminal's session, so closing the terminal
+    // (SIGHUP) or a Ctrl-C there does not reach it.
     unsafe {
         cmd.pre_exec(|| {
             if libc::setsid() < 0 {
@@ -289,28 +302,17 @@ fn start(_v: &crate::browsercli::Verb) -> Result<i32, Error> {
         .spawn()
         .map_err(|e| Error::Sandbox(format!("browser: starting Kern Browser: {e}")))?;
     let t0 = Instant::now();
-    let mut shown = 0usize;
+    let mut lines = LogTail::new(&log);
     let mut url_at: Option<Instant> = None;
     let mut done = false;
     loop {
         // The service's lines as they come (its image pulled the first time, its link, where its
         // downloads go): what `kern browser` said before, said here too.
-        if let Ok(text) = std::fs::read_to_string(&log) {
-            let lines: Vec<&str> = text.lines().collect();
-            let complete = if text.ends_with('\n') {
-                lines.len()
-            } else {
-                lines.len().saturating_sub(1)
-            };
-            for line in lines.iter().take(complete).skip(shown) {
-                println!("{line}");
-                if line.ends_with(LAST_START_LINE) {
-                    done = true;
-                }
-            }
-            shown = shown.max(complete);
-            let _ = std::io::stdout().flush();
+        for line in lines.complete_lines() {
+            println!("{line}");
+            done |= line.ends_with(LAST_START_LINE);
         }
+        let _ = std::io::stdout().flush();
         if url_at.is_none() && running().is_some() {
             url_at = Some(Instant::now());
         }
@@ -320,7 +322,7 @@ fn start(_v: &crate::browsercli::Verb) -> Result<i32, Error> {
         if let Ok(Some(status)) = sup.try_wait() {
             eprintln!(
                 "kern: Kern Browser ended while starting ({status}); its log: {}",
-                log.display()
+                shown_log()
             );
             return Ok(1);
         }
@@ -328,21 +330,63 @@ fn start(_v: &crate::browsercli::Verb) -> Result<i32, Error> {
             eprintln!(
                 "kern: Kern Browser did not answer in {} s; its log: {}",
                 START_WAIT.as_secs(),
-                log.display()
+                shown_log()
             );
             return Ok(1);
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(START_POLL);
     }
     let Some((url, port, _)) = running() else {
         eprintln!(
             "kern: Kern Browser stopped answering; its log: {}",
-            log.display()
+            shown_log()
         );
         return Ok(1);
     };
     show(&url, port, false);
     Ok(0)
+}
+
+/// The lines a file gains, read from where the last look ended: a start shows the service's log
+/// as it grows, and kern.exe's `__follow` reads the folders asked for.
+struct LogTail {
+    path: std::path::PathBuf,
+    at: u64,
+    partial: String,
+}
+
+impl LogTail {
+    fn new(path: &std::path::Path) -> Self {
+        LogTail {
+            path: path.to_path_buf(),
+            at: 0,
+            partial: String::new(),
+        }
+    }
+
+    /// The lines completed since the last look; a file cut shorter is read again from its start.
+    fn complete_lines(&mut self) -> Vec<String> {
+        use std::io::Seek;
+        let Ok(mut f) = std::fs::File::open(&self.path) else {
+            return Vec::new();
+        };
+        if f.metadata().is_ok_and(|m| m.len() < self.at) {
+            self.at = 0;
+            self.partial.clear();
+        }
+        let mut new = Vec::new();
+        if f.seek(std::io::SeekFrom::Start(self.at)).is_err() || f.read_to_end(&mut new).is_err() {
+            return Vec::new();
+        }
+        self.at = self.at.saturating_add(new.len() as u64);
+        self.partial.push_str(&String::from_utf8_lossy(&new));
+        let Some(end) = self.partial.rfind('\n') else {
+            return Vec::new();
+        };
+        let rest = self.partial.split_off(end + 1);
+        let done = std::mem::replace(&mut self.partial, rest);
+        done.lines().map(str::to_string).collect()
+    }
 }
 
 /// The supervisor: the service started, and again when it ends by itself. Its exit code: 0 when
@@ -432,13 +476,14 @@ pub fn stop() -> Result<i32, Error> {
     while t0.elapsed() < Duration::from_secs(20) {
         let page = running().is_some();
         let boxed = crate::registry::find(browserchat::CHAT_BROWSER).is_some();
-        // SAFETY: kill(2) with signal 0 only asks whether the pid exists.
+        // SAFETY: kill(2) takes a pid and a signal, no pointer; signal 0 sends nothing and only
+        // asks whether the pid exists. A pid reused meanwhile is told apart by `is_supervisor`.
         let sup_alive = sup.is_some_and(|p| unsafe { libc::kill(p, 0) } == 0 && is_supervisor(p));
         if !page && !boxed && !sup_alive {
             println!("Kern Browser stopped.");
             return Ok(0);
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(STOP_POLL);
     }
     eprintln!(
         "kern: Kern Browser is still ending after 20 s; its log: {}",
@@ -455,6 +500,7 @@ fn is_supervisor(p: i32) -> bool {
     })
 }
 
+/// The log, as said in a message.
 fn shown_log() -> String {
     log_path().map_or_else(
         || "~/.cache/kern/browser-service.log".into(),
@@ -481,41 +527,72 @@ pub fn follow() -> i32 {
     }) else {
         return 1;
     };
-    // SAFETY: flock(2) on a descriptor owned by `lock`, which lives until this function returns.
+    // SAFETY: flock(2) takes a descriptor and flags, no pointer: nothing is read or written in this
+    // process's memory. The descriptor is `lock`'s, which lives until this function returns.
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return 0;
     }
     // Only what is asked from now on.
     let _ = std::fs::write(&req, "");
-    let mut at = 0u64;
+    let mut asked = LogTail::new(&req);
     let mut gone = 0u32;
     loop {
-        if let Ok(f) = std::fs::File::open(&req) {
-            let len = f.metadata().map_or(0, |m| m.len());
-            if len < at {
-                at = 0;
-            }
-            let mut r = std::io::BufReader::new(f);
-            if std::io::Seek::seek(&mut r, std::io::SeekFrom::Start(at)).is_ok() {
-                let mut line = String::new();
-                while r.read_line(&mut line).is_ok_and(|n| n > 0) {
-                    if !line.ends_with('\n') {
-                        break;
-                    }
-                    at += line.len() as u64;
-                    let dir = line.trim_end();
-                    if !dir.is_empty() {
-                        println!("kern: open folder {dir}");
-                        let _ = std::io::stdout().flush();
-                    }
-                    line.clear();
-                }
+        for dir in asked.complete_lines() {
+            let dir = dir.trim_end();
+            if !dir.is_empty() {
+                println!("kern: open folder {dir}");
             }
         }
+        let _ = std::io::stdout().flush();
+        // Three looks in a row with no answer: a moment's hiccup is not an end.
         gone = if running().is_some() { 0 } else { gone + 1 };
         if gone >= 3 {
             return 0;
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(FOLLOW_POLL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("kern-browserservice-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir.join("log")
+    }
+
+    #[test]
+    fn a_tail_gives_complete_lines_once_and_keeps_a_partial_one() {
+        let p = scratch("partial");
+        std::fs::write(&p, "one\ntw").expect("write");
+        let mut t = LogTail::new(&p);
+        assert_eq!(t.complete_lines(), ["one"]);
+        assert!(t.complete_lines().is_empty(), "nothing new, nothing again");
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&p)
+            .expect("open");
+        f.write_all(b"o\nthree\n").expect("append");
+        assert_eq!(t.complete_lines(), ["two", "three"]);
+    }
+
+    #[test]
+    fn a_tail_reads_a_file_cut_shorter_from_its_start() {
+        let p = scratch("cut");
+        std::fs::write(&p, "a long first line\n").expect("write");
+        let mut t = LogTail::new(&p);
+        assert_eq!(t.complete_lines(), ["a long first line"]);
+        std::fs::write(&p, "new\n").expect("truncate");
+        assert_eq!(t.complete_lines(), ["new"]);
+    }
+
+    #[test]
+    fn a_missing_file_gives_nothing() {
+        let p = scratch("missing");
+        assert!(LogTail::new(&p).complete_lines().is_empty());
     }
 }

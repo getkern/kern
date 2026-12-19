@@ -5178,8 +5178,11 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 crate::localvoice::stop();
             }
             let _ = respond(&mut s, "200 OK", json, "{\"ok\":true}");
+            // The answer is written above, whole; closing the connection on exit still delivers
+            // it. A short wait only lets it leave. MEASURED 19/12: 300 ms here was the larger part
+            // of `kern browser stop` (602 ms in all).
             std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_millis(300));
+                std::thread::sleep(Duration::from_millis(50));
                 std::process::exit(0);
             });
             Ok(())
