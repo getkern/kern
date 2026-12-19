@@ -11,9 +11,9 @@
 
 **Kern Browser:** a browser for AI agents, sandboxed in a kern container. Your agent drives Chromium over CDP, you watch it live and can take over, and only the hosts you allow are reachable.
 
-<a href="assets/kern-browser-clip-v2.gif"><img src="assets/kern-browser-clip-v2.gif" width="880" alt="A real run of Kern Browser 0.63.5, waits cut: a local model (Qwen2.5-7B, llama.cpp, no cloud LLM) drives Chromium in a kern container over CDP. On Wikipedia it finds Alan Turing's birth year (1912), opens the Turing machine article, finds a Wikimedia Commons video and plays it; then it plays 2048 and an open-source Klondike solitaire. On the left the live view of the container's desktop, on the right the agent's log, at the bottom the kern command."></a>
+<a href="assets/kern-browser-tour-720.mp4"><img src="assets/kern-browser-tour.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) reads Hacker News, finds Alan Turing's birth year on Wikipedia, plays solitaire, sudoku and checkers, plays Ode to Joy on a piano, makes a drum beat, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
 
-**Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. This clip uses Qwen2.5-7B running locally.
+**Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. This tour uses Claude Code (Opus 5.5) with a Claude plan; [the agent clip](#kern-browser-for-your-agent) uses Qwen2.5-7B running locally.
 
 <div align="left">
 
@@ -27,7 +27,7 @@
 
 </div>
 
-<sub>**Who does what:** the agent is Qwen2.5-7B running **locally** (llama.cpp, no cloud LLM: Wikipedia on a Linux PC's GPU, the games on a Mac); it decides every step, logged on the **right**. On the **left**, the live view of Chromium in the kern container, driven over CDP. At the **bottom**, the kern command that started it, with the only hosts it may reach. Click the clip for full size. Use any agent: Claude Code, Codex, or your own model.</sub>
+<sub>**A real run of Kern Browser 0.63.7, in one take:** you type what you want, the AI does it in the isolated browser, and the chat floats on the right (the island). Hacker News, the island moved, resized, docked and hidden, Wikipedia, solitaire, sudoku, checkers, a piano, a drum beat, a drawing and a flight search. Long tasks are sped up 2-3x and say so on screen, and silent pauses 3x; the voice is the AI's own commentary. Click the clip for the whole tour (6.5 min, MP4).</sub>
 
 <div align="left">
 
@@ -259,9 +259,7 @@ reading what comes back, in a Chromium that runs in a kern container, isolated f
 The agent drives it over CDP (Playwright, Puppeteer, any CDP client); you watch it
 live, or take over, in a web page (noVNC) with `--desktop`.
 
-<p align="center">
-  <a href="assets/kern-browser-demo.mp4">The clip at the top of this page, as an MP4</a>: a local model drives the browser, google.com is refused by the allow list, and the live view shows it all.
-</p>
+
 
 ### Kern Browser in one window: say what you want
 
@@ -290,9 +288,20 @@ step by step in the chat; you watch and can take over with a click.
 - **An icon on every system**: the applications menu on Linux, the Start menu on Windows, and on a
   Mac an app in Applications with a window of its own (your Safari stays yours).
 
+<p align="center"><img src="assets/kern-browser-tasks.png" width="880" alt="Six tasks of the tour, each with the chat island on the right: Wikipedia, solitaire, sudoku, checkers, a drawing of a house and a sun, a flight from Rome to Paris."></p>
+<p align="center"><img src="assets/kern-browser-island.png" width="880" alt="The chat island: moved to a corner, made larger, its dock menu open (bottom centred, bottom left, bottom right, top, right side full height), and docked to the right at full height."></p>
+
 More in [docs/BROWSER.md](docs/BROWSER.md).
 
 ### Kern Browser for your agent
+
+<a href="assets/kern-browser-clip-v2.gif"><img src="assets/kern-browser-clip-v2.gif" width="760" alt="A real run of Kern Browser 0.63.5, waits cut: a local model (Qwen2.5-7B, llama.cpp, no cloud LLM) drives Chromium in a kern container over CDP. On Wikipedia it finds Alan Turing's birth year (1912), opens the Turing machine article, finds a Wikimedia Commons video and plays it; then it plays 2048 and an open-source Klondike solitaire. On the left the live view of the container's desktop, on the right the agent's log, at the bottom the kern command."></a>
+
+<sub>**Who does what:** the agent is Qwen2.5-7B running **locally** (llama.cpp, no cloud LLM: Wikipedia on a Linux PC's GPU, the games on a Mac); it decides every step, logged on the **right**. On the **left**, the live view of Chromium in the kern container, driven over CDP. At the **bottom**, the kern command that started it, with the only hosts it may reach. Click the clip for full size. Use any agent: Claude Code, Codex, or your own model.</sub>
+
+<p align="center">
+  <a href="assets/kern-browser-demo.mp4">This clip, as an MP4</a>: a local model drives the browser, google.com is refused by the allow list, and the live view shows it all.
+</p>
 
 ```sh
 kern browser web                  # Chromium in a box; prints its DevTools URL on this host's loopback
