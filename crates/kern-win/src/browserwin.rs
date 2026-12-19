@@ -56,8 +56,22 @@ fn env_path(k: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// "Kern Browser" in this person's Start menu, starting this kern.exe with `browser`, with its icon.
-/// Made once (again when it is gone); through Windows' PowerShell. True when it is there.
+/// The words a shortcut of this kern.exe passes to `conhost.exe`: kern.exe started with no console
+/// window. Started straight from the shortcut, Windows 11 gave it a Windows Terminal window
+/// (MEASURED 19/12: WindowsTerminal.exe and OpenConsole.exe started with every click) next to the
+/// page's own window. `conhost --headless` gives it a console nobody sees (Windows 10 1809 and later).
+const HEADLESS: &str = "--headless";
+
+/// Whether the shortcut file at hand already starts kern.exe through `conhost --headless`: its
+/// arguments are kept in UTF-16 in the file.
+fn shortcut_is_headless(lnk: &[u8]) -> bool {
+    let want: Vec<u8> = HEADLESS.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    lnk.windows(want.len()).any(|w| w == want.as_slice())
+}
+
+/// "Kern Browser" in this person's Start menu, starting this kern.exe with `browser` (through
+/// `conhost --headless`, no console window), with its icon. Made once, again when it is gone or
+/// from an earlier kern.exe; through Windows' PowerShell. True when it is there.
 pub fn ensure_shortcut() -> bool {
     let (Some(appdata), Ok(exe)) = (env_path("APPDATA"), std::env::current_exe()) else {
         return false;
@@ -69,17 +83,25 @@ pub fn ensure_shortcut() -> bool {
     let ico = dir.join("kern-browser.ico");
     let want = ico_bytes();
     let ico_ok = std::fs::read(&ico).is_ok_and(|b| b == want);
-    if lnk.is_file() && ico_ok {
+    if ico_ok && std::fs::read(&lnk).is_ok_and(|b| shortcut_is_headless(&b)) {
         return true;
     }
     if !ico_ok && std::fs::write(&ico, &want).is_err() {
         return false;
     }
+    let Some(conhost) = env_path("SystemRoot")
+        .map(|r| r.join(r"System32\conhost.exe"))
+        .filter(|c| c.is_file())
+    else {
+        return false;
+    };
     let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
     let script = format!(
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.Arguments='browser';\
-         $s.IconLocation='{}';$s.WindowStyle=7;$s.Description='An isolated browser and an AI that drives it';$s.Save()",
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';\
+         $s.Arguments='{HEADLESS} \"{}\" browser';$s.IconLocation='{}';$s.WindowStyle=7;\
+         $s.Description='An isolated browser and an AI that drives it';$s.Save()",
         q(&lnk),
+        q(&conhost),
         q(&exe),
         q(&ico)
     );
@@ -268,6 +290,19 @@ mod tests {
         assert!(!is_chat(&a(&["browser", "mybox"])));
         assert!(!is_chat(&a(&["browser", "--help"])));
         assert!(!is_chat(&a(&["run", "alpine"])));
+    }
+
+    #[test]
+    fn a_shortcut_is_headless_only_with_the_word_in_utf16() {
+        let utf16 = |t: &str| -> Vec<u8> { t.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let mut lnk = b"L\0\0\0header".to_vec();
+        lnk.extend(utf16(r#"--headless "C:\kern\kern.exe" browser"#));
+        assert!(shortcut_is_headless(&lnk));
+        assert!(!shortcut_is_headless(&utf16("browser")));
+        assert!(
+            !shortcut_is_headless(b"--headless"),
+            "ASCII is not how a .lnk keeps arguments"
+        );
     }
 
     #[test]

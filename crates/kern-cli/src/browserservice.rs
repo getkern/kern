@@ -190,17 +190,26 @@ fn show(url: &str, port: u16, already: bool) {
         // The window opened BY KERN BROWSER (its `/api/reopen`), not by this process: one opened
         // from a terminal is in the terminal's process group, and closing the terminal ended it
         // (MEASURED 19/12: the page's Chrome window gone with the terminal, Kern Browser alive).
-        _ if crate::browsercli::http_get(port, "/api/reopen").is_some() => {
-            if already {
-                println!("Kern Browser is already running: its window is shown again.");
+        // Nothing opened (no desktop, over SSH): the link, to open where there is one. An answer
+        // without `opened` is from an earlier kern, which opened as it could.
+        _ => match crate::browsercli::http_get(port, "/api/reopen") {
+            Some(body) if !body.contains("\"opened\":false") => {
+                if already {
+                    println!("Kern Browser is already running: its window is shown again.");
+                }
             }
-        }
-        _ if already => println!("Kern Browser is already running: {url}"),
-        _ => {
-            if !browserchat::open_chat_window(url) && !crate::browsercli::open_in_browser(url) {
-                eprintln!("kern: could not open a browser here; open the link above");
+            Some(_) if already => println!("Kern Browser is already running: {url}"),
+            Some(_) => eprintln!("kern: could not open a browser here; open the link above"),
+            None => {
+                if already {
+                    println!("Kern Browser is already running: {url}");
+                } else if !browserchat::open_chat_window(url)
+                    && !crate::browsercli::open_in_browser(url)
+                {
+                    eprintln!("kern: could not open a browser here; open the link above");
+                }
             }
-        }
+        },
     }
     let _ = std::io::stdout().flush();
 }

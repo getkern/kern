@@ -425,6 +425,25 @@ fn install_launcher(quiet: bool) -> Result<i32, Error> {
     Ok(0)
 }
 
+/// Whether a desktop entry's `Exec="KERN" browser` starts the installed kern. FOUND 19/12: the
+/// entry started a build directory's binary (`.../target-0637/release/kern`), written by a first
+/// start of that binary, so the icon ran whatever was built there last. An entry naming a kern that
+/// is gone, or another than the one on PATH, is made again; with no kern on PATH it is kept.
+fn launcher_kern_ok(entry: &str) -> bool {
+    let Some(named) = entry
+        .lines()
+        .find_map(|l| l.strip_prefix("Exec=\""))
+        .and_then(|rest| rest.split_once('"'))
+        .map(|(path, _)| std::path::PathBuf::from(path))
+    else {
+        return false;
+    };
+    if !named.is_file() {
+        return false;
+    }
+    which_kern().is_none_or(|installed| installed == named)
+}
+
 /// `kern` on PATH, when there is one.
 pub(crate) fn which_kern() -> Option<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
@@ -691,7 +710,8 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         None => println!("Downloads stay in the isolated browser (Settings turn saving on)"),
     }
     // FOR EVERYONE, NOT ONLY THE TERMINAL'S: on a Linux desktop the first start puts Kern Browser
-    // in the applications (an icon); after that a click starts it. Made once, never overwritten.
+    // in the applications (an icon); after that a click starts it. Made once, and again only when
+    // it starts a kern that is not the installed one (see `launcher_kern_ok`).
     let has_desktop = env_value("DISPLAY").is_some() || env_value("WAYLAND_DISPLAY").is_some();
     let entry_there = env_value("HOME").is_some_and(|h| {
         let data = env_value("XDG_DATA_HOME")
@@ -701,7 +721,7 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         std::fs::read_to_string(
             std::path::Path::new(&data).join("applications/kern-browser.desktop"),
         )
-        .is_ok_and(|t| t.contains(&format!("StartupWMClass={WM_CLASS}")))
+        .is_ok_and(|t| t.contains(&format!("StartupWMClass={WM_CLASS}")) && launcher_kern_ok(&t))
     });
     if has_desktop && !entry_there {
         let _ = install_launcher(true);
@@ -5161,12 +5181,17 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         }
         // A second start (the desktop's icon clicked again) asks for the window: shown again,
         // with its key, in this process's own browser. Nothing is answered but "ok".
+        // `opened`: whether a window or a browser was started. Over SSH with no desktop nothing
+        // can be (MEASURED 19/12 on the Jetson): the `kern browser` that asked then says the link.
         ("GET", "/api/reopen") => {
             let url = format!("http://127.0.0.1:{}/?t={}", ctx.port, ctx.token);
-            if !open_chat_window(&url) {
-                let _ = crate::browsercli::open_in_browser(&url);
-            }
-            respond(&mut s, "200 OK", json, "{\"ok\":true}")
+            let opened = open_chat_window(&url) || crate::browsercli::open_in_browser(&url);
+            respond(
+                &mut s,
+                "200 OK",
+                json,
+                &format!("{{\"ok\":true,\"opened\":{opened}}}"),
+            )
         }
         // ⏻ Quit, for a Kern Browser started with no terminal: the agent stops, this process
         // ends, and the browser with it (its --close-with watcher removes it).
@@ -5633,6 +5658,14 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_entry_naming_a_missing_kern_is_made_again() {
+        assert!(!launcher_kern_ok("[Desktop Entry]\nName=Kern Browser\n"));
+        assert!(!launcher_kern_ok(
+            "Exec=\"/nonexistent/target/release/kern\" browser\nStartupWMClass=x\n"
+        ));
+    }
 
     fn local(name: &str) -> Model {
         Model {
