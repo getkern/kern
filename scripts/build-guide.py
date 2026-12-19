@@ -535,22 +535,26 @@ def main(argv: list[str]) -> int:
     # page, FAQ links Docker compatibility) and from the guide index, which lists all of them.
     NAV_HIDDEN = {"EGRESS.md", "THREAT_MODEL.md", "DOCKER-COMPAT.md"}
 
+    # ONE BAR FOR THE WHOLE SITE, the home's and every guide page's alike (its owner, 19/12: "why does
+    # it change every time"): the same links in the same order, by absolute address so each works from
+    # any page; the page you are on is marked. The home writes the same list (index.html's <nav>).
+    SITE_NAV = [
+        ("Install", "/guide/install.html", "INSTALL.md"),
+        ("Browser", "/guide/browser.html", "BROWSER.md"),
+        ("Sandbox", "/guide/sandbox.html", "SANDBOX.md"),
+        ("MCP", "/guide/mcp.html", "MCP.md"),
+        ("Config", "/guide/config.html", "CONFIG.md"),
+        ("Benchmarks", "/#benchmarks", None),
+        ("FAQ", "/guide/faq.html", "FAQ.md"),
+    ]
+
     def build_nav(current: str | None = None) -> str:
-        """The bar, with the page you are on marked. Built per page rather than once, because the
-        only honest way to say "you are here" is to know which page is being written."""
+        """The site's one bar, with the page you are on marked."""
         out_links = []
-        for md, _ in PAGES:
-            if md in NAV_HIDDEN:
-                continue
-            label = LABELS.get(md, md[:-3].title())
-            here = ' class="here" aria-current="page"' if md == current else ""
-            out_links.append(f'<a href="{out_name(md)}"{here}>{label}</a>')
-        # THE WAY TO THE CODE, IN THE BAR. Until 2026-09-23 the only GitHub links on a guide page were
-        # in the footer, so a reader landing on the Sandbox page from a post had nowhere visible to go
-        # for the source or the star. The Sandbox page points at the SDK's README, which is what that
-        # page is about; the others at the repository.
-        gh = f"{REPO}/tree/main/bindings/python" if current == "SANDBOX.md" else REPO
-        out_links.append(f'<a class="gh" href="{gh}">{GH_MARK}GitHub</a>')
+        for label, href, md in SITE_NAV:
+            here = ' class="here" aria-current="page"' if md and md == current else ""
+            out_links.append(f'<a href="{href}"{here}>{label}</a>')
+        out_links.append(f'<a class="gh" href="{REPO}">{GH_MARK}GitHub</a>')
         return " ".join(out_links)
 
     written = []
