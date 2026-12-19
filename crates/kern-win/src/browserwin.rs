@@ -156,9 +156,35 @@ fn open_page(url: &str) {
         .spawn();
 }
 
+/// "Open the folder" in the page: kern in WSL may not start Windows programs, so it says which folder
+/// on a line of its own (`kern: open folder DIR`) and Explorer opens it here. True for such a line.
+fn open_folder_line(line: &str) -> bool {
+    let Some(path) = line.strip_prefix("kern: open folder ") else {
+        return false;
+    };
+    if let Some(win) = windows_path(path) {
+        let _ = Command::new("explorer.exe")
+            .arg(win)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+    true
+}
+
 /// Forward `kern browser` to WSL like any command, reading its output on the way: each line is
 /// printed as it comes, and the first link to the page is opened here. The exit code is kern's.
-pub fn forward_chat(wsl_argv: &[String]) -> std::io::Result<std::process::ExitStatus> {
+///
+/// Kern Browser runs as a service in the distro (`browserservice.rs`): `kern browser` returns once
+/// its page answers. WSL shuts the distro down about 15 s after its last `wsl.exe` ends, Kern Browser
+/// with it (MEASURED 19/12 on Windows 11), so this bridge then holds `kern browser __follow`
+/// (`follow_argv`) open for as long as Kern Browser runs: its session keeps the distro up, and it
+/// says the folders to open in Explorer. A second click finds one already following and ends.
+pub fn forward_chat(
+    wsl_argv: &[String],
+    follow_argv: &[String],
+) -> std::io::Result<std::process::ExitStatus> {
     std::thread::spawn(ensure_shortcut);
     let mut cmd = Command::new("wsl.exe");
     // DOWNLOADS INTO WINDOWS' OWN FOLDER, not one inside WSL the person cannot see (MEASURED 18/12 on
@@ -183,21 +209,12 @@ pub fn forward_chat(wsl_argv: &[String]) -> std::io::Result<std::process::ExitSt
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()?;
+    let mut opened = false;
     if let Some(out) = child.stdout.take() {
-        let mut opened = false;
         let mut stdout = std::io::stdout();
         for line in BufReader::new(out).lines().map_while(Result::ok) {
-            // "Open the folder" in the page: kern in WSL may not start Windows programs, so it says
-            // which folder on this line and Explorer opens it here.
-            if let Some(path) = line.strip_prefix("kern: open folder ") {
-                if let Some(win) = windows_path(path) {
-                    let _ = Command::new("explorer.exe")
-                        .arg(win)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn();
-                }
+            // `--foreground`: Kern Browser runs in this very command and says its folders here.
+            if open_folder_line(&line) {
                 continue;
             }
             let _ = writeln!(stdout, "{line}");
@@ -210,7 +227,30 @@ pub fn forward_chat(wsl_argv: &[String]) -> std::io::Result<std::process::ExitSt
             }
         }
     }
-    child.wait()
+    let status = child.wait()?;
+    if status.success() && opened {
+        follow(follow_argv);
+    }
+    Ok(status)
+}
+
+/// `kern browser __follow` held open until Kern Browser ends, its folders opened in Explorer.
+fn follow(argv: &[String]) {
+    let Ok(mut child) = Command::new("wsl.exe")
+        .args(argv)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    if let Some(out) = child.stdout.take() {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            open_folder_line(&line);
+        }
+    }
+    let _ = child.wait();
 }
 
 #[cfg(test)]

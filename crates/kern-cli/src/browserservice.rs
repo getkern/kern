@@ -1,0 +1,464 @@
+//! Kern Browser as a service: `kern browser` makes sure it runs, opens its page, and returns.
+//!
+//! WHY. Kern Browser used to live as long as the `kern browser` that started it: a terminal kept
+//! open, or on a Mac an app with two launchd jobs of its own, because macOS ends what an app started
+//! when the app ends (MEASURED 18/12). Now the first `kern browser` starts it DETACHED (its own
+//! session, its output in [`log_path`]) under a small supervisor that starts it again if it ends by
+//! itself, and every `kern browser` after that only opens the page of the one already running.
+//! ⏻ in its panel or `kern browser stop` ends it, its isolated browser with it.
+//!
+//! HOW, in three processes:
+//! - the `kern browser` a person runs (an icon, a terminal): takes [`lock_path`] (two clicks at once
+//!   start one service), finds a running one by its page answering, or starts the supervisor, shows
+//!   the service's first lines as they come, opens the page, and ends;
+//! - the supervisor (`KERN_BROWSER_SERVE=supervisor`, same arguments): starts the service, and
+//!   again when it ends by itself (a crash, a kill), at most [`QUICK_ENDS`] times in a row when each
+//!   ran less than [`QUICK`]; it ends when the service ends asked to (exit 0: ⏻, `kern browser stop`);
+//! - the service (`KERN_BROWSER_SERVE=child`): `kern browser --foreground` as before, minus the
+//!   window, which the first process opens.
+//!
+//! WHERE IT LIVES: on Linux on the desktop's host; on a Mac in kern's VM (MEASURED 19/12: a process
+//! detached there outlives the `limactl shell` that started it); on Windows in kern's WSL distro,
+//! which WSL shuts down about 15 s after its last `wsl.exe` ends, everything in it with it
+//! (MEASURED 19/12 on Windows 11). So kern.exe keeps one `kern browser __follow` running while Kern
+//! Browser does: it holds the distro up and passes on the folders to open in Explorer ([`follow`]).
+
+use std::io::{BufRead, Read, Write};
+use std::time::{Duration, Instant};
+
+use crate::browserchat;
+use crate::error::Error;
+
+/// The environment word that tells the supervisor and the service from a person's `kern browser`.
+pub(crate) const SERVE_ENV: &str = "KERN_BROWSER_SERVE";
+
+/// The page's key, made once by the supervisor and handed to every start of the service, so a page
+/// open across a start again works on with a reload. In the environment only this user can read.
+pub(crate) const TOKEN_ENV: &str = "KERN_BROWSER_SERVE_TOKEN";
+
+/// Ends quicker than this count as "ended at once": a service that cannot start.
+const QUICK: Duration = Duration::from_secs(30);
+
+/// That many quick ends in a row and the supervisor gives up (the reason is in [`log_path`]).
+const QUICK_ENDS: u32 = 3;
+
+/// How long a first start may take before its page is up: the browser's image is pulled the first
+/// time (minutes on a slow line).
+const START_WAIT: Duration = Duration::from_secs(600);
+
+/// The last line of the service's start: the first process stops showing lines there.
+const LAST_START_LINE: &str = "closes it.";
+
+fn cache_file(name: &str) -> Option<std::path::PathBuf> {
+    crate::kern_xdg_root("XDG_CACHE_HOME", ".cache").map(|d| d.join(name))
+}
+
+/// The service's output, and the supervisor's: `~/.cache/kern/browser-service.log`.
+pub(crate) fn log_path() -> Option<std::path::PathBuf> {
+    cache_file("browser-service.log")
+}
+
+/// Held while a `kern browser` finds or starts the service.
+fn lock_path() -> Option<std::path::PathBuf> {
+    cache_file("browser-service.lock")
+}
+
+/// The supervisor's pid, for `kern browser stop` to wait for it.
+fn pid_path() -> Option<std::path::PathBuf> {
+    cache_file("browser-service.pid")
+}
+
+/// Folders the page asked to open, one per line, for kern.exe's [`follow`] (Windows only).
+pub(crate) fn open_requests_path() -> Option<std::path::PathBuf> {
+    cache_file("browser-open.txt")
+}
+
+/// The running Kern Browser's page, `(link, port, token)`, when one answers.
+fn running() -> Option<(String, u16, String)> {
+    let url = std::fs::read_to_string(browserchat::chat_url_path()?).ok()?;
+    let url = url.trim().to_string();
+    let rest = url.strip_prefix("http://127.0.0.1:")?;
+    let (port, query) = rest.split_once('/')?;
+    let port = port.parse::<u16>().ok()?;
+    let token = query.strip_prefix("?t=")?.to_string();
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (request(port, "GET", "/api/alive", &token) == Some(200)).then_some((url, port, token))
+}
+
+/// One request to the page's server with its key; the answer's status code.
+fn request(port: u16, method: &str, path: &str, token: &str) -> Option<u16> {
+    let mut s = std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_secs(1),
+    )
+    .ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    write!(
+        s,
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Kern-Token: {token}\r\n\
+         Content-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
+    let mut head = [0u8; 64];
+    let n = s.read(&mut head).ok()?;
+    let line = std::str::from_utf8(head.get(..n)?).ok()?;
+    line.strip_prefix("HTTP/1.1 ")?.get(..3)?.parse().ok()
+}
+
+/// The lock file held for as long as the returned file lives.
+fn lock() -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let path = lock_path()?;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .ok()?;
+    // SAFETY: flock(2) on a descriptor this function owns, kept open by the returned file.
+    let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
+    (r == 0).then_some(f)
+}
+
+/// This kern's binary, to start the supervisor and the service with. Replaced meanwhile (an update
+/// while Kern Browser runs), the running file is gone: the one on PATH then.
+fn kern_binary() -> Result<std::path::PathBuf, Error> {
+    let exe = std::env::current_exe()
+        .map_err(|e| Error::Sandbox(format!("locating this kern binary: {e}")))?;
+    if exe.is_file() {
+        return Ok(exe);
+    }
+    browserchat::which_kern().ok_or_else(|| {
+        Error::Sandbox("browser: this kern binary is gone and none is on PATH".into())
+    })
+}
+
+/// `kern browser` with no name: Kern Browser, as a service unless `--foreground` (or this is the
+/// service itself, or its supervisor).
+pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
+    match crate::global_env(SERVE_ENV)
+        .and_then(|v| v.into_string().ok())
+        .as_deref()
+    {
+        Some("supervisor") => return Ok(supervise()),
+        Some("child") => return browserchat::run(v),
+        _ => {}
+    }
+    if v.launcher || v.foreground {
+        return browserchat::run(v);
+    }
+    let _held = lock();
+    if let Some((url, port, _)) = running() {
+        if v.downloads.is_some() || v.url.is_some() || !v.egress_allow.is_empty() {
+            eprintln!(
+                "kern: Kern Browser already runs; its settings apply at its next start \
+                 (`kern browser stop`, then `kern browser` again)"
+            );
+        }
+        show(&url, port, true);
+        return Ok(0);
+    }
+    start(v)
+}
+
+/// The page of a running Kern Browser, shown as each system needs: on a Mac and on Windows a line
+/// with its link (the Mac's app and kern.exe open it), on Linux its window.
+fn show(url: &str, port: u16, already: bool) {
+    match crate::localmodel::host_os() {
+        // Just started, its own lines (shown above) said the link already.
+        "mac" | "windows" if !already => {}
+        "mac" => println!("Open Kern Browser on your Mac (Cmd+double-click): {url}"),
+        "windows" => println!("Kern Browser opens in your browser: {url}"),
+        _ if already => {
+            if crate::browsercli::http_get(port, "/api/reopen").is_some() {
+                println!("Kern Browser is already running: its window is shown again.");
+            } else {
+                println!("Kern Browser is already running: {url}");
+            }
+        }
+        _ => {
+            if !browserchat::open_chat_window(url) && !crate::browsercli::open_in_browser(url) {
+                eprintln!("kern: could not open a browser here; open the link above");
+            }
+        }
+    }
+    let _ = std::io::stdout().flush();
+}
+
+/// No Kern Browser runs: start its supervisor, detached, show the service's start as it comes, and
+/// open the page once it answers.
+fn start(_v: &crate::browsercli::Verb) -> Result<i32, Error> {
+    use std::os::unix::process::CommandExt;
+    let log = log_path().ok_or_else(|| Error::Sandbox("browser: no home directory".into()))?;
+    if let Some(dir) = log.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| Error::Sandbox(format!("{}: {e}", dir.display())))?;
+    }
+    // A link left by a Kern Browser that ended is not this one's.
+    if let Some(p) = browserchat::chat_url_path() {
+        let _ = std::fs::remove_file(p);
+    }
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log)
+        .map_err(|e| Error::Sandbox(format!("{}: {e}", log.display())))?;
+    let err = out
+        .try_clone()
+        .map_err(|e| Error::Sandbox(format!("{}: {e}", log.display())))?;
+    let mut cmd = std::process::Command::new(kern_binary()?);
+    cmd.args(std::env::args_os().skip(1))
+        .env(SERVE_ENV, "supervisor")
+        .stdin(std::process::Stdio::null())
+        .stdout(out)
+        .stderr(err);
+    // SAFETY: setsid(2) is async-signal-safe and touches no memory: the supervisor leaves this
+    // terminal's session, so closing the terminal (SIGHUP) or a Ctrl-C there does not reach it.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut sup = cmd
+        .spawn()
+        .map_err(|e| Error::Sandbox(format!("browser: starting Kern Browser: {e}")))?;
+    let t0 = Instant::now();
+    let mut shown = 0usize;
+    let mut url_at: Option<Instant> = None;
+    let mut done = false;
+    loop {
+        // The service's lines as they come (its image pulled the first time, its link, where its
+        // downloads go): what `kern browser` said before, said here too.
+        if let Ok(text) = std::fs::read_to_string(&log) {
+            let lines: Vec<&str> = text.lines().collect();
+            let complete = if text.ends_with('\n') {
+                lines.len()
+            } else {
+                lines.len().saturating_sub(1)
+            };
+            for line in lines.iter().take(complete).skip(shown) {
+                println!("{line}");
+                if line.ends_with(LAST_START_LINE) {
+                    done = true;
+                }
+            }
+            shown = shown.max(complete);
+            let _ = std::io::stdout().flush();
+        }
+        if url_at.is_none() && running().is_some() {
+            url_at = Some(Instant::now());
+        }
+        if url_at.is_some_and(|t| done || t.elapsed() > Duration::from_secs(3)) {
+            break;
+        }
+        if let Ok(Some(status)) = sup.try_wait() {
+            eprintln!(
+                "kern: Kern Browser ended while starting ({status}); its log: {}",
+                log.display()
+            );
+            return Ok(1);
+        }
+        if t0.elapsed() > START_WAIT {
+            eprintln!(
+                "kern: Kern Browser did not answer in {} s; its log: {}",
+                START_WAIT.as_secs(),
+                log.display()
+            );
+            return Ok(1);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let Some((url, port, _)) = running() else {
+        eprintln!(
+            "kern: Kern Browser stopped answering; its log: {}",
+            log.display()
+        );
+        return Ok(1);
+    };
+    show(&url, port, false);
+    Ok(0)
+}
+
+/// The supervisor: the service started, and again when it ends by itself. Its exit code: 0 when
+/// the service ended asked to, 1 when it gave up.
+fn supervise() -> i32 {
+    if let Some(p) = pid_path() {
+        let _ = std::fs::write(&p, format!("{}\n", std::process::id()));
+    }
+    let code = supervise_loop();
+    if let Some(p) = pid_path() {
+        if std::fs::read_to_string(&p).is_ok_and(|t| t.trim() == std::process::id().to_string()) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    code
+}
+
+fn supervise_loop() -> i32 {
+    let token = match browserchat::random_token() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("kern: Kern Browser's supervisor: {e}");
+            return 1;
+        }
+    };
+    let mut quick = 0u32;
+    loop {
+        let Ok(exe) = kern_binary() else {
+            eprintln!("kern: Kern Browser's supervisor: no kern binary to start it with");
+            return 1;
+        };
+        let started = Instant::now();
+        // stdout and stderr: this supervisor's, the log.
+        let status = std::process::Command::new(exe)
+            .args(std::env::args_os().skip(1))
+            .env(SERVE_ENV, "child")
+            .env(TOKEN_ENV, &token)
+            .stdin(std::process::Stdio::null())
+            .status();
+        let status = match status {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("kern: Kern Browser's supervisor: starting it: {e}");
+                return 1;
+            }
+        };
+        if status.success() {
+            return 0;
+        }
+        quick = if started.elapsed() < QUICK {
+            quick + 1
+        } else {
+            0
+        };
+        if quick >= QUICK_ENDS {
+            eprintln!(
+                "kern: Kern Browser ended {QUICK_ENDS} times in a row within {} s of starting ({status}); \
+                 not started again",
+                QUICK.as_secs()
+            );
+            return 1;
+        }
+        eprintln!("kern: Kern Browser ended by itself ({status}); starting it again");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// `kern browser stop`: the running Kern Browser ends (as ⏻ ends it), its isolated browser with it;
+/// returns once both are gone. Nothing running is not an error.
+pub fn stop() -> Result<i32, Error> {
+    let Some((_, port, token)) = running() else {
+        println!("Kern Browser is not running.");
+        return Ok(0);
+    };
+    if request(port, "POST", "/api/quit", &token) != Some(200) {
+        eprintln!(
+            "kern: Kern Browser did not take the stop; its log: {}",
+            shown_log()
+        );
+        return Ok(1);
+    }
+    let sup = pid_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| t.trim().parse::<i32>().ok())
+        .filter(|p| *p > 0);
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(20) {
+        let page = running().is_some();
+        let boxed = crate::registry::find(browserchat::CHAT_BROWSER).is_some();
+        // SAFETY: kill(2) with signal 0 only asks whether the pid exists.
+        let sup_alive = sup.is_some_and(|p| unsafe { libc::kill(p, 0) } == 0 && is_supervisor(p));
+        if !page && !boxed && !sup_alive {
+            println!("Kern Browser stopped.");
+            return Ok(0);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    eprintln!(
+        "kern: Kern Browser is still ending after 20 s; its log: {}",
+        shown_log()
+    );
+    Ok(1)
+}
+
+/// Whether pid `p` is still Kern Browser's supervisor (a pid reused meanwhile is not).
+fn is_supervisor(p: i32) -> bool {
+    std::fs::read(format!("/proc/{p}/environ")).is_ok_and(|env| {
+        env.split(|b| *b == 0)
+            .any(|kv| kv == format!("{SERVE_ENV}=supervisor").as_bytes())
+    })
+}
+
+fn shown_log() -> String {
+    log_path().map_or_else(
+        || "~/.cache/kern/browser-service.log".into(),
+        |p| p.display().to_string(),
+    )
+}
+
+/// `kern browser __follow`, held by kern.exe while Kern Browser runs: its session holds kern's WSL
+/// distro up (WSL ends it about 15 s after its last `wsl.exe`), and each folder the page asks to
+/// open is said as `kern: open folder DIR`, which kern.exe opens in Explorer. Ends once Kern Browser
+/// no longer answers. One at a time: a second one ends at once.
+pub fn follow() -> i32 {
+    use std::os::fd::AsRawFd;
+    let Some(req) = open_requests_path() else {
+        return 1;
+    };
+    let Some(lock) = cache_file("browser-follow.lock").and_then(|p| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(p)
+            .ok()
+    }) else {
+        return 1;
+    };
+    // SAFETY: flock(2) on a descriptor owned by `lock`, which lives until this function returns.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return 0;
+    }
+    // Only what is asked from now on.
+    let _ = std::fs::write(&req, "");
+    let mut at = 0u64;
+    let mut gone = 0u32;
+    loop {
+        if let Ok(f) = std::fs::File::open(&req) {
+            let len = f.metadata().map_or(0, |m| m.len());
+            if len < at {
+                at = 0;
+            }
+            let mut r = std::io::BufReader::new(f);
+            if std::io::Seek::seek(&mut r, std::io::SeekFrom::Start(at)).is_ok() {
+                let mut line = String::new();
+                while r.read_line(&mut line).is_ok_and(|n| n > 0) {
+                    if !line.ends_with('\n') {
+                        break;
+                    }
+                    at += line.len() as u64;
+                    let dir = line.trim_end();
+                    if !dir.is_empty() {
+                        println!("kern: open folder {dir}");
+                        let _ = std::io::stdout().flush();
+                    }
+                    line.clear();
+                }
+            }
+        }
+        gone = if running().is_some() { 0 } else { gone + 1 };
+        if gone >= 3 {
+            return 0;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}

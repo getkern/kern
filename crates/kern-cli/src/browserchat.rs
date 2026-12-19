@@ -426,7 +426,7 @@ fn install_launcher(quiet: bool) -> Result<i32, Error> {
 }
 
 /// `kern` on PATH, when there is one.
-fn which_kern() -> Option<std::path::PathBuf> {
+pub(crate) fn which_kern() -> Option<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     env_value("PATH")?
         .split(':')
@@ -499,7 +499,12 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         .map_err(|e| Error::Sandbox(format!("browser: the page's port: {e}")))?
         .port();
     let origin = format!("http://127.0.0.1:{page_port}");
-    let token = random_token()?;
+    // As a service its supervisor hands the same key to every start (see browserservice.rs): a page
+    // open across a start again works on with a reload.
+    let token = match env_value(crate::browserservice::TOKEN_ENV) {
+        Some(t) if t.len() >= 24 && t.bytes().all(|b| b.is_ascii_hexdigit()) => t,
+        _ => random_token()?,
+    };
     let model = find_model();
 
     // A WINDOW CLOSED THE HARD WAY leaves its browser ended under the same name, and the start
@@ -729,10 +734,17 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     ] {
         println!("  {cmd:<20} {what}");
     }
-    println!("Ctrl-C (or ⏻ in its panel) closes it.");
+    // AS A SERVICE (see browserservice.rs) the `kern browser` that started it opens the window.
+    let service = env_value(crate::browserservice::SERVE_ENV).is_some_and(|v| v == "child");
+    if service {
+        println!("It keeps running when its window is closed: ⏻ in its panel or `kern browser stop` closes it.");
+    } else {
+        println!("Ctrl-C (or ⏻ in its panel) closes it.");
+    }
     let _ = std::io::stdout().flush();
     if !on_mac
         && !on_windows
+        && !service
         && !open_chat_window(&url)
         && !crate::browsercli::open_in_browser(&url)
     {
@@ -920,7 +932,7 @@ fn chrome_here() -> Option<std::path::PathBuf> {
 /// espeak's), clipboard access without a Paste button, and the window looks like a program.
 /// Settings' "my default browser" (or KERN_BROWSER_OPEN=default) keeps the default browser. False
 /// when none was started.
-fn open_chat_window(url: &str) -> bool {
+pub(crate) fn open_chat_window(url: &str) -> bool {
     let chosen = kern_common::json::parse(&load_prefs())
         .ok()
         .and_then(|v| v.get("openin").and_then(|x| x.as_str()).map(str::to_string));
@@ -1003,86 +1015,65 @@ fn open_chat_window(url: &str) -> bool {
 
 /// Where Kern Browser writes why it ended, when it did by itself: `~/.cache/kern/browser-chat.log`.
 /// Where the open page's link is kept (see the start).
-fn chat_url_path() -> Option<std::path::PathBuf> {
+pub(crate) fn chat_url_path() -> Option<std::path::PathBuf> {
     crate::kern_xdg_root("XDG_CACHE_HOME", ".cache").map(|d| d.join("browser-chat.url"))
 }
 
 /// The Mac app's script: starts `kern browser` (in kern's VM) and opens its page in the Mac's
 /// browser; a second click opens the page already there.
 const MAC_APP_SCRIPT: &str = r#"#!/bin/sh
-# Kern Browser: starts `kern browser` (in kern's VM) and opens its page in this Mac's browser.
+# Kern Browser: makes sure it runs (in kern's VM, as a service) and opens its page in this Mac's
+# browser. `kern browser` returns once the page answers, starting Kern Browser first when it is not
+# running; it lives in kern's VM, so it outlives this app (macOS ends what an app started when the
+# app ends; MEASURED 18/12, and 19/12 a process detached in the VM outlives its `limactl shell`).
 # The kern the person's Terminal runs (MEASURED 18/12: ~/.local/bin held an older native kern,
 # found first, which did not know the chat): asked of their login shell, else the usual places.
 kern=$(/bin/zsh -lc 'command -v kern' 2>/dev/null)
 for k in "$kern" /opt/homebrew/bin/kern /usr/local/bin/kern "$HOME/.local/bin/kern"; do
   [ -n "$k" ] && [ -x "$k" ] && { kern=$k; break; }
 done
+# launchd and the Finder start apps with PATH=/usr/bin:/bin: kern's Mac side needs limactl.
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 mkdir -p "$HOME/Library/Logs"
 log="$HOME/Library/Logs/kern-browser.log"
 # Its icon shown by the Finder and the Dock: the app tells macOS about itself (kern wrote it from its
 # VM, which macOS did not see; MEASURED 18/12, the Finder kept a blank icon).
 app=$(cd "$(dirname "$0")/../.." && pwd)
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" >/dev/null 2>&1 &
-# Detached, so this app ends once the page is open: a second click then runs this again (macOS only
-# brings a running app forward), and kern gives the open page's link. ⏻ in the page quits it.
-# A LAUNCHD JOB OF ITS OWN: macOS ends what an app started when the app ends, nohup and setsid
-# included (MEASURED 18/12: "ended by SIGTERM" seconds, then minutes, after the click). Kern Browser
-# already open: this start only gives its page again, and needs no job.
-uid=$(id -u); job=dev.getkern.browser-chat
-if launchctl print "gui/$uid/$job" 2>/dev/null | grep -q "state = running"; then
-  "$kern" browser > "$log" 2>&1 < /dev/null &
-  pid=$!
-else
-  pid=""
+# The launchd job an earlier app ran Kern Browser in: gone once nothing runs in it.
+uid=$(id -u)
+if ! launchctl print "gui/$uid/dev.getkern.browser-chat" 2>/dev/null | grep -q "state = running"; then
+  rm -f "$HOME/Library/LaunchAgents/dev.getkern.browser-chat.plist"
+fi
+"$kern" browser > "$log" 2>&1 < /dev/null
+url=$(sed -n 's#.*\(http://127\.0\.0\.1:[0-9]*/?t=[0-9a-f]*\).*#\1#p' "$log" | tail -n 1)
+if [ -z "$url" ]; then
+  osascript -e 'display alert "Kern Browser did not start" message "What kern said is in ~/Library/Logs/kern-browser.log"' >/dev/null 2>&1
+  exit 1
+fi
+# "Open the folder" in the page: kern's VM cannot open the Finder, so it writes the folder in a
+# file, and a launchd job of its own opens it while Kern Browser runs (MEASURED 18/12: anything
+# this app starts is ended with it, setsid included). The job removes itself when it ends.
+w="$app/Contents/Resources/open-watcher.sh"
+p="$HOME/Library/LaunchAgents/dev.getkern.browser-open.plist"
+if ! launchctl print "gui/$uid/dev.getkern.browser-open" 2>/dev/null | grep -q "state = running"; then
   mkdir -p "$HOME/Library/LaunchAgents"
-  jp="$HOME/Library/LaunchAgents/$job.plist"
   printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
-    "<plist version=\"1.0\"><dict><key>Label</key><string>$job</string>" \
-    "<key>ProgramArguments</key><array><string>/bin/sh</string><string>$app/Contents/Resources/run-browser.sh</string><string>$kern</string><string>$log</string></array>" \
-    "<key>EnvironmentVariables</key><dict><key>PATH</key><string>$PATH</string></dict>" \
-    '<key>RunAtLoad</key><true/></dict></plist>' > "$jp"
-  : > "$log"
-  launchctl bootout "gui/$uid/$job" 2>/dev/null
-  launchctl bootstrap "gui/$uid" "$jp"
+    '<plist version="1.0"><dict><key>Label</key><string>dev.getkern.browser-open</string>' \
+    "<key>ProgramArguments</key><array><string>/bin/sh</string><string>$w</string></array>" \
+    '<key>RunAtLoad</key><true/></dict></plist>' > "$p"
+  launchctl bootout "gui/$uid/dev.getkern.browser-open" 2>/dev/null
+  launchctl bootstrap "gui/$uid" "$p" 2>/dev/null
 fi
-i=0
-while [ $i -lt 300 ]; do
-  url=$(sed -n 's#.*\(http://127\.0\.0\.1:[0-9]*/?t=[0-9a-f]*\).*#\1#p' "$log" | head -n 1)
-  if [ -n "$url" ]; then
-    # "Open the folder" in the page: kern's VM cannot open the Finder, so it writes the folder in a
-    # file, and a launchd job of its own opens it while Kern Browser runs (MEASURED 18/12: anything
-    # this app starts is ended with it, setsid included). The job removes itself when it ends.
-    w="$app/Contents/Resources/open-watcher.sh"
-    p="$HOME/Library/LaunchAgents/dev.getkern.browser-open.plist"
-    if ! launchctl print "gui/$(id -u)/dev.getkern.browser-open" 2>/dev/null | grep -q "state = running"; then
-      mkdir -p "$HOME/Library/LaunchAgents"
-      printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
-        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
-        '<plist version="1.0"><dict><key>Label</key><string>dev.getkern.browser-open</string>' \
-        "<key>ProgramArguments</key><array><string>/bin/sh</string><string>$w</string></array>" \
-        '<key>RunAtLoad</key><true/></dict></plist>' > "$p"
-      launchctl bootout "gui/$(id -u)/dev.getkern.browser-open" 2>/dev/null
-      launchctl bootstrap "gui/$(id -u)" "$p" 2>/dev/null
-    fi
-    # A Chrome-family browser as an app window when there is one (voices, microphone, clipboard),
-    # else Safari, else the default (MEASURED 18/12: the default here, Firefox, never loaded it).
-    for b in "Google Chrome" "Microsoft Edge" "Brave Browser" "Chromium"; do
-      if [ -d "/Applications/$b.app" ] || [ -d "$HOME/Applications/$b.app" ]; then
-        open -na "$b" --args --app="$url" && break 2
-      fi
-    done
-    open -a Safari "$url" || open "$url"
-    break
+# A Chrome-family browser as an app window when there is one (voices, microphone, clipboard),
+# else Safari, else the default (MEASURED 18/12: the default here, Firefox, never loaded it).
+for b in "Google Chrome" "Microsoft Edge" "Brave Browser" "Chromium"; do
+  if [ -d "/Applications/$b.app" ] || [ -d "$HOME/Applications/$b.app" ]; then
+    open -na "$b" --args --app="$url" && exit 0
   fi
-  # Given 10 s to start before it counts as ended (MEASURED 18/12: a launchd job just made is not
-  # "running" yet in its first half second, and the app stopped without opening the page).
-  if [ $i -gt 20 ]; then
-    { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; } || launchctl print "gui/$uid/$job" 2>/dev/null | grep -q "state = running" || break
-  fi
-  sleep 0.5
-  i=$((i + 1))
 done
+open -a Safari "$url" || open "$url"
 "#;
 
 /// The Mac app's folder opener, run as a launchd job of its own (see [`MAC_APP_SCRIPT`]): it opens
@@ -1098,18 +1089,6 @@ rm -f "$HOME/Library/LaunchAgents/dev.getkern.browser-open.plist"
 launchctl bootout "gui/$(id -u)/dev.getkern.browser-open" 2>/dev/null
 "#;
 
-/// Kern Browser on the Mac, as a launchd job of its own (see [`MAC_APP_SCRIPT`]): runs `kern browser`
-/// with its output in the log the app reads, and when it ends takes itself out of launchd, its file
-/// with it.
-const MAC_RUN_BROWSER: &str = r#"#!/bin/sh
-# launchd's PATH is /usr/bin:/bin: kern's Mac side needs limactl (Homebrew) on it (MEASURED 18/12:
-# without it this job ended at once and Kern Browser never started from the app).
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
-"$1" browser > "$2" 2>&1 < /dev/null
-rm -f "$HOME/Library/LaunchAgents/dev.getkern.browser-chat.plist"
-launchctl bootout "gui/$(id -u)/dev.getkern.browser-chat" 2>/dev/null
-"#;
-
 /// In the Mac's VM: `~/Applications/Kern Browser.app` in the Mac's own home (mounted writable at
 /// the same path), with the icon; written again when this kern's copy differs.
 fn install_mac_app(home: &std::path::Path) {
@@ -1119,8 +1098,6 @@ fn install_mac_app(home: &std::path::Path) {
     if std::fs::read_to_string(&script).is_ok_and(|t| t == MAC_APP_SCRIPT)
         && std::fs::read_to_string(app.join("Contents/Resources/open-watcher.sh"))
             .is_ok_and(|t| t == MAC_OPEN_WATCHER)
-        && std::fs::read_to_string(app.join("Contents/Resources/run-browser.sh"))
-            .is_ok_and(|t| t == MAC_RUN_BROWSER)
     {
         return;
     }
@@ -1145,14 +1122,13 @@ fn install_mac_app(home: &std::path::Path) {
         )
         .is_ok()
         && std::fs::write(&script, MAC_APP_SCRIPT).is_ok()
+        // An earlier app's: Kern Browser ran in a launchd job of the app's own, through it.
+        && std::fs::remove_file(app.join("Contents/Resources/run-browser.sh"))
+            .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+            .is_ok()
         && std::fs::write(
             app.join("Contents/Resources/open-watcher.sh"),
             MAC_OPEN_WATCHER,
-        )
-        .is_ok()
-        && std::fs::write(
-            app.join("Contents/Resources/run-browser.sh"),
-            MAC_RUN_BROWSER,
         )
         .is_ok()
         && std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).is_ok();
@@ -1561,7 +1537,7 @@ fn start_browser(v: &crate::browsercli::Verb, origin: &str) -> Result<Option<Bro
 }
 
 /// 24 hex characters from the kernel's random source.
-fn random_token() -> Result<String, Error> {
+pub(crate) fn random_token() -> Result<String, Error> {
     let mut b = [0u8; 12];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut b))
@@ -5052,6 +5028,20 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                             .open(&f)
                         {
                             let _ = writeln!(h, "{}", dir.display());
+                        }
+                    }
+                    // WINDOWS, as a service: kern.exe's `kern browser __follow` reads it from a
+                    // file (this process's output goes to its log).
+                    if os == "windows" {
+                        if let Some(f) = crate::browserservice::open_requests_path() {
+                            use std::io::Write as _;
+                            if let Ok(mut h) = std::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(&f)
+                            {
+                                let _ = writeln!(h, "{}", dir.display());
+                            }
                         }
                     }
                     let opened = if matches!(os, "windows" | "mac") {

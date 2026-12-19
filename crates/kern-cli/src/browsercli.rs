@@ -79,6 +79,11 @@ pub enum Action {
     ProfileRm(Vec<String>),
     /// `kern browser __watch ...`: the process `--close-with` leaves behind (see [`watch`]).
     Watch(Watch),
+    /// `kern browser stop`: Kern Browser (the chat window's service) ends, its browser with it.
+    Stop,
+    /// `kern browser __follow`: held open by kern.exe while Kern Browser runs (see
+    /// `browserservice::follow`).
+    Follow,
 }
 
 /// What `--close-with` hands its watcher: the browser, its box and the process it lives as long as,
@@ -100,6 +105,8 @@ pub struct Verb {
     pub open: bool,
     /// `kern browser --launcher`: put Kern Browser in the desktop's applications (an icon).
     pub launcher: bool,
+    /// `kern browser --foreground`: Kern Browser in this terminal until Ctrl-C, not as a service.
+    pub foreground: bool,
     /// `kern browser --downloads DIR|off`: where Kern Browser saves what its browser downloads.
     pub downloads: Option<String>,
     pub image: Option<String>,
@@ -250,8 +257,8 @@ fn ca_env(b64: &str) -> Vec<String> {
 }
 
 const USAGE: &str =
-    "browser [URL] [--egress-allow HOST]... [--profile P] (one window: the browser and a chat) | \
-     browser ls [--json] | browser rm NAME... | browser profile ls [--json] | browser profile copy SRC \
+    "browser [URL] [--egress-allow HOST]... [--profile P] [--foreground] (one window: the browser and a \
+     chat; it keeps running until ⏻ or `browser stop`) | browser stop | browser ls [--json] | browser rm NAME... | browser profile ls [--json] | browser profile copy SRC \
      DST | browser profile rm NAME... | browser NAME [URL] [--desktop] [--open] [--desktop-ttl DURATION] \
      [--profile P [--profile-readonly]] [--ca FILE]... [--image I] [--memory M] [--cpus N] [--pids-limit N] \
      [--network MODE] [--egress-allow HOST]... [-e K=V]... [-v SRC:DST]... [--port P] \
@@ -317,6 +324,11 @@ fn parse_verb_words(rest: &[&str]) -> Option<Result<Verb, Error>> {
             names_after(tail(2), "browser profile rm", true).map(Action::ProfileRm)
         }
         (Some(WATCH_WORD), _) => parse_watch(tail(1)).map(Action::Watch),
+        (Some("stop"), _) if rest.len() == 1 => Ok(Action::Stop),
+        (Some("stop"), _) => Err(Error::Cli(format!(
+            "browser stop takes nothing else; usage: kern {USAGE}"
+        ))),
+        (Some(FOLLOW_WORD), _) if rest.len() == 1 => Ok(Action::Follow),
         (Some("profile"), _) => Err(Error::Cli(format!(
             "browser profile ls | copy SRC DST | rm NAME...; usage: kern {USAGE}"
         ))),
@@ -331,6 +343,9 @@ fn parse_verb_words(rest: &[&str]) -> Option<Result<Verb, Error>> {
 /// The hidden word of the watcher `--close-with` starts: `kern browser __watch NAME OWNER_PID
 /// OWNER_START BOX_PID BOX_START`. Not a name a browser can take, as `ls` is not.
 const WATCH_WORD: &str = "__watch";
+
+/// The hidden word kern.exe holds Kern Browser's distro up with: `kern browser __follow`.
+const FOLLOW_WORD: &str = "__follow";
 
 fn parse_watch(rest: &[&str]) -> Result<Watch, Error> {
     let bad = || Error::Cli("browser __watch: internal; started by --close-with".into());
@@ -371,6 +386,7 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
         match a {
             "--desktop" => v.desktop = true,
             "--launcher" => v.launcher = true,
+            "--foreground" => v.foreground = true,
             "--downloads" => v.downloads = Some(value(&mut i, a)?),
             "--open" => {
                 v.open = true;
@@ -503,6 +519,12 @@ pub fn parse(rest: &[&str]) -> Result<Verb, Error> {
         v.name = crate::browserchat::CHAT_BROWSER.to_string();
         v.action = Action::Chat;
         return Ok(v);
+    }
+    if v.foreground {
+        return Err(Error::Cli(
+            "browser: --foreground is for Kern Browser (no name); a named browser runs detached"
+                .into(),
+        ));
     }
     if v.desktop_port.is_some() && !v.desktop {
         return Err(Error::Cli(
@@ -1492,7 +1514,9 @@ fn profile_rm(names: &[String]) -> Result<i32, Error> {
 pub fn run(v: &Verb) -> Result<i32, Error> {
     match &v.action {
         Action::Start => {}
-        Action::Chat => return crate::browserchat::run(v),
+        Action::Chat => return crate::browserservice::run(v),
+        Action::Stop => return crate::browserservice::stop(),
+        Action::Follow => return Ok(crate::browserservice::follow()),
         Action::List => return list(v.json),
         Action::Rm(names) => return rm(names),
         Action::ProfileLs => return profile_ls(v.json),
@@ -1853,6 +1877,12 @@ mod tests {
         assert_eq!(chat.action, Action::Chat);
         assert_eq!(chat.url.as_deref(), Some("https://example.com"));
         assert!(parse(&["--json"]).is_err());
+        let fg = parse(&["--foreground"]).expect("Kern Browser in this terminal");
+        assert!(fg.foreground && fg.action == Action::Chat);
+        assert!(parse(&["web", "--foreground"]).is_err());
+        assert_eq!(parse(&["stop"]).expect("stop").action, Action::Stop);
+        assert!(parse(&["stop", "now"]).is_err());
+        assert_eq!(parse(&["__follow"]).expect("follow").action, Action::Follow);
     }
 
     #[test]

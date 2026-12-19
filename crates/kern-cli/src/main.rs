@@ -341,6 +341,7 @@ mod dockershim;
 use kern_compose as compose;
 mod browserchat;
 mod browsercli;
+mod browserservice;
 mod cdi;
 mod config;
 mod dockerfile;

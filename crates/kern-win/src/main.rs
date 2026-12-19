@@ -1506,7 +1506,10 @@ fn forward_to_kern(args: &[String], doctor: bool) -> i32 {
         }
 
         let forwarded = if browserwin::is_chat(args) {
-            browserwin::forward_chat(&forward_argv(&target, &translated))
+            browserwin::forward_chat(
+                &forward_argv(&target, &translated),
+                &forward_argv(&target, &["browser".to_string(), "__follow".to_string()]),
+            )
         } else {
             forward(&target, &translated)
         };

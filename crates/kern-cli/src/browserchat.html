@@ -2359,6 +2359,9 @@ async function connectSocket(target) {
 // says so plainly, instead of noVNC's "cannot connect".
 let goneSince = 0;
 let browserEpoch = 0;
+// The desktop's address: a Kern Browser started again by its supervisor (a crash) answers with the
+// same key but a new browser, at a new address, and its epoch starts over.
+let browserDesktop = CFG.desktop;
 // A new isolated browser (the last tab was closed, and kern opened another): the screen and the
 // DevTools link move to it.
 function newBrowser(desktop) {
@@ -2377,9 +2380,9 @@ setInterval(async () => {
     else if (!r.ok) state = "down";
     else {
       const d = await r.json().catch(() => ({}));
-      if (typeof d.epoch === "number" && d.epoch !== browserEpoch) {
-        browserEpoch = d.epoch;
-        if (d.desktop) newBrowser(d.desktop);
+      if ((typeof d.epoch === "number" && d.epoch !== browserEpoch) || (d.desktop && d.desktop !== browserDesktop)) {
+        if (typeof d.epoch === "number") browserEpoch = d.epoch;
+        if (d.desktop) { browserDesktop = d.desktop; newBrowser(d.desktop); }
       }
     }
   } catch (e) { state = "down"; }
