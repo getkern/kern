@@ -96,7 +96,11 @@ download shows its progress and is 293 MB instead of 365 MB.
   game's canvas or a video, and a run that keeps searching in other words stops at the fifth search.
 - **The browser follows this computer to a new network.** Left open while the computer moved from
   one network to another, it kept the old resolvers and no site opened; it now takes the new ones.
-- **On Windows the chat opens as a maximized window of Chrome or Edge**, not in half the screen.
+- **On Windows the chat opens as a maximized window of Chrome or Edge**, not in half the screen,
+  in a Chrome profile of its own as on Linux: it no longer takes the flags, warning bars and
+  extensions of a Chrome already running.
+- **No fixed label over the browser.** "This is the agent's browser. Click in it to take over" sat
+  on the page at all times; while the agent works, the browser already says how to take over.
 - **On a Mac the start line says to open the link**: kern runs in its VM, which cannot open the
   Mac's browser.
 - **The agent gets the browser's tools only**: Playwright's tool that runs code on this computer is

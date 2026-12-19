@@ -157,8 +157,19 @@ fn open_page(url: &str) {
             places.push(base.join(rel));
         }
     }
+    // A Chrome profile of its own, as on Linux: else the window joins the person's running Chrome
+    // and takes its flags (MEASURED 19/12 on Windows 11: a Chrome started by another program with
+    // `--unsafely-treat-insecure-origin-as-secure=...` put its warning bar over Kern Browser).
+    let own = env_path("LOCALAPPDATA").map(|d| d.join("kern").join("browser-window"));
     for p in places.iter().filter(|p| p.is_file()) {
-        let started = Command::new(p)
+        let mut cmd = Command::new(p);
+        if let Some(dir) = &own {
+            let _ = std::fs::create_dir_all(dir);
+            cmd.arg(format!("--user-data-dir={}", dir.display()))
+                .arg("--no-first-run")
+                .arg("--no-default-browser-check");
+        }
+        let started = cmd
             .arg(format!("--app={url}"))
             .arg("--start-maximized")
             .stdin(Stdio::null())
