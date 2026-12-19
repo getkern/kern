@@ -181,6 +181,10 @@ fn show(url: &str, port: u16, already: bool) {
                 println!("Kern Browser is already running: {url}");
             }
         }
+        // The window opened BY KERN BROWSER (its `/api/reopen`), not by this process: one opened
+        // from a terminal is in the terminal's process group, and closing the terminal ended it
+        // (MEASURED 19/12: the page's Chrome window gone with the terminal, Kern Browser alive).
+        _ if crate::browsercli::http_get(port, "/api/reopen").is_some() => {}
         _ => {
             if !browserchat::open_chat_window(url) && !crate::browsercli::open_in_browser(url) {
                 eprintln!("kern: could not open a browser here; open the link above");
@@ -188,6 +192,48 @@ fn show(url: &str, port: u16, already: bool) {
         }
     }
     let _ = std::io::stdout().flush();
+}
+
+/// `systemd-run`, when this Linux has a systemd user session to put Kern Browser in a scope of its
+/// own. Otherwise it stays in the cgroup of whatever started it (a terminal's, an editor's), and
+/// systemd-oomd ends a whole cgroup under memory pressure: Kern Browser would end with the editor
+/// (MEASURED 19/12: started from VS Code's terminal, it sat in `app-com.microsoft.VSCode-*.scope`;
+/// this computer's OOM ended VS Code twice on 17/12). Not under WSL or in a VM with no user bus.
+///
+/// Only where the user's systemd outlives the session that starts it: a desktop session, or
+/// lingering (kern's Mac VM has it, MEASURED 19/12). Over SSH with no lingering systemd ends the
+/// user's scopes at logout, while a process merely detached lives on.
+fn own_scope() -> Option<std::path::PathBuf> {
+    let runtime = crate::global_env("XDG_RUNTIME_DIR")?;
+    if !std::path::Path::new(&runtime).join("bus").exists() {
+        return None;
+    }
+    let desktop =
+        crate::global_env("DISPLAY").is_some() || crate::global_env("WAYLAND_DISPLAY").is_some();
+    // SAFETY: getuid(2) cannot fail and touches no memory.
+    let uid = unsafe { libc::getuid() };
+    let lingers = std::fs::read_to_string("/etc/passwd")
+        .ok()
+        .and_then(|t| {
+            t.lines().find_map(|l| {
+                let f: Vec<&str> = l.split(':').collect();
+                (f.get(2) == Some(&uid.to_string().as_str()))
+                    .then(|| f.first().map(|n| (*n).to_string()))
+                    .flatten()
+            })
+        })
+        .is_some_and(|name| {
+            std::path::Path::new("/var/lib/systemd/linger")
+                .join(name)
+                .exists()
+        });
+    if !desktop && !lingers {
+        return None;
+    }
+    ["/usr/bin/systemd-run", "/bin/systemd-run"]
+        .iter()
+        .map(std::path::PathBuf::from)
+        .find(|p| p.is_file())
 }
 
 /// No Kern Browser runs: start its supervisor, detached, show the service's start as it comes, and
@@ -212,7 +258,18 @@ fn start(_v: &crate::browsercli::Verb) -> Result<i32, Error> {
     let err = out
         .try_clone()
         .map_err(|e| Error::Sandbox(format!("{}: {e}", log.display())))?;
-    let mut cmd = std::process::Command::new(kern_binary()?);
+    let mut cmd = match own_scope() {
+        // `systemd-run --scope` makes the scope and becomes the supervisor (it execs it).
+        Some(run) => {
+            let mut c = std::process::Command::new(run);
+            c.args(["--user", "--scope", "--quiet", "--collect"])
+                .arg(format!("--unit=kern-browser-{}", std::process::id()))
+                .arg("--description=Kern Browser")
+                .arg(kern_binary()?);
+            c
+        }
+        None => std::process::Command::new(kern_binary()?),
+    };
     cmd.args(std::env::args_os().skip(1))
         .env(SERVE_ENV, "supervisor")
         .stdin(std::process::Stdio::null())
