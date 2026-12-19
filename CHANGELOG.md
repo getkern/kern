@@ -105,6 +105,18 @@ download shows its progress and is 293 MB instead of 365 MB.
   after; WebGL still draws, and a WebGL demo runs at 32.7 frames per second instead of 20.3). A
   browser box gives way to the person's programs when the CPU is contended (`cpu.weight` 20), and
   Kern Browser's own takes at most 2 cores unless `--cpus` says otherwise.
+- **On a Mac, Kern Browser opens in a window of its own, not in your Safari.** With no Chrome-family
+  browser it opened as a Safari window, so a click on Safari's icon showed that window and nothing
+  else. Its app now shows the page itself (WebKit), as Kern Browser in the Dock, with the Edit menu,
+  Cmd+W and Cmd+Q; links it opens go to your browser. Chrome, Edge or Brave get a profile of their
+  own, as on Linux and Windows.
+- **Ctrl+C in the isolated browser reaches this computer's clipboard while you stay in the window.**
+  It was copied over only when Kern Browser's window took the focus again, so pasting in another
+  program right after pasted the old text; it now arrives within a second.
+- **The guide to a model on this computer sees the card of a Windows PC or a Mac.** It said "no
+  graphics card found" on Windows 11 with an RTX 3060 (Ollama runs on Windows, the distro cannot see
+  the card), and gave a Mac no memory to pick models by. kern.exe reads the card from Windows'
+  registry, and the Mac's app says the Mac's memory.
 - **No fixed label over the browser.** "This is the agent's browser. Click in it to take over" sat
   on the page at all times; while the agent works, the browser already says how to take over.
 - **On a Mac the start line says to open the link**: kern runs in its VM, which cannot open the
