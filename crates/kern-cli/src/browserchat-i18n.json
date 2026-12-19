@@ -833,7 +833,9 @@
 "At each start": "Bei jedem Start",
 "🆕 A blank page": "🆕 Eine leere Seite",
 "↩ Continue where you left off": "↩ Dort weitermachen, wo du aufgehört hast",
-"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "Ab dem nächsten Start. Eine leere Seite behält nichts: Cookies und Anmeldungen verschwinden, wenn Kern Browser geschlossen wird. Dort weitermachen, wo du aufgehört hast, behält Tabs, Cookies und Anmeldungen auf diesem Computer (kern-Volume kern-browser-profile-kern-browser); zum Löschen: kern browser profile rm kern-browser"
+"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "Ab dem nächsten Start. Eine leere Seite behält nichts: Cookies und Anmeldungen verschwinden, wenn Kern Browser geschlossen wird. Dort weitermachen, wo du aufgehört hast, behält Tabs, Cookies und Anmeldungen auf diesem Computer (kern-Volume kern-browser-profile-kern-browser); zum Löschen: kern browser profile rm kern-browser",
+"times), so I stopped here:": "Mal), also habe ich hier aufgehört:",
+"Tell me more precisely what to do, or choose a stronger AI in Settings.": "Sag mir genauer, was ich tun soll, oder wähle in den Einstellungen eine stärkere KI."
 },
 "es": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modelo de Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# cualquier servicio compatible con OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# indicar que el modelo ve imágenes\nKERN_AGENT_VISION=1 kern browser",
@@ -1669,7 +1671,9 @@
 "At each start": "En cada inicio",
 "🆕 A blank page": "🆕 Una página en blanco",
 "↩ Continue where you left off": "↩ Seguir donde lo dejaste",
-"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "Desde el próximo inicio. Una página en blanco no guarda nada: las cookies y los inicios de sesión se van al cerrar Kern Browser. Seguir donde lo dejaste guarda sus pestañas, cookies e inicios de sesión en este ordenador (volumen de kern kern-browser-profile-kern-browser); para borrarlos: kern browser profile rm kern-browser"
+"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "Desde el próximo inicio. Una página en blanco no guarda nada: las cookies y los inicios de sesión se van al cerrar Kern Browser. Seguir donde lo dejaste guarda sus pestañas, cookies e inicios de sesión en este ordenador (volumen de kern kern-browser-profile-kern-browser); para borrarlos: kern browser profile rm kern-browser",
+"times), so I stopped here:": "veces), así que me detuve aquí:",
+"Tell me more precisely what to do, or choose a stronger AI in Settings.": "Dime con más precisión qué hacer, o elige una IA más potente en Ajustes."
 },
 "fr": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modèle Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# tout service compatible OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# disons que le modèle voit des images\nKERN_AGENT_VISION=1 kern browser",
@@ -2506,7 +2510,9 @@
 "At each start": "À chaque démarrage",
 "🆕 A blank page": "🆕 Une page vierge",
 "↩ Continue where you left off": "↩ Reprendre là où tu t'étais arrêté",
-"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "Dès le prochain démarrage. Une page vierge ne garde rien : les cookies et les connexions disparaissent quand Kern Browser se ferme. Reprendre là où tu t'étais arrêté garde ses onglets, cookies et connexions sur cet ordinateur (volume kern kern-browser-profile-kern-browser) ; pour les supprimer : kern browser profile rm kern-browser"
+"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "Dès le prochain démarrage. Une page vierge ne garde rien : les cookies et les connexions disparaissent quand Kern Browser se ferme. Reprendre là où tu t'étais arrêté garde ses onglets, cookies et connexions sur cet ordinateur (volume kern kern-browser-profile-kern-browser) ; pour les supprimer : kern browser profile rm kern-browser",
+"times), so I stopped here:": "fois), alors je me suis arrêté ici :",
+"Tell me more precisely what to do, or choose a stronger AI in Settings.": "Dis-moi plus précisément quoi faire, ou choisis une IA plus puissante dans les Réglages."
 },
 "it": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modello Ollama locale\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# qualsiasi servizio compatibile con OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# indica che il modello vede le immagini\nKERN_AGENT_VISION=1 kern browser",
@@ -3343,7 +3349,9 @@
 "At each start": "A ogni avvio",
 "🆕 A blank page": "🆕 Una pagina vuota",
 "↩ Continue where you left off": "↩ Riprendi da dove avevi lasciato",
-"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "Dal prossimo avvio. Una pagina vuota non conserva niente: cookie e accessi spariscono quando Kern Browser si chiude. Riprendi da dove avevi lasciato conserva schede, cookie e accessi su questo computer (volume di kern kern-browser-profile-kern-browser); per cancellarli: kern browser profile rm kern-browser"
+"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "Dal prossimo avvio. Una pagina vuota non conserva niente: cookie e accessi spariscono quando Kern Browser si chiude. Riprendi da dove avevi lasciato conserva schede, cookie e accessi su questo computer (volume di kern kern-browser-profile-kern-browser); per cancellarli: kern browser profile rm kern-browser",
+"times), so I stopped here:": "volte), quindi mi sono fermato qui:",
+"Tell me more precisely what to do, or choose a stronger AI in Settings.": "Dimmi con più precisione cosa fare, oppure scegli un'IA più forte nelle Impostazioni."
 },
 "ja": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# ローカルの Ollama モデル\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# OpenAI 互換のサービスならどれでも\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# モデルが画像認識に対応していることを指定\nKERN_AGENT_VISION=1 kern browser",
@@ -4180,7 +4188,9 @@
 "At each start": "起動するたびに",
 "🆕 A blank page": "🆕 空白のページ",
 "↩ Continue where you left off": "↩ 前回の続きから",
-"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "次回の起動から。空白のページは何も保存しません：Kern Browser を閉じるとクッキーとログインは消えます。前回の続きからは、タブ、クッキー、ログインをこのコンピューターに保存します（kern のボリューム kern-browser-profile-kern-browser）。削除するには：kern browser profile rm kern-browser"
+"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "次回の起動から。空白のページは何も保存しません：Kern Browser を閉じるとクッキーとログインは消えます。前回の続きからは、タブ、クッキー、ログインをこのコンピューターに保存します（kern のボリューム kern-browser-profile-kern-browser）。削除するには：kern browser profile rm kern-browser",
+"times), so I stopped here:": "回）、ここで止めました：",
+"Tell me more precisely what to do, or choose a stronger AI in Settings.": "何をすればよいかもっと詳しく教えてください。または設定でより強力な AI を選んでください。"
 },
 "pt": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# um modelo Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# qualquer serviço compatível com OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# diz que o modelo vê imagens\nKERN_AGENT_VISION=1 kern browser",
@@ -5016,7 +5026,9 @@
 "At each start": "A cada início",
 "🆕 A blank page": "🆕 Uma página em branco",
 "↩ Continue where you left off": "↩ Continuar de onde parou",
-"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "A partir do próximo início. Uma página em branco não guarda nada: cookies e logins somem quando o Kern Browser fecha. Continuar de onde parou guarda as abas, cookies e logins neste computador (volume do kern kern-browser-profile-kern-browser); para apagá-los: kern browser profile rm kern-browser"
+"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "A partir do próximo início. Uma página em branco não guarda nada: cookies e logins somem quando o Kern Browser fecha. Continuar de onde parou guarda as abas, cookies e logins neste computador (volume do kern kern-browser-profile-kern-browser); para apagá-los: kern browser profile rm kern-browser",
+"times), so I stopped here:": "vezes), então parei aqui:",
+"Tell me more precisely what to do, or choose a stronger AI in Settings.": "Diga com mais precisão o que fazer, ou escolha uma IA mais forte nas Configurações."
 },
 "zh": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# 一个本地 Ollama 模型\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# 任何兼容 OpenAI 的服务\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# 告知模型可以看图\nKERN_AGENT_VISION=1 kern browser",
@@ -5853,6 +5865,8 @@
 "At each start": "每次启动时",
 "🆕 A blank page": "🆕 空白页",
 "↩ Continue where you left off": "↩ 从上次离开的地方继续",
-"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "从下次启动起生效。空白页不保留任何内容：关闭 Kern Browser 时 cookie 和登录信息都会消失。从上次离开的地方继续会在这台电脑上保留标签页、cookie 和登录信息（kern 卷 kern-browser-profile-kern-browser）；要删除它们：kern browser profile rm kern-browser"
+"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "从下次启动起生效。空白页不保留任何内容：关闭 Kern Browser 时 cookie 和登录信息都会消失。从上次离开的地方继续会在这台电脑上保留标签页、cookie 和登录信息（kern 卷 kern-browser-profile-kern-browser）；要删除它们：kern browser profile rm kern-browser",
+"times), so I stopped here:": "次），所以我在这里停下了：",
+"Tell me more precisely what to do, or choose a stronger AI in Settings.": "请更准确地告诉我要做什么，或者在设置中选择更强的 AI。"
 }
 }

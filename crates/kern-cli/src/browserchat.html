@@ -3188,7 +3188,7 @@ Actions:
 - done: arg = your final answer to the user, in the user's language
 In a game, look at the screenshot, choose one legal move, and make it with click_at or drag; then look at the new screenshot and go on.`;
 const systemPrompt = () => (MODEL.vision ? SYSTEM_SEEING : SYSTEM_BASE) + SYSTEM_RULES +
-  "\nAlways write done's answer in " + langName() + "; text the user asks you to copy or quote stays exactly as the page writes it, not translated.";
+  "\nAlways write done's answer and your why in " + langName() + "; text the user asks you to copy or quote stays exactly as the page writes it, not translated.";
 
 // The history: [{role, text, image?}], image = {data, w, h}. Only the latest image is sent.
 function chatBody(history) {
@@ -3406,7 +3406,19 @@ async function run(goal, quietYou) {
   try {
     await connect();
     await clearBanners();
-    const earlier = convo.slice(-5).map((c) => "- the user asked: " + c.goal + "\n  the answer was: " + c.answer).join("\n");
+    // A SMALL MODEL (1 to 4 billion parameters by its name) gets the earlier requests without their
+    // answers. MEASURED 19/12, gemma3:4b on the Mac: asked for Hacker News's first title, it gave
+    // back its earlier answer about Alan Turing word for word.
+    const small = MODEL && MODEL.provider === "local" && /[:_-](0\.\d+|[1-4](\.\d+)?)b\b/i.test(MODEL.model || "");
+    const earlier = convo.slice(-5).map((c) => "- the user asked: " + c.goal + (small ? "" : "\n  the answer was: " + c.answer)).join("\n");
+    // AN ADDRESS IN THE REQUEST, on a blank page: opened before the model is asked, as its first
+    // step would be. MEASURED 19/12, gemma3:4b: asked to open https://example.com, it read the blank
+    // page's own words on the screenshot and typed them four times; the larger models spent a step.
+    const asked = (goal.match(/\bhttps?:\/\/[^\s"'<>]+[^\s"'<>.,;:!?)]/i) || [])[0];
+    if (asked && /^about:blank\b|Kern Browser/.test(await where())) {
+      add("step", "› goto " + asked);
+      await act({ action: "goto", arg: asked }).catch(() => {});
+    }
     const first = await observe((earlier ? "Earlier in this chat (for context):\n" + earlier + "\n\n" : "") +
       "Goal: " + goal + "\nThe browser shows " + (await where()) +
       (pendingAttach.length ? "\nThe user attached " + pendingAttach.length + " image(s): look at them, they are part of the request." : ""));
@@ -3477,8 +3489,8 @@ async function run(goal, quietYou) {
       sameRow = k === lastAction ? sameRow + 1 : 1;
       lastAction = k;
       if (sameRow >= 4) {
-        add("ai", "I am going round in circles (" + step.action + " " + sameRow + " times), so I stopped here: " + (await where()) +
-          ". Tell me more precisely what to do, or choose a stronger AI in Settings.");
+        add("ai", trWord("I am going round in circles (") + step.action + " " + sameRow + " " + trWord("times), so I stopped here:") + " " + (await where()) +
+          ". " + trWord("Tell me more precisely what to do, or choose a stronger AI in Settings."));
         return;
       }
       if (step.action === "search") {
