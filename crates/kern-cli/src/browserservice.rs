@@ -414,13 +414,14 @@ fn supervise_loop() -> i32 {
     };
     let mut quick = 0u32;
     loop {
-        let Ok(exe) = kern_binary() else {
+        let Ok(mut cmd) = crate::browsercli::kern_command() else {
             eprintln!("kern: Kern Browser's supervisor: no kern binary to start it with");
             return 1;
         };
         let started = Instant::now();
-        // stdout and stderr: this supervisor's, the log.
-        let status = std::process::Command::new(exe)
+        // stdout and stderr: this supervisor's, the log. This supervisor's own image, also after
+        // an update replaced the file (see `kern_command`); the new version runs from the next start.
+        let status = cmd
             .args(std::env::args_os().skip(1))
             .env(SERVE_ENV, "child")
             .env(TOKEN_ENV, &token)

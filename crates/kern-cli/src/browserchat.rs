@@ -818,10 +818,10 @@ fn host_resolv() -> String {
 /// Write `text` as the browser box's `/etc/resolv.conf` (as its root: the file is root's). True when
 /// it was written.
 fn set_box_resolv(text: &str) -> bool {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(mut cmd) = crate::browsercli::kern_command() else {
         return false;
     };
-    let child = Command::new(exe)
+    let child = cmd
         .args([
             "exec",
             "-i",
@@ -1472,8 +1472,6 @@ struct BrowserUp {
 /// Start [`CHAT_BROWSER`] with its desktop, this page's origin allowed, ended with this process.
 /// `None` when the start failed (it said why on the inherited stderr).
 fn start_browser(v: &crate::browsercli::Verb, origin: &str) -> Result<Option<BrowserUp>, Error> {
-    let exe = std::env::current_exe()
-        .map_err(|e| Error::Sandbox(format!("locating this kern binary: {e}")))?;
     // Where it opens, as Settings say: the home page of the chosen search engine (the default),
     // or a blank page. MEASURED: about:blank has no clipboard (Ctrl+C there cannot reach this
     // computer); the engines' pages, https, have.
@@ -1515,7 +1513,7 @@ fn start_browser(v: &crate::browsercli::Verb, origin: &str) -> Result<Option<Bro
     {
         argv.extend(["--desktop-port".into(), p]);
     }
-    let out = Command::new(exe)
+    let out = crate::browsercli::kern_command()?
         .args(&argv)
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
@@ -1830,8 +1828,8 @@ fn save_download(prefs: &str, guid: &str, name: &str) -> Result<std::path::PathB
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let dest = free_path(&dir, &safe_file_name(name));
     let part = dest.with_file_name(format!(".{}.kern-part", guid));
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let out = Command::new(&exe)
+    let kern = || crate::browsercli::kern_command().map_err(|e| e.to_string());
+    let out = kern()?
         .args(["cp", &format!("{CHAT_BROWSER}:{BOX_DOWNLOADS}/{guid}")])
         .arg(&part)
         .stdin(Stdio::null())
@@ -1845,7 +1843,7 @@ fn save_download(prefs: &str, guid: &str, name: &str) -> Result<std::path::PathB
         ));
     }
     std::fs::rename(&part, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-    let _ = Command::new(&exe)
+    let _ = kern()?
         .args([
             "exec",
             CHAT_BROWSER,

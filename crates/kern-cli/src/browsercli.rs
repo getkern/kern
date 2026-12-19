@@ -738,10 +738,25 @@ fn publish(a: &mut Vec<String>, host: u16, inner: u16, v6: bool) {
 
 /// Run this binary with `argv`; `(exit code, stdout, stderr)`. The `kern run -d` it is used for
 /// returns once the box is up, so its pipes close.
-fn kern(argv: &[String]) -> Result<(i32, String, String), Error> {
+/// A command that runs this kern again. A binary replaced while this process runs (an update) has
+/// a path that names nothing (`... (deleted)`), and running it failed: MEASURED 19/12, Kern
+/// Browser's watcher could not remove its browser after an update, Chromium ran on, and `kern
+/// browser stop` waited 20 s. `/proc/self/exe` still runs this same image; it is named `kern`, as
+/// the name decides who answers (`kern` or the docker shim).
+pub(crate) fn kern_command() -> Result<Command, Error> {
+    use std::os::unix::process::CommandExt;
     let exe = std::env::current_exe()
         .map_err(|e| Error::Sandbox(format!("locating this kern binary: {e}")))?;
-    let out = Command::new(exe)
+    if exe.is_file() {
+        return Ok(Command::new(exe));
+    }
+    let mut cmd = Command::new("/proc/self/exe");
+    cmd.arg0("kern");
+    Ok(cmd)
+}
+
+fn kern(argv: &[String]) -> Result<(i32, String, String), Error> {
+    let out = kern_command()?
         .args(argv)
         .stdin(Stdio::null())
         .output()
@@ -763,9 +778,7 @@ fn image_here(img: &str) -> bool {
 /// (the lines about running the image in a box) is dropped, so a `--json` caller's stdout stays one
 /// object. NOT `-q`: that silences the progress too. The exit code.
 fn kern_pull_in_sight(img: &str) -> Result<i32, Error> {
-    let exe = std::env::current_exe()
-        .map_err(|e| Error::Sandbox(format!("locating this kern binary: {e}")))?;
-    let status = Command::new(exe)
+    let status = kern_command()?
         .args(["pull", img])
         // PLAIN LINES WHEN THE CALLER IS NOT A TERMINAL, unless it chose a mode: an agent starts
         // `kern browser` from a tool with its stderr in a pipe, and a minute of nothing there
@@ -1744,9 +1757,7 @@ pub(crate) fn start_watch(name: &str, owner: (i32, u64)) -> Result<(), Error> {
             "browser: '{name}' ended before it could be watched"
         ))
     })?;
-    let exe = std::env::current_exe()
-        .map_err(|e| Error::Sandbox(format!("locating this kern binary: {e}")))?;
-    let mut cmd = Command::new(exe);
+    let mut cmd = kern_command()?;
     cmd.args([
         "browser",
         WATCH_WORD,
