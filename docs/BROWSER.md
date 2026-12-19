@@ -38,6 +38,13 @@ browser with it. If it ends by itself, kern starts it again with the same link, 
 open page goes on. `kern browser --foreground` keeps it in the terminal instead, until Ctrl-C. On a
 Mac it runs in kern's VM, and on Windows in kern's WSL distro, which kern.exe keeps up while it runs.
 
+In its Settings, each start opens a blank page (nothing kept) or continues where you left off: the
+last session's tabs, with its cookies and logins kept on this computer until
+`kern browser profile rm kern-browser`. 📎 in the chat gives the AI images and text files (up to
+100 KB each). The isolated browser sees no folder of this computer; the 🔒 beside the downloads
+folder's path shows that one folder to it, read-only, as `/tmp/Kern Browser`, to open a file put there
+or to give it to a site that asks for one.
+
 ## The details
 
 

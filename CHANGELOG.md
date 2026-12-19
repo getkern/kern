@@ -60,6 +60,10 @@ download shows its progress and is 293 MB instead of 365 MB.
   are the page's own. A desktop opened by its link (`kern browser NAME --desktop`) keeps the bar.
 - **Each start opens a blank page, or continues where you left off** (Settings): the last session's
   tabs, with its cookies and logins kept on this computer until `kern browser profile rm kern-browser`.
+- **📎 takes text files too** (up to 100 KB, for every model), and a screenshot attached is told
+  apart from the isolated browser's screen. A file that cannot be attached is said by name.
+- **The downloads folder can be shown to the isolated browser, read-only** (🔒 beside its path, off by
+  default): a file put there opens in Kern Browser at `/tmp/Kern Browser`, or goes to a site that asks.
 - **A model on this computer says what is wrong**: Ollama not started, or a model it does not have,
   each with a button to the guide that fixes it. A model of the Mac's or Windows' own Ollama can be
   chosen (it was listed and then refused).
