@@ -1,0 +1,7 @@
+    <!-- Kern Browser's own page shows this live view with `kern_bare=1`: no noVNC control bar. That
+         page has its own full screen and clipboard; the bar's other buttons are a touch keyboard,
+         settings Kern Browser already makes, and Disconnect. A desktop opened by its link
+         (`kern browser NAME --desktop`) keeps the bar. -->
+    <style>html.kern-bare #noVNC_control_bar_anchor, html.kern-bare #noVNC_control_bar_hint { display: none !important; }</style>
+    <script>if (/[?&]kern_bare=1(&|$)/.test(location.search)) document.documentElement.classList.add("kern-bare");</script>
+</head>

@@ -85,6 +85,13 @@ RUN for f in /usr/share/novnc/vnc.html /usr/share/novnc/vnc_lite.html; do \
       && grep -q 'kern-browser.png' "$f" && grep -q 'Kern Browser live view' "$f" || exit 1; \
     done
 
+# Kern Browser's own page asks for the live view with no noVNC control bar (`kern_bare=1`); a
+# desktop opened by its link keeps it. Inserted before </head>; the build stops if it is not there.
+COPY live-view-bare.html /tmp/live-view-bare.html
+RUN sed -i -e '/^<\/head>$/{r /tmp/live-view-bare.html' -e 'd}' /usr/share/novnc/vnc.html \
+ && rm /tmp/live-view-bare.html \
+ && grep -q 'kern_bare=1' /usr/share/novnc/vnc.html && test "$(grep -c '</head>' /usr/share/novnc/vnc.html)" = 1 || exit 1
+
 COPY entry.sh /usr/local/bin/kern-browser-entry
 COPY close.py /usr/local/lib/kern-browser/close.py
 

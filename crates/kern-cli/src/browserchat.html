@@ -582,7 +582,15 @@ const hideSplash = () => $("splash").classList.add("gone");
 $("screen").addEventListener("load", () => setTimeout(hideSplash, 1600));
 setTimeout(hideSplash, 8000);
 // noVNC tries again by itself when the link drops for a moment.
-$("screen").src = CFG.desktop + (/[?&]reconnect=/.test(CFG.desktop) ? "" : (CFG.desktop.includes("?") ? "&" : "?") + "reconnect=true&reconnect_delay=1500");
+// The live view's address: reconnecting by itself, and with no noVNC control bar (`kern_bare=1`,
+// read by Kern Browser's image: this page has its own full screen and clipboard).
+function liveView(desktop) {
+  const sep = () => (desktop.includes("?") ? "&" : "?");
+  if (!/[?&]reconnect=/.test(desktop)) desktop += sep() + "reconnect=true&reconnect_delay=1500";
+  if (!/[?&]kern_bare=/.test(desktop)) desktop += sep() + "kern_bare=1";
+  return desktop;
+}
+$("screen").src = liveView(CFG.desktop);
 // After the page's words are loaded (trWord reads them; at this line they are not yet).
 setTimeout(() => { $("reach").textContent = trWord("reaches:") + " " + CFG.reach; }, 0);
 $("reach2").textContent = CFG.reach;
@@ -2365,7 +2373,7 @@ let browserDesktop = CFG.desktop;
 // A new isolated browser (the last tab was closed, and kern opened another): the screen and the
 // DevTools link move to it.
 function newBrowser(desktop) {
-  $("screen").src = desktop + (/[?&]reconnect=/.test(desktop) ? "" : (desktop.includes("?") ? "&" : "?") + "reconnect=true&reconnect_delay=1500");
+  $("screen").src = liveView(desktop);
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   currentTab = null;
   if (soundWs) { soundWs.onclose = null; soundWs.close(); soundWs = null; soundSessions.clear(); }
