@@ -58,8 +58,8 @@ download shows its progress and is 293 MB instead of 365 MB.
   an X on the floating chat, so the browser can be used by hand with no agent.
 - **No noVNC bar over the isolated browser** in Kern Browser's window: its full screen and clipboard
   are the page's own. A desktop opened by its link (`kern browser NAME --desktop`) keeps the bar.
-- **Each start opens a blank page, or continues where you left off** (Settings): the last session's
-  tabs, with its cookies and logins kept on this computer until `kern browser profile rm kern-browser`.
+- **Each start is a new session on a blank page**: nothing of the last one is kept, no tabs, cookies
+  or logins.
 - **📎 takes text files too** (up to 100 KB, for every model), and a screenshot attached is told
   apart from the isolated browser's screen. A file that cannot be attached is said by name.
 - **The downloads folder can be shown to the isolated browser, read-only** (🔒 beside its path, off by

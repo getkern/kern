@@ -500,9 +500,6 @@
         <p class="hint" id="shareHint" hidden>From the next start. Shared, the isolated browser sees this folder read-only as /tmp/Kern Browser: open a file put in it, or pick it when a site asks for one. Sites and the AI in the browser can then read what is in this folder, and nothing else of this computer.</p>
         <p class="hint">A file the browser downloads is copied here by kern when it is complete, and removed from the isolated browser. The browser sees no folder of this computer, unless you share this one (🔒 beside its path). Up to about 500 MB a file.</p>
 
-        <h3>At each start</h3>
-        <div id="sessionChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px"></div>
-        <p class="hint">From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser</p>
         <div id="openSection">
         <h3>Open Kern Browser in</h3>
         <div id="openChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px"></div>
@@ -650,19 +647,6 @@ function drawOpenChoices() {
     b.className = "btn" + ((PREFS.openin === "default" ? "default" : "app") === id ? "" : " alt");
     b.textContent = name;
     b.onclick = () => { PREFS.openin = id; savePrefs(); drawOpenChoices(); };
-    box.appendChild(b);
-  }
-}
-// What a start opens (Settings, from the next start): a blank page with nothing kept, or the last
-// session's tabs with its cookies and logins (the browser in a kept profile, see start_browser).
-function drawSessionChoices() {
-  const box = $("sessionChoices");
-  box.textContent = "";
-  for (const [id, name] of [["blank", "🆕 A blank page"], ["restore", "↩ Continue where you left off"]]) {
-    const b = document.createElement("button");
-    b.className = "btn" + ((PREFS.session === "restore" ? "restore" : "blank") === id ? "" : " alt");
-    b.textContent = name;
-    b.onclick = () => { PREFS.session = id; savePrefs(); drawSessionChoices(); };
     box.appendChild(b);
   }
 }
@@ -1031,7 +1015,6 @@ new ResizeObserver(keepIslandInside).observe($("vo").parentElement);
 document.addEventListener("fullscreenchange", () => setTimeout(() => { if (PREFS.dock === "free") applyDock(); keepIslandInside(); }, 150));
 drawInputChoices();
 drawOpenChoices();
-drawSessionChoices();
 applyDock();
 drawLoop();
 
@@ -1058,29 +1041,11 @@ function drawEngines() {
     b.className = "btn" + (engine()[0] === id ? "" : " alt");
     b.textContent = name;
     // The browser-wide link starts again, so every tab gets the new engine's redirect.
-    b.onclick = () => { PREFS.search = id; savePrefs(); drawEngines(); drawStarts(); if (soundWs) soundWs.close(); };
+    b.onclick = () => { PREFS.search = id; savePrefs(); drawEngines(); if (soundWs) soundWs.close(); };
     box.appendChild(b);
   }
 }
 drawEngines();
-// The page the isolated browser opens on, next time it starts.
-function drawStarts() {
-  const box = $("starts");
-  if (!box) return;
-  box.textContent = "";
-  const cur = PREFS.start === "blank" ? "blank" : "engine";
-  for (const [id, name] of [["engine", "🔍 " + engine()[1].split(" (")[0] + "'s page"], ["blank", "⬜ A blank page (about:blank)"]]) {
-    const b = document.createElement("button");
-    b.className = "btn" + (cur === id ? "" : " alt");
-    b.textContent = name;
-    b.onclick = () => { PREFS.start = id; savePrefs(); drawStarts(); };
-    box.appendChild(b);
-  }
-  $("startHint").textContent = cur === "blank"
-    ? "From the next start. On a blank page Ctrl+C / Ctrl+V cannot cross between the browser and this computer until you open a site."
-    : "From the next start.";
-}
-drawStarts();
 
 // ---------------------------------------------------------------- screen protection (off unless chosen)
 function applyGuard() {
@@ -3687,14 +3652,12 @@ async function refreshModel() {
       drawLoop();
       if (typeof drawTalkMode === "function") drawTalkMode();
       if (typeof translateAll === "function") translateAll();
-      drawStarts();
       soundOn = PREFS.sound !== "off";
       soundButton();
       applyDock();
       drawInputChoices();
       drawOpenChoices();
-      drawSessionChoices();
-      drawShareChoices();
+            drawShareChoices();
       placeInput();
       drawEngines();
       $("lang").value = PREFS.lang || "";
