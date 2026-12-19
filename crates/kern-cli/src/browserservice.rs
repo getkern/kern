@@ -510,6 +510,25 @@ fn is_supervisor(p: i32) -> bool {
     })
 }
 
+/// The line kern.exe says first on its follower's input (see [`follow`]).
+pub(crate) const FOLLOW_HELLO: &str = "kern.exe follows";
+
+/// Whether a follower holds the lock: someone on Windows reads the folders to open (see [`follow`]).
+pub(crate) fn follower_reads() -> bool {
+    use std::os::fd::AsRawFd;
+    let Some(f) = cache_file("browser-follow.lock").and_then(|p| std::fs::File::open(p).ok())
+    else {
+        return false;
+    };
+    // SAFETY: flock(2) takes a descriptor and flags, no pointer. The descriptor is `f`'s, alive
+    // here; a lock taken is let go at once (and with `f` at the end of this function).
+    let free = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    if free {
+        unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) };
+    }
+    !free
+}
+
 /// Whether pid `p` is a `kern browser __follow` (a pid reused meanwhile is not).
 fn is_follower(p: i32) -> bool {
     std::fs::read(format!("/proc/{p}/cmdline")).is_ok_and(|cmd| {
@@ -533,6 +552,12 @@ fn shown_log() -> String {
 /// (MEASURED 19/12 on Windows 11: kern.exe ended from the Task Manager left its follower running,
 /// holding the lock, its output read by nobody; every click after found it there and ended, and the
 /// page's "open the folder" opened nothing until the distro restarted).
+///
+/// kern.exe says [`FOLLOW_HELLO`] on this one's input and keeps it open: once it closes, kern.exe
+/// is gone, and this one stops saying folders and lets the lock go, so the page tells the person to
+/// open Kern Browser again from its icon ([`follower_reads`]); it keeps running, holding the distro
+/// up, until Kern Browser ends (else the page left open would die with the distro 15 s later).
+/// A kern.exe that says nothing (an older one) is taken as there for as long as this runs.
 pub fn follow() -> i32 {
     use std::os::fd::AsRawFd;
     let Some(req) = open_requests_path() else {
@@ -574,14 +599,37 @@ pub fn follow() -> i32 {
     let _ = lock.set_len(0);
     let _ = std::io::Seek::rewind(&mut lock);
     let _ = write!(lock, "{}", std::process::id());
+    let deaf = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let deaf = deaf.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead as _;
+            let mut input = std::io::stdin().lock();
+            let mut line = String::new();
+            if input.read_line(&mut line).is_ok() && line.trim_end() == FOLLOW_HELLO {
+                while matches!(input.read_line(&mut line), Ok(n) if n > 0) {
+                    line.clear();
+                }
+                deaf.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+    }
+    let mut locked = true;
     // Only what is asked from now on.
     let _ = std::fs::write(&req, "");
     let mut asked = LogTail::new(&req);
     let mut gone = 0u32;
     loop {
+        let reader_gone = deaf.load(std::sync::atomic::Ordering::SeqCst);
+        if reader_gone && locked {
+            // SAFETY: as the flocks above.
+            unsafe { libc::flock(fd, libc::LOCK_UN) };
+            locked = false;
+        }
         for dir in asked.complete_lines() {
             let dir = dir.trim_end();
-            if !dir.is_empty() {
+            // Nobody reads this output any more: a full pipe would hang this loop.
+            if !dir.is_empty() && !reader_gone {
                 println!("kern: open folder {dir}");
             }
         }
@@ -608,15 +656,34 @@ mod tests {
     }
 
     #[test]
+    fn kern_exe_says_the_hello_this_follower_waits_for() {
+        let win = include_str!("../../kern-win/src/browserwin.rs");
+        assert!(
+            win.contains(&format!("const FOLLOW_HELLO: &str = \"{FOLLOW_HELLO}\";")),
+            "kern-win's FOLLOW_HELLO differs from {FOLLOW_HELLO:?}"
+        );
+    }
+
+    #[test]
     fn a_follower_is_told_apart_by_its_word() {
-        let mut other = std::process::Command::new("sh")
-            .args(["-c", "sleep 5", "sh"])
-            .spawn()
-            .expect("sh");
-        let mut follower = std::process::Command::new("sh")
-            .args(["-c", "sleep 5", crate::browsercli::FOLLOW_WORD])
-            .spawn()
-            .expect("sh");
+        // `; :` keeps sh from becoming `sleep`; each is looked at once it runs `-c` (before its
+        // exec, its /proc cmdline is this test's).
+        let start = |zero: &str| {
+            let c = std::process::Command::new("sh")
+                .args(["-c", "sleep 5; :", zero])
+                .spawn()
+                .expect("sh");
+            let t0 = Instant::now();
+            while !std::fs::read(format!("/proc/{}/cmdline", c.id()))
+                .is_ok_and(|b| b.windows(2).any(|w| w == b"-c"))
+                && t0.elapsed() < Duration::from_secs(5)
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            c
+        };
+        let mut other = start("sh");
+        let mut follower = start(crate::browsercli::FOLLOW_WORD);
         let (o, f) = (other.id() as i32, follower.id() as i32);
         let seen = (is_follower(o), is_follower(f));
         let _ = other.kill();

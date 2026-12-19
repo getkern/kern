@@ -2788,6 +2788,7 @@ async function openDownloads(say) {
   const d = await api("/api/downloads");
   const dir = (d.ok && d.data.dir) || "";
   if (r.ok && r.data.opened) say("📂 " + trWord("Opened:") + " " + dir);
+  else if (r.ok && r.data.reopen) say("📂 " + trWord("To open it here, open Kern Browser again from its icon. The folder is:") + " " + dir);
   else if (r.ok) say("📂 " + trWord("It does not open from here; the folder is:") + " " + dir);
   else if (r.status === 409) say("⚠️ " + trWord("Saving downloads is off: press") + " «" + trWord("Turn on") + "».");
   else say("⚠️ " + ((r.data && r.data.error) || r.status));

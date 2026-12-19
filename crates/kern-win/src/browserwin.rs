@@ -256,23 +256,35 @@ pub fn forward_chat(
     Ok(status)
 }
 
+/// The line said first to the follower, then its input held open while this runs: once it closes
+/// (this kern.exe ended, even from the Task Manager), the page says to open Kern Browser again
+/// instead of "Opened". The same words as `FOLLOW_HELLO` in kern-cli's `browserservice.rs`.
+const FOLLOW_HELLO: &str = "kern.exe follows";
+
 /// `kern browser __follow` held open until Kern Browser ends, its folders opened in Explorer.
 fn follow(argv: &[String]) {
     let Ok(mut child) = Command::new("wsl.exe")
         .args(argv)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
     else {
         return;
     };
+    // Held, not dropped: its end is how the follower learns this kern.exe is gone.
+    let mut said = child.stdin.take();
+    if let Some(input) = said.as_mut() {
+        let _ = writeln!(input, "{FOLLOW_HELLO}");
+        let _ = input.flush();
+    }
     if let Some(out) = child.stdout.take() {
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             open_folder_line(&line);
         }
     }
     let _ = child.wait();
+    drop(said);
 }
 
 #[cfg(test)]

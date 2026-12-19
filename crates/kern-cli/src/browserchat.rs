@@ -5265,14 +5265,28 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                             }
                         }
                     }
-                    let opened = if matches!(os, "windows" | "mac") {
+                    // As a service on Windows, opened only if a kern.exe reads it (MEASURED 19/12
+                    // on Windows 11: kern.exe ended from the Task Manager, the page said "Opened"
+                    // and nothing opened); else the page says to open Kern Browser again from its
+                    // icon. Run in the foreground, kern.exe reads this process's own output.
+                    let service = crate::global_env(crate::browserservice::SERVE_ENV).is_some();
+                    let reopen =
+                        os == "windows" && service && !crate::browserservice::follower_reads();
+                    let opened = if reopen {
+                        false
+                    } else if matches!(os, "windows" | "mac") {
                         println!("kern: open folder {}", dir.display());
                         let _ = std::io::stdout().flush();
                         true
                     } else {
                         crate::browsercli::open_in_browser(&dir.to_string_lossy())
                     };
-                    respond(&mut s, "200 OK", json, &format!("{{\"opened\":{opened}}}"))
+                    respond(
+                        &mut s,
+                        "200 OK",
+                        json,
+                        &format!("{{\"opened\":{opened},\"reopen\":{reopen}}}"),
+                    )
                 }
                 None => respond(
                     &mut s,
