@@ -1108,14 +1108,79 @@ if ! launchctl print "gui/$uid/dev.getkern.browser-open" 2>/dev/null | grep -q "
   launchctl bootout "gui/$uid/dev.getkern.browser-open" 2>/dev/null
   launchctl bootstrap "gui/$uid" "$p" 2>/dev/null
 fi
-# A Chrome-family browser as an app window when there is one (voices, microphone, clipboard),
-# else Safari, else the default (MEASURED 18/12: the default here, Firefox, never loaded it).
+# A Chrome-family browser as an app window when there is one (voices, microphone, clipboard), in a
+# profile of its own so it never joins the person's running browser; else a window of this app's
+# own (WebKit). NOT THE PERSON'S SAFARI (its owner, 19/12: Kern Browser opened in Safari, and a
+# click on Safari's icon then showed that window and nothing else).
 for b in "Google Chrome" "Microsoft Edge" "Brave Browser" "Chromium"; do
   if [ -d "/Applications/$b.app" ] || [ -d "$HOME/Applications/$b.app" ]; then
-    open -na "$b" --args --app="$url" && exit 0
+    open -na "$b" --args --user-data-dir="$HOME/Library/Application Support/Kern Browser/window" \
+      --no-first-run --no-default-browser-check --app="$url" && exit 0
   fi
 done
-open -a Safari "$url" || open "$url"
+# This very process becomes the window (`exec`), so macOS shows it as Kern Browser, in the Dock
+# while it is open; closing it quits.
+exec /usr/bin/osascript -l JavaScript "$app/Contents/Resources/window.js" "$url"
+"#;
+
+/// Kern Browser's own window on a Mac (see [`MAC_APP_SCRIPT`]): the page in WebKit, with the Edit
+/// menu (Cmd+C, Cmd+V...), Cmd+W and Cmd+Q; a link the page opens in a new window goes to the
+/// person's browser. Closing the window, or ⏻ in the page, quits the app.
+const MAC_WINDOW_JS: &str = r#"ObjC.import("Cocoa");
+ObjC.import("WebKit");
+function run(argv) {
+  const app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyRegular);
+  const item = (title, sel, key) => $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(title, sel, key);
+  const menu = (title, items) => {
+    const top = $.NSMenuItem.alloc.init;
+    const m = $.NSMenu.alloc.initWithTitle(title);
+    items.forEach(([t, s, k]) => m.addItem(item(t, s, k)));
+    top.setSubmenu(m);
+    return top;
+  };
+  const bar = $.NSMenu.alloc.init;
+  bar.addItem(menu("Kern Browser", [["Hide Kern Browser", "hide:", "h"], ["Quit Kern Browser", "terminate:", "q"]]));
+  bar.addItem(menu("Edit", [["Undo", "undo:", "z"], ["Redo", "redo:", "Z"], ["Cut", "cut:", "x"], ["Copy", "copy:", "c"], ["Paste", "paste:", "v"], ["Select All", "selectAll:", "a"]]));
+  bar.addItem(menu("View", [["Reload", "reload:", "r"]]));
+  bar.addItem(menu("Window", [["Minimize", "performMiniaturize:", "m"], ["Close", "performClose:", "w"]]));
+  app.setMainMenu(bar);
+  const area = $.NSScreen.mainScreen.visibleFrame;
+  const w = area.size.width * 0.85, h = area.size.height * 0.85;
+  const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+    $.NSMakeRect(area.origin.x + (area.size.width - w) / 2, area.origin.y + (area.size.height - h) / 2, w, h),
+    15, $.NSBackingStoreBuffered, false);
+  win.setTitle("Kern Browser");
+  win.setFrameAutosaveName("KernBrowserWindow");
+  const cfg = $.WKWebViewConfiguration.alloc.init;
+  cfg.mediaTypesRequiringUserActionForPlayback = 0;
+  const web = $.WKWebView.alloc.initWithFrameConfiguration(win.contentView.bounds, cfg);
+  web.setAutoresizingMask(18);
+  ObjC.registerSubclass({
+    name: "KernBrowserWindowDelegate",
+    protocols: ["NSWindowDelegate", "WKUIDelegate"],
+    methods: {
+      "windowWillClose:": { types: ["void", ["id"]], implementation: () => app.terminate(null) },
+      "webViewDidClose:": { types: ["void", ["id"]], implementation: () => app.terminate(null) },
+      "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:": {
+        types: ["id", ["id", "id", "id", "id"]],
+        implementation: (view, config, action) => {
+          const u = action.request.URL;
+          if (!u.isNil()) $.NSWorkspace.sharedWorkspace.openURL(u);
+          return $();
+        },
+      },
+    },
+  });
+  const delegate = $.KernBrowserWindowDelegate.alloc.init;
+  win.delegate = delegate;
+  web.UIDelegate = delegate;
+  web.loadRequest($.NSURLRequest.requestWithURL($.NSURL.URLWithString(argv[0])));
+  win.contentView.addSubview(web);
+  win.makeKeyAndOrderFront(null);
+  app.activateIgnoringOtherApps(true);
+  app.run;
+}
 "#;
 
 /// The Mac app's folder opener, run as a launchd job of its own (see [`MAC_APP_SCRIPT`]): it opens
@@ -1140,6 +1205,8 @@ fn install_mac_app(home: &std::path::Path) {
     if std::fs::read_to_string(&script).is_ok_and(|t| t == MAC_APP_SCRIPT)
         && std::fs::read_to_string(app.join("Contents/Resources/open-watcher.sh"))
             .is_ok_and(|t| t == MAC_OPEN_WATCHER)
+        && std::fs::read_to_string(app.join("Contents/Resources/window.js"))
+            .is_ok_and(|t| t == MAC_WINDOW_JS)
     {
         return;
     }
@@ -1152,8 +1219,10 @@ fn install_mac_app(home: &std::path::Path) {
 <key>CFBundleExecutable</key><string>kern-browser</string>\n\
 <key>CFBundleIconFile</key><string>kern-browser</string>\n\
 <key>CFBundlePackageType</key><string>APPL</string>\n\
-<key>CFBundleVersion</key><string>2</string>\n\
+<key>CFBundleVersion</key><string>3</string>\n\
 <key>LSUIElement</key><true/>\n\
+<key>NSMicrophoneUsageDescription</key><string>Kern Browser listens when you talk to it.</string>\n\
+<key>NSHighResolutionCapable</key><true/>\n\
 </dict></plist>\n";
     let ok = std::fs::create_dir_all(app.join("Contents/MacOS")).is_ok()
         && std::fs::create_dir_all(app.join("Contents/Resources")).is_ok()
@@ -1163,7 +1232,15 @@ fn install_mac_app(home: &std::path::Path) {
             icns_bytes(),
         )
         .is_ok()
-        && std::fs::write(&script, MAC_APP_SCRIPT).is_ok()
+        // A NEW FILE PUT IN PLACE, NOT THE SAME ONE REWRITTEN: this app's own run is what writes
+        // it, and `sh` reads a script as it goes; rewritten under it, it would read the rest from
+        // the new text. A renamed file leaves the running one whole.
+        && {
+            let tmp = app.join("Contents/MacOS/.kern-browser.new");
+            std::fs::write(&tmp, MAC_APP_SCRIPT).is_ok()
+                && std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).is_ok()
+                && std::fs::rename(&tmp, &script).is_ok()
+        }
         // An earlier app's: Kern Browser ran in a launchd job of the app's own, through it.
         && std::fs::remove_file(app.join("Contents/Resources/run-browser.sh"))
             .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
@@ -1173,6 +1250,7 @@ fn install_mac_app(home: &std::path::Path) {
             MAC_OPEN_WATCHER,
         )
         .is_ok()
+        && std::fs::write(app.join("Contents/Resources/window.js"), MAC_WINDOW_JS).is_ok()
         && std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).is_ok();
     // EXECUTABLE, CHECKED: MEASURED 18/12, once the app was rewritten while it ran and its script
     // was left without its x bit, and macOS refused it ("Launchd job spawn failed").
