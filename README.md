@@ -476,8 +476,8 @@ Report a vulnerability privately via GitHub Security Advisories or hello@getkern
 ## Roadmap
 
 In development: a VM tier and a desktop app for kern. Planned: Kubernetes YAML, kern as a Kubernetes
-container runtime (CRI), snapshot and restore. Under consideration: a desktop for computer use, kern
-in a Kubernetes pod. Details: [ROADMAP.md](docs/ROADMAP.md).
+container runtime (CRI), snapshot and restore. Shipped in 0.63.7: Kern Browser, a sandbox for the web, for you and
+the AI you choose. Under consideration: kern in a Kubernetes pod. Details: [ROADMAP.md](docs/ROADMAP.md).
 
 ## Documentation
 
