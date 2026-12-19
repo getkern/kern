@@ -772,7 +772,7 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
     // AS A SERVICE (see browserservice.rs) the `kern browser` that started it opens the window.
     let service = env_value(crate::browserservice::SERVE_ENV).is_some_and(|v| v == "child");
     if service {
-        println!("It keeps running when its window is closed: ⏻ in its panel or `kern browser stop` closes it.");
+        println!("Closing its window closes it, its isolated browser with it (so do ⏻ in its panel and `kern browser stop`).");
     } else {
         println!("Ctrl-C (or ⏻ in its panel) closes it.");
     }
@@ -796,6 +796,22 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         });
     }
     Ok(0)
+}
+
+/// Pages holding `/api/hold` open now, and how many such holds have ended (see its handler).
+static HOLDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static HOLD_GONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// After the last page went, the time one has to come back (a reload) before Kern Browser ends.
+const HOLD_GRACE: Duration = Duration::from_secs(4);
+/// How often a held connection is written to, so one whose page is gone is noticed even unread.
+const HOLD_BEAT: Duration = Duration::from_secs(10);
+
+/// What ⏻ stops before Kern Browser ends: the agent's run and the local voice.
+fn wind_down(ctx: &Ctx) {
+    stop_agent(&ctx.agent);
+    if crate::localvoice::running() {
+        crate::localvoice::stop();
+    }
 }
 
 /// Whether a chat window drives [`CHAT_BROWSER`] (the box of pid `box_pid`) now: the `--close-with`
@@ -5587,10 +5603,7 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
         // ⏻ Quit, for a Kern Browser started with no terminal: the agent stops, this process
         // ends, and the browser with it (its --close-with watcher removes it).
         ("POST", "/api/quit") if header_ok => {
-            stop_agent(&ctx.agent);
-            if crate::localvoice::running() {
-                crate::localvoice::stop();
-            }
+            wind_down(ctx);
             let _ = respond(&mut s, "200 OK", json, "{\"ok\":true}");
             // The answer is written above, whole; closing the connection on exit still delivers
             // it. A short wait only lets it leave. MEASURED 19/12: 300 ms here was the larger part
@@ -5599,6 +5612,46 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
                 std::thread::sleep(Duration::from_millis(50));
                 std::process::exit(0);
             });
+            Ok(())
+        }
+        // CLOSING THE WINDOW CLOSES KERN BROWSER (its owner, 19/12: "obviously everything must
+        // close"): each open page holds this request open, and once the last one is gone (its
+        // window closed: the connection ends at once) and none came back within HOLD_GRACE (a
+        // reload), Kern Browser ends as with ⏻. A held connection, not a page's timer: a minimized
+        // window's timers are slowed to once a minute, a connection stays as it is.
+        ("GET", "/api/hold") if header_ok => {
+            use std::sync::atomic::Ordering::SeqCst;
+            s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            )?;
+            HOLDERS.fetch_add(1, SeqCst);
+            let _ = s.set_read_timeout(Some(HOLD_BEAT));
+            let mut b = [0u8; 64];
+            loop {
+                match s.read(&mut b) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        if s.write_all(b"\n").is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let gone = HOLD_GONE.fetch_add(1, SeqCst) + 1;
+            if HOLDERS.fetch_sub(1, SeqCst) == 1 {
+                std::thread::sleep(HOLD_GRACE);
+                if HOLDERS.load(SeqCst) == 0 && HOLD_GONE.load(SeqCst) == gone {
+                    wind_down(ctx);
+                    std::process::exit(0);
+                }
+            }
             Ok(())
         }
         ("GET", "/api/alive") if header_ok => {

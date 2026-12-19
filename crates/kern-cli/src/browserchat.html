@@ -2495,6 +2495,17 @@ function newBrowser(desktop) {
   add("think idle", "The isolated browser's last tab was closed, which closes the browser: kern opened a new, empty one. Your chat goes on.");
   setTimeout(decorateBlank, 3000);
 }
+// THIS PAGE HOLDS KERN BROWSER OPEN: closing its window ends the held request, and Kern Browser
+// with it once no page holds it (see /api/hold). Opened again when it drops (a restart after a crash
+// keeps the link), until Kern Browser is shown as closed.
+function holdOpen() {
+  if ($("goneBox").classList.contains("on")) return;
+  fetch("/api/hold", { headers: { "X-Kern-Token": CFG.token }, cache: "no-store" })
+    .then(async (r) => { const rd = r.ok && r.body ? r.body.getReader() : null; if (rd) while (!(await rd.read()).done) { /* a beat */ } })
+    .catch(() => {})
+    .finally(() => setTimeout(holdOpen, 1000));
+}
+holdOpen();
 setInterval(async () => {
   let state = "ok";
   try {
