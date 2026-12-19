@@ -64,6 +64,9 @@ download shows its progress and is 293 MB instead of 365 MB.
   apart from the isolated browser's screen. A file that cannot be attached is said by name.
 - **The downloads folder can be shown to the isolated browser, read-only** (🔒 beside its path, off by
   default): a file put there opens in Kern Browser at `/tmp/Kern Browser`, or goes to a site that asks.
+- **Ollama gets Kern Browser's requests whole**: through its own API with room for them (its
+  OpenAI-compatible one cut every request to about 2000 tokens). qwen2.5:7b on a Mac's GPU went from
+  1 to 3 of 3 tasks.
 - **A model on this computer says what is wrong**: Ollama not started, or a model it does not have,
   each with a button to the guide that fixes it. A model of the Mac's or Windows' own Ollama can be
   chosen (it was listed and then refused).
