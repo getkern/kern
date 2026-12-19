@@ -19,6 +19,11 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
+## kern sandbox 0.5.2 - 2026-12-19
+Python and Node. The Linux wheels and the npm package carry kern 0.63.7, and use your installed kern
+when it is not older than theirs (an example with a newer kern installed fetched a second browser
+image of the older release). `KERN_BIN` still forces any binary. No API changes.
+
 ## v0.63.7 - 2026-12-19
 
 Kern Browser becomes one window you can talk to: an isolated browser and a chat that drives it with

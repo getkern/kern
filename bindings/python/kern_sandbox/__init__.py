@@ -82,7 +82,7 @@ __all__ = [
     "browser",
 ]
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 # DECISION: default image is a small Python base. Criterion "import pandas with no setup" needs a
 # batteries-included image; for v1 we start from a PUBLIC image and let `setup=` bake deps, rather than
