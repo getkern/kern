@@ -820,7 +820,12 @@
 "🧭 Set it up step by step": "🧭 Schritt für Schritt einrichten",
 "🪟 A window of its own (one address bar)": "🪟 Ein eigenes Fenster (eine Adressleiste)",
 "Hide the panel: the browser takes the whole window (the tab on the right brings it back)": "Seitenleiste ausblenden: der Browser nimmt das ganze Fenster ein (der Reiter rechts holt sie zurück)",
-"Show the panel (chat and settings)": "Seitenleiste anzeigen (Chat und Einstellungen)"
+"Show the panel (chat and settings)": "Seitenleiste anzeigen (Chat und Einstellungen)",
+"The model on this computer is not answering: Ollama (or the program that runs it) is not started.": "Das Modell auf diesem Computer antwortet nicht: Ollama (oder das Programm, das es ausführt) ist nicht gestartet.",
+"🧭 Start it": "🧭 Starten",
+"This computer's Ollama does not have the chosen model:": "Das Ollama dieses Computers hat das gewählte Modell nicht:",
+"Choose one it has, or download it.": "Wähle eines, das es hat, oder lade es herunter.",
+"🧭 Models on this computer": "🧭 Modelle auf diesem Computer"
 },
 "es": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modelo de Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# cualquier servicio compatible con OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# indicar que el modelo ve imágenes\nKERN_AGENT_VISION=1 kern browser",
@@ -1643,7 +1648,12 @@
 "🧭 Set it up step by step": "🧭 Configúralo paso a paso",
 "🪟 A window of its own (one address bar)": "🪟 Una ventana propia (una barra de direcciones)",
 "Hide the panel: the browser takes the whole window (the tab on the right brings it back)": "Ocultar el panel: el navegador ocupa toda la ventana (la pestaña de la derecha lo trae de vuelta)",
-"Show the panel (chat and settings)": "Mostrar el panel (chat y ajustes)"
+"Show the panel (chat and settings)": "Mostrar el panel (chat y ajustes)",
+"The model on this computer is not answering: Ollama (or the program that runs it) is not started.": "El modelo de este ordenador no responde: Ollama (o el programa que lo ejecuta) no está iniciado.",
+"🧭 Start it": "🧭 Iniciarlo",
+"This computer's Ollama does not have the chosen model:": "El Ollama de este ordenador no tiene el modelo elegido:",
+"Choose one it has, or download it.": "Elige uno que tenga, o descárgalo.",
+"🧭 Models on this computer": "🧭 Modelos en este ordenador"
 },
 "fr": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modèle Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# tout service compatible OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# disons que le modèle voit des images\nKERN_AGENT_VISION=1 kern browser",
@@ -2467,7 +2477,12 @@
 "🧭 Set it up step by step": "🧭 Configure-la étape par étape",
 "🪟 A window of its own (one address bar)": "🪟 Une fenêtre propre (une barre d'adresse)",
 "Hide the panel: the browser takes the whole window (the tab on the right brings it back)": "Masquer le panneau : le navigateur prend toute la fenêtre (l’onglet à droite le fait revenir)",
-"Show the panel (chat and settings)": "Afficher le panneau (chat et réglages)"
+"Show the panel (chat and settings)": "Afficher le panneau (chat et réglages)",
+"The model on this computer is not answering: Ollama (or the program that runs it) is not started.": "Le modèle de cet ordinateur ne répond pas : Ollama (ou le programme qui l'exécute) n'est pas démarré.",
+"🧭 Start it": "🧭 Le démarrer",
+"This computer's Ollama does not have the chosen model:": "L'Ollama de cet ordinateur n'a pas le modèle choisi :",
+"Choose one it has, or download it.": "Choisis-en un qu'il a, ou télécharge-le.",
+"🧭 Models on this computer": "🧭 Modèles sur cet ordinateur"
 },
 "it": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modello Ollama locale\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# qualsiasi servizio compatibile con OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# indica che il modello vede le immagini\nKERN_AGENT_VISION=1 kern browser",
@@ -3291,7 +3306,12 @@
 "🧭 Set it up step by step": "🧭 Configuralo passo dopo passo",
 "🪟 A window of its own (one address bar)": "🪟 Una finestra indipendente (una barra degli indirizzi)",
 "Hide the panel: the browser takes the whole window (the tab on the right brings it back)": "Nascondi il pannello: il browser prende tutta la finestra (la linguetta a destra lo riporta)",
-"Show the panel (chat and settings)": "Mostra il pannello (chat e impostazioni)"
+"Show the panel (chat and settings)": "Mostra il pannello (chat e impostazioni)",
+"The model on this computer is not answering: Ollama (or the program that runs it) is not started.": "Il modello su questo computer non risponde: Ollama (o il programma che lo esegue) non è avviato.",
+"🧭 Start it": "🧭 Avvialo",
+"This computer's Ollama does not have the chosen model:": "L'Ollama di questo computer non ha il modello scelto:",
+"Choose one it has, or download it.": "Scegline uno che ha, oppure scaricalo.",
+"🧭 Models on this computer": "🧭 Modelli su questo computer"
 },
 "ja": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# ローカルの Ollama モデル\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# OpenAI 互換のサービスならどれでも\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# モデルが画像認識に対応していることを指定\nKERN_AGENT_VISION=1 kern browser",
@@ -4115,7 +4135,12 @@
 "🧭 Set it up step by step": "🧭 ステップバイステップで設定する",
 "🪟 A window of its own (one address bar)": "🪟 専用ウィンドウ（アドレスバー付き）",
 "Hide the panel: the browser takes the whole window (the tab on the right brings it back)": "パネルを隠す：ブラウザがウィンドウ全体に広がります（右端のタブで戻せます）",
-"Show the panel (chat and settings)": "パネルを表示（チャットと設定）"
+"Show the panel (chat and settings)": "パネルを表示（チャットと設定）",
+"The model on this computer is not answering: Ollama (or the program that runs it) is not started.": "このコンピューターのモデルが応答しません：Ollama（またはそれを動かすプログラム）が起動していません。",
+"🧭 Start it": "🧭 起動する",
+"This computer's Ollama does not have the chosen model:": "このコンピューターの Ollama には選んだモデルがありません：",
+"Choose one it has, or download it.": "あるモデルを選ぶか、ダウンロードしてください。",
+"🧭 Models on this computer": "🧭 このコンピューターのモデル"
 },
 "pt": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# um modelo Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# qualquer serviço compatível com OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# diz que o modelo vê imagens\nKERN_AGENT_VISION=1 kern browser",
@@ -4938,7 +4963,12 @@
 "🧭 Set it up step by step": "🧭 Configura passo a passo",
 "🪟 A window of its own (one address bar)": "🪟 Uma janela própria (uma barra de endereços)",
 "Hide the panel: the browser takes the whole window (the tab on the right brings it back)": "Ocultar o painel: o navegador ocupa a janela inteira (a aba à direita traz de volta)",
-"Show the panel (chat and settings)": "Mostrar o painel (chat e configurações)"
+"Show the panel (chat and settings)": "Mostrar o painel (chat e configurações)",
+"The model on this computer is not answering: Ollama (or the program that runs it) is not started.": "O modelo deste computador não responde: o Ollama (ou o programa que o executa) não está iniciado.",
+"🧭 Start it": "🧭 Iniciar",
+"This computer's Ollama does not have the chosen model:": "O Ollama deste computador não tem o modelo escolhido:",
+"Choose one it has, or download it.": "Escolha um que ele tenha, ou baixe-o.",
+"🧭 Models on this computer": "🧭 Modelos neste computador"
 },
 "zh": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# 一个本地 Ollama 模型\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# 任何兼容 OpenAI 的服务\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# 告知模型可以看图\nKERN_AGENT_VISION=1 kern browser",
@@ -5762,6 +5792,11 @@
 "🧭 Set it up step by step": "🧭 一步步进行设置",
 "🪟 A window of its own (one address bar)": "🪟 独立窗口（带有一个地址栏）",
 "Hide the panel: the browser takes the whole window (the tab on the right brings it back)": "隐藏面板：浏览器占满整个窗口（右侧的标签可将其恢复）",
-"Show the panel (chat and settings)": "显示面板（聊天和设置）"
+"Show the panel (chat and settings)": "显示面板（聊天和设置）",
+"The model on this computer is not answering: Ollama (or the program that runs it) is not started.": "这台电脑上的模型没有响应：Ollama（或运行它的程序）没有启动。",
+"🧭 Start it": "🧭 启动它",
+"This computer's Ollama does not have the chosen model:": "这台电脑的 Ollama 没有所选的模型：",
+"Choose one it has, or download it.": "选择它已有的一个，或者下载它。",
+"🧭 Models on this computer": "🧭 这台电脑上的模型"
 }
 }

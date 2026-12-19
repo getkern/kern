@@ -1322,6 +1322,15 @@ translateAll();
 // raw text stays behind "details".
 function explain(raw) {
   const t = String(raw || "");
+  // A MODEL ON THIS COMPUTER says what is wrong in its own words, with the guide that fixes it one
+  // click away (MEASURED 19/12: Ollama stopped read as "check that it is running or that you are
+  // online", and a model Ollama did not have as "this service does not know that model name").
+  if (MODEL && MODEL.provider === "local") {
+    if (/could not reach|Connection refused|timed out/i.test(t))
+      return { msg: trWord("The model on this computer is not answering: Ollama (or the program that runs it) is not started."), action: openLmWiz, actionText: trWord("🧭 Start it"), raw: t };
+    if (/HTTP 404|not found|does not exist/i.test(t))
+      return { msg: trWord("This computer's Ollama does not have the chosen model:") + " " + MODEL.model + ". " + trWord("Choose one it has, or download it."), action: openLmWiz, actionText: trWord("🧭 Models on this computer"), raw: t };
+  }
   const cases = [
     [/credit balance is too low/i, "Your Anthropic account has no API credit. Add credit (from $5), then press Test again.", "https://platform.claude.com/buy_credits", "Add credit"],
     [/insufficient_quota|exceeded your current quota/i, "Your OpenAI account has no API credit left. Add credit, then try again.", "https://platform.openai.com/settings/organization/billing", "Add credit"],
@@ -1344,6 +1353,14 @@ function explained(el, raw, prefix) {
     const a = document.createElement("a");
     a.href = x.link; a.target = "_blank"; a.rel = "noopener"; a.textContent = x.linkText;
     el.appendChild(a);
+  }
+  if (x.action) {
+    const btn = document.createElement("button");
+    btn.className = "btn"; btn.type = "button"; btn.style.margin = "4px 0";
+    btn.textContent = x.actionText;
+    btn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); x.action(); };
+    el.appendChild(document.createElement("br"));
+    el.appendChild(btn);
   }
   if (x.raw) {
     const d = document.createElement("details");
@@ -3142,7 +3159,7 @@ Actions:
 - done: arg = your final answer to the user, in the user's language
 In a game, look at the screenshot, choose one legal move, and make it with click_at or drag; then look at the new screenshot and go on.`;
 const systemPrompt = () => (MODEL.vision ? SYSTEM_SEEING : SYSTEM_BASE) + SYSTEM_RULES +
-  "\nAlways write done's answer in " + langName() + ".";
+  "\nAlways write done's answer in " + langName() + "; text the user asks you to copy or quote stays exactly as the page writes it, not translated.";
 
 // The history: [{role, text, image?}], image = {data, w, h}. Only the latest image is sent.
 function chatBody(history) {

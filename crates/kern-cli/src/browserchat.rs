@@ -4120,7 +4120,7 @@ fn start_agent(ctx: &Ctx, m: &Model, goal: &str, language: &str) -> Result<(), S
             }
             if !language.is_empty() {
                 rules.push_str(&format!(
-                " Always answer in {language}, whatever language earlier messages in this conversation used."
+                " Always answer in {language}, whatever language earlier messages in this conversation used; text the user asks you to copy or quote stays exactly as the page writes it, not translated."
             ));
             }
             rules
@@ -4207,7 +4207,7 @@ fn agent_rules(ctx: &Ctx, language: &str) -> String {
     }
     if !language.is_empty() {
         rules.push_str(&format!(
-                " Always answer in {language}, whatever language earlier messages in this conversation used."
+                " Always answer in {language}, whatever language earlier messages in this conversation used; text the user asks you to copy or quote stays exactly as the page writes it, not translated."
             ));
     }
     rules
