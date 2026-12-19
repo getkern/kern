@@ -19,7 +19,7 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
-## v0.63.7 - 2026-12-18
+## v0.63.7 - 2026-12-19
 
 Kern Browser becomes one window you can talk to: an isolated browser and a chat that drives it with
 the AI you choose (Claude Code with your subscription, an online model with your key, or a model on
