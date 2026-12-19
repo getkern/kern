@@ -1532,7 +1532,8 @@ document.addEventListener("paste", async (e) => {
   const own = (e.clipboardData && e.clipboardData.getData("text")) || "";
   const theirs = await within(500, remoteClip(), "");
   const fresh = theirs && theirs !== lastRemoteClip;
-  lastRemoteClip = theirs;
+  // A read that timed out says nothing: kept, else the old text there would be copied out next.
+  if (theirs) lastRemoteClip = theirs;
   putInBox(fresh ? theirs : own);
 });
 
@@ -2540,14 +2541,26 @@ async function pushHostClip() {
   pushing = false;
 }
 $("screen").addEventListener("mouseenter", pushHostClip);
-setInterval(pushHostClip, 800);
-window.addEventListener("focus", async () => {
-  const theirs = await within(1500, remoteClip(), "");
-  if (!theirs || theirs === lastRemoteClip) return;
-  lastRemoteClip = theirs;
-  lastHostClip = theirs;
-  try { await navigator.clipboard.writeText(theirs); } catch (e) { /* the box's Ctrl+V still takes it */ }
-});
+// AND BACK, WHILE THIS WINDOW IS IN FRONT: what Ctrl+C copied in the isolated browser is put in this
+// computer's clipboard within 0.8 s (its owner, 19/12 on Windows: "Ctrl+C does not work"; it was put
+// there only when this window took the focus again, so copying there and pasting in another program
+// pasted the old text). A page must have the focus to write the clipboard, hence only then.
+async function pullRemoteClip() {
+  // Not before the box's clipboard at the start is known (what was left there is not copied out).
+  if (lastRemoteClip === null || pushing || !document.hasFocus() || !navigator.clipboard || !navigator.clipboard.writeText) return;
+  pushing = true;
+  try {
+    const theirs = await within(1500, remoteClip(), "");
+    if (theirs && theirs !== lastRemoteClip) {
+      await navigator.clipboard.writeText(theirs);
+      lastRemoteClip = theirs;
+      lastHostClip = theirs;
+    }
+  } catch (e) { /* tried again in a moment; the box's Ctrl+V still takes it */ }
+  pushing = false;
+}
+setInterval(async () => { await pushHostClip(); await pullRemoteClip(); }, 800);
+window.addEventListener("focus", pullRemoteClip);
 
 // ---------------------------------------------------------------- the browser's sound, here
 // The browser runs in a container with no speakers. Inside each page, every <video> and <audio>

@@ -189,6 +189,90 @@ fn open_page(url: &str) {
         .spawn();
 }
 
+/// The largest NVIDIA card as `nvidia:MIB`, read from the registry where Windows keeps each display
+/// adapter (its name and its memory): no program started, so no time added to a click. `None`
+/// without one.
+#[cfg(windows)]
+fn host_gpu() -> Option<String> {
+    use std::ffi::c_void;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            key: isize,
+            sub: *const u16,
+            value: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut c_void,
+            len: *mut u32,
+        ) -> i32;
+    }
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
+    const RRF_RT_ANY: u32 = 0xffff;
+    let wide = |t: &str| t.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let read = |sub: &[u16], value: &str| -> Option<Vec<u8>> {
+        let name = wide(value);
+        let mut buf = vec![0u8; 512];
+        let mut len = buf.len() as u32;
+        let mut kind = 0u32;
+        // SAFETY: every pointer is to a live local: the NUL-ended names, `kind`, and `buf` with
+        // its length in `len`, which the call does not write past and sets to what it wrote.
+        let r = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                sub.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_ANY,
+                &mut kind,
+                buf.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        (r == 0).then(|| {
+            buf.truncate(len as usize);
+            buf
+        })
+    };
+    let mut best = 0u64;
+    for i in 0..16 {
+        let sub = wide(&format!(
+            r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{i:04}"
+        ));
+        let Some(desc) = read(&sub, "DriverDesc") else {
+            continue;
+        };
+        let units: Vec<u16> = desc
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        if !String::from_utf16_lossy(&units).contains("NVIDIA") {
+            continue;
+        }
+        let bytes = read(&sub, "HardwareInformation.qwMemorySize")
+            .or_else(|| read(&sub, "HardwareInformation.MemorySize"))
+            .and_then(|b| memory_bytes(&b));
+        best = best.max(bytes.unwrap_or(0) / (1 << 20));
+    }
+    (best > 0).then(|| format!("nvidia:{best}"))
+}
+
+#[cfg(not(windows))]
+fn host_gpu() -> Option<String> {
+    None
+}
+
+/// A registry value of a card's memory: 8 bytes (`qwMemorySize`) or 4 (the older `MemorySize`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn memory_bytes(b: &[u8]) -> Option<u64> {
+    match b.len() {
+        8 => Some(u64::from_le_bytes(b.try_into().ok()?)),
+        4 => Some(u64::from(u32::from_le_bytes(b.try_into().ok()?))),
+        _ => None,
+    }
+}
+
 /// "Open the folder" in the page: kern in WSL may not start Windows programs, so it says which folder
 /// on a line of its own (`kern: open folder DIR`) and Explorer opens it here. True for such a line.
 fn open_folder_line(line: &str) -> bool {
@@ -223,18 +307,25 @@ pub fn forward_chat(
     // DOWNLOADS INTO WINDOWS' OWN FOLDER, not one inside WSL the person cannot see (MEASURED 18/12 on
     // Windows 11: "/home/kern/Downloads/Kern Browser"). WSLENV's `/p` hands it over as a WSL path;
     // a folder chosen in Settings still wins.
+    let mut handed: Vec<&str> = Vec::new();
     if let Some(profile) = env_path("USERPROFILE") {
-        let wslenv = std::env::var("WSLENV").unwrap_or_default();
-        let joined = if wslenv.is_empty() {
-            "KERN_BROWSER_WIN_DOWNLOADS/p".to_string()
-        } else {
-            format!("{wslenv}:KERN_BROWSER_WIN_DOWNLOADS/p")
-        };
         cmd.env(
             "KERN_BROWSER_WIN_DOWNLOADS",
             profile.join("Downloads").join("Kern Browser"),
-        )
-        .env("WSLENV", joined);
+        );
+        handed.push("KERN_BROWSER_WIN_DOWNLOADS/p");
+    }
+    // THIS COMPUTER'S GRAPHICS CARD, for the guide to a model on it: Ollama runs here, on Windows,
+    // and the distro cannot see the card (MEASURED 19/12, an RTX 3060: "no graphics card found").
+    if let Some(gpu) = host_gpu() {
+        cmd.env("KERN_HOST_GPU", gpu);
+        handed.push("KERN_HOST_GPU");
+    }
+    if !handed.is_empty() {
+        let wslenv = std::env::var("WSLENV").unwrap_or_default();
+        let mut all: Vec<&str> = wslenv.split(':').filter(|x| !x.is_empty()).collect();
+        all.extend(handed);
+        cmd.env("WSLENV", all.join(":"));
     }
     let mut child = cmd
         .args(wsl_argv)
@@ -304,6 +395,13 @@ mod tests {
 
     fn a(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_cards_memory_is_read_from_eight_or_four_bytes() {
+        assert_eq!(memory_bytes(&6_442_450_944u64.to_le_bytes()), Some(6_442_450_944));
+        assert_eq!(memory_bytes(&4_294_967_295u32.to_le_bytes()), Some(4_294_967_295));
+        assert_eq!(memory_bytes(&[1, 2, 3]), None);
     }
 
     #[test]

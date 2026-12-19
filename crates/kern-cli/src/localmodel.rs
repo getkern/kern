@@ -338,6 +338,20 @@ fn graphics_memory() -> (u64, &'static str) {
                 .unwrap_or(0);
             return (bytes / (1 << 20), if bytes > 0 { "unified" } else { "" });
         }
+        // OLLAMA RUNS ON THE HOST of kern's WSL distro or Mac VM, whose card the guest cannot see
+        // (MEASURED 19/12: Windows 11 with an RTX 3060 was told "no graphics card found": no
+        // nvidia-smi in the distro, Windows' programs not started from it; in the Mac's VM the
+        // Mac's branch above is not built). The host says it: kern.exe in KERN_HOST_GPU, the
+        // Mac's app in a file of the Mac's home.
+        let told = match host_os() {
+            "windows" => crate::global_env("KERN_HOST_GPU").and_then(|v| v.into_string().ok()),
+            "mac" => crate::browserchat::mac_home()
+                .and_then(|h| std::fs::read_to_string(h.join(HOST_GPU_FILE)).ok()),
+            _ => None,
+        };
+        if let Some(said) = told.as_deref().and_then(host_gpu) {
+            return said;
+        }
         let out = std::process::Command::new("nvidia-smi")
             .args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"])
             .stderr(std::process::Stdio::null())
@@ -349,6 +363,20 @@ fn graphics_memory() -> (u64, &'static str) {
             .map_or(0, |t| largest_mib(&t));
         (mb, if mb > 0 { "nvidia" } else { "" })
     })
+}
+
+/// Where the Mac's app writes the Mac's memory, in its home (see `MAC_APP_SCRIPT`).
+pub(crate) const HOST_GPU_FILE: &str = "Library/Logs/kern-host-gpu.txt";
+
+/// `nvidia:MIB` or `unified:MIB`, as the host says it, read as [`graphics_memory`] gives it.
+fn host_gpu(said: &str) -> Option<(u64, &'static str)> {
+    let (kind, mib) = said.trim().split_once(':')?;
+    let mib = mib.trim().parse::<u64>().ok().filter(|m| *m > 0)?;
+    match kind {
+        "nvidia" => Some((mib, "nvidia")),
+        "unified" => Some((mib, "unified")),
+        _ => None,
+    }
 }
 
 /// The largest of the per-card numbers `nvidia-smi` prints, one per line.
@@ -563,6 +591,17 @@ fn pull_stream(model: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_hosts_card_is_read_as_it_says_it() {
+        assert_eq!(host_gpu("nvidia:6144\n"), Some((6144, "nvidia")));
+        assert_eq!(host_gpu("unified:16384"), Some((16384, "unified")));
+        assert_eq!(host_gpu("nvidia:0"), None);
+        assert_eq!(host_gpu("amd:8192"), None);
+        assert_eq!(host_gpu("6144"), None);
+        assert_eq!(host_gpu(""), None);
+    }
+
     use super::*;
 
     #[test]

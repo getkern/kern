@@ -1082,6 +1082,11 @@ uid=$(id -u)
 if ! launchctl print "gui/$uid/dev.getkern.browser-chat" 2>/dev/null | grep -q "state = running"; then
   rm -f "$HOME/Library/LaunchAgents/dev.getkern.browser-chat.plist"
 fi
+# The memory a model can sit in, for the guide to a model on this Mac: kern's VM cannot see it.
+# Apple silicon only (an Intel Mac's models run on its processor).
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+  echo "unified:$(( $(sysctl -n hw.memsize) / 1048576 ))" > "$HOME/Library/Logs/kern-host-gpu.txt"
+fi
 "$kern" browser > "$log" 2>&1 < /dev/null
 url=$(sed -n 's#.*\(http://127\.0\.0\.1:[0-9]*/?t=[0-9a-f]*\).*#\1#p' "$log" | tail -n 1)
 if [ -z "$url" ]; then
@@ -1793,7 +1798,7 @@ fn clean_prefs(text: &str) -> Option<String> {
 /// "Kern Browser" in the person's downloads folder (`XDG_DOWNLOAD_DIR`, "~/Scaricati" in Italian).
 /// `None`: downloads are kept in the box only ("off").
 /// In the Mac's Lima VM: the Mac's home, mounted at `/Users/<name>` (writable, Lima's virtiofs).
-fn mac_home() -> Option<std::path::PathBuf> {
+pub(crate) fn mac_home() -> Option<std::path::PathBuf> {
     if crate::localmodel::host_os() != "mac" {
         return None;
     }
