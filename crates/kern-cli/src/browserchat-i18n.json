@@ -825,7 +825,11 @@
 "🧭 Start it": "🧭 Starten",
 "This computer's Ollama does not have the chosen model:": "Das Ollama dieses Computers hat das gewählte Modell nicht:",
 "Choose one it has, or download it.": "Wähle eines, das es hat, oder lade es herunter.",
-"🧭 Models on this computer": "🧭 Modelle auf diesem Computer"
+"🧭 Models on this computer": "🧭 Modelle auf diesem Computer",
+"an online voice of the browser": "eine Online-Stimme des Browsers",
+"a voice of this computer": "eine Stimme dieses Computers",
+"(if it does not answer, this computer's voice reads instead)": "(wenn sie nicht antwortet, liest stattdessen die Stimme dieses Computers)",
+"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "für heute die Stimme dieses Computers: die kostenlose Gemini-Stimme ist aufgebraucht (morgen wieder, oder mit Abrechnung auf dem Gemini-Schlüssel)"
 },
 "es": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modelo de Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# cualquier servicio compatible con OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# indicar que el modelo ve imágenes\nKERN_AGENT_VISION=1 kern browser",
@@ -1653,7 +1657,11 @@
 "🧭 Start it": "🧭 Iniciarlo",
 "This computer's Ollama does not have the chosen model:": "El Ollama de este ordenador no tiene el modelo elegido:",
 "Choose one it has, or download it.": "Elige uno que tenga, o descárgalo.",
-"🧭 Models on this computer": "🧭 Modelos en este ordenador"
+"🧭 Models on this computer": "🧭 Modelos en este ordenador",
+"an online voice of the browser": "una voz en línea del navegador",
+"a voice of this computer": "una voz de este ordenador",
+"(if it does not answer, this computer's voice reads instead)": "(si no responde, lee en su lugar la voz de este ordenador)",
+"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "por hoy, la voz de este ordenador: la voz gratuita de Gemini se ha agotado (vuelve mañana, o con facturación en la clave de Gemini)"
 },
 "fr": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modèle Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# tout service compatible OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# disons que le modèle voit des images\nKERN_AGENT_VISION=1 kern browser",
@@ -2482,7 +2490,11 @@
 "🧭 Start it": "🧭 Le démarrer",
 "This computer's Ollama does not have the chosen model:": "L'Ollama de cet ordinateur n'a pas le modèle choisi :",
 "Choose one it has, or download it.": "Choisis-en un qu'il a, ou télécharge-le.",
-"🧭 Models on this computer": "🧭 Modèles sur cet ordinateur"
+"🧭 Models on this computer": "🧭 Modèles sur cet ordinateur",
+"an online voice of the browser": "une voix en ligne du navigateur",
+"a voice of this computer": "une voix de cet ordinateur",
+"(if it does not answer, this computer's voice reads instead)": "(si elle ne répond pas, la voix de cet ordinateur lit à sa place)",
+"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "pour aujourd'hui, la voix de cet ordinateur : la voix gratuite de Gemini est épuisée (elle revient demain, ou avec la facturation sur la clé Gemini)"
 },
 "it": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modello Ollama locale\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# qualsiasi servizio compatibile con OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# indica che il modello vede le immagini\nKERN_AGENT_VISION=1 kern browser",
@@ -3311,7 +3323,11 @@
 "🧭 Start it": "🧭 Avvialo",
 "This computer's Ollama does not have the chosen model:": "L'Ollama di questo computer non ha il modello scelto:",
 "Choose one it has, or download it.": "Scegline uno che ha, oppure scaricalo.",
-"🧭 Models on this computer": "🧭 Modelli su questo computer"
+"🧭 Models on this computer": "🧭 Modelli su questo computer",
+"an online voice of the browser": "una voce online del browser",
+"a voice of this computer": "una voce di questo computer",
+"(if it does not answer, this computer's voice reads instead)": "(se non risponde, legge al suo posto la voce di questo computer)",
+"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "per oggi la voce di questo computer: la voce gratuita di Gemini è esaurita (torna domani, o con la fatturazione attiva sulla chiave Gemini)"
 },
 "ja": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# ローカルの Ollama モデル\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# OpenAI 互換のサービスならどれでも\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# モデルが画像認識に対応していることを指定\nKERN_AGENT_VISION=1 kern browser",
@@ -4140,7 +4156,11 @@
 "🧭 Start it": "🧭 起動する",
 "This computer's Ollama does not have the chosen model:": "このコンピューターの Ollama には選んだモデルがありません：",
 "Choose one it has, or download it.": "あるモデルを選ぶか、ダウンロードしてください。",
-"🧭 Models on this computer": "🧭 このコンピューターのモデル"
+"🧭 Models on this computer": "🧭 このコンピューターのモデル",
+"an online voice of the browser": "ブラウザーのオンライン音声",
+"a voice of this computer": "このコンピューターの音声",
+"(if it does not answer, this computer's voice reads instead)": "（応答しない場合は、このコンピューターの音声が代わりに読み上げます）",
+"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "今日はこのコンピューターの音声：Gemini の無料音声を使い切りました（明日戻ります。または Gemini キーで課金を有効にしてください）"
 },
 "pt": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# um modelo Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# qualquer serviço compatível com OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# diz que o modelo vê imagens\nKERN_AGENT_VISION=1 kern browser",
@@ -4968,7 +4988,11 @@
 "🧭 Start it": "🧭 Iniciar",
 "This computer's Ollama does not have the chosen model:": "O Ollama deste computador não tem o modelo escolhido:",
 "Choose one it has, or download it.": "Escolha um que ele tenha, ou baixe-o.",
-"🧭 Models on this computer": "🧭 Modelos neste computador"
+"🧭 Models on this computer": "🧭 Modelos neste computador",
+"an online voice of the browser": "uma voz online do navegador",
+"a voice of this computer": "uma voz deste computador",
+"(if it does not answer, this computer's voice reads instead)": "(se não responder, a voz deste computador lê no lugar)",
+"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "por hoje, a voz deste computador: a voz gratuita do Gemini acabou (volta amanhã, ou com cobrança na chave do Gemini)"
 },
 "zh": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# 一个本地 Ollama 模型\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# 任何兼容 OpenAI 的服务\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# 告知模型可以看图\nKERN_AGENT_VISION=1 kern browser",
@@ -5797,6 +5821,10 @@
 "🧭 Start it": "🧭 启动它",
 "This computer's Ollama does not have the chosen model:": "这台电脑的 Ollama 没有所选的模型：",
 "Choose one it has, or download it.": "选择它已有的一个，或者下载它。",
-"🧭 Models on this computer": "🧭 这台电脑上的模型"
+"🧭 Models on this computer": "🧭 这台电脑上的模型",
+"an online voice of the browser": "浏览器的在线语音",
+"a voice of this computer": "这台电脑的语音",
+"(if it does not answer, this computer's voice reads instead)": "（如果它没有响应，就由这台电脑的语音代为朗读）",
+"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "今天使用这台电脑的语音：Gemini 的免费语音已用完（明天恢复，或在 Gemini 密钥上开启计费）"
 }
 }

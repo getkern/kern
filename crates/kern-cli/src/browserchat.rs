@@ -163,7 +163,7 @@ impl Model {
             .trim_end_matches(".gguf");
         // MEASURED on W11: Qwen on the same PC, reached from WSL at the Windows host's address,
         // read "online". An address of the home network says so.
-        let place = if is_loopback_base(&self.base) {
+        let place = if is_this_computer(&self.base) {
             "on this computer"
         } else if is_private_base(&self.base) {
             "on your computer or network"
@@ -1638,6 +1638,16 @@ fn is_loopback_base(base: &str) -> bool {
     split_http(base).is_some_and(|(h, _, _)| h == "127.0.0.1" || h == "localhost" || h == "::1")
 }
 
+/// Whether `base` is on THIS computer: its loopback, or, when kern runs in a VM, the computer around
+/// it as kern reaches it (the Mac from its Lima VM, Windows from WSL), where Kern Browser itself
+/// finds Ollama. MEASURED 19/12 on the Mac: gemma3:4b listed at http://192.168.5.2:11434/v1, and
+/// choosing it was refused ("a model on this computer has an http://127.0.0.1 address").
+fn is_this_computer(base: &str) -> bool {
+    is_loopback_base(base)
+        || crate::localmodel::host_address()
+            .is_some_and(|host| split_http(base).is_some_and(|(h, _, _)| h == host))
+}
+
 /// A key as the page shows it: its first and last four characters, never the rest.
 fn key_hint(k: &str) -> String {
     let chars: Vec<char> = k.chars().collect();
@@ -2805,8 +2815,8 @@ fn model_from_settings(
     let (api, base, vision) = match provider.as_str() {
         "local" => {
             let base = s("base").ok_or("choose a model on this computer")?;
-            if !is_loopback_base(&base) {
-                return Err("a model on this computer has an http://127.0.0.1 address".into());
+            if !is_this_computer(&base) {
+                return Err("a model on this computer has an address of this computer (http://127.0.0.1, or the computer around kern's VM)".into());
             }
             (Api::Chat, base, sees_images(&name))
         }

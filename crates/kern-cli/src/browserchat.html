@@ -280,6 +280,15 @@
   .vstate .lvl i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #3ddc84, #e5e54d, #e5484d); transition: width .15s linear; }
   .formbar { order: 9; flex: 1 1 100%; display: flex; justify-content: center; margin-top: 2px; }
   .formbar .pill { font-size: 12px; padding: 3px 10px 3px 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* THE FLOATING CHAT KEEPS EVERYTHING INSIDE ITS EDGES. MEASURED 19/12 (Italian, the agent working):
+     at 900 px the box, Send and Stop went past the island's right edge, at 700 px past both; with
+     push-to-talk (Ctrl+Space) its state joined the model's pill and pushed both out. "Set up voice"
+     takes a line of its own, the form shrinks to the island, the pill line wraps and the pill ends
+     in "…". */
+  .vo .vrow { flex-wrap: wrap; }
+  .vo .vrow > form.chat { flex: 1 1 100%; min-width: 0; max-width: 100%; }
+  .vo .formbar { min-width: 0; flex-wrap: wrap; gap: 4px; }
+  .vo .formbar .pill { min-width: 0; flex: 0 1 auto; }
   .vo form.chat { flex-wrap: wrap; }
   .vo #voHow { display: none; }
   form.chat button.icon.off { opacity: .55; }
@@ -477,13 +486,13 @@
           <div class="row"><select id="ttsVoice" style="flex:1"></select><button class="btn alt" id="ttsTry" type="button">▶ Listen</button></div>
           <div class="row" style="align-items:center;gap:10px"><span class="hint">Speed</span><span class="hint">Slow</span><input type="range" id="ttsRate" min="0.6" max="1.6" step="0.1" value="1" style="flex:1"><span class="hint">Fast</span></div>
           <div class="hint" id="ttsHint"></div></div>
-        <div class="row"><button class="btn" id="voiceTest">🎤 Test voice</button><span class="hint" id="voiceTestOut"></span></div>
+        <div class="row"><button class="btn" id="voiceTest" style="flex:none;white-space:nowrap">🎤 Test voice</button><span class="hint" id="voiceTestOut"></span></div>
 
         <h3>Downloads</h3>
         <div id="dlBox" class="hint" style="margin-bottom:6px"></div>
         <div class="row" style="gap:6px;flex-wrap:wrap">
           <button class="btn" id="dlOpen">📂 Open the folder</button>
-          <input id="dlPath" placeholder="/home/you/Downloads/Kern Browser" style="flex:1;min-width:220px">
+          <input type="text" id="dlPath" placeholder="/home/you/Downloads/Kern Browser" style="flex:1;min-width:220px">
           <button class="btn alt" id="dlSave">Use this folder</button>
           <button class="btn alt" id="dlOff"></button>
         </div>
@@ -1087,8 +1096,8 @@ const SPEAKER_PICKS = [
   ["openai/gpt-audio-mini", "⭐ OpenRouter · gpt-audio-mini · natural, 1.5 s", "openrouter"],
   ["openai/gpt-audio", "OpenRouter · gpt-audio · natural, the larger one", "openrouter"],
   ["gemini", "Gemini's voice · natural, about 10 free a day", "google"],
-  // Windows and the Mac have natural voices of their own; Linux's are robotic (espeak).
-  ["computer", /Win|Mac/.test(navigator.platform) ? "This computer's voice · natural, always there" : "This computer's voice · robotic on Linux, always there", ""],
+  // Named when drawn (`computerVoiceName`): natural or robotic as the browser's voices are.
+  ["computer", "", ""],
   ["off", "🔇 Don't read the answers aloud", ""],
 ];
 function drawSpeakers() {
@@ -1097,7 +1106,8 @@ function drawSpeakers() {
   box.textContent = "";
   const avail = SPEAKER_PICKS.filter(([, , needs]) => !needs || savedKeys[needs]);
   const cur = avail.some(([id]) => id === PREFS.speaker) ? PREFS.speaker : (avail[0] || ["computer"])[0];
-  for (const [id, name] of avail) {
+  for (const [id, pick] of avail) {
+    const name = id === "computer" ? computerVoiceName() : pick;
     const b = document.createElement("button");
     b.className = cur === id ? "btn" : "btn alt";
     b.textContent = name;
@@ -1208,14 +1218,14 @@ $("voiceTest").onclick = () => {
       sayIt("I heard nothing. Try again, a little closer to the microphone.");
       return;
     }
-    $("voiceTestOut").textContent = "👂 I heard: " + said + " · 🧠 the AI is answering…";
+    $("voiceTestOut").textContent = trWord("👂 I heard:") + " " + said + " · 🧠 " + trWord("the AI is answering…");
     try {
       const r = await api("/api/voicetest", { text: said, language: langName() });
       if (!r.ok) throw new Error(r.data.error || "no answer");
-      $("voiceTestOut").textContent = "👂 I heard: " + said + " · 🔊 " + r.data.text;
+      $("voiceTestOut").textContent = trWord("👂 I heard:") + " " + said + " · 🔊 " + r.data.text;
       sayIt(r.data.text);
     } catch (e) {
-      $("voiceTestOut").textContent = "👂 I heard: " + said + " · the AI did not answer: " + e.message;
+      $("voiceTestOut").textContent = trWord("👂 I heard:") + " " + said + " · " + trWord("the AI did not answer:") + " " + e.message;
       sayIt(said);
     }
   });
@@ -1652,14 +1662,16 @@ async function loadSettings() {
   const hears = /Gemini/.test(VOICE || "") ? "Gemini · gemini-3.5-flash-lite"
     : /OpenAI/.test(VOICE || "") ? "OpenAI · whisper-1"
     : (VOICE || "").replace(/[<&]/g, "");
+  // As the picks above say, the moment they change (MEASURED 19/12: "this computer's own voice"
+  // with Google italiano chosen, and a voice online named with "Computer" picked). One voice reads:
+  // the chosen one, else this computer's (see `speakers` in browserchat.rs).
   const speaks = PREFS.speaker === "off" ? trWord("nobody: answers are not read aloud (your choice)")
-    : SPEAKER && !geminiVoiceOut
-    ? SPEAKER.replace(/[<&]/g, "") + " (if it does not answer, the next natural voice you have a key for)"
-    : geminiVoiceOut ? "this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)"
-    : "this computer's own voice";
+    : PREFS.speaker === "computer" || !SPEAKER ? computerVoiceSaid()
+    : geminiVoiceOut ? trWord("this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)")
+    : SPEAKER.replace(/[<&]/g, "") + " " + trWord("(if it does not answer, this computer's voice reads instead)");
   const drives = MODEL ? trWord(MODEL.label).replace(/[<&]/g, "") : trWord("no AI chosen yet");
   $("voiceInfo").innerHTML = VOICE
-    ? "<p>👂 <b>Hears you with:</b> " + hears + "</p><p>🔊 <b>Speaks the answer with:</b> " + speaks + "</p>" +
+    ? "<p>👂 <b>Hears you with:</b> " + hears + "</p><p>🔊 <b>Speaks the answer with:</b> <span id='speaksWho'>" + speaks + "</span></p>" +
       "<p class='hint'>🧠 " + trWord("Drives the browser") + ": " + drives + " (" + trWord("a separate model, chosen above") + ")</p>"
     : "<p><b>Voice is not set up.</b> To talk to the agent, save a <b>Gemini</b> key (free, from " +
       '<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>) or an <b>OpenAI</b> key in the list above. ' +
@@ -2703,7 +2715,7 @@ const downloads = new Map();
 async function drawDownloads() {
   const r = await api("/api/downloads");
   const dir = r.ok ? r.data.dir : null;
-  $("dlBox").textContent = dir ? "Saved on this computer in: " + dir : "Off: downloads stay in the isolated browser and are lost when it closes.";
+  $("dlBox").textContent = dir ? trWord("Saved on this computer in:") + " " + dir : trWord("Off: downloads stay in the isolated browser and are lost when it closes.");
   $("dlPath").value = dir || "";
   $("dlOff").textContent = dir ? "Turn off" : "Turn on";
   $("dlOpen").hidden = !dir;
@@ -4155,6 +4167,14 @@ function say(text, live) {
   }
   saySystem(text);
 }
+// Whether this browser has a natural voice for the page's language. MEASURED 19/12: Chrome on Linux
+// has "Google italiano" (an online voice, natural), and Settings called the computer's voice
+// "robotic on Linux"; only espeak's are (Firefox on Linux). Windows and the Mac have their own.
+function naturalVoice(v) { return !!v && /google|natural|online/i.test(v.name) && !v.localService; }
+function computerVoiceName() {
+  return /Win|Mac/.test(navigator.platform) || rankedVoices().some(naturalVoice)
+    ? "This computer's voice · natural, always there" : "This computer's voice · robotic on Linux, always there";
+}
 // This computer's voices for the answers, the most natural first: the browser's online voices
 // (Chrome's "Google italiano", Edge's "Natural" ones) before the robotic local ones (espeak).
 function rankedVoices() {
@@ -4263,6 +4283,14 @@ function showVoiceState(text, hear, level) {
   const cls = "vstate" + (hear ? " hear" : "");
   if (el.className !== cls) el.className = cls;
   el.querySelector(".lvl i").style.width = Math.round((level || 0) * 100) + "%";
+}
+// The voice that reads the answers when it is this computer's, as Settings show it: its name, and
+// whether it is an online voice of the browser (the text goes to that service) or one of this
+// computer. MEASURED 19/12: Settings said "this computer's own voice" with "Google italiano" chosen.
+function computerVoiceSaid() {
+  const v = answerVoice();
+  if (!v) return trWord("this computer's own voice");
+  return v.name.replace(/[<&]/g, "") + " · " + trWord(naturalVoice(v) ? "an online voice of the browser" : "a voice of this computer");
 }
 // ONE AUDIO ENGINE FOR THE MICROPHONE, made at your first press of 🎤 and kept: one made later,
 // when the conversation listens again by itself, is born suspended (the browser starts audio only
@@ -4903,7 +4931,7 @@ function drawTtsVoices() {
     ? "The first ones sound the most natural."
     : "This browser only has robotic voices (Firefox on Linux has espeak's). Open Kern Browser in Google Chrome or Microsoft Edge for natural ones (kern does when one is installed), or use Gemini's own voice.";
 }
-$("ttsVoice").onchange = () => { PREFS.ttsvoice = $("ttsVoice").value; savePrefs(); };
+$("ttsVoice").onchange = () => { PREFS.ttsvoice = $("ttsVoice").value; savePrefs(); voicesChanged(); };
 $("ttsRate").onchange = () => { PREFS.ttsrate = Number($("ttsRate").value).toFixed(1); savePrefs(); };
 $("ttsTry").onclick = () => {
   const was = $("speak").checked;
@@ -4911,7 +4939,14 @@ $("ttsTry").onclick = () => {
   saySystem(lang().startsWith("it") ? "Ciao! Ecco come leggo le risposte." : "Hi! This is how I read the answers.");
   $("speak").checked = was;
 };
-if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = drawTtsVoices;
+// The voices arrive after the page: the list, the picks' names and "Speaks the answer with" follow.
+function voicesChanged() {
+  drawTtsVoices();
+  drawSpeakers();
+  const who = $("speaksWho");
+  if (who && PREFS.speaker !== "off" && (PREFS.speaker === "computer" || !SPEAKER)) who.textContent = computerVoiceSaid();
+}
+if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = voicesChanged;
 setTimeout(drawTtsVoices, 800);
 voicesOrHide();
 $("q").focus();

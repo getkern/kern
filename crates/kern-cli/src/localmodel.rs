@@ -50,6 +50,17 @@ fn candidates() -> Vec<std::net::SocketAddr> {
     out
 }
 
+/// The computer around kern, as kern reaches it, when kern runs in a VM: the Mac from its Lima VM
+/// (192.168.5.2), Windows from WSL (the default gateway); `None` on Linux, where kern runs on the
+/// computer itself. Nothing is asked over the network.
+pub fn host_address() -> Option<String> {
+    match host_os() {
+        "mac" => Some("192.168.5.2".to_string()),
+        "windows" => default_gateway().map(|g| std::net::Ipv4Addr::from(g).to_string()),
+        _ => None,
+    }
+}
+
 /// The IPv4 default gateway, from `/proc/net/route` (little-endian hex).
 fn default_gateway() -> Option<[u8; 4]> {
     let text = std::fs::read_to_string("/proc/net/route").ok()?;
