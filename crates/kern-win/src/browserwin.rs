@@ -399,8 +399,14 @@ mod tests {
 
     #[test]
     fn a_cards_memory_is_read_from_eight_or_four_bytes() {
-        assert_eq!(memory_bytes(&6_442_450_944u64.to_le_bytes()), Some(6_442_450_944));
-        assert_eq!(memory_bytes(&4_294_967_295u32.to_le_bytes()), Some(4_294_967_295));
+        assert_eq!(
+            memory_bytes(&6_442_450_944u64.to_le_bytes()),
+            Some(6_442_450_944)
+        );
+        assert_eq!(
+            memory_bytes(&4_294_967_295u32.to_le_bytes()),
+            Some(4_294_967_295)
+        );
         assert_eq!(memory_bytes(&[1, 2, 3]), None);
     }
 
