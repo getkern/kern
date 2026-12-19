@@ -345,7 +345,7 @@ fn parse_verb_words(rest: &[&str]) -> Option<Result<Verb, Error>> {
 const WATCH_WORD: &str = "__watch";
 
 /// The hidden word kern.exe holds Kern Browser's distro up with: `kern browser __follow`.
-const FOLLOW_WORD: &str = "__follow";
+pub(crate) const FOLLOW_WORD: &str = "__follow";
 
 fn parse_watch(rest: &[&str]) -> Result<Watch, Error> {
     let bad = || Error::Cli("browser __watch: internal; started by --close-with".into());

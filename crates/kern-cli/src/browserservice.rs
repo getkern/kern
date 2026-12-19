@@ -510,6 +510,14 @@ fn is_supervisor(p: i32) -> bool {
     })
 }
 
+/// Whether pid `p` is a `kern browser __follow` (a pid reused meanwhile is not).
+fn is_follower(p: i32) -> bool {
+    std::fs::read(format!("/proc/{p}/cmdline")).is_ok_and(|cmd| {
+        cmd.split(|b| *b == 0)
+            .any(|arg| arg == crate::browsercli::FOLLOW_WORD.as_bytes())
+    })
+}
+
 /// The log, as said in a message.
 fn shown_log() -> String {
     log_path().map_or_else(
@@ -521,27 +529,51 @@ fn shown_log() -> String {
 /// `kern browser __follow`, held by kern.exe while Kern Browser runs: its session holds kern's WSL
 /// distro up (WSL ends it about 15 s after its last `wsl.exe`), and each folder the page asks to
 /// open is said as `kern: open folder DIR`, which kern.exe opens in Explorer. Ends once Kern Browser
-/// no longer answers. One at a time: a second one ends at once.
+/// no longer answers. One at a time, the newest: it ends the one before, whose kern.exe may be gone
+/// (MEASURED 19/12 on Windows 11: kern.exe ended from the Task Manager left its follower running,
+/// holding the lock, its output read by nobody; every click after found it there and ended, and the
+/// page's "open the folder" opened nothing until the distro restarted).
 pub fn follow() -> i32 {
     use std::os::fd::AsRawFd;
     let Some(req) = open_requests_path() else {
         return 1;
     };
-    let Some(lock) = cache_file("browser-follow.lock").and_then(|p| {
+    let Some(mut lock) = cache_file("browser-follow.lock").and_then(|p| {
         std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
+            .read(true)
             .write(true)
             .open(p)
             .ok()
     }) else {
         return 1;
     };
-    // SAFETY: flock(2) takes a descriptor and flags, no pointer: nothing is read or written in this
-    // process's memory. The descriptor is `lock`'s, which lives until this function returns.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return 0;
+    let fd = lock.as_raw_fd();
+    // SAFETY (each flock below): flock(2) takes a descriptor and flags, no pointer: nothing is read
+    // or written in this process's memory. The descriptor is `lock`'s, which lives until this
+    // function returns.
+    if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let mut text = String::new();
+        let _ = lock.read_to_string(&mut text);
+        if let Some(old) = text.trim().parse::<i32>().ok().filter(|p| *p > 0) {
+            if is_follower(old) {
+                // SAFETY: kill(2) takes a pid and a signal, no pointer. The pid was read from
+                // this lock and checked just now to be a follower, not a pid reused by another.
+                unsafe { libc::kill(old, libc::SIGTERM) };
+            }
+        }
+        let t0 = Instant::now();
+        while unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            if t0.elapsed() > Duration::from_secs(2) {
+                return 0;
+            }
+            std::thread::sleep(STOP_POLL);
+        }
     }
+    let _ = lock.set_len(0);
+    let _ = std::io::Seek::rewind(&mut lock);
+    let _ = write!(lock, "{}", std::process::id());
     // Only what is asked from now on.
     let _ = std::fs::write(&req, "");
     let mut asked = LogTail::new(&req);
@@ -573,6 +605,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
         dir.join("log")
+    }
+
+    #[test]
+    fn a_follower_is_told_apart_by_its_word() {
+        let mut other = std::process::Command::new("sh")
+            .args(["-c", "sleep 5", "sh"])
+            .spawn()
+            .expect("sh");
+        let mut follower = std::process::Command::new("sh")
+            .args(["-c", "sleep 5", crate::browsercli::FOLLOW_WORD])
+            .spawn()
+            .expect("sh");
+        let (o, f) = (other.id() as i32, follower.id() as i32);
+        let seen = (is_follower(o), is_follower(f));
+        let _ = other.kill();
+        let _ = follower.kill();
+        let _ = other.wait();
+        let _ = follower.wait();
+        assert_eq!(seen, (false, true));
+        assert!(!is_follower(f), "a pid gone is no follower");
     }
 
     #[test]
