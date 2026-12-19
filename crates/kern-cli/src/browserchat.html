@@ -1311,7 +1311,9 @@ function trText(node) {
   if (now !== shown) { node.__kernShown = shown; node.nodeValue = shown; }
 }
 function trAttrs(el) {
-  if (el.closest(SAID_BY_PEOPLE + ", script, style") && !el.matches("textarea, input")) return;
+  // The isolated browser's frame is not translated, its tooltip is (MEASURED 19/12: "The agent's
+  // browser" in English in all seven languages).
+  if (el.closest(SAID_BY_PEOPLE + ", script, style") && !el.matches("textarea, input, #screen")) return;
   let kept = ATTR_EN.get(el);
   if (!kept) { kept = {}; ATTR_EN.set(el, kept); }
   for (const a of ["title", "placeholder", "aria-label"]) {
@@ -1935,7 +1937,7 @@ function drawFields() {
   const key = document.createElement("input");
   key.type = "password"; key.id = "fKey"; key.autocomplete = "off";
   const hint = savedKeys[chosen] || (same && MODEL.keyHint);
-  key.placeholder = hint ? "Saved: " + hint + " (leave empty to keep it)" : "paste your key here";
+  key.placeholder = hint ? trWord("Saved:") + " " + hint + " " + trWord("(leave empty to keep it)") : trWord("paste your key here");
   const subscription = { anthropic: "A Claude subscription (Pro, Max, Claude Code) does not cover the API: it is billed separately, as credit you add.",
     openai: "A ChatGPT subscription does not cover the API: it is billed separately." }[chosen] || "";
   const keyHint = (p.keyUrl
