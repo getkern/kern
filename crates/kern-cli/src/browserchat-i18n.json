@@ -842,7 +842,13 @@
 "This text file is too large to attach (up to 100 KB):": "Diese Textdatei ist zu groß zum Anhängen (bis 100 KB):",
 "This file could not be read:": "Diese Datei konnte nicht gelesen werden:",
 "The isolated browser sees this folder read-only, as /tmp/Kern Browser (from the next start). Click to hide it.": "Der isolierte Browser sieht diesen Ordner nur lesbar als /tmp/Kern Browser (ab dem nächsten Start). Klicken, um ihn zu verbergen.",
-"The isolated browser does not see this folder. Click to show it, read-only (from the next start).": "Der isolierte Browser sieht diesen Ordner nicht. Klicken, um ihn nur lesbar zu zeigen (ab dem nächsten Start)."
+"The isolated browser does not see this folder. Click to show it, read-only (from the next start).": "Der isolierte Browser sieht diesen Ordner nicht. Klicken, um ihn nur lesbar zu zeigen (ab dem nächsten Start).",
+"); it is written above.": "); sie steht oben.",
+"Gemini (with your saved key)": "Gemini (dein gespeicherter Key)",
+"OpenAI (with your saved key)": "OpenAI (dein gespeicherter Key)",
+"✓ Saved: the chat now uses": "✓ Gespeichert: der Chat verwendet jetzt",
+"voice:": "Stimme:",
+"It stays for the next window too.": "Das bleibt auch für das nächste Fenster so."
 },
 "es": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modelo de Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# cualquier servicio compatible con OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# indicar que el modelo ve imágenes\nKERN_AGENT_VISION=1 kern browser",
@@ -1688,7 +1694,13 @@
 "This file could not be read:": "No se pudo leer este archivo:",
 "The isolated browser sees this folder read-only, as /tmp/Kern Browser (from the next start). Click to hide it.": "El navegador aislado ve esta carpeta en solo lectura como /tmp/Kern Browser (desde el próximo inicio). Haz clic para ocultarla.",
 "The isolated browser does not see this folder. Click to show it, read-only (from the next start).": "El navegador aislado no ve esta carpeta. Haz clic para mostrarla en solo lectura (desde el próximo inicio).",
-"oui ouais exactement voilà bon ja genau gut stimmt richtig alles klar sim tá certo beleza exato pois": "oui ouais exactement voilà bon ja genau gut stimmt richtig alles klar sim tá certo beleza exato pois"
+"oui ouais exactement voilà bon ja genau gut stimmt richtig alles klar sim tá certo beleza exato pois": "oui ouais exactement voilà bon ja genau gut stimmt richtig alles klar sim tá certo beleza exato pois",
+"); it is written above.": "); está escrita arriba.",
+"Gemini (with your saved key)": "Gemini (tu clave guardada)",
+"OpenAI (with your saved key)": "OpenAI (tu clave guardada)",
+"✓ Saved: the chat now uses": "✓ Guardado: el chat usa ahora",
+"voice:": "voz:",
+"It stays for the next window too.": "Se mantiene también para la próxima ventana."
 },
 "fr": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modèle Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# tout service compatible OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# disons que le modèle voit des images\nKERN_AGENT_VISION=1 kern browser",
@@ -2534,7 +2546,13 @@
 "This text file is too large to attach (up to 100 KB):": "Ce fichier texte est trop gros pour être joint (jusqu'à 100 Ko) :",
 "This file could not be read:": "Ce fichier n'a pas pu être lu :",
 "The isolated browser sees this folder read-only, as /tmp/Kern Browser (from the next start). Click to hide it.": "Le navigateur isolé voit ce dossier en lecture seule sous /tmp/Kern Browser (dès le prochain démarrage). Clique pour le masquer.",
-"The isolated browser does not see this folder. Click to show it, read-only (from the next start).": "Le navigateur isolé ne voit pas ce dossier. Clique pour le montrer en lecture seule (dès le prochain démarrage)."
+"The isolated browser does not see this folder. Click to show it, read-only (from the next start).": "Le navigateur isolé ne voit pas ce dossier. Clique pour le montrer en lecture seule (dès le prochain démarrage).",
+"); it is written above.": ") ; elle est écrite plus haut.",
+"Gemini (with your saved key)": "Gemini (ta clé enregistrée)",
+"OpenAI (with your saved key)": "OpenAI (ta clé enregistrée)",
+"✓ Saved: the chat now uses": "✓ Enregistré : le chat utilise maintenant",
+"voice:": "voix :",
+"It stays for the next window too.": "Cela reste pour la prochaine fenêtre aussi."
 },
 "it": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modello Ollama locale\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# qualsiasi servizio compatibile con OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# indica che il modello vede le immagini\nKERN_AGENT_VISION=1 kern browser",
@@ -3380,7 +3398,13 @@
 "This text file is too large to attach (up to 100 KB):": "Questo file di testo è troppo grande da allegare (fino a 100 KB):",
 "This file could not be read:": "Questo file non è stato possibile leggerlo:",
 "The isolated browser sees this folder read-only, as /tmp/Kern Browser (from the next start). Click to hide it.": "Il browser isolato vede questa cartella in sola lettura come /tmp/Kern Browser (dal prossimo avvio). Clic per nasconderla.",
-"The isolated browser does not see this folder. Click to show it, read-only (from the next start).": "Il browser isolato non vede questa cartella. Clic per mostrargliela, in sola lettura (dal prossimo avvio)."
+"The isolated browser does not see this folder. Click to show it, read-only (from the next start).": "Il browser isolato non vede questa cartella. Clic per mostrargliela, in sola lettura (dal prossimo avvio).",
+"); it is written above.": "); è scritta qui sopra.",
+"Gemini (with your saved key)": "Gemini (la tua chiave salvata)",
+"OpenAI (with your saved key)": "OpenAI (la tua chiave salvata)",
+"✓ Saved: the chat now uses": "✓ Salvato: la chat ora usa",
+"voice:": "voce:",
+"It stays for the next window too.": "Resta così anche per la prossima finestra."
 },
 "ja": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# ローカルの Ollama モデル\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# OpenAI 互換のサービスならどれでも\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# モデルが画像認識に対応していることを指定\nKERN_AGENT_VISION=1 kern browser",
@@ -4226,7 +4250,13 @@
 "This text file is too large to attach (up to 100 KB):": "このテキストファイルは大きすぎて添付できません（100 KB まで）：",
 "This file could not be read:": "このファイルを読み込めませんでした：",
 "The isolated browser sees this folder read-only, as /tmp/Kern Browser (from the next start). Click to hide it.": "隔離ブラウザはこのフォルダを /tmp/Kern Browser として読み取り専用で見ます（次回の起動から）。クリックで隠します。",
-"The isolated browser does not see this folder. Click to show it, read-only (from the next start).": "隔離ブラウザはこのフォルダを見ません。クリックで読み取り専用で見せます（次回の起動から）。"
+"The isolated browser does not see this folder. Click to show it, read-only (from the next start).": "隔離ブラウザはこのフォルダを見ません。クリックで読み取り専用で見せます（次回の起動から）。",
+"); it is written above.": "）。上に書かれています。",
+"Gemini (with your saved key)": "Gemini（保存されたキー）",
+"OpenAI (with your saved key)": "OpenAI（保存されたキー）",
+"✓ Saved: the chat now uses": "✓ 保存しました：チャットは次を使います",
+"voice:": "音声：",
+"It stays for the next window too.": "次のウィンドウでもこのままです。"
 },
 "pt": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# um modelo Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# qualquer serviço compatível com OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# diz que o modelo vê imagens\nKERN_AGENT_VISION=1 kern browser",
@@ -5072,7 +5102,13 @@
 "This file could not be read:": "Não foi possível ler este arquivo:",
 "The isolated browser sees this folder read-only, as /tmp/Kern Browser (from the next start). Click to hide it.": "O navegador isolado vê esta pasta só para leitura como /tmp/Kern Browser (a partir do próximo início). Clique para ocultá-la.",
 "The isolated browser does not see this folder. Click to show it, read-only (from the next start).": "O navegador isolado não vê esta pasta. Clique para mostrá-la, só para leitura (a partir do próximo início).",
-"oui ouais exactement voilà bon ja genau gut stimmt richtig alles klar sim tá certo beleza exato pois": "oui ouais exactement voilà bon ja genau gut stimmt richtig alles klar sim tá certo beleza exato pois"
+"oui ouais exactement voilà bon ja genau gut stimmt richtig alles klar sim tá certo beleza exato pois": "oui ouais exactement voilà bon ja genau gut stimmt richtig alles klar sim tá certo beleza exato pois",
+"); it is written above.": "); ela está escrita acima.",
+"Gemini (with your saved key)": "Gemini (a tua chave guardada)",
+"OpenAI (with your saved key)": "OpenAI (a tua chave guardada)",
+"✓ Saved: the chat now uses": "✓ Salvo: o chat agora usa",
+"voice:": "voz:",
+"It stays for the next window too.": "Fica assim também para a próxima janela."
 },
 "zh": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# 一个本地 Ollama 模型\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# 任何兼容 OpenAI 的服务\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# 告知模型可以看图\nKERN_AGENT_VISION=1 kern browser",
@@ -5918,6 +5954,12 @@
 "This text file is too large to attach (up to 100 KB):": "此文本文件太大，无法附加（最多 100 KB）：",
 "This file could not be read:": "无法读取此文件：",
 "The isolated browser sees this folder read-only, as /tmp/Kern Browser (from the next start). Click to hide it.": "隔离浏览器以只读方式把这个文件夹看作 /tmp/Kern Browser（从下次启动起）。点击以隐藏。",
-"The isolated browser does not see this folder. Click to show it, read-only (from the next start).": "隔离浏览器看不到这个文件夹。点击以只读方式显示它（从下次启动起）。"
+"The isolated browser does not see this folder. Click to show it, read-only (from the next start).": "隔离浏览器看不到这个文件夹。点击以只读方式显示它（从下次启动起）。",
+"); it is written above.": "）；它已写在上方。",
+"Gemini (with your saved key)": "Gemini（你保存的密钥）",
+"OpenAI (with your saved key)": "OpenAI（你保存的密钥）",
+"✓ Saved: the chat now uses": "✓ 已保存：聊天现在使用",
+"voice:": "语音：",
+"It stays for the next window too.": "下一个窗口也会保持这样。"
 }
 }

@@ -1119,14 +1119,20 @@ const SPEAKER_PICKS = [
   ["computer", "", ""],
   ["off", "🔇 Don't read the answers aloud", ""],
 ];
+// Who can read the answers, each named as it is now (the computer's voice natural or robotic as the
+// browser's voices are): Settings and the pill's quick menu draw this one list. FOUND 19/12: the
+// quick menu kept the fixed names, and "Computer" came up as an empty button.
+function speakerPicks(keys) {
+  return SPEAKER_PICKS.filter(([, , needs]) => !needs || keys[needs])
+    .map(([id, name]) => [id, id === "computer" ? computerVoiceName() : name]);
+}
 function drawSpeakers() {
   const box = $("speakerPicks");
   if (!box) return;
   box.textContent = "";
-  const avail = SPEAKER_PICKS.filter(([, , needs]) => !needs || savedKeys[needs]);
+  const avail = speakerPicks(savedKeys);
   const cur = avail.some(([id]) => id === PREFS.speaker) ? PREFS.speaker : (avail[0] || ["computer"])[0];
-  for (const [id, pick] of avail) {
-    const name = id === "computer" ? computerVoiceName() : pick;
+  for (const [id, name] of avail) {
     const b = document.createElement("button");
     b.className = cur === id ? "btn" : "btn alt";
     b.textContent = name;
@@ -1783,12 +1789,12 @@ function drawChoice(box, p) {
     b.textContent = p.name + " · " + p.by;
     const s = document.createElement("span");
     s.textContent = p.id === "local"
-      ? (localList.length ? localList.length + " " + trWord("found here.") + " " + p.note : "None found here. " + p.note)
+      ? (localList.length ? localList.length + " " + trWord("found here.") + " " + trWord(p.note) : trWord("None found here.") + " " + trWord(p.note))
       : p.id === "claudecode" && !claudeCodeHere
         ? trWord("Not found on this computer. Install Claude Code (claude.com/code) and sign in, then come back.")
         : p.id === "codex" && !codexHere
           ? trWord("Not set up yet: click here for the steps.")
-        : p.note + (savedKeys[p.id] ? "  ✓ " + trWord("key saved") : "");
+        : trWord(p.note) + (savedKeys[p.id] ? "  ✓ " + trWord("key saved") : "");
     c.appendChild(b);
     c.appendChild(s);
     // NONE HERE YET: how to have one, on the card itself (its owner, 18/12: "how do I install it?").
@@ -2059,7 +2065,7 @@ $("save").onclick = async () => {
   VOICE = r.data.voice;
   savedKeys = r.data.savedKeys || savedKeys;
   if (typeof r.data.geminiVoice === "boolean") GEMINI_TTS = r.data.geminiVoice;
-  result("✓ Saved: the chat now uses " + MODEL.label + (VOICE ? "; voice: " + VOICE : "") + ". It stays for the next window too.", true);
+  result(trWord("✓ Saved: the chat now uses") + " " + trWord(MODEL.label) + (VOICE ? "; " + trWord("voice:") + " " + trWord(VOICE) : "") + ". " + trWord("It stays for the next window too."), true);
   drawChoices();
   voiceHow();
   showModel();
@@ -2107,7 +2113,10 @@ function drawSwitchVoice(d) {
     box.appendChild(r);
   };
   // 👂 hears: OpenRouter's models (with its key), Gemini, OpenAI, or automatic.
-  const hear = [["auto", "Automatic"]];
+  // "Automatic" names who hears now, as the pill under the box does (its owner, 19/12: the pill said
+  // Gemini and the menu Automatic).
+  const resolved = String(VOICE || "").split(" (")[0].trim();
+  const hear = [["auto", trWord("Automatic") + (resolved && PREFS.voice !== "off" ? " · " + resolved : "")]];
   if (keys.openrouter) for (const [id] of VOICE_PICKS) hear.push(["or:" + id, id.split("/").pop()]);
   if (keys.google) hear.push(["google", "Gemini"]);
   if (keys.openai) hear.push(["openai", "OpenAI"]);
@@ -2118,7 +2127,7 @@ function drawSwitchVoice(d) {
     if (id.startsWith("or:")) { PREFS.voice = "openrouter"; PREFS.voicemodel = id.slice(3); } else PREFS.voice = id;
   }, "More ways to hear you, in Settings");
   // 🔊 reads: the voices at hand, or 🔇.
-  const avail = SPEAKER_PICKS.filter(([, , needs]) => !needs || keys[needs]).map(([id, name]) => [id, name.split(" · ").slice(0, 2).join(" · ")]);
+  const avail = speakerPicks(keys).map(([id, name]) => [id, name.split(" · ").slice(0, 2).join(" · ")]);
   const curRead = avail.some(([id]) => id === PREFS.speaker) ? PREFS.speaker : (avail[0] || ["computer"])[0];
   row("🔊 Who reads the answers", avail, curRead, (id) => { PREFS.speaker = id; }, "More voices, in Settings");
   // ⚡ How much the model thinks before it acts, as the model's service offers it (none for a model
@@ -4259,7 +4268,11 @@ function say(text, live) {
     .trim();
   if (!text) return;
   sayingText = text;
-  if (GEMINI_TTS || /Gemini/.test(VOICE || "")) {
+  // The voice chosen TO READ decides, not the one that hears (FOUND 19/12: Gemini hearing and this
+  // computer's voice chosen, the answer went to the server's reading voice, which had none: "HTTP
+  // 409"). GEMINI_TTS is the server's word that a natural reading voice is chosen and at hand.
+  if (PREFS.speaker === "off") return;
+  if (GEMINI_TTS && PREFS.speaker !== "computer") {
     speaking = true;
     const natural = window.ReadableStream && "getReader" in ReadableStream.prototype ? sayStream : sayGemini;
     // ONE VOICE: the chosen one reads, or nothing does (never this computer's as a stand-in). An
@@ -4267,7 +4280,7 @@ function say(text, live) {
     natural(text, turn).catch((e) => {
       if (turn !== sayTurn) return;
       speaking = false;
-      if (!live) add("think idle", "🔇 The voice did not read this answer (" + String(e && e.message || e).slice(0, 140) + "); it is written above.");
+      if (!live) add("think idle", trWord("🔇 The voice did not read this answer (") + String(e && e.message || e).slice(0, 140) + trWord("); it is written above."));
     });
     return;
   }
