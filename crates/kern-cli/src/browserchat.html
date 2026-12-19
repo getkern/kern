@@ -233,7 +233,9 @@
   /* The island slides away to a small tab, and back. */
   .vo { transition: transform .35s ease, opacity .35s ease; }
   .vo.tucked { transform: translate(-50%, calc(100% + 30px)); opacity: 0; pointer-events: none; }
-  .vhide { position: absolute; top: 6px; right: 10px; background: none; border: 0; color: #9fb0c8; font-size: 16px; cursor: pointer; }
+  .vhide { position: absolute; top: 6px; right: 8px; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; padding: 0;
+          background: none; border: 0; border-radius: 999px; color: #9fb0c8; cursor: pointer; }
+  .vhide:hover { background: #ffffff1f; color: #fff; }
   .vtab { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); display: none; z-index: 6;
           background: linear-gradient(135deg, #6d5dfc, #2f8cff); color: #fff; border: 0; border-radius: 999px; padding: 8px 16px;
           font-weight: 600; cursor: pointer; box-shadow: 0 6px 20px #2f6feb66; }
@@ -282,10 +284,11 @@
   .vo #voHow { display: none; }
   form.chat button.icon.off { opacity: .55; }
   form.chat button.icon.ask { background: linear-gradient(135deg, #6d5dfc, #2f8cff) !important; color: #fff; width: auto !important; padding: 0 12px !important; animation: pulse 1.2s infinite; }
-  /* The side panel steps aside (▸ in its corner, or ◧): the browser takes the whole window, to use
+  /* The side panel steps aside (the panel icon in its corner, or ◧): the browser takes the whole window, to use
      it by hand; the tab on the right edge brings the panel back. */
   body.sideclosed:not(.voice) .side { display: none; }
-  .brand .hideside { background: #2a2f3a; color: #dde4ee; border: 1px solid #3a4254; border-radius: 999px; width: 30px; height: 30px; cursor: pointer; font-size: 15px; }
+  .brand .hideside { background: #2a2f3a; color: #dde4ee; border: 1px solid #3a4254; border-radius: 999px; width: 30px; height: 30px; cursor: pointer; font-size: 15px;
+                    display: inline-flex; align-items: center; justify-content: center; padding: 0; }
   .brand .hideside:hover { background: #3a4254; }
   .sidetab { position: absolute; right: 0; top: 50%; transform: translateY(-50%); z-index: 7; display: none;
              width: 34px; height: 64px; border: 1px solid #3a4254; border-right: 0; border-radius: 12px 0 0 12px;
@@ -395,7 +398,7 @@
     <div class="guard" id="guard" title="Click to take the mouse back (the agent stops)"><div>The agent is working · click anywhere here to take over ✋</div></div>
     <div class="badge">This is the agent's browser. Click in it to take over.</div>
     <div class="vo" id="vo">
-      <button class="vhide" id="voHide" title="Hide the chat (it comes back from the tab)">▾</button>
+      <button class="vhide" id="voHide" title="Hide the chat (it comes back from the tab)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       <div class="vbar" id="voBar" title="Drag to move the chat"></div>
       <button class="vmove" id="voMove" title="Drag to move the chat anywhere">⠿</button>
       <button class="vdock" id="voDock" title="Where the chat sits">⧉</button>
@@ -706,7 +709,7 @@ function savePrefs() { api("/api/prefs", PREFS).catch(() => {}); }
   const hide = document.createElement("button");
   hide.className = "hideside";
   hide.id = "hideSide";
-  hide.textContent = "▸";
+  hide.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16M8 10l2 2-2 2"/></svg>';
   hide.title = "Hide the panel: the browser takes the whole window (the tab on the right brings it back)";
   hide.onclick = () => setPanel(false);
   hide.style.marginLeft = "auto";
