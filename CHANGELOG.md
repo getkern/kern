@@ -58,6 +58,11 @@ download shows its progress and is 293 MB instead of 365 MB.
   an X on the floating chat, so the browser can be used by hand with no agent.
 - **No noVNC bar over the isolated browser** in Kern Browser's window: its full screen and clipboard
   are the page's own. A desktop opened by its link (`kern browser NAME --desktop`) keeps the bar.
+- **Each start opens a blank page, or continues where you left off** (Settings): the last session's
+  tabs, with its cookies and logins kept on this computer until `kern browser profile rm kern-browser`.
+- **A model on this computer says what is wrong**: Ollama not started, or a model it does not have,
+  each with a button to the guide that fixes it. A model of the Mac's or Windows' own Ollama can be
+  chosen (it was listed and then refused).
 
 - **`kern browser NAME --open`.** Starts the browser with its desktop and opens that page in your
   own browser (`xdg-open`, or `wslview` / `explorer.exe` under WSL), so there is no link to copy.
