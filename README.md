@@ -22,7 +22,8 @@
 - **Watch or take over** with `--desktop`: a Desktop link to control it and a View only link, each behind a password of its own.
 - **Only the hosts you allow** with `--egress-allow`: one flag, a comma list, subdomains included (`--egress-allow wikipedia.org,wikimedia.org`); everything else is refused.
 - **Logins kept** between runs with `--profile NAME`; from Python, `pip install kern-sandbox`.
-- The first start downloads the browser image once (about 365 MB); measured on one Linux machine, 46 s from an empty home directory, download included.
+- **Or tell it what to do yourself**: `kern browser` with no name opens one window with the isolated browser and a chat, by voice or by text, in eight languages, with the AI you choose (see [Kern Browser in one window](#kern-browser-in-one-window-say-what-you-want)).
+- The first start downloads the browser image once (about 293 MB) and shows its progress.
 
 </div>
 
@@ -261,6 +262,37 @@ live, or take over, in a web page (noVNC) with `--desktop`.
 <p align="center">
   <a href="assets/kern-browser-demo.mp4">The clip at the top of this page, as an MP4</a>: a local model drives the browser, google.com is refused by the allow list, and the live view shows it all.
 </p>
+
+### Kern Browser in one window: say what you want
+
+```sh
+kern browser                      # one window: the isolated browser and a chat; the AI drives it
+```
+
+You type or say what you want, and the AI chosen in its Settings does it in the isolated browser,
+step by step in the chat; you watch and can take over with a click.
+
+- **The AI you choose**: Claude Code with your Claude plan (no key, the browser's tools only),
+  Claude, OpenAI, Gemini, OpenRouter or Z.ai with your key, or a model on this computer (Ollama,
+  LM Studio, llama-server). The guide to a local model finds this computer's graphics card, on
+  Windows and on a Mac too, and suggests models that fit it.
+- **Voice**: push to talk (Ctrl+Space) or a hands-free conversation; speech to text on this computer
+  (Parakeet, Whisper) or online; the answers read with the voice you pick. The page is in eight
+  languages, switched live.
+- **📎** gives the AI images and text files. The downloads folder can be shown to the isolated
+  browser read-only (🔒 beside its path, off by default); the browser's sound and clipboard reach
+  this computer.
+- **A sandbox, every time**: each start is a new session on a blank page, nothing of the last one
+  kept. Closing the window closes Kern Browser and its isolated browser.
+- **Light on this computer**: the browser draws its frames on the CPU without an emulated GPU
+  (measured: a news site full of ads took 1.03 cores, 10.2 before) and gives way to your programs
+  when the CPU is busy.
+- **An icon on every system**: the applications menu on Linux, the Start menu on Windows, and on a
+  Mac an app in Applications with a window of its own (your Safari stays yours).
+
+More in [docs/BROWSER.md](docs/BROWSER.md).
+
+### Kern Browser for your agent
 
 ```sh
 kern browser web                  # Chromium in a box; prints its DevTools URL on this host's loopback
