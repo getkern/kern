@@ -13,7 +13,7 @@
 
 **A browser in a sandbox, for you and for the AI you choose.** Like OpenAI's Skydive, but for the web and in a sandbox: talk or type, and the AI you choose works in an isolated browser instead of on your computer. Runs on Linux, Windows and macOS, with local models on your own GPU, in eight languages, by voice or by text.
 
-<a href="assets/kern-browser-tour.mp4"><img src="assets/kern-browser-tour-v4.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) reads Hacker News, finds Alan Turing's birth year on Wikipedia, plays solitaire, sudoku and checkers, plays Ode to Joy on a piano, makes a drum beat, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
+<a href="assets/kern-browser-tour.mp4"><img src="assets/kern-browser-tour-v5.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) finds Alan Turing's birth year on Wikipedia, plays solitaire, sudoku and checkers, plays Ode to Joy on a piano, makes a drum beat, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
 
 **Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. This tour uses Claude Code (Opus 5.5) with a Claude plan; [the agent clip](#2-kern-browser-for-your-agent) uses Qwen2.5-7B running locally.
 
@@ -29,7 +29,7 @@
 
 </div>
 
-<sub>**A real run of Kern Browser 0.63.7, in one take:** you type what you want, the AI does it in the isolated browser, and the chat floats on the right (the island). Hacker News, the island moved, resized, docked and hidden, Wikipedia, solitaire, sudoku, checkers, a piano, a drum beat, a drawing and a flight search. This preview is sped up; click it for the whole tour (6.5 min, MP4, with sound), where long tasks are sped up 2-3x and say so on screen and the voice is the AI's own commentary.</sub>
+<sub>**A real run of Kern Browser 0.63.7, in one take:** you type what you want, the AI does it in the isolated browser, and the chat floats on the right (the island). the island moved, resized, docked and hidden, Wikipedia, solitaire, sudoku, checkers, a piano, a drum beat, a drawing and a flight search. This preview is sped up; click it for the whole tour (6.4 min, MP4, with sound), where long tasks are sped up 2-3x and say so on screen and the voice is the AI's own commentary.</sub>
 
 <div align="left">
 
@@ -303,6 +303,8 @@ step by step in the chat; you watch and can take over with a click.
 
 <p align="center"><img src="assets/kern-browser-tasks.png" width="880" alt="Six tasks of the tour, each with the chat island on the right: Wikipedia, solitaire, sudoku, checkers, a drawing of a house and a sun, a flight from Rome to Paris."></p>
 <p align="center"><img src="assets/kern-browser-island.png" width="880" alt="The chat island: moved to a corner, made larger, its dock menu open (bottom centred, bottom left, bottom right, top, right side full height), and docked to the right at full height."></p>
+<p align="center"><img src="assets/kern-browser-mac.png" width="880" alt="Kern Browser on a Mac, in a window of its own with the Mac's menu bar and Dock: the AI (Claude Code, Opus 5.5) plays Ode to Joy on a virtual piano while the chat island lists its steps."></p>
+<p align="center"><sub>On a Mac, in a window of its own: <a href="assets/kern-browser-mac.mp4">the same tasks on a Mac</a> (3 min, sped up).</sub></p>
 
 More in [docs/BROWSER.md](docs/BROWSER.md).
 

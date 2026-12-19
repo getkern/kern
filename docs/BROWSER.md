@@ -2,9 +2,9 @@
 
 **A browser in a sandbox, for you and for the AI you choose.** Like OpenAI's Skydive, but for the web and in a sandbox: talk or type, and the AI you choose works in an isolated browser instead of on your computer. Runs on Linux, Windows and macOS, with local models on your own GPU, in eight languages, by voice or by text.
 
-<a href="https://getkern.dev/img/kern-browser-tour-540.mp4"><img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-tour-v4.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) finds Alan Turing's birth year on Wikipedia, plays solitaire and checkers, plays Ode to Joy on a piano, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
+<a href="https://getkern.dev/img/kern-browser-tour-540.mp4"><img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-tour-v5.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) finds Alan Turing's birth year on Wikipedia, plays solitaire and checkers, plays Ode to Joy on a piano, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
 
-<sub>A real run of Kern Browser 0.63.7 in one take, with Claude Code (Opus 5.5) and a Claude plan. This preview is sped up; click it for the whole tour (6.5 min, MP4, with sound): Hacker News, the chat island, Wikipedia, solitaire, sudoku, checkers, a piano, a drum beat, a drawing and a flight search.</sub>
+<sub>A real run of Kern Browser 0.63.7 in one take, with Claude Code (Opus 5.5) and a Claude plan. This preview is sped up; click it for the whole tour (6.4 min, MP4, with sound): the chat island, Wikipedia, solitaire, sudoku, checkers, a piano, a drum beat, a drawing and a flight search.</sub>
 
 ```sh
 curl -fsSL https://getkern.dev/install.sh | sh
@@ -42,6 +42,10 @@ or to give it to a site that asks for one.
 <img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-tasks.png" width="880" alt="Six tasks of the tour, each with the chat island on the right: Wikipedia, solitaire, sudoku, checkers, a drawing of a house and a sun, a flight from Rome to Paris.">
 
 <img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-island.png" width="880" alt="The chat island: moved to a corner, made larger, its dock menu open (bottom centred, bottom left, bottom right, top, right side full height), and docked to the right at full height.">
+
+<img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-mac.png" width="880" alt="Kern Browser on a Mac, in a window of its own with the Mac's menu bar and Dock: the AI (Claude Code, Opus 5.5) plays Ode to Joy on a virtual piano while the chat island lists its steps.">
+
+<sub>On a Mac, in a window of its own: [the same tasks on a Mac](https://getkern.dev/img/kern-browser-mac.mp4) (3 min, sped up).</sub>
 
 ## 2. For your agent: Chromium over CDP
 
