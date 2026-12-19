@@ -9,11 +9,11 @@
 [![npm](https://img.shields.io/npm/v/kern-sandbox?label=npm%20kern-sandbox&color=blue)](https://www.npmjs.com/package/kern-sandbox)
 [![Runs on](https://img.shields.io/badge/runs%20on-Linux%20%C2%B7%20Windows%20via%20WSL2%20%C2%B7%20macOS%20via%20a%20Linux%20VM-informational.svg)](docs/INSTALL.md)
 
-## New: Kern Browser
+## New: Kern Browser, a sandbox for the web
 
-**A browser in a sandbox, for you and for the AI you choose.** Browse the web yourself in an isolated Chromium, kept apart from your files and your own browser, or say what you want and the AI does it while you watch, in the same window. Your own agent can drive it over CDP too. It runs in a kern container, you can take over at any moment, and only the hosts you allow are reachable.
+**A browser in a sandbox, for you and for the AI you choose.** Browse the web yourself in an isolated Chromium, kept apart from your files and your own browser, or say what you want and the AI does it while you watch, in the same window. It runs in a kern container, you can take over at any moment, and only the hosts you allow are reachable.
 
-<a href="assets/kern-browser-tour-720.mp4"><img src="assets/kern-browser-tour-v3.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) reads Hacker News, finds Alan Turing's birth year on Wikipedia, plays solitaire, sudoku and checkers, plays Ode to Joy on a piano, makes a drum beat, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
+<a href="assets/kern-browser-tour.mp4"><img src="assets/kern-browser-tour-v4.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) reads Hacker News, finds Alan Turing's birth year on Wikipedia, plays solitaire, sudoku and checkers, plays Ode to Joy on a piano, makes a drum beat, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
 
 **Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. This tour uses Claude Code (Opus 5.5) with a Claude plan; [the agent clip](#kern-browser-for-your-agent) uses Qwen2.5-7B running locally.
 

@@ -1,6 +1,43 @@
-# Kern Browser: a browser for AI agents, in a kern container
+# Kern Browser: a sandbox for the web
 
-Your agent drives Chromium over CDP, you watch it live and can take over, and only the hosts you allow are reachable.
+**A browser in a sandbox, for you and for the AI you choose.** Browse the web yourself in an
+isolated Chromium, kept apart from your files and your own browser, or say what you want and the AI
+does it while you watch, in the same window. It runs in a
+kern container, you can take over at any moment, and only the hosts you allow are reachable.
+
+<a href="../assets/kern-browser-tour.mp4"><img src="../assets/kern-browser-tour-v4.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) finds Alan Turing's birth year on Wikipedia, plays solitaire and checkers, plays Ode to Joy on a piano, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
+
+<sub>A real run of Kern Browser 0.63.7 in one take, with Claude Code (Opus 5.5) and a Claude plan. This preview is sped up; click it for the whole tour (6.5 min, MP4, with sound): Hacker News, the chat island, Wikipedia, solitaire, sudoku, checkers, a piano, a drum beat, a drawing and a flight search.</sub>
+
+```sh
+curl -fsSL https://getkern.dev/install.sh | sh
+```
+
+```sh
+kern browser
+```
+
+## In one window: you, or the AI you choose
+
+`kern browser` with no name opens one window with the isolated browser and a chat, and the AI
+chosen in its Settings drives it, or you use the browser yourself. Closing its window closes
+it, its isolated browser with it, as ⏻ in its panel and `kern browser stop` do (a reload of the page
+is not a close: it has 4 s to come back). Each start is a new session on a blank page: nothing of
+the last one is kept, no tabs, cookies or logins. While it is open, `kern browser` again, or its icon, opens
+its page at once (measured: 2 ms on Linux, 0.2 s from the Mac's app). If it ends by itself, kern
+starts it again with the same link, so a reload of the open page goes on. `kern browser --foreground` keeps it in the terminal instead, until Ctrl-C. On a
+Mac it runs in kern's VM, and on Windows in kern's WSL distro, which kern.exe keeps up while it runs.
+
+📎 in the chat gives the AI images and text files (up to
+100 KB each). The isolated browser sees no folder of this computer; the 🔒 beside the downloads
+folder's path shows that one folder to it, read-only, as `/tmp/Kern Browser`, to open a file put there
+or to give it to a site that asks for one.
+
+<img src="../assets/kern-browser-tasks.png" width="880" alt="Six tasks of the tour, each with the chat island on the right: Wikipedia, solitaire, sudoku, checkers, a drawing of a house and a sun, a flight from Rome to Paris.">
+
+<img src="../assets/kern-browser-island.png" width="880" alt="The chat island: moved to a corner, made larger, its dock menu open (bottom centred, bottom left, bottom right, top, right side full height), and docked to the right at full height.">
+
+## For your agent: Chromium over CDP
 
 <a href="../assets/kern-browser-clip-v2.gif"><img src="../assets/kern-browser-clip-v2.gif" width="880" alt="A real run of Kern Browser 0.63.5, waits cut: a local model (Qwen2.5-7B, llama.cpp, no cloud LLM) drives Chromium in a kern container over CDP. On Wikipedia it finds Alan Turing's birth year (1912), opens the Turing machine article, finds a Wikimedia Commons video and plays it; then it plays 2048 and an open-source Klondike solitaire."></a>
 
@@ -29,22 +66,6 @@ Then ask Claude in plain words ("open the solitaire site and play"), and watch i
 ```sh
 uv run https://raw.githubusercontent.com/getkern/kern/main/examples/14-browser-agent.py
 ```
-
-**Kern Browser, the same in kern itself**: `kern browser` with no name opens one window with the
-isolated browser and a chat, and the AI chosen in its Settings drives it. Closing its window closes
-it, its isolated browser with it, as ⏻ in its panel and `kern browser stop` do (a reload of the page
-is not a close: it has 4 s to come back). Each start is a new session on a blank page: nothing of
-the last one is kept, no tabs, cookies or logins. While it is open, `kern browser` again, or its icon, opens
-its page at once (measured: 2 ms on Linux, 0.2 s from the Mac's app). If it ends by itself, kern
-starts it again with the same link, so a reload of the open page goes on. `kern browser --foreground` keeps it in the terminal instead, until Ctrl-C. On a
-Mac it runs in kern's VM, and on Windows in kern's WSL distro, which kern.exe keeps up while it runs.
-
-In its Settings, each start opens a blank page (nothing kept) or continues where you left off: the
-last session's tabs, with its cookies and logins kept on this computer until
-`kern browser profile rm kern-browser`. 📎 in the chat gives the AI images and text files (up to
-100 KB each). The isolated browser sees no folder of this computer; the 🔒 beside the downloads
-folder's path shows that one folder to it, read-only, as `/tmp/Kern Browser`, to open a file put there
-or to give it to a site that asks for one.
 
 ## The details
 
