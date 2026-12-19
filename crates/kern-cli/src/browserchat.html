@@ -3535,8 +3535,12 @@ async function run(goal, quietYou) {
             continue;
           }
         }
-        add("ai", answer || "Done.");
-        say(answer || "Done.");
+        // No answer even when asked for one: said as such, in the page's language (MEASURED 19/12:
+        // "Done." in English, with nothing found, from qwen2.5:7b cut short by Ollama).
+        const said = answer && !/^(done|ok|finished|fatto)\.?$/i.test(answer) ? answer
+          : trWord("The AI ended without saying what it found. Ask again, or choose a stronger AI in Settings.");
+        add("ai", said);
+        say(said);
         return;
       }
       const why = step.why || (step.action !== "type" && step.action !== "invalid" ? step.text : "");

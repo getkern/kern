@@ -2273,6 +2273,25 @@ fn relay(m: &Model, body: &str) -> Result<String, String> {
     };
     let headers = model_headers(m);
     if let Some((host, port, base_path)) = split_http(&m.base) {
+        // OLLAMA, THROUGH ITS OWN API, WITH ROOM FOR THE REQUEST (see `OLLAMA_CTX`).
+        if m.api == Api::Chat && m.provider == "local" && is_ollama(&host, port) {
+            if let Some(native) = ollama_native_body(body) {
+                let (status, text) = http_request(
+                    &host,
+                    port,
+                    "POST",
+                    "/api/chat",
+                    &headers,
+                    Some(("application/json", native.as_bytes())),
+                    MODEL_TIMEOUT,
+                )?;
+                if status != 200 {
+                    return Err(format!("the model answered HTTP {status}: {}", clip(&text)));
+                }
+                return ollama_to_openai(&text)
+                    .ok_or_else(|| format!("Ollama's answer was not understood: {}", clip(&text)));
+            }
+        }
         let (status, text) = http_request(
             &host,
             port,
@@ -2292,6 +2311,111 @@ fn relay(m: &Model, body: &str) -> Result<String, String> {
         return https_post(&format!("{}{path}", m.base), &headers, body);
     }
     Err(format!("{} is neither http:// nor https://", m.base))
+}
+
+/// The context Ollama gives each request of Kern Browser's, in tokens. MEASURED 19/12 on the Mac
+/// (Ollama 0.40, qwen2.5:7b): through its OpenAI-compatible API every request was cut to 2050 tokens
+/// ("truncating input prompt": the instructions, the page's text and the steps before), and the
+/// model answered "Done." or failed (HTTP 500); `options.num_ctx` is ignored there. Its own
+/// `/api/chat` takes it, and gives a request about half (it serves two at once): 16384 gave 8194
+/// tokens, and the model's memory on the Mac's GPU went from 4.7 to 5.6 GB.
+const OLLAMA_CTX: u32 = 16384;
+
+/// Whether `host:port` is Ollama (its `/api/version` answers with a version), asked once per address.
+fn is_ollama(host: &str, port: u16) -> bool {
+    static SEEN: std::sync::Mutex<Vec<(String, u16, bool)>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = match SEEN.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    if let Some((_, _, yes)) = seen.iter().find(|(h, p, _)| h == host && *p == port) {
+        return *yes;
+    }
+    let yes = http_request(
+        host,
+        port,
+        "GET",
+        "/api/version",
+        &[],
+        None,
+        Duration::from_secs(2),
+    )
+    .is_ok_and(|(status, text)| status == 200 && text.contains("\"version\""));
+    seen.push((host.to_string(), port, yes));
+    yes
+}
+
+/// An OpenAI chat request (`model`, `messages` of text or of text and images, `temperature`,
+/// `max_tokens`) as Ollama's native one, with its context set; `None` for one it does not read.
+fn ollama_native_body(body: &str) -> Option<String> {
+    use kern_common::json_str;
+    let v = kern_common::json::parse(body).ok()?;
+    let model = v.get("model")?.as_str()?;
+    let mut messages = Vec::new();
+    for m in v.get("messages")?.as_array()? {
+        let role = m.get("role")?.as_str()?;
+        let content = m.get("content")?;
+        let (text, images) = match content.as_str() {
+            Some(t) => (t.to_string(), Vec::new()),
+            None => {
+                let mut text = Vec::new();
+                let mut images = Vec::new();
+                for part in content.as_array()? {
+                    match part.get("type").and_then(|t| t.as_str()) {
+                        Some("text") => text.push(part.get("text")?.as_str()?.to_string()),
+                        Some("image_url") => {
+                            let url = part.get("image_url")?.get("url")?.as_str()?;
+                            images.push(url.split_once(";base64,")?.1.to_string());
+                        }
+                        _ => return None,
+                    }
+                }
+                (text.join("\n"), images)
+            }
+        };
+        let images = if images.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ",\"images\":[{}]",
+                images
+                    .iter()
+                    .map(|i| json_str(i))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
+        messages.push(format!(
+            "{{\"role\":{},\"content\":{}{images}}}",
+            json_str(role),
+            json_str(&text)
+        ));
+    }
+    let mut options = format!("\"num_ctx\":{OLLAMA_CTX}");
+    if let Some(t) = v.get("temperature").and_then(|t| t.as_f64()) {
+        options.push_str(&format!(",\"temperature\":{t}"));
+    }
+    if let Some(n) = v.get("max_tokens").and_then(|n| n.as_i64()) {
+        options.push_str(&format!(",\"num_predict\":{n}"));
+    }
+    Some(format!(
+        "{{\"model\":{},\"stream\":false,\"messages\":[{}],\"options\":{{{options}}}}}",
+        json_str(model),
+        messages.join(",")
+    ))
+}
+
+/// Ollama's native answer as an OpenAI one: the page reads `choices[0].message.content`.
+fn ollama_to_openai(text: &str) -> Option<String> {
+    let v = kern_common::json::parse(text).ok()?;
+    let content = v.get("message")?.get("content")?.as_str()?;
+    let n = |k: &str| v.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
+    Some(format!(
+        "{{\"choices\":[{{\"index\":0,\"message\":{{\"role\":\"assistant\",\"content\":{}}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":{},\"completion_tokens\":{}}}}}",
+        kern_common::json_str(content),
+        n("prompt_eval_count"),
+        n("eval_count")
+    ))
 }
 
 /// Ask the model for one word, to tell the person their settings work.
@@ -5750,6 +5874,62 @@ fn handle(mut s: TcpStream, ctx: &Ctx) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_openai_request_becomes_ollamas_own_with_its_context_and_back() {
+        let body = r#"{"model":"qwen2.5:7b","messages":[{"role":"system","content":"rules"},{"role":"user","content":[{"type":"text","text":"Goal: x"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,QUJD"}}]}],"temperature":0}"#;
+        let native = ollama_native_body(body).expect("read");
+        let v = kern_common::json::parse(&native).expect("json");
+        assert!(matches!(
+            v.get("stream"),
+            Some(kern_common::json::Value::Bool(false))
+        ));
+        assert_eq!(
+            v.get("options")
+                .and_then(|o| o.get("num_ctx"))
+                .and_then(|n| n.as_i64()),
+            Some(i64::from(OLLAMA_CTX))
+        );
+        let msgs = v
+            .get("messages")
+            .and_then(|m| m.as_array())
+            .expect("messages");
+        assert_eq!(
+            msgs[0].get("content").and_then(|c| c.as_str()),
+            Some("rules")
+        );
+        assert_eq!(
+            msgs[1].get("content").and_then(|c| c.as_str()),
+            Some("Goal: x")
+        );
+        assert_eq!(
+            msgs[1]
+                .get("images")
+                .and_then(|i| i.as_array())
+                .map(|i| i.len()),
+            Some(1)
+        );
+        let answer = ollama_to_openai(
+            r#"{"model":"m","message":{"role":"assistant","content":"{\"action\":\"done\"}"},"done":true,"prompt_eval_count":12,"eval_count":3}"#,
+        )
+        .expect("answer");
+        let a = kern_common::json::parse(&answer).expect("json");
+        let content = a
+            .get("choices")
+            .and_then(|c| c.as_array())
+            .and_then(|c| c.first())
+            .and_then(|c| c.get("message"))
+            .and_then(|m| m.get("content"))
+            .and_then(|c| c.as_str());
+        assert_eq!(content, Some(r#"{"action":"done"}"#));
+        assert!(
+            ollama_native_body(
+                r#"{"model":"m","messages":[{"role":"user","content":[{"type":"audio"}]}]}"#
+            )
+            .is_none(),
+            "a part it does not know: the OpenAI way"
+        );
+    }
 
     #[test]
     fn a_zombie_does_not_count_as_running() {

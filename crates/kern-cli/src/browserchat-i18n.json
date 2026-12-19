@@ -848,7 +848,8 @@
 "OpenAI (with your saved key)": "OpenAI (dein gespeicherter Key)",
 "✓ Saved: the chat now uses": "✓ Gespeichert: der Chat verwendet jetzt",
 "voice:": "Stimme:",
-"It stays for the next window too.": "Das bleibt auch für das nächste Fenster so."
+"It stays for the next window too.": "Das bleibt auch für das nächste Fenster so.",
+"The AI ended without saying what it found. Ask again, or choose a stronger AI in Settings.": "Die KI hat aufgehört, ohne zu sagen, was sie gefunden hat. Frag noch einmal oder wähle in den Einstellungen eine stärkere KI."
 },
 "es": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modelo de Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# cualquier servicio compatible con OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# indicar que el modelo ve imágenes\nKERN_AGENT_VISION=1 kern browser",
@@ -1700,7 +1701,8 @@
 "OpenAI (with your saved key)": "OpenAI (tu clave guardada)",
 "✓ Saved: the chat now uses": "✓ Guardado: el chat usa ahora",
 "voice:": "voz:",
-"It stays for the next window too.": "Se mantiene también para la próxima ventana."
+"It stays for the next window too.": "Se mantiene también para la próxima ventana.",
+"The AI ended without saying what it found. Ask again, or choose a stronger AI in Settings.": "La IA terminó sin decir qué encontró. Pregunta de nuevo, o elige una IA más potente en Ajustes."
 },
 "fr": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modèle Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# tout service compatible OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# disons que le modèle voit des images\nKERN_AGENT_VISION=1 kern browser",
@@ -2552,7 +2554,8 @@
 "OpenAI (with your saved key)": "OpenAI (ta clé enregistrée)",
 "✓ Saved: the chat now uses": "✓ Enregistré : le chat utilise maintenant",
 "voice:": "voix :",
-"It stays for the next window too.": "Cela reste pour la prochaine fenêtre aussi."
+"It stays for the next window too.": "Cela reste pour la prochaine fenêtre aussi.",
+"The AI ended without saying what it found. Ask again, or choose a stronger AI in Settings.": "L'IA s'est arrêtée sans dire ce qu'elle a trouvé. Redemande, ou choisis une IA plus puissante dans les Réglages."
 },
 "it": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modello Ollama locale\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# qualsiasi servizio compatibile con OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# indica che il modello vede le immagini\nKERN_AGENT_VISION=1 kern browser",
@@ -3404,7 +3407,8 @@
 "OpenAI (with your saved key)": "OpenAI (la tua chiave salvata)",
 "✓ Saved: the chat now uses": "✓ Salvato: la chat ora usa",
 "voice:": "voce:",
-"It stays for the next window too.": "Resta così anche per la prossima finestra."
+"It stays for the next window too.": "Resta così anche per la prossima finestra.",
+"The AI ended without saying what it found. Ask again, or choose a stronger AI in Settings.": "L'IA ha finito senza dire cosa ha trovato. Richiedi, oppure scegli un'IA più forte nelle Impostazioni."
 },
 "ja": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# ローカルの Ollama モデル\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# OpenAI 互換のサービスならどれでも\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# モデルが画像認識に対応していることを指定\nKERN_AGENT_VISION=1 kern browser",
@@ -4256,7 +4260,8 @@
 "OpenAI (with your saved key)": "OpenAI（保存されたキー）",
 "✓ Saved: the chat now uses": "✓ 保存しました：チャットは次を使います",
 "voice:": "音声：",
-"It stays for the next window too.": "次のウィンドウでもこのままです。"
+"It stays for the next window too.": "次のウィンドウでもこのままです。",
+"The AI ended without saying what it found. Ask again, or choose a stronger AI in Settings.": "AI は何が見つかったかを言わずに終了しました。もう一度聞くか、設定でより強力な AI を選んでください。"
 },
 "pt": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# um modelo Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# qualquer serviço compatível com OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# diz que o modelo vê imagens\nKERN_AGENT_VISION=1 kern browser",
@@ -5108,7 +5113,8 @@
 "OpenAI (with your saved key)": "OpenAI (a tua chave guardada)",
 "✓ Saved: the chat now uses": "✓ Salvo: o chat agora usa",
 "voice:": "voz:",
-"It stays for the next window too.": "Fica assim também para a próxima janela."
+"It stays for the next window too.": "Fica assim também para a próxima janela.",
+"The AI ended without saying what it found. Ask again, or choose a stronger AI in Settings.": "A IA terminou sem dizer o que encontrou. Pergunte de novo, ou escolha uma IA mais forte nas Configurações."
 },
 "zh": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# 一个本地 Ollama 模型\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# 任何兼容 OpenAI 的服务\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# 告知模型可以看图\nKERN_AGENT_VISION=1 kern browser",
@@ -5960,6 +5966,7 @@
 "OpenAI (with your saved key)": "OpenAI（你保存的密钥）",
 "✓ Saved: the chat now uses": "✓ 已保存：聊天现在使用",
 "voice:": "语音：",
-"It stays for the next window too.": "下一个窗口也会保持这样。"
+"It stays for the next window too.": "下一个窗口也会保持这样。",
+"The AI ended without saying what it found. Ask again, or choose a stronger AI in Settings.": "AI 结束了，但没有说明找到了什么。请再问一次，或在设置中选择更强的 AI。"
 }
 }
