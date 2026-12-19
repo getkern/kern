@@ -829,7 +829,11 @@
 "an online voice of the browser": "eine Online-Stimme des Browsers",
 "a voice of this computer": "eine Stimme dieses Computers",
 "(if it does not answer, this computer's voice reads instead)": "(wenn sie nicht antwortet, liest stattdessen die Stimme dieses Computers)",
-"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "für heute die Stimme dieses Computers: die kostenlose Gemini-Stimme ist aufgebraucht (morgen wieder, oder mit Abrechnung auf dem Gemini-Schlüssel)"
+"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "für heute die Stimme dieses Computers: die kostenlose Gemini-Stimme ist aufgebraucht (morgen wieder, oder mit Abrechnung auf dem Gemini-Schlüssel)",
+"At each start": "Bei jedem Start",
+"🆕 A blank page": "🆕 Eine leere Seite",
+"↩ Continue where you left off": "↩ Dort weitermachen, wo du aufgehört hast",
+"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "Ab dem nächsten Start. Eine leere Seite behält nichts: Cookies und Anmeldungen verschwinden, wenn Kern Browser geschlossen wird. Dort weitermachen, wo du aufgehört hast, behält Tabs, Cookies und Anmeldungen auf diesem Computer (kern-Volume kern-browser-profile-kern-browser); zum Löschen: kern browser profile rm kern-browser"
 },
 "es": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modelo de Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# cualquier servicio compatible con OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# indicar que el modelo ve imágenes\nKERN_AGENT_VISION=1 kern browser",
@@ -1661,7 +1665,11 @@
 "an online voice of the browser": "una voz en línea del navegador",
 "a voice of this computer": "una voz de este ordenador",
 "(if it does not answer, this computer's voice reads instead)": "(si no responde, lee en su lugar la voz de este ordenador)",
-"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "por hoy, la voz de este ordenador: la voz gratuita de Gemini se ha agotado (vuelve mañana, o con facturación en la clave de Gemini)"
+"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "por hoy, la voz de este ordenador: la voz gratuita de Gemini se ha agotado (vuelve mañana, o con facturación en la clave de Gemini)",
+"At each start": "En cada inicio",
+"🆕 A blank page": "🆕 Una página en blanco",
+"↩ Continue where you left off": "↩ Seguir donde lo dejaste",
+"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "Desde el próximo inicio. Una página en blanco no guarda nada: las cookies y los inicios de sesión se van al cerrar Kern Browser. Seguir donde lo dejaste guarda sus pestañas, cookies e inicios de sesión en este ordenador (volumen de kern kern-browser-profile-kern-browser); para borrarlos: kern browser profile rm kern-browser"
 },
 "fr": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modèle Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# tout service compatible OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# disons que le modèle voit des images\nKERN_AGENT_VISION=1 kern browser",
@@ -2494,7 +2502,11 @@
 "an online voice of the browser": "une voix en ligne du navigateur",
 "a voice of this computer": "une voix de cet ordinateur",
 "(if it does not answer, this computer's voice reads instead)": "(si elle ne répond pas, la voix de cet ordinateur lit à sa place)",
-"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "pour aujourd'hui, la voix de cet ordinateur : la voix gratuite de Gemini est épuisée (elle revient demain, ou avec la facturation sur la clé Gemini)"
+"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "pour aujourd'hui, la voix de cet ordinateur : la voix gratuite de Gemini est épuisée (elle revient demain, ou avec la facturation sur la clé Gemini)",
+"At each start": "À chaque démarrage",
+"🆕 A blank page": "🆕 Une page vierge",
+"↩ Continue where you left off": "↩ Reprendre là où tu t'étais arrêté",
+"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "Dès le prochain démarrage. Une page vierge ne garde rien : les cookies et les connexions disparaissent quand Kern Browser se ferme. Reprendre là où tu t'étais arrêté garde ses onglets, cookies et connexions sur cet ordinateur (volume kern kern-browser-profile-kern-browser) ; pour les supprimer : kern browser profile rm kern-browser"
 },
 "it": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modello Ollama locale\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# qualsiasi servizio compatibile con OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# indica che il modello vede le immagini\nKERN_AGENT_VISION=1 kern browser",
@@ -3327,7 +3339,11 @@
 "an online voice of the browser": "una voce online del browser",
 "a voice of this computer": "una voce di questo computer",
 "(if it does not answer, this computer's voice reads instead)": "(se non risponde, legge al suo posto la voce di questo computer)",
-"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "per oggi la voce di questo computer: la voce gratuita di Gemini è esaurita (torna domani, o con la fatturazione attiva sulla chiave Gemini)"
+"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "per oggi la voce di questo computer: la voce gratuita di Gemini è esaurita (torna domani, o con la fatturazione attiva sulla chiave Gemini)",
+"At each start": "A ogni avvio",
+"🆕 A blank page": "🆕 Una pagina vuota",
+"↩ Continue where you left off": "↩ Riprendi da dove avevi lasciato",
+"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "Dal prossimo avvio. Una pagina vuota non conserva niente: cookie e accessi spariscono quando Kern Browser si chiude. Riprendi da dove avevi lasciato conserva schede, cookie e accessi su questo computer (volume di kern kern-browser-profile-kern-browser); per cancellarli: kern browser profile rm kern-browser"
 },
 "ja": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# ローカルの Ollama モデル\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# OpenAI 互換のサービスならどれでも\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# モデルが画像認識に対応していることを指定\nKERN_AGENT_VISION=1 kern browser",
@@ -4160,7 +4176,11 @@
 "an online voice of the browser": "ブラウザーのオンライン音声",
 "a voice of this computer": "このコンピューターの音声",
 "(if it does not answer, this computer's voice reads instead)": "（応答しない場合は、このコンピューターの音声が代わりに読み上げます）",
-"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "今日はこのコンピューターの音声：Gemini の無料音声を使い切りました（明日戻ります。または Gemini キーで課金を有効にしてください）"
+"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "今日はこのコンピューターの音声：Gemini の無料音声を使い切りました（明日戻ります。または Gemini キーで課金を有効にしてください）",
+"At each start": "起動するたびに",
+"🆕 A blank page": "🆕 空白のページ",
+"↩ Continue where you left off": "↩ 前回の続きから",
+"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "次回の起動から。空白のページは何も保存しません：Kern Browser を閉じるとクッキーとログインは消えます。前回の続きからは、タブ、クッキー、ログインをこのコンピューターに保存します（kern のボリューム kern-browser-profile-kern-browser）。削除するには：kern browser profile rm kern-browser"
 },
 "pt": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# um modelo Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# qualquer serviço compatível com OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# diz que o modelo vê imagens\nKERN_AGENT_VISION=1 kern browser",
@@ -4992,7 +5012,11 @@
 "an online voice of the browser": "uma voz online do navegador",
 "a voice of this computer": "uma voz deste computador",
 "(if it does not answer, this computer's voice reads instead)": "(se não responder, a voz deste computador lê no lugar)",
-"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "por hoje, a voz deste computador: a voz gratuita do Gemini acabou (volta amanhã, ou com cobrança na chave do Gemini)"
+"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "por hoje, a voz deste computador: a voz gratuita do Gemini acabou (volta amanhã, ou com cobrança na chave do Gemini)",
+"At each start": "A cada início",
+"🆕 A blank page": "🆕 Uma página em branco",
+"↩ Continue where you left off": "↩ Continuar de onde parou",
+"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "A partir do próximo início. Uma página em branco não guarda nada: cookies e logins somem quando o Kern Browser fecha. Continuar de onde parou guarda as abas, cookies e logins neste computador (volume do kern kern-browser-profile-kern-browser); para apagá-los: kern browser profile rm kern-browser"
 },
 "zh": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# 一个本地 Ollama 模型\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# 任何兼容 OpenAI 的服务\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# 告知模型可以看图\nKERN_AGENT_VISION=1 kern browser",
@@ -5825,6 +5849,10 @@
 "an online voice of the browser": "浏览器的在线语音",
 "a voice of this computer": "这台电脑的语音",
 "(if it does not answer, this computer's voice reads instead)": "（如果它没有响应，就由这台电脑的语音代为朗读）",
-"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "今天使用这台电脑的语音：Gemini 的免费语音已用完（明天恢复，或在 Gemini 密钥上开启计费）"
+"this computer's own voice for today: Gemini's free voice is used up (it comes back tomorrow, or with billing on the Gemini key)": "今天使用这台电脑的语音：Gemini 的免费语音已用完（明天恢复，或在 Gemini 密钥上开启计费）",
+"At each start": "每次启动时",
+"🆕 A blank page": "🆕 空白页",
+"↩ Continue where you left off": "↩ 从上次离开的地方继续",
+"From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser": "从下次启动起生效。空白页不保留任何内容：关闭 Kern Browser 时 cookie 和登录信息都会消失。从上次离开的地方继续会在这台电脑上保留标签页、cookie 和登录信息（kern 卷 kern-browser-profile-kern-browser）；要删除它们：kern browser profile rm kern-browser"
 }
 }

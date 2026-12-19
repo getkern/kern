@@ -498,6 +498,9 @@
         </div>
         <p class="hint">A file the browser downloads is copied here by kern when it is complete, and removed from the isolated browser. The browser never sees this computer's folders. Up to about 500 MB a file.</p>
 
+        <h3>At each start</h3>
+        <div id="sessionChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px"></div>
+        <p class="hint">From the next start. A blank page keeps nothing: cookies and logins go when Kern Browser closes. Continue where you left off keeps its tabs, cookies and logins on this computer (kern's volume kern-browser-profile-kern-browser); to delete them: kern browser profile rm kern-browser</p>
         <div id="openSection">
         <h3>Open Kern Browser in</h3>
         <div id="openChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px"></div>
@@ -621,6 +624,19 @@ function drawOpenChoices() {
     b.className = "btn" + ((PREFS.openin === "default" ? "default" : "app") === id ? "" : " alt");
     b.textContent = name;
     b.onclick = () => { PREFS.openin = id; savePrefs(); drawOpenChoices(); };
+    box.appendChild(b);
+  }
+}
+// What a start opens (Settings, from the next start): a blank page with nothing kept, or the last
+// session's tabs with its cookies and logins (the browser in a kept profile, see start_browser).
+function drawSessionChoices() {
+  const box = $("sessionChoices");
+  box.textContent = "";
+  for (const [id, name] of [["blank", "🆕 A blank page"], ["restore", "↩ Continue where you left off"]]) {
+    const b = document.createElement("button");
+    b.className = "btn" + ((PREFS.session === "restore" ? "restore" : "blank") === id ? "" : " alt");
+    b.textContent = name;
+    b.onclick = () => { PREFS.session = id; savePrefs(); drawSessionChoices(); };
     box.appendChild(b);
   }
 }
@@ -989,6 +1005,7 @@ new ResizeObserver(keepIslandInside).observe($("vo").parentElement);
 document.addEventListener("fullscreenchange", () => setTimeout(() => { if (PREFS.dock === "free") applyDock(); keepIslandInside(); }, 150));
 drawInputChoices();
 drawOpenChoices();
+drawSessionChoices();
 applyDock();
 drawLoop();
 
@@ -3520,6 +3537,7 @@ async function refreshModel() {
       applyDock();
       drawInputChoices();
       drawOpenChoices();
+      drawSessionChoices();
       placeInput();
       drawEngines();
       $("lang").value = PREFS.lang || "";

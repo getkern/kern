@@ -467,6 +467,10 @@ pub(crate) fn which_kern() -> Option<std::path::PathBuf> {
         })
 }
 
+/// The kept profile of "Continue where you left off" (Settings): the volume
+/// `kern-browser-profile-kern-browser`, deleted with `kern browser profile rm kern-browser`.
+pub(crate) const SESSION_PROFILE: &str = "kern-browser";
+
 /// The page's port when none is asked for: fixed, so the browser remembers its permissions.
 const CHAT_PORT: u16 = 47807;
 
@@ -556,7 +560,7 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
             ..crate::browsercli::Verb::default()
         });
     }
-    let Some(up) = start_browser(v, &origin)? else {
+    let Some(up) = start_browser(v, &origin, true)? else {
         // The start said why on stderr (a browser of that name running, no user namespace, ...).
         return Ok(1);
     };
@@ -910,7 +914,9 @@ fn keep_browser(ctx: &Ctx, v: &crate::browsercli::Verb, origin: &str) {
             continue;
         }
         crate::browsercli::forget_ended(CHAT_BROWSER);
-        match start_browser(v, origin) {
+        // Started again because it ended by itself (its last tab closed): a blank page, not the
+        // session just closed.
+        match start_browser(v, origin, false) {
             Ok(Some(up)) => {
                 if let Some(p) = port_of(&up.cdp) {
                     ctx.cdp_port.store(p, Ordering::Relaxed);
@@ -1514,12 +1520,31 @@ struct BrowserUp {
 
 /// Start [`CHAT_BROWSER`] with its desktop, this page's origin allowed, ended with this process.
 /// `None` when the start failed (it said why on the inherited stderr).
-fn start_browser(v: &crate::browsercli::Verb, origin: &str) -> Result<Option<BrowserUp>, Error> {
-    // Where it opens, as Settings say: the home page of the chosen search engine (the default),
-    // or a blank page. MEASURED: about:blank has no clipboard (Ctrl+C there cannot reach this
-    // computer); the engines' pages, https, have.
-    let start = v.url.clone().unwrap_or_else(start_page);
-    let mut argv: Vec<String> = vec!["browser".into(), CHAT_BROWSER.into(), start];
+fn start_browser(
+    v: &crate::browsercli::Verb,
+    origin: &str,
+    resume: bool,
+) -> Result<Option<BrowserUp>, Error> {
+    // "CONTINUE WHERE YOU LEFT OFF" (Settings, `session` = "restore"): the browser in a kept profile,
+    // which Kern Browser's image sets to restore its last session (`restore_on_startup`, entry.sh),
+    // cookies and logins kept with it. A profile asked for (`--profile`) wins.
+    let restore = pref_value(&load_prefs(), "session") == "restore" && v.profile.is_none();
+    let profile = if restore {
+        Some(SESSION_PROFILE.to_string())
+    } else {
+        v.profile.clone()
+    };
+    // Where it opens: a blank page, unless a session is restored. MEASURED 19/12: with an address
+    // given, the restored tabs came back with one more blank tab (restored too ever after); a new
+    // profile with none opened Chromium's own new tab page instead of the blank page drawn here.
+    // MEASURED: about:blank has no clipboard (Ctrl+C there cannot reach this computer).
+    let start = match &v.url {
+        Some(u) => Some(u.clone()),
+        None if restore && resume && crate::browsercli::profile_exists(SESSION_PROFILE) => None,
+        None => Some(start_page()),
+    };
+    let mut argv: Vec<String> = vec!["browser".into(), CHAT_BROWSER.into()];
+    argv.extend(start);
     argv.extend([
         "--desktop".into(),
         "--json".into(),
@@ -1532,7 +1557,7 @@ fn start_browser(v: &crate::browsercli::Verb, origin: &str) -> Result<Option<Bro
         argv.extend(["--egress-allow".into(), h.clone()]);
     }
     let pairs = [
-        ("--profile", &v.profile),
+        ("--profile", &profile),
         ("--image", &v.image),
         ("--memory", &v.memory),
         ("--cpus", &v.cpus),
@@ -1697,6 +1722,9 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("sound", &|c| c.is_ascii_lowercase()),
         // Where the browser opens: "engine" (the search engine's page) or "blank".
         ok("start", &|c| c.is_ascii_lowercase()),
+        // What a start opens: "blank" (the default: nothing kept when it closes) or "restore" (the
+        // last session's tabs, with its cookies and logins, kept in the profile `kern-browser`).
+        ok("session", &|c| c.is_ascii_lowercase()),
         // Where the chat opens: "tab" (a Chrome-family tab), "app" (its own window) or "default".
         ok("openin", &|c| c.is_ascii_lowercase()),
         // The voice conversation: "on" (keeps listening after each answer) or "off".

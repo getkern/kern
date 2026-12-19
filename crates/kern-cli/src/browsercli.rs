@@ -1091,7 +1091,7 @@ fn profile_users(p: &str) -> (Option<String>, Vec<String>) {
 }
 
 /// Whether profile `p` has been kept (its volume exists).
-fn profile_exists(p: &str) -> bool {
+pub(crate) fn profile_exists(p: &str) -> bool {
     let vol = profile_volume(p);
     crate::volume::entries_with(crate::volume::Sizes::Skip)
         .iter()
