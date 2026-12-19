@@ -166,6 +166,12 @@ pub fn run(v: &crate::browsercli::Verb) -> Result<i32, Error> {
         return browserchat::run(v);
     }
     let _held = lock();
+    // THE MAC'S APP, BROUGHT UP TO THIS KERN on every `kern browser` its icon runs, not only when
+    // Kern Browser starts (MEASURED 19/12: kern updated while Kern Browser ran left the app's old
+    // window script in place). A comparison of files when nothing changed.
+    if let Some(mac) = browserchat::mac_home() {
+        browserchat::install_mac_app(&mac);
+    }
     if let Some((url, port, _)) = running() {
         if v.downloads.is_some() || v.url.is_some() || !v.egress_allow.is_empty() {
             eprintln!(

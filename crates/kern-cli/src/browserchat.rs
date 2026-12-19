@@ -1118,19 +1118,59 @@ for b in "Google Chrome" "Microsoft Edge" "Brave Browser" "Chromium"; do
       --no-first-run --no-default-browser-check --app="$url" && exit 0
   fi
 done
-# This very process becomes the window (`exec`), so macOS shows it as Kern Browser, in the Dock
-# while it is open; closing it quits.
-exec /usr/bin/osascript -l JavaScript "$app/Contents/Resources/window.js" "$url"
+# Else the window of its own, an applet built here from window.js (again when that changes): its
+# own bundle says why it asks for the microphone, which WebKit needs; signed ad hoc after its name,
+# icon and reason are set.
+win="$app/Contents/Resources/Kern Browser Window.app"
+src="$app/Contents/Resources/window.js"
+if ! cmp -s "$src" "$win/Contents/Resources/window.js"; then
+  # An older window still open goes first: `open` would bring it back instead of the new one.
+  for p in $(pgrep -f "$win/Contents/MacOS/applet"); do kill "$p"; done
+  rm -rf "$app/Contents/Resources/Kern Browser Window.app"
+  if osacompile -l JavaScript -s -o "$win" "$src" 2>>"$log"; then
+    pl="$win/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Delete :CFBundleIdentifier" "$pl" 2>/dev/null
+    /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string dev.getkern.browser.window" \
+      -c "Set :CFBundleName Kern Browser" -c "Delete :NSMicrophoneUsageDescription" "$pl" 2>/dev/null
+    /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string Kern Browser listens when you talk to it." "$pl"
+    cp "$app/Contents/Resources/kern-browser.icns" "$win/Contents/Resources/applet.icns"
+    cp "$src" "$win/Contents/Resources/window.js"
+    codesign -s - --force --deep "$win" 2>>"$log"
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$win" >/dev/null 2>&1
+  fi
+fi
+printf '%s\n' "$url" > "$HOME/Library/Logs/kern-browser-url.txt"
+if [ -d "$win/Contents/MacOS" ]; then
+  open "$win" && exit 0
+fi
+open -a Safari "$url" || open "$url"
 "#;
 
-/// Kern Browser's own window on a Mac (see [`MAC_APP_SCRIPT`]): the page in WebKit, with the Edit
-/// menu (Cmd+C, Cmd+V...), Cmd+W and Cmd+Q; a link the page opens in a new window goes to the
-/// person's browser. Closing the window, or ⏻ in the page, quits the app.
+/// Kern Browser's own window on a Mac (see [`MAC_APP_SCRIPT`]), built on the Mac into an applet of
+/// its own (`osacompile`): the page in WebKit, with the Edit menu (Cmd+C, Cmd+V...), Cmd+W and
+/// Cmd+Q; a link the page opens in a new window goes to the person's browser; closing the window, or
+/// ⏻ in the page, quits it. AN APPLET, NOT `osascript` RUN BY THE APP: MEASURED 19/12, WebKit in
+/// `osascript` had no `navigator.mediaDevices` (macOS reads the microphone's reason from the main
+/// bundle, there osascript's); in the applet, whose bundle says it, it has, and WebKit asks the
+/// person once. NO WEBKIT CALLBACK IS ANSWERED HERE: JXA cannot call the block WebKit hands over
+/// (MEASURED 19/12, `alert`'s completion handler aborted the applet), so there is no microphone,
+/// alert or confirm delegate (the page asks its own yes or no, `askYes`). The clipboard both ways
+/// goes through this window, as WebKit lets a page neither read it nor write it unasked.
 const MAC_WINDOW_JS: &str = r#"ObjC.import("Cocoa");
 ObjC.import("WebKit");
-function run(argv) {
+const LINK = $.NSHomeDirectory().js + "/Library/Logs/kern-browser-url.txt";
+const TEXT = "public.utf8-plain-text";
+let web = null, win = null, shown = "";
+function link() {
+  const t = $.NSString.stringWithContentsOfFileEncodingError(LINK, 4, null);
+  return t.isNil() ? "" : t.js.trim();
+}
+function load(u) {
+  shown = u;
+  web.loadRequest($.NSURLRequest.requestWithURL($.NSURL.URLWithString(u)));
+}
+function run() {
   const app = $.NSApplication.sharedApplication;
-  app.setActivationPolicy($.NSApplicationActivationPolicyRegular);
   const item = (title, sel, key) => $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(title, sel, key);
   const menu = (title, items) => {
     const top = $.NSMenuItem.alloc.init;
@@ -1147,39 +1187,69 @@ function run(argv) {
   app.setMainMenu(bar);
   const area = $.NSScreen.mainScreen.visibleFrame;
   const w = area.size.width * 0.85, h = area.size.height * 0.85;
-  const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+  win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
     $.NSMakeRect(area.origin.x + (area.size.width - w) / 2, area.origin.y + (area.size.height - h) / 2, w, h),
     15, $.NSBackingStoreBuffered, false);
   win.setTitle("Kern Browser");
   win.setFrameAutosaveName("KernBrowserWindow");
+  win.releasedWhenClosed = false;
   const cfg = $.WKWebViewConfiguration.alloc.init;
   cfg.mediaTypesRequiringUserActionForPlayback = 0;
-  const web = $.WKWebView.alloc.initWithFrameConfiguration(win.contentView.bounds, cfg);
-  web.setAutoresizingMask(18);
+  const pb = $.NSPasteboard.generalPasteboard;
   ObjC.registerSubclass({
     name: "KernBrowserWindowDelegate",
-    protocols: ["NSWindowDelegate", "WKUIDelegate"],
     methods: {
       "windowWillClose:": { types: ["void", ["id"]], implementation: () => app.terminate(null) },
       "webViewDidClose:": { types: ["void", ["id"]], implementation: () => app.terminate(null) },
       "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:": {
         types: ["id", ["id", "id", "id", "id"]],
         implementation: (view, config, action) => {
-          const u = action.request.URL;
-          if (!u.isNil()) $.NSWorkspace.sharedWorkspace.openURL(u);
+          $.NSWorkspace.sharedWorkspace.openURL(action.request.URL);
           return $();
         },
       },
+      // The page's text for this Mac's clipboard (what Ctrl+C copied in the isolated browser).
+      "userContentController:didReceiveScriptMessage:": {
+        types: ["void", ["id", "id"]],
+        implementation: (c, m) => {
+          pb.clearContents;
+          pb.setStringForType(m.body, TEXT);
+        },
+      },
+      // And this Mac's clipboard for the page, asked at kernclip://host. NOT evaluateJavaScript:
+      // MEASURED 19/12, the applet aborted at its first call (JXA passes no nil completion block).
+      "webView:startURLSchemeTask:": {
+        types: ["void", ["id", "id"]],
+        implementation: (view, task) => {
+          const t = pb.stringForType(TEXT);
+          const headers = $({ "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" });
+          task.didReceiveResponse($.NSHTTPURLResponse.alloc.initWithURLStatusCodeHTTPVersionHeaderFields(task.request.URL, 200, "HTTP/1.1", headers));
+          task.didReceiveData((t.isNil() ? $("") : t).dataUsingEncoding(4));
+          task.didFinish;
+        },
+      },
+      "webView:stopURLSchemeTask:": { types: ["void", ["id", "id"]], implementation: () => {} },
     },
   });
-  const delegate = $.KernBrowserWindowDelegate.alloc.init;
-  win.delegate = delegate;
-  web.UIDelegate = delegate;
-  web.loadRequest($.NSURLRequest.requestWithURL($.NSURL.URLWithString(argv[0])));
+  const d = $.KernBrowserWindowDelegate.alloc.init;
+  cfg.setURLSchemeHandlerForURLScheme(d, "kernclip");
+  cfg.userContentController.addScriptMessageHandlerName(d, "kernClip");
+  web = $.WKWebView.alloc.initWithFrameConfiguration(win.contentView.bounds, cfg);
+  web.setAutoresizingMask(18);
+  web.UIDelegate = d;
+  win.delegate = d;
   win.contentView.addSubview(web);
+  load(link());
   win.makeKeyAndOrderFront(null);
   app.activateIgnoringOtherApps(true);
-  app.run;
+}
+// A click on the icon while it runs: the page again, its link read anew (a Kern Browser started
+// again has a new one).
+function reopen() {
+  const u = link();
+  if (u && u !== shown) load(u);
+  win.makeKeyAndOrderFront(null);
+  $.NSApplication.sharedApplication.activateIgnoringOtherApps(true);
 }
 "#;
 
@@ -1198,7 +1268,7 @@ launchctl bootout "gui/$(id -u)/dev.getkern.browser-open" 2>/dev/null
 
 /// In the Mac's VM: `~/Applications/Kern Browser.app` in the Mac's own home (mounted writable at
 /// the same path), with the icon; written again when this kern's copy differs.
-fn install_mac_app(home: &std::path::Path) {
+pub(crate) fn install_mac_app(home: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
     let app = home.join("Applications").join("Kern Browser.app");
     let script = app.join("Contents/MacOS/kern-browser");
@@ -1221,7 +1291,6 @@ fn install_mac_app(home: &std::path::Path) {
 <key>CFBundlePackageType</key><string>APPL</string>\n\
 <key>CFBundleVersion</key><string>3</string>\n\
 <key>LSUIElement</key><true/>\n\
-<key>NSMicrophoneUsageDescription</key><string>Kern Browser listens when you talk to it.</string>\n\
 <key>NSHighResolutionCapable</key><true/>\n\
 </dict></plist>\n";
     let ok = std::fs::create_dir_all(app.join("Contents/MacOS")).is_ok()

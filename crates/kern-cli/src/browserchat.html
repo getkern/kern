@@ -348,6 +348,10 @@
   form.chat button#loopBtn.on { background: #1f6f43; box-shadow: 0 0 0 2px #2fbf71aa; }
   form.chat button#guardBtn.on { background: #1f6f43; box-shadow: 0 0 0 2px #2fbf71aa; }
   .guard div { font-size: 12px; padding: 5px 12px; }
+  dialog.ask { background: #1d1d1d; color: #eee; border: 1px solid #444; border-radius: 12px; padding: 18px 20px; max-width: 420px; }
+  dialog.ask::backdrop { background: rgba(0,0,0,.45); }
+  dialog.ask p { margin: 0 0 14px; line-height: 1.4; }
+  dialog.ask div { display: flex; gap: 8px; justify-content: flex-end; }
 </style>
 
 <div class="modal" id="isoInfo"><div class="box">
@@ -586,6 +590,30 @@ const CFG = __KERN_CONFIG__;
 // The key leaves the address bar (a cookie of this address keeps it for a reload).
 if (location.search.includes("t=")) history.replaceState(null, "", "/");
 const $ = (id) => document.getElementById(id);
+// A yes or no, asked in the page. THE MAC'S OWN WINDOW (WebKit) answers confirm() "no" at once: its
+// answer goes through a callback the window cannot call (MEASURED 19/12, the applet aborted), so
+// ⏻ did nothing there. Elsewhere, the browser's own confirm().
+function askYes(text) {
+  if (!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.kernClip)) return Promise.resolve(confirm(text));
+  return new Promise((done) => {
+    const d = document.createElement("dialog");
+    d.className = "ask";
+    const p = document.createElement("p");
+    p.textContent = text;
+    const row = document.createElement("div");
+    const no = document.createElement("button"); no.className = "btn alt"; no.textContent = trWord("Cancel");
+    const yes = document.createElement("button"); yes.className = "btn"; yes.textContent = "OK";
+    row.append(no, yes);
+    d.append(p, row);
+    document.body.appendChild(d);
+    const end = (v) => { d.close(); d.remove(); done(v); };
+    no.onclick = () => end(false);
+    yes.onclick = () => end(true);
+    d.addEventListener("cancel", () => end(false));
+    d.showModal();
+    yes.focus();
+  });
+}
 const log = $("log");
 // The splash goes once the screen has loaded and had a moment to connect (8 s at most).
 const hideSplash = () => $("splash").classList.add("gone");
@@ -725,7 +753,7 @@ function savePrefs() { api("/api/prefs", PREFS).catch(() => {}); }
   quit.textContent = "⏻";
   quit.title = "Quit Kern Browser (the isolated browser closes too)";
   quit.onclick = async () => {
-    if (!confirm(trWord("Quit Kern Browser? The isolated browser closes too."))) return;
+    if (!(await askYes(trWord("Quit Kern Browser? The isolated browser closes too.")))) return;
     await api("/api/quit", {}).catch(() => {});
     // The window goes too (Chrome lets a window of its own with one page close itself); where a
     // browser does not, it says the window can be closed.
@@ -1210,7 +1238,7 @@ async function drawParakeet(box) {
     b.className = alt ? "btn alt" : "btn";
     b.textContent = label;
     b.onclick = async () => {
-      if (action === "remove" && !confirm(trWord("Delete Parakeet's download (about 810 MB)? You can download it again later."))) return;
+      if (action === "remove" && !(await askYes(trWord("Delete Parakeet's download (about 810 MB)? You can download it again later.")))) return;
       b.disabled = true;
       await api("/api/localvoice", { action });
       if (action === "remove") { PREFS.voice = "auto"; await api("/api/prefs", PREFS); await refreshModel(); drawVoiceChoices(); return; }
@@ -2522,21 +2550,36 @@ function within(ms, promise, fallback) {
 // isolated browser has the focus; so it is looked at every 0.8 s while this window is in front,
 // and what you copied anywhere is in the isolated browser's clipboard by the time you press Ctrl+V.
 let pushing = false;
+// THE MAC'S OWN WINDOW (WebKit) has no clipboard a page may read or write unasked: the window does
+// it for the page, said over its message handler (see MAC_WINDOW_JS); elsewhere, undefined.
+const NATIVE_CLIP = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.kernClip;
+// What this computer copied, put in the isolated browser's clipboard.
+async function sendToBox(text) {
+  await connect();
+  await cdp("Browser.grantPermissions", { permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] }).catch(() => {});
+  await cdp("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+  const r = await cdp("Runtime.evaluate", { expression: "navigator.clipboard ? navigator.clipboard.writeText(" + JSON.stringify(text) + ").then(() => true) : false", awaitPromise: true, userGesture: true, returnByValue: true });
+  // Remembered only once it is there: a page with no clipboard (about:blank) is tried again
+  // when you open a site.
+  if (r && r.result && r.result.value === true) { lastHostClip = text; lastRemoteClip = text; }
+}
 async function pushHostClip() {
-  if (pushing || !document.hasFocus() || !navigator.clipboard || !navigator.clipboard.readText) return;
+  if (NATIVE_CLIP || pushing || !document.hasFocus() || !navigator.clipboard || !navigator.clipboard.readText) return;
   if ((await clipState()) !== "granted") return;
   pushing = true;
   try {
     const text = await navigator.clipboard.readText();
-    if (text && text !== lastHostClip) {
-      await connect();
-      await cdp("Browser.grantPermissions", { permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] }).catch(() => {});
-      await cdp("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
-      const r = await cdp("Runtime.evaluate", { expression: "navigator.clipboard ? navigator.clipboard.writeText(" + JSON.stringify(text) + ").then(() => true) : false", awaitPromise: true, userGesture: true, returnByValue: true });
-      // Remembered only once it is there: a page with no clipboard (about:blank) is tried again
-      // when you open a site.
-      if (r && r.result && r.result.value === true) { lastHostClip = text; lastRemoteClip = text; }
-    }
+    if (text && text !== lastHostClip) await sendToBox(text);
+  } catch (e) { /* tried again in a moment */ }
+  pushing = false;
+}
+// The Mac's window gives this computer's clipboard at kernclip://host; put in the box when it changed.
+async function pushHostClipNative() {
+  if (!NATIVE_CLIP || pushing || !document.hasFocus()) return;
+  pushing = true;
+  try {
+    const text = await (await fetch("kernclip://host/now", { cache: "no-store" })).text();
+    if (text && text !== lastHostClip) await sendToBox(text);
   } catch (e) { /* tried again in a moment */ }
   pushing = false;
 }
@@ -2547,19 +2590,21 @@ $("screen").addEventListener("mouseenter", pushHostClip);
 // pasted the old text). A page must have the focus to write the clipboard, hence only then.
 async function pullRemoteClip() {
   // Not before the box's clipboard at the start is known (what was left there is not copied out).
-  if (lastRemoteClip === null || pushing || !document.hasFocus() || !navigator.clipboard || !navigator.clipboard.writeText) return;
+  if (lastRemoteClip === null || pushing || !document.hasFocus()) return;
+  if (!NATIVE_CLIP && (!navigator.clipboard || !navigator.clipboard.writeText)) return;
   pushing = true;
   try {
     const theirs = await within(1500, remoteClip(), "");
     if (theirs && theirs !== lastRemoteClip) {
-      await navigator.clipboard.writeText(theirs);
+      if (NATIVE_CLIP) NATIVE_CLIP.postMessage(theirs);
+      else await navigator.clipboard.writeText(theirs);
       lastRemoteClip = theirs;
       lastHostClip = theirs;
     }
   } catch (e) { /* tried again in a moment; the box's Ctrl+V still takes it */ }
   pushing = false;
 }
-setInterval(async () => { await pushHostClip(); await pullRemoteClip(); }, 800);
+setInterval(async () => { await pushHostClip(); await pushHostClipNative(); await pullRemoteClip(); }, 800);
 window.addEventListener("focus", pullRemoteClip);
 
 // ---------------------------------------------------------------- the browser's sound, here
