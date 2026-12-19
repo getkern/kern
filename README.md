@@ -11,9 +11,9 @@
 
 ## New: Kern Browser
 
-**One window, an isolated browser and a chat: say what you want, and the AI you choose does it while you watch.** Or let your own agent drive Chromium over CDP. Either way it runs sandboxed in a kern container, you can take over at any moment, and only the hosts you allow are reachable.
+**A browser in a sandbox, for you and for the AI you choose.** Browse the web yourself in an isolated Chromium, kept apart from your files and your own browser, or say what you want and the AI does it while you watch, in the same window. Your own agent can drive it over CDP too. It runs in a kern container, you can take over at any moment, and only the hosts you allow are reachable.
 
-<a href="assets/kern-browser-tour-720.mp4"><img src="assets/kern-browser-tour-v2.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) reads Hacker News, finds Alan Turing's birth year on Wikipedia, plays solitaire, sudoku and checkers, plays Ode to Joy on a piano, makes a drum beat, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
+<a href="assets/kern-browser-tour-720.mp4"><img src="assets/kern-browser-tour-v3.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) reads Hacker News, finds Alan Turing's birth year on Wikipedia, plays solitaire, sudoku and checkers, plays Ode to Joy on a piano, makes a drum beat, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
 
 **Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. This tour uses Claude Code (Opus 5.5) with a Claude plan; [the agent clip](#kern-browser-for-your-agent) uses Qwen2.5-7B running locally.
 
@@ -29,7 +29,7 @@
 
 </div>
 
-<sub>**A real run of Kern Browser 0.63.7, in one take:** you type what you want, the AI does it in the isolated browser, and the chat floats on the right (the island). Hacker News, the island moved, resized, docked and hidden, Wikipedia, solitaire, sudoku, checkers, a piano, a drum beat, a drawing and a flight search. Long tasks are sped up 2-3x and say so on screen, and silent pauses 3x; the voice is the AI's own commentary. Click the clip for the whole tour (6.5 min, MP4).</sub>
+<sub>**A real run of Kern Browser 0.63.7, in one take:** you type what you want, the AI does it in the isolated browser, and the chat floats on the right (the island). Hacker News, the island moved, resized, docked and hidden, Wikipedia, solitaire, sudoku, checkers, a piano, a drum beat, a drawing and a flight search. This preview is sped up; click it for the whole tour (6.5 min, MP4, with sound), where long tasks are sped up 2-3x and say so on screen and the voice is the AI's own commentary.</sub>
 
 <div align="left">
 
