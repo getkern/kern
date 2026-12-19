@@ -99,6 +99,12 @@ download shows its progress and is 293 MB instead of 365 MB.
 - **On Windows the chat opens as a maximized window of Chrome or Edge**, not in half the screen,
   in a Chrome profile of its own as on Linux: it no longer takes the flags, warning bars and
   extensions of a Chrome already running.
+- **The browser no longer takes the computer's CPU.** Left open on a news site full of ads, Kern
+  Browser's browser took 8.5 cores for 2 h 40 min: the desktop composited its frames with
+  SwiftShader's emulated GPU. It now composites on the CPU (the same page: 10.2 cores before, 1.03
+  after; WebGL still draws, and a WebGL demo runs at 32.7 frames per second instead of 20.3). A
+  browser box gives way to the person's programs when the CPU is contended (`cpu.weight` 20), and
+  Kern Browser's own takes at most 2 cores unless `--cpus` says otherwise.
 - **No fixed label over the browser.** "This is the agent's browser. Click in it to take over" sat
   on the page at all times; while the agent works, the browser already says how to take over.
 - **On a Mac the start line says to open the link**: kern runs in its VM, which cannot open the

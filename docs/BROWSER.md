@@ -236,6 +236,11 @@ pages open nothing and one already open is closed; the browser keeps running and
 driving it. Measured: with 45 s, a new connection was refused and one held open was closed at the
 mark, and `kern browser ls` says the desktop expired instead of printing its links.
 
+**Light on this computer.** The desktop has no GPU, so Chromium composites its frames on the CPU
+(measured on a news site full of ads at 1920x1152: 1.03 cores, 10.2 with SwiftShader's emulated GPU;
+WebGL still draws). A browser box gets a fifth of a normal box's CPU share when the CPU is contended
+(`cpu.weight` 20), and Kern Browser's own at most 2 cores unless `--cpus` says otherwise.
+
 A part of the browser that ends, Chromium or the display, the VNC server or a relay, ends the box
 and says which (measured: under a second), so `kern browser ls` never lists a browser that no
 longer answers.

@@ -1568,11 +1568,17 @@ fn start_browser(
     for h in &v.egress_allow {
         argv.extend(["--egress-allow".into(), h.clone()]);
     }
+    // AT MOST TWO CORES unless `--cpus` says otherwise: the browser left open on a page full of
+    // WebGL (MEASURED 19/12: a WebGL demo, 11.5 to 12.9 cores) takes no more of this computer.
+    let cpus = v
+        .cpus
+        .clone()
+        .or_else(|| Some(CHAT_BROWSER_CPUS.to_string()));
     let pairs = [
         ("--profile", &profile),
         ("--image", &v.image),
         ("--memory", &v.memory),
-        ("--cpus", &v.cpus),
+        ("--cpus", &cpus),
         ("--network", &v.network),
     ];
     for (flag, value) in pairs {
@@ -1613,6 +1619,9 @@ fn start_browser(
         )),
     }
 }
+
+/// Kern Browser's own browser: its CPU cap in cores, unless `--cpus` is given.
+const CHAT_BROWSER_CPUS: &str = "2";
 
 /// 24 hex characters from the kernel's random source.
 pub(crate) fn random_token() -> Result<String, Error> {

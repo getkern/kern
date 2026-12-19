@@ -261,7 +261,9 @@ if [ "${KERN_BROWSER_DESKTOP:-0}" = 1 ]; then
     # WEBGL ON THE DESKTOP AS HEADLESS HAS IT: SwiftShader. On Xvfb Chromium otherwise picks Mesa's
     # software OpenGL (llvmpipe), which it blocklists for WebGL. MEASURED: chrome://gpu "WebGL:
     # Disabled", getContext("webgl") null; headless, SwiftShader, both WebGL versions drew.
-    setsid chromium --window-position=0,0 --start-maximized --use-angle=swiftshader "$@" 2>"$RUN/chromium.log" &
+    # COMPOSITED BY THE CPU: SwiftShader's emulated GPU composited a page full of ads with 10.2 cores,
+    # the CPU with 1.03 (MEASURED 19/12, 1920x1152); WebGL still draws with SwiftShader.
+    setsid chromium --window-position=0,0 --start-maximized --use-angle=swiftshader --disable-gpu-compositing "$@" 2>"$RUN/chromium.log" &
 else
     setsid chromium --headless "$@" 2>"$RUN/chromium.log" &
 fi

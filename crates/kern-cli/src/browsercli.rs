@@ -644,6 +644,9 @@ fn run_argv(
     if let Some(c) = &v.cpus {
         a.extend(["--cpus".into(), c.clone()]);
     }
+    // A BROWSER GIVES WAY TO THE PERSON'S OWN PROGRAMS: a fifth of a normal box's share when the CPU
+    // is contended, all of it when it is free.
+    a.extend(["--cpu-weight".into(), BROWSER_CPU_WEIGHT.to_string()]);
     if let Some(n) = &v.network {
         a.extend(["--network".into(), n.clone()]);
     }
@@ -722,11 +725,26 @@ fn run_argv(
         a.extend(["-v".into(), m.clone()]);
     }
     a.push(image(v));
+    // COMPOSITED BY THE CPU, NOT BY SWIFTSHADER'S EMULATED GPU (the desktop has no GPU). MEASURED
+    // 19/12, a news site full of ads on a 1920x1152 desktop: 10.2 cores, 1.03 with this flag; left
+    // open, it had taken 8.5 cores of its owner's computer for 2 h 40 min. WebGL still draws with
+    // SwiftShader (both versions, checked by their pixels) and a WebGL demo ran at 32.7 frames per
+    // second, 20.3 without. Here, not only in the image's entry point: an image pulled before has it
+    // too.
+    if desktop.is_some() {
+        a.push(SOFTWARE_COMPOSITING.into());
+    }
     if let Some(u) = &v.url {
         a.push(u.clone());
     }
     a
 }
+
+/// The browser box's cgroup `cpu.weight` (100 = a normal box's share).
+const BROWSER_CPU_WEIGHT: u32 = 20;
+
+/// Chromium's flag that composites the desktop's frames on the CPU (see [`run_argv`]).
+const SOFTWARE_COMPOSITING: &str = "--disable-gpu-compositing";
 
 /// `-p` for `inner` on this host's loopback at `host`: 127.0.0.1, and ::1 too when it has one.
 fn publish(a: &mut Vec<String>, host: u16, inner: u16, v6: bool) {
@@ -2003,7 +2021,9 @@ mod tests {
         assert!(s.contains("KERN_BROWSER_VNC_VIEW_PASSWORD=vw"));
         assert!(!s.contains("KERN_BROWSER_DESKTOP_TTL"));
         assert!(s.contains("--egress-allow example.com"));
-        assert!(s.ends_with("img:1 https://example.com"));
+        assert!(s.contains("--cpu-weight 20"));
+        // The desktop composited on the CPU, its flag before the address.
+        assert!(s.ends_with("img:1 --disable-gpu-compositing https://example.com"));
         // Every published port is on the loopback.
         let ports: Vec<&String> = a
             .iter()
@@ -2293,6 +2313,8 @@ mod tests {
             a.contains("-v kern-browser-profile-work:/profile-src:ro"),
             "{a}"
         );
+        // Headless composites nothing on a display: no flag for it.
+        assert!(!a.contains("--disable-gpu-compositing"), "{a}");
         assert!(a.contains("KERN_BROWSER_PROFILE_FROM=/profile-src"));
         assert!(!a.contains("KERN_BROWSER_PROFILE=/profile"));
         assert!(a.contains("--label kern.browser.profile=work"));
