@@ -493,12 +493,12 @@
         <div class="row" style="gap:6px;flex-wrap:wrap">
           <button class="btn" id="dlOpen">📂 Open the folder</button>
           <input type="text" id="dlPath" placeholder="/home/you/Downloads/Kern Browser" style="flex:1;min-width:220px">
+          <button class="btn alt" id="shareBtn" type="button" style="flex:none;min-width:44px;padding:0 12px">🔒</button>
           <button class="btn alt" id="dlSave">Use this folder</button>
           <button class="btn alt" id="dlOff"></button>
         </div>
-        <div id="shareChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 4px"></div>
-        <p class="hint" id="shareHint">From the next start. Shared, the isolated browser sees this folder read-only as /tmp/Kern Browser: open a file put in it, or pick it when a site asks for one. Sites and the AI in the browser can then read what is in this folder, and nothing else of this computer.</p>
-        <p class="hint">A file the browser downloads is copied here by kern when it is complete, and removed from the isolated browser. The browser sees no folder of this computer, unless you share this one below. Up to about 500 MB a file.</p>
+        <p class="hint" id="shareHint" hidden>From the next start. Shared, the isolated browser sees this folder read-only as /tmp/Kern Browser: open a file put in it, or pick it when a site asks for one. Sites and the AI in the browser can then read what is in this folder, and nothing else of this computer.</p>
+        <p class="hint">A file the browser downloads is copied here by kern when it is complete, and removed from the isolated browser. The browser sees no folder of this computer, unless you share this one (🔒 beside its path). Up to about 500 MB a file.</p>
 
         <h3>At each start</h3>
         <div id="sessionChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px"></div>
@@ -2785,17 +2785,20 @@ $("dlOpen").onclick = () => openDownloads((t) => { $("dlBox").textContent = t; }
 // THE FOLDER SHOWN TO THE ISOLATED BROWSER, read-only, from the next start (its owner, 19/12: "put
 // a .txt in Kern Browser's folder from this computer and see it in Kern Browser"). Off by default:
 // the browser sees no folder of this computer unless this is on.
+// One lock beside the folder's path (its owner, 19/12: two buttons read "Not shown: what?"): 🔒 the
+// isolated browser does not see the folder, 🔓 it sees it read-only; its tooltip says which and what
+// a click does.
 function drawShareChoices() {
-  const box = $("shareChoices");
-  box.textContent = "";
-  for (const [id, name] of [["off", "🔒 Not shown to the isolated browser"], ["on", "📂 Shown to the isolated browser, read-only"]]) {
-    const b = document.createElement("button");
-    b.className = "btn" + ((PREFS.share === "on" ? "on" : "off") === id ? "" : " alt");
-    b.textContent = name;
-    b.onclick = () => { PREFS.share = id; savePrefs(); drawShareChoices(); };
-    box.appendChild(b);
-  }
+  const on = PREFS.share === "on";
+  const b = $("shareBtn");
+  b.textContent = on ? "🔓" : "🔒";
+  b.className = "btn" + (on ? "" : " alt");
+  b.title = trWord(on
+    ? "The isolated browser sees this folder read-only, as /tmp/Kern Browser (from the next start). Click to hide it."
+    : "The isolated browser does not see this folder. Click to show it, read-only (from the next start).");
+  $("shareHint").hidden = !on;
 }
+$("shareBtn").onclick = () => { PREFS.share = PREFS.share === "on" ? "off" : "on"; savePrefs(); drawShareChoices(); };
 drawShareChoices();
 $("dlSave").onclick = async () => {
   let v = $("dlPath").value.trim();
