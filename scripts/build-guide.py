@@ -66,7 +66,7 @@ PAGES = [
     ("EGRESS.md", "Egress control: what a box can reach"),
     ("CONFIG.md", "kern.toml: configuration reference"),
     ("MCP.md", "kern-mcp: a code interpreter for any MCP client"),
-    ("BROWSER.md", "kern browser: a browser for AI agents, in a kern container"),
+    ("BROWSER.md", "Kern Browser: a sandbox for the web"),
     ("DOCKER-COMPAT.md", "Docker compatibility: what maps and what does not"),
     ("THREAT_MODEL.md", "Threat model: what the boundary is, and what it is not"),
     ("FAQ.md", "kern FAQ: the questions people ask"),

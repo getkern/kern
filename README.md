@@ -11,11 +11,11 @@
 
 ## New: Kern Browser, a sandbox for the web
 
-**A browser in a sandbox, for you and for the AI you choose.** Browse the web yourself in an isolated Chromium, kept apart from your files and your own browser, or say what you want and the AI does it while you watch, in the same window. It runs in a kern container, you can take over at any moment, and only the hosts you allow are reachable.
+**A browser in a sandbox, for you and for the AI you choose.** Browse it yourself, or tell the AI what to do and watch it work.
 
 <a href="assets/kern-browser-tour.mp4"><img src="assets/kern-browser-tour-v4.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) reads Hacker News, finds Alan Turing's birth year on Wikipedia, plays solitaire, sudoku and checkers, plays Ode to Joy on a piano, makes a drum beat, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
 
-**Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. This tour uses Claude Code (Opus 5.5) with a Claude plan; [the agent clip](#kern-browser-for-your-agent) uses Qwen2.5-7B running locally.
+**Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. This tour uses Claude Code (Opus 5.5) with a Claude plan; [the agent clip](#2-kern-browser-for-your-agent) uses Qwen2.5-7B running locally.
 
 <div align="left">
 
@@ -24,7 +24,7 @@
 - **Watch or take over** with `--desktop`: a Desktop link to control it and a View only link, each behind a password of its own.
 - **Only the hosts you allow** with `--egress-allow`: one flag, a comma list, subdomains included (`--egress-allow wikipedia.org,wikimedia.org`); everything else is refused.
 - **Logins kept** between runs with `--profile NAME`; from Python, `pip install kern-sandbox`.
-- **Or tell it what to do yourself**: `kern browser` with no name opens one window with the isolated browser and a chat, by voice or by text, in eight languages, with the AI you choose (see [Kern Browser in one window](#kern-browser-in-one-window-say-what-you-want)).
+- **Or tell it what to do yourself**: `kern browser` with no name opens one window with the isolated browser and a chat, by voice or by text, in eight languages, with the AI you choose (see [Kern Browser in one window](#1-kern-browser-in-one-window-say-what-you-want)).
 - The first start downloads the browser image once (about 293 MB) and shows its progress.
 
 </div>
@@ -265,7 +265,16 @@ live, or take over, in a web page (noVNC) with `--desktop`.
 
 
 
-### Kern Browser in one window: say what you want
+**Two ways to use it**
+
+| | `kern browser` | `kern browser NAME` |
+|---|---|---|
+| **What opens** | one window: the isolated browser and a chat | the isolated browser alone |
+| **Who drives it** | you, or the AI you pick in its Settings (Claude Code with your plan, a key, or a model on this computer) | your own agent or code, over CDP (Playwright MCP, Playwright, Puppeteer) |
+| **How you see it** | in its window, the chat floating on it | with `--desktop`: a page to watch it or take over |
+| **For** | browsing safely, and asking the AI to do things for you | agents, scripts, tests and CI |
+
+### 1. Kern Browser in one window: say what you want
 
 ```sh
 kern browser                      # one window: the isolated browser and a chat; the AI drives it
@@ -297,7 +306,7 @@ step by step in the chat; you watch and can take over with a click.
 
 More in [docs/BROWSER.md](docs/BROWSER.md).
 
-### Kern Browser for your agent
+### 2. Kern Browser for your agent
 
 <a href="assets/kern-browser-clip-v2.gif"><img src="assets/kern-browser-clip-v2.gif" width="760" alt="A real run of Kern Browser 0.63.5, waits cut: a local model (Qwen2.5-7B, llama.cpp, no cloud LLM) drives Chromium in a kern container over CDP. On Wikipedia it finds Alan Turing's birth year (1912), opens the Turing machine article, finds a Wikimedia Commons video and plays it; then it plays 2048 and an open-source Klondike solitaire. On the left the live view of the container's desktop, on the right the agent's log, at the bottom the kern command."></a>
 

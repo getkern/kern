@@ -1,11 +1,8 @@
 # Kern Browser: a sandbox for the web
 
-**A browser in a sandbox, for you and for the AI you choose.** Browse the web yourself in an
-isolated Chromium, kept apart from your files and your own browser, or say what you want and the AI
-does it while you watch, in the same window. It runs in a
-kern container, you can take over at any moment, and only the hosts you allow are reachable.
+**A browser in a sandbox, for you and for the AI you choose.** Browse it yourself, or tell the AI what to do and watch it work.
 
-<a href="../assets/kern-browser-tour.mp4"><img src="../assets/kern-browser-tour-v4.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) finds Alan Turing's birth year on Wikipedia, plays solitaire and checkers, plays Ode to Joy on a piano, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
+<a href="https://getkern.dev/img/kern-browser-tour-540.mp4"><img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-tour-v4.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) finds Alan Turing's birth year on Wikipedia, plays solitaire and checkers, plays Ode to Joy on a piano, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
 
 <sub>A real run of Kern Browser 0.63.7 in one take, with Claude Code (Opus 5.5) and a Claude plan. This preview is sped up; click it for the whole tour (6.5 min, MP4, with sound): Hacker News, the chat island, Wikipedia, solitaire, sudoku, checkers, a piano, a drum beat, a drawing and a flight search.</sub>
 
@@ -17,7 +14,16 @@ curl -fsSL https://getkern.dev/install.sh | sh
 kern browser
 ```
 
-## In one window: you, or the AI you choose
+**Two ways to use it**
+
+| | `kern browser` | `kern browser NAME` |
+|---|---|---|
+| **What opens** | one window: the isolated browser and a chat | the isolated browser alone |
+| **Who drives it** | you, or the AI you pick in its Settings (Claude Code with your plan, a key, or a model on this computer) | your own agent or code, over CDP (Playwright MCP, Playwright, Puppeteer) |
+| **How you see it** | in its window, the chat floating on it | with `--desktop`: a page to watch it or take over |
+| **For** | browsing safely, and asking the AI to do things for you | agents, scripts, tests and CI |
+
+## 1. In one window: you, or the AI you choose
 
 `kern browser` with no name opens one window with the isolated browser and a chat, and the AI
 chosen in its Settings drives it, or you use the browser yourself. Closing its window closes
@@ -33,13 +39,13 @@ Mac it runs in kern's VM, and on Windows in kern's WSL distro, which kern.exe ke
 folder's path shows that one folder to it, read-only, as `/tmp/Kern Browser`, to open a file put there
 or to give it to a site that asks for one.
 
-<img src="../assets/kern-browser-tasks.png" width="880" alt="Six tasks of the tour, each with the chat island on the right: Wikipedia, solitaire, sudoku, checkers, a drawing of a house and a sun, a flight from Rome to Paris.">
+<img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-tasks.png" width="880" alt="Six tasks of the tour, each with the chat island on the right: Wikipedia, solitaire, sudoku, checkers, a drawing of a house and a sun, a flight from Rome to Paris.">
 
-<img src="../assets/kern-browser-island.png" width="880" alt="The chat island: moved to a corner, made larger, its dock menu open (bottom centred, bottom left, bottom right, top, right side full height), and docked to the right at full height.">
+<img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-island.png" width="880" alt="The chat island: moved to a corner, made larger, its dock menu open (bottom centred, bottom left, bottom right, top, right side full height), and docked to the right at full height.">
 
-## For your agent: Chromium over CDP
+## 2. For your agent: Chromium over CDP
 
-<a href="../assets/kern-browser-clip-v2.gif"><img src="../assets/kern-browser-clip-v2.gif" width="880" alt="A real run of Kern Browser 0.63.5, waits cut: a local model (Qwen2.5-7B, llama.cpp, no cloud LLM) drives Chromium in a kern container over CDP. On Wikipedia it finds Alan Turing's birth year (1912), opens the Turing machine article, finds a Wikimedia Commons video and plays it; then it plays 2048 and an open-source Klondike solitaire."></a>
+<a href="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-clip-v2.gif"><img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-clip-v2.gif" width="880" alt="A real run of Kern Browser 0.63.5, waits cut: a local model (Qwen2.5-7B, llama.cpp, no cloud LLM) drives Chromium in a kern container over CDP. On Wikipedia it finds Alan Turing's birth year (1912), opens the Turing machine article, finds a Wikimedia Commons video and plays it; then it plays 2048 and an open-source Klondike solitaire."></a>
 
 **Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. The agent in this clip is Qwen2.5-7B running locally (llama.cpp), no cloud.
 
