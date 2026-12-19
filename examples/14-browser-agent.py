@@ -147,7 +147,11 @@ def run(page, goal):
     LOG.append(("answer", "I stopped after 15 steps without an answer. Try saying it another way."))
 
 
+# The Kern Browser icon (assets/brand/browser-icon/kern-browser-32.png) for the page's tab.
+ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAEyklEQVR42sWXTWhcVRTHf+e+NzOZzEw+TT9IS2q/ggipC2stZKPYihGEKkg31kWl1IWLikuxCLpw4UakKDZiwY3QIiKIoG2lFoqJUPuxqUnFppAmbZpMM5lkMjPvHhfvzmQyzaSTYOmFy3vv3vPu+fifc+45ghuq6olIoKoCPAfsBFrdtrC6oe45BQwCZ0VES7yoZO6efao6oA9vDKhqXyXPSuZHKgitqhZVtVgMtFiomIFbr5zVNDVobcX5R6qF2Os2SsRqq/6oHLZiI7ArskD5fFXdCyCqGnH49AAW8CpB/PzaNFenCsR9wSq839NCR8yg6ogFfh6d49SNLKmIwSqIQNHCe0820ZXwsQpmwYsCwACXgZ0G6AV2uE3POrf55voMH15OE/eEqCf4IqQihh9vzvLun5MUVPEEzo7lOHYtE9IZwTdCzAg3s0U+vnKP6YJFZMEbKxTcAfT6wG7nrRbwSoTDmQIXJ/McfX7tIrc+PjTD+dvzeCIUrPLRlTTNEcNnz7QvontnYJLBu/MYCUNIF0eHdVbYbYCWpcKswRMSzuxFhbyFQMEXaPQFT+D0WI6h6SIHt6WwCrlACRQG787zw81Z3tqaJOkbAl0yjgVo8e8XrhSalLETR+1JKLoABaucuD7DE80R9qxvQAQiRjAC3/6TZW3c8GpXAliE/31szEozi1Ul6Rv+mMhz+tYcb25JEjVC0YY+MTobcPLGLK93JWiL1tS+PPzajMJZndIgNHVno8exXe30dTaigCfCXKDcyQV8+nQre9fH0eW1X16AWvk3UMgWLV0Jn8eTfllYI/DJ1XucGctx7sV1ZaEflMNrQmAkjOclpTaQt6HDBS7uR+cCTo1kebYjRrG0Xgekfr3Ye+60/ZsS9G2IE/MEYYHRd/9myQVwcGsSXxbD978IUNKmOWpojpqyiT2B8VxA/1CGPesb6G6KVGe+1UGgy6yXtFP3vJOzdDdFOLw9ha4wqvzlBFBd2hIl3ygpGTPQ3RxhbdxbcfFgltsQqa/aUODE9Rn6h2aWSrurE6Cun52zbW+KsH9TglMjWSbmLUbqF6JuAQJ34ldDGfadvU06b8Nk5fYPbEmSzltO3siWc8NDsUBgoaCKSGgBzzHb0Rqld00D/cMZ5gOt2wp+vVFQCquXOuP0tEXxBEayRTYm/DLxBz0tXJ7K44nU7QumHierhOCn0TmO/jXFwESeF34Z5/fxHEagaJUtKZ+XO+Ps++0234/MlhPVqgSQqnAqvTcYQUR4qi3KurhH//CMs5AQuNohUOXLvzPk7YOhMA8K29KtWHk7zgVKW9RwYHOCc+M5Lk7mwdUIcV843J3iajrPmbEcsrxDigHSS8FlZGF6AhETvvsiRJxWr3UlaIkajg9lMBJWUQK8sqGRXY/F+KLCCjUQTvvABWeFRXDMFJVcoBy7Ns3g3TwxExalcU/IBUo+UFqjhkPbUnw9nOHQhQkiJoTBNzCZt/hGuFewdMS86qu5ZPkLPnAeuOTK8kAkrFp3tsfY2OiT9IX2qEfMg0bfsK0pXPNNqMLb3Sk2JX1+vTVHo6shRaB3TQNvbE7QEfNqleWXHO+lG5N6x8r6kvsbk5qtWdG1XNVtV+m7rtYsqL81e2TNqTzq9vw/QF5457i/w1EAAAAASUVORK5CYII="
+
 PAGE = """<!doctype html><meta charset=utf-8><title>Kern Browser agent</title>
+<link rel=icon type=image/png href="ICON">
 <style>body{margin:0;display:flex;height:100vh;font:15px system-ui,sans-serif;background:#111;color:#eee}
 iframe{flex:1;border:0;background:#000}#side{width:380px;display:flex;flex-direction:column;border-left:1px solid #333}
 #head{padding:12px 14px;border-bottom:1px solid #333;font-size:13px;color:#aaa}#head b{color:#fff;font-size:15px}
@@ -167,7 +171,8 @@ if(!q.value.trim())return;await fetch('/goal',{method:'POST',body:q.value});q.va
 GOALS = queue.Queue()
 b = browser("ex-agent", desktop=True, egress_allow=ALLOW)
 page_html = (PAGE.replace("DESKTOP", b.desktop_url).replace("MODEL", os.path.basename(MODEL).removesuffix(".gguf"))
-             .replace("ALLOW", "any public site" if ALLOW == ["*"] else ", ".join(ALLOW)))
+             .replace("ALLOW", "any public site" if ALLOW == ["*"] else ", ".join(ALLOW))
+             .replace("ICON", ICON))
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

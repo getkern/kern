@@ -74,6 +74,17 @@ RUN apt-get update \
  && chmod 755 /home/browser \
  && mkdir /profile && chmod 1777 /profile
 
+# The live view page is Kern Browser's, not noVNC's: its tab and window show the Kern Browser icon
+# and name (noVNC's own icon and "noVNC" title otherwise), on every page noVNC ships.
+COPY kern-browser-icon.png /usr/share/novnc/app/images/icons/kern-browser.png
+RUN for f in /usr/share/novnc/vnc.html /usr/share/novnc/vnc_lite.html; do \
+      sed -i -e '/<link/ s#app/images/icons/novnc[-a-z0-9]*\.\(ico\|png\|svg\)#app/images/icons/kern-browser.png#' \
+             -e '/<link/ s#type="image/x-icon"#type="image/png"#' \
+             -e 's#<title>noVNC</title>#<title>Kern Browser live view</title>#' "$f" \
+      && { grep -q 'rel="icon"' "$f" || sed -i '/<title>/a <link rel="icon" type="image/png" href="app/images/icons/kern-browser.png">' "$f"; } \
+      && grep -q 'kern-browser.png' "$f" && grep -q 'Kern Browser live view' "$f" || exit 1; \
+    done
+
 COPY entry.sh /usr/local/bin/kern-browser-entry
 COPY close.py /usr/local/lib/kern-browser/close.py
 

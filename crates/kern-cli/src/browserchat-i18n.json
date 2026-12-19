@@ -818,7 +818,9 @@
 "🧠 Who drives the browser": "🧠 Wer den Browser steuert",
 "🧠 the AI is answering…": "🧠 die KI antwortet…",
 "🧭 Set it up step by step": "🧭 Schritt für Schritt einrichten",
-"🪟 A window of its own (one address bar)": "🪟 Ein eigenes Fenster (eine Adressleiste)"
+"🪟 A window of its own (one address bar)": "🪟 Ein eigenes Fenster (eine Adressleiste)",
+"Hide the panel: the browser takes the whole window (the tab on the right brings it back)": "Seitenleiste ausblenden: der Browser nimmt das ganze Fenster ein (der Reiter rechts holt sie zurück)",
+"Show the panel (chat and settings)": "Seitenleiste anzeigen (Chat und Einstellungen)"
 },
 "es": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modelo de Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# cualquier servicio compatible con OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# indicar que el modelo ve imágenes\nKERN_AGENT_VISION=1 kern browser",
@@ -1639,7 +1641,9 @@
 "🧠 Who drives the browser": "🧠 Quién controla el navegador",
 "🧠 the AI is answering…": "🧠 la IA está respondiendo…",
 "🧭 Set it up step by step": "🧭 Configúralo paso a paso",
-"🪟 A window of its own (one address bar)": "🪟 Una ventana propia (una barra de direcciones)"
+"🪟 A window of its own (one address bar)": "🪟 Una ventana propia (una barra de direcciones)",
+"Hide the panel: the browser takes the whole window (the tab on the right brings it back)": "Ocultar el panel: el navegador ocupa toda la ventana (la pestaña de la derecha lo trae de vuelta)",
+"Show the panel (chat and settings)": "Mostrar el panel (chat y ajustes)"
 },
 "fr": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modèle Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# tout service compatible OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# disons que le modèle voit des images\nKERN_AGENT_VISION=1 kern browser",
@@ -2461,7 +2465,9 @@
 "🧠 Who drives the browser": "🧠 Qui pilote le navigateur",
 "🧠 the AI is answering…": "🧠 l'IA répond…",
 "🧭 Set it up step by step": "🧭 Configure-la étape par étape",
-"🪟 A window of its own (one address bar)": "🪟 Une fenêtre propre (une barre d'adresse)"
+"🪟 A window of its own (one address bar)": "🪟 Une fenêtre propre (une barre d'adresse)",
+"Hide the panel: the browser takes the whole window (the tab on the right brings it back)": "Masquer le panneau : le navigateur prend toute la fenêtre (l’onglet à droite le fait revenir)",
+"Show the panel (chat and settings)": "Afficher le panneau (chat et réglages)"
 },
 "it": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# un modello Ollama locale\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# qualsiasi servizio compatibile con OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# indica che il modello vede le immagini\nKERN_AGENT_VISION=1 kern browser",
@@ -3283,7 +3289,9 @@
 "🧠 Who drives the browser": "🧠 Chi guida il browser",
 "🧠 the AI is answering…": "🧠 l'IA sta rispondendo…",
 "🧭 Set it up step by step": "🧭 Configuralo passo dopo passo",
-"🪟 A window of its own (one address bar)": "🪟 Una finestra indipendente (una barra degli indirizzi)"
+"🪟 A window of its own (one address bar)": "🪟 Una finestra indipendente (una barra degli indirizzi)",
+"Hide the panel: the browser takes the whole window (the tab on the right brings it back)": "Nascondi il pannello: il browser prende tutta la finestra (la linguetta a destra lo riporta)",
+"Show the panel (chat and settings)": "Mostra il pannello (chat e impostazioni)"
 },
 "ja": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# ローカルの Ollama モデル\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# OpenAI 互換のサービスならどれでも\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# モデルが画像認識に対応していることを指定\nKERN_AGENT_VISION=1 kern browser",
@@ -4105,7 +4113,9 @@
 "🧠 Who drives the browser": "🧠 どの AI にブラウザを操作させますか",
 "🧠 the AI is answering…": "🧠 AIが回答中…",
 "🧭 Set it up step by step": "🧭 ステップバイステップで設定する",
-"🪟 A window of its own (one address bar)": "🪟 専用ウィンドウ（アドレスバー付き）"
+"🪟 A window of its own (one address bar)": "🪟 専用ウィンドウ（アドレスバー付き）",
+"Hide the panel: the browser takes the whole window (the tab on the right brings it back)": "パネルを隠す：ブラウザがウィンドウ全体に広がります（右端のタブで戻せます）",
+"Show the panel (chat and settings)": "パネルを表示（チャットと設定）"
 },
 "pt": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# um modelo Ollama local\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# qualquer serviço compatível com OpenAI\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# diz que o modelo vê imagens\nKERN_AGENT_VISION=1 kern browser",
@@ -4926,7 +4936,9 @@
 "🧠 Who drives the browser": "🧠 Quem controla o navegador",
 "🧠 the AI is answering…": "🧠 a IA está a responder…",
 "🧭 Set it up step by step": "🧭 Configura passo a passo",
-"🪟 A window of its own (one address bar)": "🪟 Uma janela própria (uma barra de endereços)"
+"🪟 A window of its own (one address bar)": "🪟 Uma janela própria (uma barra de endereços)",
+"Hide the panel: the browser takes the whole window (the tab on the right brings it back)": "Ocultar o painel: o navegador ocupa a janela inteira (a aba à direita traz de volta)",
+"Show the panel (chat and settings)": "Mostrar o painel (chat e configurações)"
 },
 "zh": {
 "# a local Ollama model\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# any OpenAI-compatible service\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# say the model sees images\nKERN_AGENT_VISION=1 kern browser": "# 一个本地 Ollama 模型\nKERN_AGENT_URL=http://127.0.0.1:11434/v1 KERN_AGENT_MODEL=qwen2.5vl:7b kern browser\n# 任何兼容 OpenAI 的服务\nKERN_AGENT_URL=https://openrouter.ai/api/v1 KERN_AGENT_MODEL=<model> KERN_AGENT_KEY=<key> kern browser\n# 告知模型可以看图\nKERN_AGENT_VISION=1 kern browser",
@@ -5748,6 +5760,8 @@
 "🧠 Who drives the browser": "🧠 谁来驱动浏览器",
 "🧠 the AI is answering…": "🧠 AI 正在回答…",
 "🧭 Set it up step by step": "🧭 一步步进行设置",
-"🪟 A window of its own (one address bar)": "🪟 独立窗口（带有一个地址栏）"
+"🪟 A window of its own (one address bar)": "🪟 独立窗口（带有一个地址栏）",
+"Hide the panel: the browser takes the whole window (the tab on the right brings it back)": "隐藏面板：浏览器占满整个窗口（右侧的标签可将其恢复）",
+"Show the panel (chat and settings)": "显示面板（聊天和设置）"
 }
 }
