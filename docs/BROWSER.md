@@ -30,6 +30,14 @@ Then ask Claude in plain words ("open the solitaire site and play"), and watch i
 uv run https://raw.githubusercontent.com/getkern/kern/main/examples/14-browser-agent.py
 ```
 
+**Kern Browser, the same in kern itself**: `kern browser` with no name opens one window with the
+isolated browser and a chat, and the AI chosen in its Settings drives it. It keeps running when its
+window is closed: `kern browser` again, or its icon, opens its page at once (measured: 2 ms on
+Linux, 0.2 s from the Mac's app). ⏻ in its panel or `kern browser stop` closes it, its isolated
+browser with it. If it ends by itself, kern starts it again with the same link, so a reload of the
+open page goes on. `kern browser --foreground` keeps it in the terminal instead, until Ctrl-C. On a
+Mac it runs in kern's VM, and on Windows in kern's WSL distro, which kern.exe keeps up while it runs.
+
 ## The details
 
 

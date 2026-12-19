@@ -48,6 +48,14 @@ download shows its progress and is 293 MB instead of 365 MB.
   `~/Downloads/Kern Browser` (on a Mac, the Mac's own); `--downloads DIR|off` chooses.
 - **The chat floats over the browser** as an island you can move, dock and resize (never smaller
   than what it holds), also in full screen.
+- **Kern Browser keeps running when its window is closed.** `kern browser` (or its icon) starts it
+  once, detached, and after that only opens its page (2 ms on Linux). ⏻ in its panel or the new
+  `kern browser stop` closes it, its isolated browser with it; ended by itself, it is started again
+  with the same link. `kern browser --foreground` keeps the old way: in the terminal, until Ctrl-C.
+  The Mac's app no longer needs a launchd job of its own to keep it alive, only the one that opens
+  folders in the Finder.
+- **The side panel and the floating chat hide with clear buttons**: the usual side-panel icon, and
+  an X on the floating chat, so the browser can be used by hand with no agent.
 
 - **`kern browser NAME --open`.** Starts the browser with its desktop and opens that page in your
   own browser (`xdg-open`, or `wslview` / `explorer.exe` under WSL), so there is no link to copy.
