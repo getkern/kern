@@ -445,7 +445,7 @@
       <form class="chat" id="form">
         <button type="button" class="icon" id="mic" hidden>🎤</button>
         <button type="button" class="icon" id="attach" title="Attach an image or a screenshot (or paste one with Ctrl+V)">📎</button>
-        <input type="file" id="attachFile" accept="image/*" multiple hidden>
+        <input type="file" id="attachFile" accept="image/*,text/*,.txt,.md,.csv,.tsv,.json,.xml,.log,.yaml,.yml" multiple hidden>
         <button type="button" class="icon" id="hushBtn" hidden title="Stop reading the answer aloud (Esc)">🔇</button>
         <button type="button" class="icon" id="loopBtn" title="">🔁</button>
         <button type="button" class="icon" id="guardBtn" title="Protect the screen while the agent works (a ✋ Take over button gives it back)">🛡</button>
@@ -496,7 +496,9 @@
           <button class="btn alt" id="dlSave">Use this folder</button>
           <button class="btn alt" id="dlOff"></button>
         </div>
-        <p class="hint">A file the browser downloads is copied here by kern when it is complete, and removed from the isolated browser. The browser never sees this computer's folders. Up to about 500 MB a file.</p>
+        <div id="shareChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 4px"></div>
+        <p class="hint" id="shareHint">From the next start. Shared, the isolated browser sees this folder read-only as /tmp/Kern Browser: open a file put in it, or pick it when a site asks for one. Sites and the AI in the browser can then read what is in this folder, and nothing else of this computer.</p>
+        <p class="hint">A file the browser downloads is copied here by kern when it is complete, and removed from the isolated browser. The browser sees no folder of this computer, unless you share this one below. Up to about 500 MB a file.</p>
 
         <h3>At each start</h3>
         <div id="sessionChoices" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px"></div>
@@ -1426,6 +1428,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // A picture or a screenshot (📎, or Ctrl+V into the box) goes with your next request, for a model
 // that sees images; made a JPEG of at most 1600 px on its longest side.
 let attached = []; // [{data (base64 JPEG), w, h, url}]
+let attachedText = []; // [{name, text}]: text files, given to the AI inside the request
 function addImage(file) {
   if (!file || !file.type.startsWith("image/")) return;
   const img = new Image();
@@ -1455,6 +1458,36 @@ function drawThumbs() {
     x.onclick = () => { attached.splice(i, 1); drawThumbs(); };
     w.appendChild(im); w.appendChild(x); box.appendChild(w);
   });
+  attachedText.forEach((a, i) => {
+    const w = document.createElement("div");
+    w.style.cssText = "position:relative;display:flex;align-items:center;height:40px;padding:0 12px;border-radius:8px;border:1px solid #3a4c66;background:#1b2230;color:#dde4ee;font-size:13px;max-width:220px";
+    const t = document.createElement("span");
+    t.textContent = "📄 " + a.name; t.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+    const x = document.createElement("button");
+    x.textContent = "×"; x.title = "Remove";
+    x.style.cssText = "position:absolute;top:-8px;right:-8px;width:22px;height:22px;border-radius:50%;border:0;background:#b33;color:#fff;cursor:pointer;padding:0";
+    x.onclick = () => { attachedText.splice(i, 1); drawThumbs(); };
+    w.appendChild(t); w.appendChild(x); box.appendChild(w);
+  });
+}
+// 📎 A TEXT FILE goes to the AI inside the request, for every model (Claude Code and the models
+// that see no images too). FOUND 19/12: 📎 took images only, and a .txt picked anyway was dropped
+// without a word. Up to 100 KB a file; anything else is said by name, never dropped silently.
+const TEXT_FILE = /\.(txt|md|markdown|csv|tsv|json|xml|log|ya?ml|ini|conf|toml|html?)$/i;
+const TEXT_MAX = 100 * 1024;
+function addFile(file) {
+  if (!file) return;
+  if (file.type.startsWith("image/")) return addImage(file);
+  if (!(file.type.startsWith("text/") || /json|xml|yaml/.test(file.type) || TEXT_FILE.test(file.name))) {
+    add("err", trWord("This file cannot be attached (images and text files only):") + " " + file.name);
+    return;
+  }
+  if (file.size > TEXT_MAX) {
+    add("err", trWord("This text file is too large to attach (up to 100 KB):") + " " + file.name);
+    return;
+  }
+  file.text().then((text) => { attachedText.push({ name: file.name, text }); drawThumbs(); })
+    .catch((e) => add("err", trWord("This file could not be read:") + " " + file.name + " (" + e.message + ")"));
 }
 $("attach").onclick = () => $("attachFile").click();
 // The isolated browser's clipboard (what Ctrl+C copied there, the address bar included) is read
@@ -1480,7 +1513,7 @@ function putInBox(text) {
   q.value = q.value.slice(0, at) + text + q.value.slice(end);
   q.selectionStart = q.selectionEnd = at + text.length;
 }
-$("attachFile").onchange = () => { for (const f of $("attachFile").files) addImage(f); $("attachFile").value = ""; };
+$("attachFile").onchange = () => { for (const f of $("attachFile").files) addFile(f); $("attachFile").value = ""; };
 // Ctrl+V in the box: what you copied last, wherever you copied it. The isolated browser's clipboard
 // wins when it changed since the box last looked (you just copied something there); otherwise
 // this computer's clipboard, as usual.
@@ -2749,6 +2782,21 @@ async function openDownloads(say) {
   else say("⚠️ " + ((r.data && r.data.error) || r.status));
 }
 $("dlOpen").onclick = () => openDownloads((t) => { $("dlBox").textContent = t; });
+// THE FOLDER SHOWN TO THE ISOLATED BROWSER, read-only, from the next start (its owner, 19/12: "put
+// a .txt in Kern Browser's folder from this computer and see it in Kern Browser"). Off by default:
+// the browser sees no folder of this computer unless this is on.
+function drawShareChoices() {
+  const box = $("shareChoices");
+  box.textContent = "";
+  for (const [id, name] of [["off", "🔒 Not shown to the isolated browser"], ["on", "📂 Shown to the isolated browser, read-only"]]) {
+    const b = document.createElement("button");
+    b.className = "btn" + ((PREFS.share === "on" ? "on" : "off") === id ? "" : " alt");
+    b.textContent = name;
+    b.onclick = () => { PREFS.share = id; savePrefs(); drawShareChoices(); };
+    box.appendChild(b);
+  }
+}
+drawShareChoices();
 $("dlSave").onclick = async () => {
   let v = $("dlPath").value.trim();
   // A Windows folder (C:\Users\...) as kern reaches it from WSL (/mnt/c/Users/...).
@@ -3191,15 +3239,21 @@ const systemPrompt = () => (MODEL.vision ? SYSTEM_SEEING : SYSTEM_BASE) + SYSTEM
   "\nAlways write done's answer and your why in " + langName() + "; text the user asks you to copy or quote stays exactly as the page writes it, not translated.";
 
 // The history: [{role, text, image?}], image = {data, w, h}. Only the latest image is sent.
+// EACH IMAGE SAYS WHAT IT IS. MEASURED 19/12, claude-sonnet-5.5 through OpenRouter: asked about the
+// screenshot the person attached, it described the isolated browser's screen sent next to it.
+const ATTACHED_LABEL = (n, of) => "Image attached by the user (" + n + " of " + of + "):";
+const SCREEN_LABEL = "The isolated browser's screen now:";
 function chatBody(history) {
   const lastImage = history.reduce((last, m, i) => (m.image ? i : last), -1);
   if (MODEL.api === "anthropic") {
     const messages = history.map((m, i) => {
       const content = [{ type: "text", text: m.text }];
-      for (const a of m.attach || []) {
+      (m.attach || []).forEach((a, k, all) => {
+        content.push({ type: "text", text: ATTACHED_LABEL(k + 1, all.length) });
         content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: a.data } });
-      }
+      });
       if (m.image && i === lastImage) {
+        if (m.attach && m.attach.length) content.push({ type: "text", text: SCREEN_LABEL });
         content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: m.image.data } });
       }
       return { role: m.role, content };
@@ -3213,8 +3267,14 @@ function chatBody(history) {
   const messages = [{ role: "system", content: systemPrompt() }].concat(history.map((m, i) => {
     if ((m.attach && m.attach.length) || (m.image && i === lastImage)) {
       const parts = [{ type: "text", text: m.text }];
-      for (const a of m.attach || []) parts.push({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + a.data } });
-      if (m.image && i === lastImage) parts.push({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + m.image.data } });
+      (m.attach || []).forEach((a, k, all) => {
+        parts.push({ type: "text", text: ATTACHED_LABEL(k + 1, all.length) });
+        parts.push({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + a.data } });
+      });
+      if (m.image && i === lastImage) {
+        if (m.attach && m.attach.length) parts.push({ type: "text", text: SCREEN_LABEL });
+        parts.push({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + m.image.data } });
+      }
       return { role: m.role, content: parts };
     }
     if (m.image && i === lastImage) {
@@ -3379,7 +3439,7 @@ async function runAgent(goal, quietYou) {
           log.appendChild(thinking);
           if (voiceMode) setStatus(ev.text, true);
         } else if (ev.kind === "answer") {
-          if (ev.text !== "Stopped.") convo.push({ goal, answer: ev.text.slice(0, 400) });
+          if (ev.text !== "Stopped.") convo.push({ goal: goal.slice(0, 600), answer: ev.text.slice(0, 400) });
           const th = [...log.querySelectorAll(".thought")].pop();
           if (th && th.textContent.replace(/^💭 /, "").trim() === ev.text.trim().slice(0, 300).trim()) th.remove();
           if (ev.text === "Stopped." && notes.length) continue; // changing course, not stopping
@@ -3401,7 +3461,7 @@ async function runAgent(goal, quietYou) {
 
 async function run(goal, quietYou) {
   if (agentCli()) return runAgent(goal, quietYou);
-  add("you", goal);
+  if (!quietYou) add("you", goal);
   const thinking = add("think", "connecting to the browser");
   try {
     await connect();
@@ -3421,7 +3481,7 @@ async function run(goal, quietYou) {
     }
     const first = await observe((earlier ? "Earlier in this chat (for context):\n" + earlier + "\n\n" : "") +
       "Goal: " + goal + "\nThe browser shows " + (await where()) +
-      (pendingAttach.length ? "\nThe user attached " + pendingAttach.length + " image(s): look at them, they are part of the request." : ""));
+      (pendingAttach.length ? "\nThe user attached " + pendingAttach.length + " image(s), each labelled \"Image attached by the user\": look at them, they are part of the request. The isolated browser's screen is a different image, labelled as such." : ""));
     const history = [{ role: "user", ...first, attach: pendingAttach }];
     const tried = new Map();
     let emptyDone = 0;
@@ -3453,7 +3513,7 @@ async function run(goal, quietYou) {
       if (stopAsked) { add("ai", "Stopped."); return; }
       if (step.action === "done") {
         const answer = String(step.arg ?? "").trim();
-        if (answer) convo.push({ goal, answer: answer.slice(0, 400) });
+        if (answer) convo.push({ goal: goal.slice(0, 600), answer: answer.slice(0, 400) });
         if (!answer || /^(done|ok|finished|fatto)\.?$/i.test(answer)) {
           if (!emptyDone++) {
             history.push({ role: "assistant", text: JSON.stringify(step) },
@@ -3550,6 +3610,7 @@ async function refreshModel() {
       drawInputChoices();
       drawOpenChoices();
       drawSessionChoices();
+      drawShareChoices();
       placeInput();
       drawEngines();
       $("lang").value = PREFS.lang || "";
@@ -3563,7 +3624,7 @@ refreshModel();
 setInterval(() => { if (!running) refreshModel(); }, 5000);
 
 async function submit(text) {
-  const goal = String(text || "").trim();
+  let goal = String(text || "").trim();
   if (!goal) return;
   if (!running) await refreshModel();
   if (!MODEL) return;
@@ -3584,7 +3645,17 @@ async function submit(text) {
   notes.length = 0;
   stopAsked = false;
   pendingAttach = attached.splice(0);
+  // Text files: their content goes with the request, as text (every model reads it).
+  const texts = attachedText.splice(0);
   drawThumbs();
+  // The request as the person wrote it, in the chat; the files' content goes to the model only.
+  let quiet = false;
+  if (texts.length) {
+    add("you", texts.map((t) => "📄 " + t.name).join("  "));
+    add("you", goal);
+    quiet = true;
+    goal += texts.map((t) => "\n\nAttached file " + t.name + ":\n```\n" + t.text + "\n```").join("");
+  }
   if (pendingAttach.length) {
     add("you", "📎 " + pendingAttach.length + " image(s) attached");
     if (agentCli()) {
@@ -3596,7 +3667,7 @@ async function submit(text) {
     }
   }
   busy(true);
-  await run(goal);
+  await run(goal, quiet);
   // Claude Code reads a message only between runs: what was written meanwhile goes next.
   while (MODEL && agentCli() && notes.length && !stopAsked) {
     const more = notes.splice(0).join(" / ");

@@ -1545,6 +1545,18 @@ fn start_browser(
     };
     let mut argv: Vec<String> = vec!["browser".into(), CHAT_BROWSER.into()];
     argv.extend(start);
+    // THE DOWNLOADS FOLDER, SHOWN READ-ONLY when Settings say so (`share` = "on"): a file put there on
+    // this computer is seen at /tmp/Kern Browser, to open or to give a site. Nothing else is shared.
+    let prefs = load_prefs();
+    if pref_value(&prefs, "share") == "on" {
+        if let Some(dir) = downloads_dir(&prefs) {
+            let _ = std::fs::create_dir_all(&dir);
+            let host = dir.display().to_string();
+            if !host.contains(':') {
+                argv.extend(["-v".into(), format!("{host}:{BOX_SHARED}:ro")]);
+            }
+        }
+    }
     argv.extend([
         "--desktop".into(),
         "--json".into(),
@@ -1722,6 +1734,8 @@ fn clean_prefs(text: &str) -> Option<String> {
         ok("sound", &|c| c.is_ascii_lowercase()),
         // Where the browser opens: "engine" (the search engine's page) or "blank".
         ok("start", &|c| c.is_ascii_lowercase()),
+        // The downloads folder shown to the isolated browser, read-only: "on", or "off" (the default).
+        ok("share", &|c| c.is_ascii_lowercase()),
         // What a start opens: "blank" (the default: nothing kept when it closes) or "restore" (the
         // last session's tabs, with its cookies and logins, kept in the profile `kern-browser`).
         ok("session", &|c| c.is_ascii_lowercase()),
@@ -1893,6 +1907,10 @@ fn free_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 
 /// Where the browser in its box puts a download (its own /tmp), named by the download's id.
 const BOX_DOWNLOADS: &str = "/tmp/kern-downloads";
+
+/// Where the isolated browser sees the downloads folder when Settings share it (read-only): under its
+/// home (/tmp), so its file dialogs show it at once.
+const BOX_SHARED: &str = "/tmp/Kern Browser";
 
 /// Copy the finished download `guid` out of the box into [`downloads_dir`], under its own name
 /// made safe, and remove it from the box. The path it was saved at.
