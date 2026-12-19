@@ -107,9 +107,12 @@ download shows its progress and is 293 MB instead of 365 MB.
   Kern Browser's own takes at most 2 cores unless `--cpus` says otherwise.
 - **On a Mac, Kern Browser opens in a window of its own, not in your Safari.** With no Chrome-family
   browser it opened as a Safari window, so a click on Safari's icon showed that window and nothing
-  else. Its app now shows the page itself (WebKit), as Kern Browser in the Dock, with the Edit menu,
-  Cmd+W and Cmd+Q; links it opens go to your browser. Chrome, Edge or Brave get a profile of their
-  own, as on Linux and Windows.
+  else. Its app now shows the page in a window of its own (WebKit), as Kern Browser in the Dock, with
+  the Edit menu, Cmd+W and Cmd+Q; the clipboard works both ways, the microphone is asked for once,
+  ⏻ asks and quits, and links it opens go to your browser. A click on its icon while it is open
+  brings the same window back. Chrome, Edge or Brave get a profile of their own, as on Linux and
+  Windows, so they never join the one you use. The app is brought up to date by the next
+  `kern browser`, not only when Kern Browser starts.
 - **Ctrl+C in the isolated browser reaches this computer's clipboard while you stay in the window.**
   It was copied over only when Kern Browser's window took the focus again, so pasting in another
   program right after pasted the old text; it now arrives within a second.
