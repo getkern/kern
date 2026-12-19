@@ -9,9 +9,11 @@
 [![npm](https://img.shields.io/npm/v/kern-sandbox?label=npm%20kern-sandbox&color=blue)](https://www.npmjs.com/package/kern-sandbox)
 [![Runs on](https://img.shields.io/badge/runs%20on-Linux%20%C2%B7%20Windows%20via%20WSL2%20%C2%B7%20macOS%20via%20a%20Linux%20VM-informational.svg)](docs/INSTALL.md)
 
-**Kern Browser:** a browser for AI agents, sandboxed in a kern container. Your agent drives Chromium over CDP, you watch it live and can take over, and only the hosts you allow are reachable.
+## New: Kern Browser
 
-<a href="assets/kern-browser-tour-720.mp4"><img src="assets/kern-browser-tour.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) reads Hacker News, finds Alan Turing's birth year on Wikipedia, plays solitaire, sudoku and checkers, plays Ode to Joy on a piano, makes a drum beat, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
+**One window, an isolated browser and a chat: say what you want, and the AI you choose does it while you watch.** Or let your own agent drive Chromium over CDP. Either way it runs sandboxed in a kern container, you can take over at any moment, and only the hosts you allow are reachable.
+
+<a href="assets/kern-browser-tour-720.mp4"><img src="assets/kern-browser-tour-v2.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) reads Hacker News, finds Alan Turing's birth year on Wikipedia, plays solitaire, sudoku and checkers, plays Ode to Joy on a piano, makes a drum beat, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
 
 **Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. This tour uses Claude Code (Opus 5.5) with a Claude plan; [the agent clip](#kern-browser-for-your-agent) uses Qwen2.5-7B running locally.
 
@@ -69,6 +71,8 @@ with sync_playwright() as pw:
 <sub>It prints a DevTools URL for your agent (Playwright, Puppeteer, any CDP client) and two links to watch or take over. More in [Kern Browser](#kern-browser-a-browser-for-ai-agents-in-a-kern-container-with-a-live-view) · [full clip (MP4)](assets/kern-browser-demo.mp4)</sub>
 
 </div>
+
+---
 
 **kern:** fast, rootless container runtime and sandbox with MCP, no daemon and full NVIDIA GPU support. Runs untrusted code and AI agent tool calls under kernel-enforced isolation.
 
