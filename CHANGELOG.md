@@ -56,6 +56,8 @@ download shows its progress and is 293 MB instead of 365 MB.
   folders in the Finder.
 - **The side panel and the floating chat hide with clear buttons**: the usual side-panel icon, and
   an X on the floating chat, so the browser can be used by hand with no agent.
+- **No noVNC bar over the isolated browser** in Kern Browser's window: its full screen and clipboard
+  are the page's own. A desktop opened by its link (`kern browser NAME --desktop`) keeps the bar.
 
 - **`kern browser NAME --open`.** Starts the browser with its desktop and opens that page in your
   own browser (`xdg-open`, or `wslview` / `explorer.exe` under WSL), so there is no link to copy.
