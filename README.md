@@ -16,58 +16,29 @@
 <a href="https://getkern.dev/img/kern-browser-highlights-v2.mp4"><img src="assets/kern-browser-tour-v9.gif" width="880" alt="A real run of Kern Browser 0.63.7: in one window, the isolated browser and the chat on the right. The AI (Claude Code) guesses Times Square on WorldGuessr, draws a clock with the time in Rome on Excalidraw, plays checkers and finds a flight from Rome to Paris."></a>
 <br><b>▶ <a href="https://getkern.dev/img/kern-browser-highlights-v2.mp4">Watch it in HD</a></b> (33 s, with sound)<br><sub>A real run of Kern Browser 0.63.7: you type or say what you want, the AI does it in the isolated browser, with the chat on the right.</sub>
 
-**Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. This tour uses Claude Code (Opus 5.5) with a Claude plan; [the agent clip](#2-kern-browser-for-your-agent) uses Qwen2.5-7B running locally.
-
-<div align="left">
-
-- **Isolated**: Chromium runs with its own sandbox on, inside a kern container, rootless, away from your files and your logged-in browser.
-- **Any CDP client**: Playwright, Puppeteer, browser-use, Playwright MCP; the DevTools URL is on this host's loopback only.
-- **Watch or take over** with `--desktop`: a Desktop link to control it and a View only link, each behind a password of its own.
-- **Only the hosts you allow** with `--egress-allow`: one flag, a comma list, subdomains included (`--egress-allow wikipedia.org,wikimedia.org`); everything else is refused.
-- **Logins kept** between runs with `--profile NAME`; from Python, `pip install kern-sandbox`.
-- **Or tell it what to do yourself**: `kern browser` with no name opens one window with the isolated browser and a chat you can talk to (it answers aloud) or type in, in eight languages, with the AI you choose (see [Kern Browser in one window](#1-kern-browser-in-one-window-say-what-you-want)).
-- The first start downloads the browser image once (about 293 MB) and shows its progress.
-
-</div>
+**Any AI, local or in the cloud**: Claude Code with your Claude plan (no key), Claude, OpenAI, Gemini, OpenRouter or Z.ai with your key, or a model on your own GPU. This tour uses Claude Code (Opus 5.5).
 
 <div align="left">
 
 **How it works**
 
-1. `kern browser web` starts Chromium in a kern container and prints a **DevTools (CDP) address** on this machine.
-2. **Your agent connects to it.** Claude Code or Codex through Playwright MCP: the model calls tools like *navigate* or *click*, and Playwright MCP turns them into CDP commands. Your own model, local or not (the clip: Qwen2.5-7B on a Mac): a small script asks it for the next action and sends it through Playwright.
-3. **You watch the same browser** in the live view (`--desktop`), and can take over at any time.
+1. `kern browser` opens one window: Chromium in a kern container, kept apart from your files and your own browser, with a chat beside it.
+2. **Say or type what you want.** The AI you chose clicks, types and reads in that browser, every step shown in the chat, and it can read its answers aloud. Take over with a click at any time.
+3. **Close the window and it is all gone**: every start is a new session on a blank page.
 
-**Quick install, then a browser your agent can drive** (Linux, WSL2, macOS):
+**Quick start** (Linux, macOS, Windows with WSL2):
 
 ```sh
 curl -fsSL https://getkern.dev/install.sh | sh
 ```
 
 ```sh
-kern browser web --desktop --egress-allow en.wikipedia.org
+kern browser
 ```
 
-```sh
-kern browser rm web
-```
+On Windows, install with `irm https://getkern.dev/install.ps1 | iex` in PowerShell. The first start downloads the browser image once (about 293 MB) and shows its progress; pick the AI in the window's Settings.
 
-**Connect your agent** to the DevTools port that `kern browser web` prints. Claude Code, Codex or any MCP client, through Playwright MCP:
-
-```sh
-claude mcp add kern-browser -- npx @playwright/mcp@latest --cdp-endpoint http://127.0.0.1:PORT
-```
-
-Your own code, with any model (the clip's agent is a local Qwen, llama.cpp, driving it over CDP), for example through Playwright:
-
-```python
-from playwright.sync_api import sync_playwright
-with sync_playwright() as pw:
-    page = pw.chromium.connect_over_cdp("http://127.0.0.1:PORT").contexts[0].new_page()
-    page.goto("https://en.wikipedia.org")
-```
-
-<sub>It prints a DevTools URL for your agent (Playwright, Puppeteer, any CDP client) and two links to watch or take over. More in [Kern Browser](#kern-browser-a-browser-for-ai-agents-in-a-kern-container-with-a-live-view) · [full clip (MP4)](assets/kern-browser-demo.mp4)</sub>
+**For your own agent**: `kern browser web --desktop` starts the same isolated browser without the chat and prints a DevTools (CDP) address for Claude Code or Codex through Playwright MCP, Playwright, Puppeteer or your own code, plus a live view to watch it or take over. See [Kern Browser for your agent](#2-kern-browser-for-your-agent).
 
 </div>
 
