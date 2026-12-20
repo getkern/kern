@@ -14,6 +14,15 @@ curl -fsSL https://getkern.dev/install.sh | sh
 kern browser
 ```
 
+**Which AI**: Claude Code with your Claude subscription (no key), or Anthropic, OpenAI, Gemini or OpenRouter with your key, or a model on this computer (Ollama, LM Studio, llama-server). You pick it in the window's Settings, with the voice: who hears you and who reads the answers aloud.
+
+**How it is isolated**
+
+- **Two boundaries for a page**: Chromium runs with its own sandbox on, inside a rootless kern container with every capability dropped, a read-only root and caps on memory and tasks.
+- **Nothing of yours inside**: no folder of this computer, no cookies or logins from your own browser. Each start is a new session on a blank page.
+- **Only the sites you allow**, if you want: `kern browser --egress-allow wikipedia.org` refuses every other host.
+- **What it is not**: the boundary is the Linux kernel, not a VM; the browser's sound and clipboard reach this computer; there is no GPU, so pages render in software (fine for the web, not for heavy 3D). Details in [What it is made of](#what-it-is-made-of).
+
 **Two ways to use it**
 
 | | `kern browser` | `kern browser NAME` |
@@ -25,19 +34,20 @@ kern browser
 
 ## 1. In one window: you, or the AI you choose
 
-`kern browser` with no name opens one window with the isolated browser and a chat, and the AI
-chosen in its Settings drives it, or you use the browser yourself. Closing its window closes
-it, its isolated browser with it, as ⏻ in its panel and `kern browser stop` do (a reload of the page
-is not a close: it has 4 s to come back). Each start is a new session on a blank page: nothing of
-the last one is kept, no tabs, cookies or logins. While it is open, `kern browser` again, or its icon, opens
-its page at once (measured: 2 ms on Linux, 0.2 s from the Mac's app). If it ends by itself, kern
-starts it again with the same link, so a reload of the open page goes on. `kern browser --foreground` keeps it in the terminal instead, until Ctrl-C. On a
-Mac it runs in kern's VM, and on Windows in kern's WSL distro, which kern.exe keeps up while it runs.
+`kern browser` opens one window: the isolated browser, with a chat floating on it. Use the browser
+yourself, or type or say what you want and the AI does it, every step shown in the chat; take over
+with a click at any time.
 
-📎 in the chat gives the AI images and text files (up to
-100 KB each). The isolated browser sees no folder of this computer; the 🔒 beside the downloads
-folder's path shows that one folder to it, read-only, as `/tmp/Kern Browser`, to open a file put there
-or to give it to a site that asks for one.
+- **Closing the window ends it**, its isolated browser with it (so do ⏻ in its panel and
+  `kern browser stop`). Nothing of the session is kept: no tabs, cookies or logins.
+- **Already open?** `kern browser` again, or its icon, brings its page back at once (measured: 2 ms
+  on Linux, 0.2 s from the Mac's app).
+- **On a Mac** it runs in kern's small Linux VM, in a window of its own; **on Windows** in kern's WSL
+  distro. `--foreground` keeps it in the terminal instead, until Ctrl-C.
+
+📎 in the chat gives the AI images and text files (up to 100 KB each). Downloads land in your
+downloads folder, under Kern Browser. To give a site a file, the 🔒 beside that folder's path shows
+it to the isolated browser, read-only, as `/tmp/Kern Browser` (off by default).
 
 <img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-tasks-v4.png" width="880" alt="Six tasks, each with the chat on the right: WorldGuessr (Times Square, correct), a clock with the time in Rome on Excalidraw, Alan Turing on Wikipedia, checkers, a drawing of a house and a sun, a flight from Rome to Paris.">
 
