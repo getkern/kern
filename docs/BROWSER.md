@@ -4,7 +4,7 @@
 
 <a href="https://getkern.dev/img/kern-browser-highlights.mp4"><img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-tour-v9.gif" width="880" alt="A real run of Kern Browser 0.63.7: in one window, the isolated browser and the chat on the right. The AI (Claude Code) guesses Times Square on WorldGuessr, draws a clock with the time in Rome on Excalidraw, plays checkers and finds a flight from Rome to Paris."></a>
 
-<b>▶ <a href="https://getkern.dev/img/kern-browser-highlights.mp4">Watch it in HD</a></b> (21 s) · <a href="https://getkern.dev/img/kern-browser-tour-v5-540.mp4">the whole tour</a> (6.4 min, with sound)<br><sub>A real run of Kern Browser 0.63.7, with Claude Code (Opus 5.5) and a Claude plan.</sub>
+<b>▶ <a href="https://getkern.dev/img/kern-browser-highlights.mp4">Watch it in HD</a></b> (21 s)<br><sub>A real run of Kern Browser 0.63.7, with Claude Code (Opus 5.5) and a Claude plan.</sub>
 
 ```sh
 curl -fsSL https://getkern.dev/install.sh | sh

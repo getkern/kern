@@ -14,7 +14,7 @@
 **A browser in a sandbox, for you and for the AI you choose.** Like OpenAI's Skydive, but for the web and in a sandbox: **talk to it and it talks back**, or type, and the AI you choose works in an isolated browser instead of on your computer. Runs on Linux, Windows and macOS, with local models on your own GPU, in eight languages.
 
 <a href="https://getkern.dev/img/kern-browser-highlights.mp4"><img src="assets/kern-browser-tour-v9.gif" width="880" alt="A real run of Kern Browser 0.63.7: in one window, the isolated browser and the chat on the right. The AI (Claude Code) guesses Times Square on WorldGuessr, draws a clock with the time in Rome on Excalidraw, plays checkers and finds a flight from Rome to Paris."></a>
-<br><b>▶ <a href="https://getkern.dev/img/kern-browser-highlights.mp4">Watch it in HD</a></b> (21 s) · <a href="https://getkern.dev/img/kern-browser-tour-v5-540.mp4">the whole tour</a> (6.4 min, with sound)<br><sub>A real run of Kern Browser 0.63.7: you type or say what you want, the AI does it in the isolated browser, with the chat on the right.</sub>
+<br><b>▶ <a href="https://getkern.dev/img/kern-browser-highlights.mp4">Watch it in HD</a></b> (21 s)<br><sub>A real run of Kern Browser 0.63.7: you type or say what you want, the AI does it in the isolated browser, with the chat on the right.</sub>
 
 **Any agent, any model, local or in the cloud**: Claude Code, Codex, or your own code with any LLM. This tour uses Claude Code (Opus 5.5) with a Claude plan; [the agent clip](#2-kern-browser-for-your-agent) uses Qwen2.5-7B running locally.
 
