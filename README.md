@@ -284,7 +284,7 @@ kern browser
 browser, with a chat beside it. Browse it yourself, or type or say what you want: the AI you choose
 clicks, types and reads in that browser, step by step in the chat, and you can take over with a click.
 
-<p align="center"><img src="assets/kern-browser-tasks.png" width="880" alt="Six tasks of the tour, each with the chat island on the right: Wikipedia, solitaire, sudoku, checkers, a drawing of a house and a sun, a flight from Rome to Paris."><br>
+<p align="center"><img src="assets/kern-browser-tasks-v2.png" width="880" alt="Six tasks of the tour, each with the chat island on the right: Wikipedia, solitaire, sudoku, checkers, a drawing of a house and a sun, a flight from Rome to Paris."><br>
 <sub>What the AI did in the tour: a fact on Wikipedia, solitaire, sudoku, checkers, a drawing and a flight search.</sub></p>
 
 <p align="center"><img src="assets/kern-browser-mac.png" width="720" alt="Kern Browser on a Mac, in a window of its own with the Mac's menu bar and Dock: the AI (Claude Code, Opus 5.5) plays Ode to Joy on a virtual piano while the chat island lists its steps."><br>
