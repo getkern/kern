@@ -117,7 +117,9 @@ padding:28px 18px;font-size:13.5px}
 main{max-width:780px;width:100%;min-width:0;padding:34px 40px 60px}
 .toc{flex:none;width:250px}
 @media(max-width:1180px){.toc{display:none}}
-@media(max-width:820px){.layout{display:block}.side{display:none}header nav a:not(.gh){display:none}
+@media(max-width:820px){.layout{display:block}.side{display:none}
+header .in{padding:0 14px;gap:14px}header nav{overflow-x:auto;scrollbar-width:none;gap:14px}
+header nav::-webkit-scrollbar{display:none}header nav a{font-size:14px}header nav a.gh{display:none}
 main{padding:24px 20px 50px}}
 main img{max-width:100%;height:auto}
 main img.dark{display:none}
