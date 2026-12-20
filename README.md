@@ -288,7 +288,7 @@ clicks, types and reads in that browser, step by step in the chat, and you can t
 <sub>What the AI did in the tour: a fact on Wikipedia, solitaire, sudoku, checkers, a drawing and a flight search.</sub></p>
 
 <p align="center"><img src="assets/kern-browser-mac.png" width="720" alt="Kern Browser on a Mac, in a window of its own with the Mac's menu bar and Dock: the AI (Claude Code, Opus 5.5) plays Ode to Joy on a virtual piano while the chat island lists its steps."><br>
-<sub>On a Mac it opens in a window of its own: <a href="assets/kern-browser-mac.mp4">watch it</a> (3 min).</sub></p>
+<sub>On a Mac it opens in a window of its own: <a href="assets/kern-browser-mac.mp4">watch it</a> (1 min).</sub></p>
 
 - **Any AI**: Claude Code with your Claude plan, Claude, OpenAI, Gemini, OpenRouter or Z.ai with your
   key, or a model on your own GPU (Ollama, LM Studio, llama-server).

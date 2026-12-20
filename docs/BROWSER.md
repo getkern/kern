@@ -43,7 +43,7 @@ or to give it to a site that asks for one.
 
 <img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-mac.png" width="880" alt="Kern Browser on a Mac, in a window of its own with the Mac's menu bar and Dock: the AI (Claude Code, Opus 5.5) plays Ode to Joy on a virtual piano while the chat island lists its steps.">
 
-<sub>On a Mac, in a window of its own: [the same tasks on a Mac](https://getkern.dev/img/kern-browser-mac.mp4) (3 min, sped up).</sub>
+<sub>On a Mac, in a window of its own: [a few of the tasks on a Mac](https://getkern.dev/img/kern-browser-mac-v2.mp4) (1 min, sped up).</sub>
 
 ## 2. For your agent: Chromium over CDP
 
