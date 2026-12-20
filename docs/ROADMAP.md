@@ -29,6 +29,6 @@ Alongside: kern's own VM on macOS (Virtualization.framework) and the VM tier on 
 
 ## Under consideration
 
-- **Computer use beyond the browser**: mouse, keyboard and screenshots as SDK and MCP calls.
+- **Computer use beyond the browser**: inside the browser it is done (Kern Browser: the AI clicks, types and reads screenshots); next, a whole desktop with any app, driven by mouse, keyboard and screenshot calls from the SDK and MCP.
 - **kern in a Kubernetes pod** with the least privilege it needs.
 - **Remote machines in the desktop app**, over plain SSH.
