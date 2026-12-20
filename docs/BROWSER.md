@@ -41,8 +41,6 @@ or to give it to a site that asks for one.
 
 <img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-tasks.png" width="880" alt="Six tasks of the tour, each with the chat island on the right: Wikipedia, solitaire, sudoku, checkers, a drawing of a house and a sun, a flight from Rome to Paris.">
 
-<img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-island.png" width="880" alt="The chat island: moved to a corner, made larger, its dock menu open (bottom centred, bottom left, bottom right, top, right side full height), and docked to the right at full height.">
-
 <img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-mac.png" width="880" alt="Kern Browser on a Mac, in a window of its own with the Mac's menu bar and Dock: the AI (Claude Code, Opus 5.5) plays Ode to Joy on a virtual piano while the chat island lists its steps.">
 
 <sub>On a Mac, in a window of its own: [the same tasks on a Mac](https://getkern.dev/img/kern-browser-mac.mp4) (3 min, sped up).</sub>

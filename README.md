@@ -277,34 +277,26 @@ live, or take over, in a web page (noVNC) with `--desktop`.
 ### 1. Kern Browser in one window: say what you want
 
 ```sh
-kern browser                      # one window: the isolated browser and a chat; the AI drives it
+kern browser
 ```
 
-You type or say what you want, and the AI chosen in its Settings does it in the isolated browser,
-step by step in the chat; you watch and can take over with a click.
+**What it does:** it opens Chromium in a kern container, kept apart from your files and your own
+browser, with a chat beside it. Browse it yourself, or type or say what you want: the AI you choose
+clicks, types and reads in that browser, step by step in the chat, and you can take over with a click.
 
-- **The AI you choose**: Claude Code with your Claude plan (no key, the browser's tools only),
-  Claude, OpenAI, Gemini, OpenRouter or Z.ai with your key, or a model on this computer (Ollama,
-  LM Studio, llama-server). The guide to a local model finds this computer's graphics card, on
-  Windows and on a Mac too, and suggests models that fit it.
-- **Voice**: push to talk (Ctrl+Space) or a hands-free conversation; speech to text on this computer
-  (Parakeet, Whisper) or online; the answers read with the voice you pick. The page is in eight
-  languages, switched live.
-- **📎** gives the AI images and text files. The downloads folder can be shown to the isolated
-  browser read-only (🔒 beside its path, off by default); the browser's sound and clipboard reach
-  this computer.
-- **A sandbox, every time**: each start is a new session on a blank page, nothing of the last one
-  kept. Closing the window closes Kern Browser and its isolated browser.
-- **Light on this computer**: the browser draws its frames on the CPU without an emulated GPU
-  (measured: a news site full of ads took 1.03 cores, 10.2 before) and gives way to your programs
-  when the CPU is busy.
-- **An icon on every system**: the applications menu on Linux, the Start menu on Windows, and on a
-  Mac an app in Applications with a window of its own (your Safari stays yours).
+<p align="center"><img src="assets/kern-browser-tasks.png" width="880" alt="Six tasks of the tour, each with the chat island on the right: Wikipedia, solitaire, sudoku, checkers, a drawing of a house and a sun, a flight from Rome to Paris."><br>
+<sub>What the AI did in the tour: a fact on Wikipedia, solitaire, sudoku, checkers, a drawing and a flight search.</sub></p>
 
-<p align="center"><img src="assets/kern-browser-tasks.png" width="880" alt="Six tasks of the tour, each with the chat island on the right: Wikipedia, solitaire, sudoku, checkers, a drawing of a house and a sun, a flight from Rome to Paris."></p>
-<p align="center"><img src="assets/kern-browser-island.png" width="880" alt="The chat island: moved to a corner, made larger, its dock menu open (bottom centred, bottom left, bottom right, top, right side full height), and docked to the right at full height."></p>
-<p align="center"><img src="assets/kern-browser-mac.png" width="880" alt="Kern Browser on a Mac, in a window of its own with the Mac's menu bar and Dock: the AI (Claude Code, Opus 5.5) plays Ode to Joy on a virtual piano while the chat island lists its steps."></p>
-<p align="center"><sub>On a Mac, in a window of its own: <a href="assets/kern-browser-mac.mp4">the same tasks on a Mac</a> (3 min, sped up).</sub></p>
+<p align="center"><img src="assets/kern-browser-mac.png" width="720" alt="Kern Browser on a Mac, in a window of its own with the Mac's menu bar and Dock: the AI (Claude Code, Opus 5.5) plays Ode to Joy on a virtual piano while the chat island lists its steps."><br>
+<sub>On a Mac it opens in a window of its own: <a href="assets/kern-browser-mac.mp4">watch it</a> (3 min).</sub></p>
+
+- **Any AI**: Claude Code with your Claude plan, Claude, OpenAI, Gemini, OpenRouter or Z.ai with your
+  key, or a model on your own GPU (Ollama, LM Studio, llama-server).
+- **Voice or text**, push to talk or hands-free, in eight languages.
+- **📎** images and text files for the AI; downloads land in `~/Downloads/Kern Browser`.
+- **A sandbox every time**: a new session at each start; closing the window closes it all.
+- **Light**: about one core on a page full of ads (10 before), and it gives way to your programs.
+- **Linux, Windows and macOS**, with an icon on each.
 
 More in [docs/BROWSER.md](docs/BROWSER.md).
 
@@ -475,9 +467,11 @@ Report a vulnerability privately via GitHub Security Advisories or hello@getkern
 
 ## Roadmap
 
-In development: a VM tier and a desktop app for kern. Planned: Kubernetes YAML, kern as a Kubernetes
-container runtime (CRI), snapshot and restore. Shipped in 0.63.7: Kern Browser, a sandbox for the web, for you and
-the AI you choose. Under consideration: kern in a Kubernetes pod. Details: [ROADMAP.md](docs/ROADMAP.md).
+- **Shipped**: Kern Browser (0.63.7), a sandbox for the web for you and the AI you choose.
+- **In development**: a VM tier (each box in a microVM with its own kernel) and a desktop app.
+- **Planned**: Kubernetes YAML, kern as a Kubernetes runtime (CRI), snapshot and restore.
+
+Details: [ROADMAP.md](docs/ROADMAP.md).
 
 ## Documentation
 
