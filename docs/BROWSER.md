@@ -2,7 +2,7 @@
 
 **A browser in a sandbox, for you and for the AI you choose.** Like OpenAI's Skydive, but for the web and in a sandbox: talk or type, and the AI you choose works in an isolated browser instead of on your computer. Runs on Linux, Windows and macOS, with local models on your own GPU, in eight languages, by voice or by text.
 
-<a href="https://getkern.dev/img/kern-browser-tour-v5-540.mp4"><img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-tour-v5.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) finds Alan Turing's birth year on Wikipedia, plays solitaire and checkers, plays Ode to Joy on a piano, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
+<a href="https://getkern.dev/img/kern-browser-tour-v5-540.mp4"><img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-tour-v6.gif" width="880" alt="A real run of Kern Browser 0.63.7, sped up: in one window, the isolated browser and the chat island on the right. The AI (Claude Code, Opus 5.5) finds Alan Turing's birth year on Wikipedia, plays checkers, draws a house with a sun and finds a flight from Rome to Paris; the island is moved, resized, docked and hidden."></a>
 
 <sub>A real run of Kern Browser 0.63.7 in one take, with Claude Code (Opus 5.5) and a Claude plan. This preview is sped up; click it for the whole tour (6.4 min, MP4, with sound): the chat island, Wikipedia, solitaire, sudoku, checkers, a piano, a drum beat, a drawing and a flight search.</sub>
 
