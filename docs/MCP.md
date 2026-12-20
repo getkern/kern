@@ -1,4 +1,4 @@
-# `kern-mcp`: a local code interpreter for any MCP client
+# Kern MCP: a local code interpreter for any MCP client
 
 The model writes code, kern runs it on your machine in a fresh box per call, and charts come back as
 images the client can render.
