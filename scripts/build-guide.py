@@ -88,6 +88,7 @@ header .in{display:flex;align-items:center;gap:22px;height:58px;padding:0 26px}
 header nav{display:flex;gap:18px;flex:1;align-items:center}
 header nav a{color:var(--ink);font-weight:600;font-size:15px;white-space:nowrap}
 header nav a.here{color:var(--brand)}
+header nav .new{display:inline-block;margin-left:5px;padding:0 7px;border-radius:999px;background:var(--brand);color:#fff;font-size:11px;font-weight:700;line-height:18px;vertical-align:2px}
 header nav a.gh{margin-left:auto;display:inline-flex;align-items:center;gap:7px;font-size:14px}
 header nav a.gh svg{width:18px;height:18px}
 .layout{display:grid;grid-template-columns:250px minmax(0,1fr);width:100%}
@@ -572,7 +573,8 @@ def main(argv: list[str]) -> int:
         out_links = []
         for label, href, md in SITE_NAV:
             here = ' class="here" aria-current="page"' if md and md == current else ""
-            out_links.append(f'<a href="{href}"{here}>{label}</a>')
+            new = ' <span class="new">New</span>' if md == "BROWSER.md" else ""
+            out_links.append(f'<a href="{href}"{here}>{label}{new}</a>')
         out_links.append(f'<a class="gh" href="{REPO}">{GH_MARK}GitHub</a>')
         return " ".join(out_links)
 
