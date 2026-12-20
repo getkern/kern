@@ -1,4 +1,4 @@
-# kern CLI reference
+# Kern CLI reference
 
 Every command, as `kern --help` lists it, in its groups and its order. Each verb also answers `kern <verb> --help`; the options of the verbs that have their own are below the tables. This page is generated from that help by `scripts/gen-cli-reference.py`.
 

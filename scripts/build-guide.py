@@ -57,17 +57,17 @@ SITE_LOGOS = '<img src="/img/kern-logo.png" width="220" alt="kern">'
 # The documents worth a page of their own, in the order a reader meets them. `title` is what goes in
 # `<title>` and in the nav; the file's own H1 stays as the page heading.
 PAGES = [
-    ("INSTALL.md", "Install kern on Linux, Windows and macOS"),
+    ("INSTALL.md", "Install Kern on Linux, Windows and macOS"),
     ("SANDBOX.md", "Kern Sandbox: run a model's code from Python or Node"),
     ("RESOURCES.md", "Resources: CPU, memory, disk and devices"),
     ("EGRESS.md", "Egress control: what a box can reach"),
     ("CONFIG.md", "kern.toml: configuration reference"),
-    ("MCP.md", "kern-mcp: a code interpreter for any MCP client"),
+    ("MCP.md", "Kern MCP: a code interpreter for any MCP client"),
     ("BROWSER.md", "Kern Browser: a sandbox for the web"),
     ("DOCKER-COMPAT.md", "Docker compatibility: what maps and what does not"),
     ("THREAT_MODEL.md", "Threat model: what the boundary is, and what it is not"),
-    ("FAQ.md", "kern FAQ: the questions people ask"),
-    ("CLI.md", "kern CLI reference: every command"),
+    ("FAQ.md", "Kern FAQ: the questions people ask"),
+    ("CLI.md", "Kern CLI reference: every command"),
     ("BENCHMARKS.md", "Benchmarks: how kern was measured"),
     ("ARCHITECTURE.md", "Architecture: how kern is built"),
     ("ROADMAP.md", "Roadmap: what is shipped, in development and planned"),
@@ -417,7 +417,7 @@ def render(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(title)} | kern</title>
+<title>{html.escape(title)} | Kern</title>
 <meta name="description" content="{desc}">
 <link rel="canonical" href="{SITE}{BASE}/{page}">
 <meta name="robots" content="index, follow, max-snippet:-1">
@@ -623,7 +623,7 @@ def main(argv: list[str]) -> int:
     # The index is the sidebar, written out: each group with its pages and their titles.
     titles = dict(PAGES)
     body = (
-        "# kern documentation\n\n"
+        "# Kern documentation\n\n"
         "kern runs your images as containers and your agents' code in sandboxes, with no daemon and "
         "no root, on Linux, Windows (WSL2) and macOS. Start with the install, then the part you came "
         "for; the reference has every command as `kern --help` lists it.\n\n"
@@ -642,7 +642,7 @@ def main(argv: list[str]) -> int:
     # named itself `-index.html` in its canonical link and sent "this page on GitHub" to a
     # `docs/_index.md` that does not exist, two 404s measured on the served page.
     (out / "index.html").write_text(
-        render(tmp, "kern documentation", build_nav("_INDEX"), token,
+        render(tmp, "Kern documentation", build_nav("_INDEX"), token,
                page="index.html", source="docs/", side=build_side("_INDEX")),
         encoding="utf-8",
     )

@@ -1,4 +1,4 @@
-# Installing kern
+# Installing Kern
 
 kern is one static binary, with no daemon. It needs a Linux kernel with unprivileged user namespaces
 and cgroup v2; on Windows and macOS the installer provides one.
