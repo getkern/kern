@@ -52,7 +52,8 @@ SOURCE = {"SANDBOX.md": "bindings/python/README.md"}
 
 # The README is written for GitHub, which shows one logo on both themes; the site has a pair.
 README_LOGO = '<img src="https://raw.githubusercontent.com/getkern/kern/main/assets/brand/kern-logo.png" width="220" alt="kern">'
-SITE_LOGOS = '<img src="/img/kern-logo.png" width="220" alt="kern">'
+SITE_LOGOS = ('<img class="onlight" src="/img/kern-logo.png" width="220" alt="kern">'
+              '<img class="ondark" src="/img/kern-logo-ondark.png" width="220" alt="">')
 
 # The documents worth a page of their own, in the order a reader meets them. `title` is what goes in
 # `<title>` and in the nav; the file's own H1 stays as the page heading.
@@ -120,7 +121,7 @@ main{max-width:780px;width:100%;min-width:0;padding:34px 40px 60px}
 @media(max-width:1180px){.toc{display:none}}
 @media(max-width:820px){.layout{display:block}.side{display:none}
 header .in{padding:0 14px;gap:14px}header nav{overflow-x:auto;scrollbar-width:none;gap:14px}
-header nav::-webkit-scrollbar{display:none}header nav a{font-size:14px}header nav a.gh{display:none}
+header nav::-webkit-scrollbar{display:none}header nav a{font-size:14px}
 main{padding:24px 20px 50px}}
 main img{max-width:100%;height:auto}
 main img.dark{display:none}
@@ -176,7 +177,52 @@ border-bottom:2px solid transparent;padding:0 .8rem;cursor:pointer;white-space:n
 .win-panel[hidden]{display:none}
 .win-panel p{margin:0 1rem;color:var(--dim);font-size:.93rem}
 .win-panel pre{padding-top:.6rem}
+.theme{flex:none;display:inline-grid;place-items:center;width:34px;height:34px;border:0;border-radius:8px;
+background:none;color:var(--ink);cursor:pointer}
+.theme:hover{background:rgba(127,127,127,.14)}
+.theme .sun,:root[data-theme=dark] .theme .moon{display:none}
+:root[data-theme=dark] .theme .sun{display:block}
+:root:not([data-theme=dark]) .ondark,:root[data-theme=dark] .onlight{display:none!important}
+:root[data-theme=dark]{color-scheme:dark;--ink:#e6edf3;--dim:#9ba9b6;--line:#28323d;--brand:#4fcfdf;
+--codebg:#141b23;--codeink:#8cc8f2}
+:root[data-theme=dark] body{background:#0d1117}
+:root[data-theme=dark] header{background:#11161d}
+:root[data-theme=dark] header nav .new{background:#0f8a9c}
+:root[data-theme=dark] p,:root[data-theme=dark] li{color:#c9d3dc}
+:root[data-theme=dark] .side a,:root[data-theme=dark] .toc a{color:#aab6c2}
+:root[data-theme=dark] .side summary:hover,:root[data-theme=dark] .side a:hover{background:#1a212a}
+:root[data-theme=dark] .side a.here{background:#18232c;color:var(--brand)}
+:root[data-theme=dark] .toc a:first-of-type,:root[data-theme=dark] .toc a:hover{color:var(--brand)}
+:root[data-theme=dark] .codewrap>button,:root[data-theme=dark] .win-bar,:root[data-theme=dark] .win-bar>button{background:#1a222c}
+:root[data-theme=dark] blockquote{background:#122127}
+:root[data-theme=dark] .win .k,:root[data-theme=dark] .win .kd,:root[data-theme=dark] .win .kr,:root[data-theme=dark] .win .kt,:root[data-theme=dark] .win .kc,:root[data-theme=dark] .win .kn,:root[data-theme=dark] .win .ow{color:#ff8fab}
+:root[data-theme=dark] .win .s,:root[data-theme=dark] .win .s1,:root[data-theme=dark] .win .s2,:root[data-theme=dark] .win .sa,:root[data-theme=dark] .win .sb,:root[data-theme=dark] .win .sd,:root[data-theme=dark] .win .se,:root[data-theme=dark] .win .sh,:root[data-theme=dark] .win .si,:root[data-theme=dark] .win .sx{color:#7ee08a}
+:root[data-theme=dark] .win .c,:root[data-theme=dark] .win .c1,:root[data-theme=dark] .win .cm,:root[data-theme=dark] .win .ch,:root[data-theme=dark] .win .cs,:root[data-theme=dark] .win .cp{color:#7d8996}
+:root[data-theme=dark] .win .m,:root[data-theme=dark] .win .mi,:root[data-theme=dark] .win .mf,:root[data-theme=dark] .win .mh,:root[data-theme=dark] .win .mo,:root[data-theme=dark] .win .il{color:#f2c75c}
+:root[data-theme=dark] .win .nf,:root[data-theme=dark] .win .fm,:root[data-theme=dark] .win .nb,:root[data-theme=dark] .win .bp{color:#cfa3f2}
+:root[data-theme=dark] .win .nc,:root[data-theme=dark] .win .nn{color:#4fcfdf}
+:root[data-theme=dark] .win .nv,:root[data-theme=dark] .win .na,:root[data-theme=dark] .win .nt{color:#8cc8f2}
 """
+
+# THE THEME. The home and every guide page share it: the system's light/dark choice unless the moon
+# button picked one, kept in localStorage under the same key. The attribute is set in <head>, before
+# the first paint, so a dark reader never sees a white flash.
+THEME_INIT = ('<script>(function(){try{var t=localStorage.getItem("kern-theme");if(t!=="dark"&&t!=="light")'
+              't=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";'
+              'document.documentElement.setAttribute("data-theme",t)}catch(e){}})()</script>')
+THEME_BUTTON = (
+    '<button class="theme" type="button" aria-label="Switch between light and dark theme" title="Light / dark">'
+    '<svg class="moon" viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path fill="none" '
+    'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" '
+    'd="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>'
+    '<svg class="sun" viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><g fill="none" '
+    'stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/>'
+    '<path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'
+    '</g></svg></button>')
+THEME_JS = ('document.querySelectorAll(".theme").forEach(function (b) { b.addEventListener("click", function () {'
+            ' var t = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";'
+            ' document.documentElement.setAttribute("data-theme", t);'
+            ' try { localStorage.setItem("kern-theme", t); } catch (e) {} }); });')
 
 # Code blocks are drawn as windows, the way the demo GIF on the Sandbox page draws its terminal: a bar
 # with three dots, an icon and the language, and colours from Pygments at BUILD time, so the page
@@ -429,13 +475,15 @@ def render(
 <meta property="og:title" content="{html.escape(title)}">
 <meta property="og:description" content="{desc}">
 <meta property="og:image" content="{SITE}/og-image-v8.png">
+{THEME_INIT}
 <style>{CSS}</style>
 </head>
 <body>
 <header>
   <div class="in">
-    <a class="logo" href="/" aria-label="kern"><img src="/img/kern-logo-nav.png" alt="kern" width="294" height="96"></a>
+    <a class="logo" href="/" aria-label="kern"><img class="onlight" src="/img/kern-logo-nav.png" alt="kern" width="294" height="96"><img class="ondark" src="/img/kern-logo-nav-dark.png" alt="kern" width="294" height="96"></a>
     <nav>{nav}</nav>
+    {THEME_BUTTON}
   </div>
 </header>
 <div class="layout">
@@ -454,6 +502,7 @@ def render(
 </div>
 </div>
 <script>
+{THEME_JS}
 // THE COMMAND IS THE FIRST THING A READER DOES WITH THIS PAGE, and until 2026-09-26 the only way to
 // take it was to select it by hand: the home page had a copy button and the guide did not. The
 // site's CSP is `script-src 'self' 'unsafe-inline'`, so this needs no exception, and it is the same
