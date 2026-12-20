@@ -144,6 +144,7 @@ th{background:var(--codebg)}
 blockquote{margin:1rem 0;padding:.5rem 1rem;border-left:3px solid var(--brand);background:#f3f9fa;color:var(--dim);border-radius:0 6px 6px 0}
 footer{border-top:1px solid var(--line);margin-top:2rem;padding:20px 0 0;color:var(--dim);font-size:.85rem}
 footer a{color:var(--dim)}
+footer .disc{margin:10px 0 0;font-size:.8rem;color:var(--dim)}
 .win{margin:1rem 0;border-radius:8px;overflow:hidden;background:var(--codebg);border:1px solid var(--line)}
 .win-bar{display:flex;align-items:center;gap:.8rem;min-height:2.3rem;padding:0 .8rem;background:#fff;
 border-bottom:1px solid var(--line)}
@@ -446,6 +447,7 @@ def render(
 <a href="{SITE}/">getkern.dev</a> &middot;
 <a href="{REPO}/{src_kind}/main/{src_rel.rstrip("/")}">this page on GitHub</a> &middot;
 <a href="{REPO}">source</a>
+<p class="disc">Other names and logos mentioned here (such as OpenAI, Skydive, Docker, Claude, Anthropic, Google, NVIDIA and the sites shown in the videos) belong to their owners. kern is an independent open-source project, not affiliated with, sponsored or endorsed by them.</p>
 </footer>
 </main><!--/email_off-->
 {toc_html}

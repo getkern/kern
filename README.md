@@ -494,3 +494,5 @@ Alessandro Polito, [@realexhub](https://github.com/realexhub).
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE) and [TRADEMARK.md](docs/TRADEMARK.md).
+
+Other names and logos mentioned here (such as OpenAI, Skydive, Docker, Claude, Anthropic, Google, NVIDIA and the sites shown in the videos) belong to their owners. kern is an independent open-source project, not affiliated with, sponsored or endorsed by them.
