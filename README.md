@@ -11,7 +11,7 @@
 
 ## New: Kern Browser, a sandbox for the web
 
-**A browser in a sandbox, for you and for the AI you choose.** Like OpenAI's Skydive, but for the web and in a sandbox: talk or type, and the AI you choose works in an isolated browser instead of on your computer. Runs on Linux, Windows and macOS, with local models on your own GPU, in eight languages, by voice or by text.
+**A browser in a sandbox, for you and for the AI you choose.** Like OpenAI's Skydive, but for the web and in a sandbox: **talk to it and it talks back**, or type, and the AI you choose works in an isolated browser instead of on your computer. Runs on Linux, Windows and macOS, with local models on your own GPU, in eight languages, by voice or by text.
 
 <a href="assets/kern-browser-tour.mp4"><img src="assets/kern-browser-tour-v9.gif" width="880" alt="A real run of Kern Browser 0.63.7: in one window, the isolated browser and the chat on the right. The AI (Claude Code) guesses Times Square on WorldGuessr, draws a clock with the time in Rome on Excalidraw, plays checkers and finds a flight from Rome to Paris."></a>
 
@@ -24,7 +24,7 @@
 - **Watch or take over** with `--desktop`: a Desktop link to control it and a View only link, each behind a password of its own.
 - **Only the hosts you allow** with `--egress-allow`: one flag, a comma list, subdomains included (`--egress-allow wikipedia.org,wikimedia.org`); everything else is refused.
 - **Logins kept** between runs with `--profile NAME`; from Python, `pip install kern-sandbox`.
-- **Or tell it what to do yourself**: `kern browser` with no name opens one window with the isolated browser and a chat, by voice or by text, in eight languages, with the AI you choose (see [Kern Browser in one window](#1-kern-browser-in-one-window-say-what-you-want)).
+- **Or tell it what to do yourself**: `kern browser` with no name opens one window with the isolated browser and a chat you can talk to (it answers aloud) or type in, in eight languages, with the AI you choose (see [Kern Browser in one window](#1-kern-browser-in-one-window-say-what-you-want)).
 - The first start downloads the browser image once (about 293 MB) and shows its progress.
 
 </div>
@@ -292,7 +292,7 @@ clicks, types and reads in that browser, step by step in the chat, and you can t
 
 - **Any AI**: Claude Code with your Claude plan, Claude, OpenAI, Gemini, OpenRouter or Z.ai with your
   key, or a model on your own GPU (Ollama, LM Studio, llama-server).
-- **Voice or text**, push to talk or hands-free, in eight languages.
+- 🎙️ **Voice in and out**: speak instead of typing (push to talk or hands-free), and it reads its answers aloud, with a cloud voice or your computer's own; in eight languages.
 - **📎** images and text files for the AI; downloads land in `~/Downloads/Kern Browser`.
 - **A sandbox every time**: a new session at each start; closing the window closes it all.
 - **Light**: about one core on a page full of ads (10 before), and it gives way to your programs.
