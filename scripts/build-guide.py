@@ -52,10 +52,7 @@ SOURCE = {"SANDBOX.md": "bindings/python/README.md"}
 
 # The README is written for GitHub, which shows one logo on both themes; the site has a pair.
 README_LOGO = '<img src="https://raw.githubusercontent.com/getkern/kern/main/assets/brand/kern-logo.png" width="220" alt="kern">'
-SITE_LOGOS = (
-    '<img class="light" src="/img/kern-logo.png" width="220" alt="kern">'
-    '<img class="dark" src="/img/kern-logo-dark.png" width="220" alt="kern">'
-)
+SITE_LOGOS = '<img src="/img/kern-logo.png" width="220" alt="kern">'
 
 # The documents worth a page of their own, in the order a reader meets them. `title` is what goes in
 # `<title>` and in the nav; the file's own H1 stays as the page heading.
@@ -70,102 +67,111 @@ PAGES = [
     ("DOCKER-COMPAT.md", "Docker compatibility: what maps and what does not"),
     ("THREAT_MODEL.md", "Threat model: what the boundary is, and what it is not"),
     ("FAQ.md", "kern FAQ: the questions people ask"),
+    ("CLI.md", "kern CLI reference: every command"),
+    ("BENCHMARKS.md", "Benchmarks: how kern was measured"),
+    ("ARCHITECTURE.md", "Architecture: how kern is built"),
+    ("ROADMAP.md", "Roadmap: what is shipped, in development and planned"),
 ]
 
 CSS = """
-:root{--bg:#fff;--ink:#1f2328;--dim:#636c76;--line:#d1d9e0;--link:#0969da;--panel:#f6f8fa;
---mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
---sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
-@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--ink:#e6edf3;--dim:#8b949e;--line:#30363d;
---link:#4493f8;--panel:#161b22}}
+:root{--ink:#17202a;--dim:#4a5866;--line:#e1e6eb;--brand:#0b7285;--codebg:#f3f6f9;--codeink:#1d5f8a;
+--mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+--sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
 *{box-sizing:border-box}
-body{background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.6;margin:0;
-padding:0 0 4rem}
-.wrap{max-width:46rem;margin:0 auto;padding:0 1.5rem}
-header{border-bottom:1px solid var(--line);margin-bottom:2rem}
-header .wrap{display:flex;align-items:center;justify-content:space-between;gap:1rem;height:4rem}
-main{max-width:46rem;margin:0 auto;padding:0 1.5rem}
-nav{font-size:.9rem;display:flex;align-items:center;gap:1.1rem;flex-wrap:wrap}
-nav a{white-space:nowrap;color:var(--dim)}
-nav a:hover{color:var(--ink)}
-nav a.here{color:var(--ink);font-weight:600}
-nav a.gh{display:inline-flex;align-items:center;gap:.4rem;color:var(--ink);font-weight:600;border:1px solid var(--line);border-radius:6px;padding:.2rem .65rem}
-nav a.gh:hover{border-color:var(--dim)}
+html{scroll-behavior:smooth;scroll-padding-top:76px}
+body{margin:0;color:var(--ink);font:16px/1.7 var(--sans);background:#fff}
+a{color:var(--brand);text-decoration:none}
+a:hover{text-decoration:underline}
+header{position:sticky;top:0;z-index:10;background:#f6f7f9;border-bottom:1px solid var(--line)}
+header .in{display:flex;align-items:center;gap:22px;height:58px;padding:0 26px}
+.logo img{height:24px;width:auto;display:block}
+header nav{display:flex;gap:18px;flex:1;align-items:center}
+header nav a{color:var(--ink);font-weight:600;font-size:15px;white-space:nowrap}
+header nav a.here{color:var(--brand)}
+header nav a.gh{margin-left:auto;display:inline-flex;align-items:center;gap:7px;font-size:14px}
+header nav a.gh svg{width:18px;height:18px}
+.layout{display:grid;grid-template-columns:250px minmax(0,1fr);width:100%}
+.pagebody{display:flex;justify-content:center;gap:24px;min-width:0}
+.side{position:sticky;top:58px;align-self:start;height:calc(100vh - 58px);overflow-y:auto;
+border-right:1px solid var(--line);padding:18px 14px 40px 18px;font-size:15px}
+.side details{margin:0 0 6px}
+.side summary{list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center;
+color:var(--ink);padding:5px 6px;border-radius:6px}
+.side summary::-webkit-details-marker{display:none}
+.side summary::after{content:"";width:7px;height:7px;border-right:1.5px solid var(--dim);
+border-bottom:1.5px solid var(--dim);transform:rotate(-45deg);margin-right:6px;transition:transform .15s}
+.side details[open] summary::after{transform:rotate(45deg)}
+.side summary:hover{background:#f3f5f7}
+.side .grp{margin:2px 0 8px 8px;padding-left:8px;border-left:1px solid var(--line)}
+.side a{display:block;color:#3d4852;padding:4px 8px;border-radius:5px;font-size:14.5px}
+.side a:hover{background:#f3f5f7;text-decoration:none;color:var(--ink)}
+.side a.here{background:#eef1f4;color:var(--brand)}
+.toc{position:sticky;top:58px;align-self:start;max-height:calc(100vh - 58px);overflow-y:auto;
+padding:28px 18px;font-size:13.5px}
+.toc:empty{border:0}
+.toc b{display:block;font-size:16px;margin-bottom:10px}
+.toc a{display:block;color:#3d4852;padding:3px 0 3px 6px}
+.toc a.l3{padding-left:20px;font-size:13px}
+.toc a:first-of-type{color:var(--brand)}
+.toc a:hover{color:var(--brand)}
+main{max-width:780px;width:100%;min-width:0;padding:34px 40px 60px}
+.toc{flex:none;width:250px}
+@media(max-width:1180px){.toc{display:none}}
+@media(max-width:820px){.layout{display:block}.side{display:none}header nav a:not(.gh){display:none}
+main{padding:24px 20px 50px}}
 main img{max-width:100%;height:auto}
 main img.dark{display:none}
-@media(prefers-color-scheme:dark){main img.light{display:none}main img.dark{display:inline}}
-.logo img{height:26px;width:auto;display:block}
-.logo img.dark{display:none}
-@media(prefers-color-scheme:dark){.logo img.light{display:none}.logo img.dark{display:block}}
-@media(max-width:46rem){header .wrap{height:auto;padding-top:1rem;padding-bottom:1rem;
-flex-direction:column;align-items:flex-start}}
-a{color:var(--link);text-decoration:none}
-a:hover{text-decoration:underline}
-h1{font-size:1.9rem;line-height:1.25;margin:.2rem 0 1rem}
-h2{font-size:1.35rem;margin:2.2rem 0 .8rem;padding-bottom:.3rem;border-bottom:1px solid var(--line)}
-h3{font-size:1.1rem;margin:1.6rem 0 .5rem}
-code{font-family:var(--mono);font-size:.88em;background:var(--panel);padding:.15em .35em;
-border-radius:4px}
-pre{background:var(--panel);padding:1rem;border-radius:6px;overflow-x:auto;border:1px solid var(--line)}
-pre code{background:none;padding:0}
+h1{font-size:2.3rem;line-height:1.2;letter-spacing:-.015em;margin:.1rem 0 1.4rem;padding-bottom:1rem;
+border-bottom:1px solid var(--line)}
+h2{font-size:1.6rem;line-height:1.25;margin:2.6rem 0 .8rem}
+h3{font-size:1.2rem;margin:1.8rem 0 .5rem}
+p,li{color:#2b3742}
+code{font-family:var(--mono);font-size:.86em;background:var(--codebg);color:var(--codeink);
+border:1px solid var(--line);padding:.06em .35em;border-radius:5px}
+pre{background:var(--codebg);padding:14px 16px;border-radius:6px;overflow-x:auto;border:1px solid var(--line);
+font-size:14px;line-height:1.65}
+pre code{background:none;border:0;padding:0;color:var(--codeink)}
 .codewrap{position:relative}
-.codewrap>button{position:absolute;top:.45rem;right:.45rem;font:inherit;font-size:.78rem;padding:.1rem .5rem;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--dim);cursor:pointer}
-.codewrap>button:hover{color:var(--ink);border-color:var(--dim)}
-table{border-collapse:collapse;width:100%;margin:1rem 0;font-size:.92rem;display:block;overflow-x:auto}
+.codewrap>button{position:absolute;top:8px;right:8px;font:12px var(--sans);padding:2px 9px;
+border:1px solid var(--line);border-radius:5px;background:#fff;color:var(--dim);cursor:pointer}
+.codewrap>button:hover{color:var(--ink)}
+table{border-collapse:collapse;width:100%;margin:1rem 0;font-size:.93rem;display:block;overflow-x:auto}
 th,td{border:1px solid var(--line);padding:.5rem .7rem;text-align:left;vertical-align:top}
-th{background:var(--panel)}
-blockquote{margin:1rem 0;padding:.4rem 1rem;border-left:3px solid var(--line);color:var(--dim)}
-footer{max-width:52rem;margin:3rem auto 0;padding-top:1rem;border-top:1px solid var(--line);
-color:var(--dim);font-size:.85rem}
-.win{margin:1rem 0;border-radius:10px;overflow:hidden;background:#080c13;border:1px solid #1f2933;
-box-shadow:0 8px 24px rgba(1,4,9,.16)}
-.win-bar{display:flex;align-items:center;gap:.8rem;height:2.25rem;padding:0 .8rem;background:#141a21;
-border-bottom:1px solid #1f2933}
-.win-dots{display:inline-flex;gap:.42rem}
-.win-dots i{display:block;width:.7rem;height:.7rem;border-radius:50%}
-.win-dots i:nth-child(1){background:#c58038}
-.win-dots i:nth-child(2){background:#e2b241}
-.win-dots i:nth-child(3){background:#3ab593}
-.win-title{display:inline-flex;align-items:center;gap:.45rem;font-family:var(--mono);font-size:.8rem;
-color:#6e8c91}
-.win-title svg{width:15px;height:15px;color:#3ab593}
-.win[data-lang=python] .win-title svg{color:#e2b241}
-.win[data-lang=json] .win-title svg,.win[data-lang=toml] .win-title svg,
-.win[data-lang=yaml] .win-title svg{color:#c58038}
-.win-bar>button{margin-left:auto;font:inherit;font-family:var(--mono);font-size:.75rem;
-padding:.05rem .55rem;border:1px solid #2a3642;border-radius:5px;background:transparent;color:#6e8c91;
-cursor:pointer}
-.win-bar>button:hover{color:#e6edf3;border-color:#6e8c91}
-.win pre{margin:0;border:0;border-radius:0;background:transparent;color:#d4d4d4;padding:1rem 1.15rem;
-line-height:1.55;scrollbar-color:#2a3642 #080c13}
-.win pre::-webkit-scrollbar{height:8px}
-.win pre::-webkit-scrollbar-track{background:#080c13}
-.win pre::-webkit-scrollbar-thumb{background:#2a3642;border-radius:4px}
+th{background:var(--codebg)}
+blockquote{margin:1rem 0;padding:.5rem 1rem;border-left:3px solid var(--brand);background:#f3f9fa;color:var(--dim);border-radius:0 6px 6px 0}
+footer{border-top:1px solid var(--line);margin-top:2rem;padding:20px 0 0;color:var(--dim);font-size:.85rem}
+footer a{color:var(--dim)}
+.win{margin:1rem 0;border-radius:8px;overflow:hidden;background:var(--codebg);border:1px solid var(--line)}
+.win-bar{display:flex;align-items:center;gap:.8rem;min-height:2.3rem;padding:0 .8rem;background:#fff;
+border-bottom:1px solid var(--line)}
+.win-dots{display:none}
+.win-title{display:inline-flex;align-items:center;gap:.45rem;font-size:.82rem;font-weight:600;color:var(--dim)}
+.win-title svg{width:15px;height:15px;color:var(--brand)}
+.win-bar>button{margin-left:auto;font:12px var(--sans);padding:2px 9px;border:1px solid var(--line);
+border-radius:5px;background:#fff;color:var(--dim);cursor:pointer}
+.win-bar>button:hover{color:var(--ink)}
+.win pre{margin:0;border:0;border-radius:0;background:transparent;color:var(--codeink)}
 .win pre code{color:inherit}
-.win .k,.win .kd,.win .kr,.win .kt,.win .kc{color:#569cd6}
-.win .kn,.win .ow{color:#c586c0}
-.win .s,.win .s1,.win .s2,.win .sa,.win .sb,.win .sd,.win .se,.win .sh,.win .si,.win .sx{color:#ce9178}
-.win .c,.win .c1,.win .cm,.win .ch,.win .cs,.win .cp{color:#6a9955}
-.win .m,.win .mi,.win .mf,.win .mh,.win .mo,.win .il{color:#b5cea8}
-.win .nf,.win .fm,.win .nb,.win .bp{color:#dcdcaa}
-.win .nc,.win .nn{color:#4ec9b0}
-.win .nv,.win .na,.win .nt{color:#9cdcfe}
-.win-tabs{display:flex;align-self:stretch;overflow-x:auto;scrollbar-width:none;min-width:0}
+.win .k,.win .kd,.win .kr,.win .kt,.win .kc,.win .kn,.win .ow{color:#b0315a}
+.win .s,.win .s1,.win .s2,.win .sa,.win .sb,.win .sd,.win .se,.win .sh,.win .si,.win .sx{color:#2f7a2f}
+.win .c,.win .c1,.win .cm,.win .ch,.win .cs,.win .cp{color:#7b8794;font-style:italic}
+.win .m,.win .mi,.win .mf,.win .mh,.win .mo,.win .il{color:#9a6a00}
+.win .nf,.win .fm,.win .nb,.win .bp{color:#7a3fb0}
+.win .nc,.win .nn{color:#0b7285}
+.win .nv,.win .na,.win .nt{color:#1d5f8a}
+.win-tabs{display:flex;align-self:stretch;overflow-x:auto;scrollbar-width:none;min-width:0;gap:2px}
 .win-tabs::-webkit-scrollbar{display:none}
-.win-tab{font:inherit;font-family:var(--mono);font-size:.78rem;color:#6e8c91;background:transparent;
-border:0;border-right:1px solid #1f2933;padding:0 .75rem;cursor:pointer;white-space:nowrap}
-.win-tab:first-child{border-left:1px solid #1f2933}
-.win-tab:hover{color:#e6edf3}
-.win-tab[aria-selected=true]{background:#080c13;color:#e6edf3;box-shadow:inset 0 2px 0 #3ab593}
+.win-tab{font:600 14px var(--sans);color:var(--dim);background:transparent;border:0;
+border-bottom:2px solid transparent;padding:0 .8rem;cursor:pointer;white-space:nowrap}
+.win-tab:hover{color:var(--ink)}
+.win-tab[aria-selected=true]{color:var(--ink);border-bottom-color:var(--brand)}
 .win-tabbed.js .win-title{display:none}
 .win-panel{padding-top:.9rem}
-.win-panel+.win-panel{border-top:1px solid #1f2933}
+.win-panel+.win-panel{border-top:1px solid var(--line)}
 .win-tabbed.js .win-panel+.win-panel{border-top:0}
 .win-panel[hidden]{display:none}
-.win-panel p{margin:0 1.15rem;color:#9aa7b0;font-size:.93rem;line-height:1.55}
-.win-panel p strong{color:#e6edf3}
-.win-panel p code{background:#141a21;color:#d4d4d4}
-.win-panel pre{padding-top:.75rem}
+.win-panel p{margin:0 1rem;color:var(--dim);font-size:.93rem}
+.win-panel pre{padding-top:.6rem}
 """
 
 # Code blocks are drawn as windows, the way the demo GIF on the Sandbox page draws its terminal: a bar
@@ -350,7 +356,8 @@ def beacon(token: str) -> str:
 
 
 def render(
-    md_path: pathlib.Path, title: str, nav: str, token: str = "", page: str = "", source: str = ""
+    md_path: pathlib.Path, title: str, nav: str, token: str = "", page: str = "", source: str = "",
+    side: str = "",
 ) -> str:
     """One guide page. `page` is its file name under /guide/ and `source` the repo-relative path its
     "this page on GitHub" link names; both default to what `md_path` says, which is wrong only for a
@@ -395,6 +402,12 @@ def render(
         desc = desc[:157].rsplit(" ", 1)[0].rstrip(",;:") + "…"
     desc = html.escape(desc, quote=True)
     src_kind = "tree" if src_rel.endswith("/") else "blob"
+    # "On this page": the page's own h2 and h3, by the ids the toc extension gave them.
+    heads = re.findall(r'<h([23]) id="([^"]+)">(.*?)</h\1>', body, re.S)
+    toc = "".join(
+        f'<a class="l{lvl}" href="#{hid}">{re.sub(r"<[^>]+>", "", txt)}</a>' for lvl, hid, txt in heads
+    )
+    toc_html = f'<aside class="toc"><b>On this page</b>{toc}</aside>' if toc else '<aside class="toc"></aside>'
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -404,7 +417,7 @@ def render(
 <meta name="description" content="{desc}">
 <link rel="canonical" href="{SITE}{BASE}/{page}">
 <meta name="robots" content="index, follow, max-snippet:-1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="light">
 <link rel="icon" href="/img/kern-icon.png">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="kern">
@@ -416,22 +429,25 @@ def render(
 </head>
 <body>
 <header>
-  <div class="wrap">
-    <a class="logo" href="/" aria-label="kern">
-      <img class="light" src="/img/kern-logo.png" alt="kern" width="876" height="342">
-      <img class="dark"  src="/img/kern-logo-dark.png" alt="kern" width="876" height="342">
-    </a>
+  <div class="in">
+    <a class="logo" href="/" aria-label="kern"><img src="/img/kern-logo.png" alt="kern" width="876" height="342"></a>
     <nav>{nav}</nav>
   </div>
 </header>
+<div class="layout">
+<aside class="side">{side}</aside>
+<div class="pagebody">
 <!--email_off--><main>
 {body}
-</main><!--/email_off-->
 <footer>
 <a href="{SITE}/">getkern.dev</a> &middot;
 <a href="{REPO}/{src_kind}/main/{src_rel.rstrip("/")}">this page on GitHub</a> &middot;
 <a href="{REPO}">source</a>
 </footer>
+</main><!--/email_off-->
+{toc_html}
+</div>
+</div>
 <script>
 // THE COMMAND IS THE FIRST THING A READER DOES WITH THIS PAGE, and until 2026-09-26 the only way to
 // take it was to select it by hand: the home page had a copy button and the guide did not. The
@@ -539,12 +555,13 @@ def main(argv: list[str]) -> int:
     # it change every time"): the same links in the same order, by absolute address so each works from
     # any page; the page you are on is marked. The home writes the same list (index.html's <nav>).
     SITE_NAV = [
-        ("Install", "/guide/install.html", "INSTALL.md"),
+        ("Guides", "/guide/", "_INDEX"),
+        ("Reference", "/guide/cli.html", "CLI.md"),
         ("Browser", "/guide/browser.html", "BROWSER.md"),
         ("Sandbox", "/guide/sandbox.html", "SANDBOX.md"),
         ("MCP", "/guide/mcp.html", "MCP.md"),
-        ("Config", "/guide/config.html", "CONFIG.md"),
-        ("Benchmarks", "/#benchmarks", None),
+        ("Benchmarks", "/guide/benchmarks.html", "BENCHMARKS.md"),
+        ("Releases", f"{REPO}/releases", None),
         ("FAQ", "/guide/faq.html", "FAQ.md"),
     ]
 
@@ -557,6 +574,29 @@ def main(argv: list[str]) -> int:
         out_links.append(f'<a class="gh" href="{REPO}">{GH_MARK}GitHub</a>')
         return " ".join(out_links)
 
+    # THE SIDEBAR, every guide page in three groups, the page you are on marked.
+    SIDE = [
+        ("Quick start", [("_INDEX", "Overview"), ("INSTALL.md", "Install"), ("BROWSER.md", "Kern Browser"),
+                   ("SANDBOX.md", "Kern Sandbox"), ("MCP.md", "MCP")]),
+        ("Reference", [("CLI.md", "CLI: every command"), ("CONFIG.md", "Configuration (kern.toml)"),
+                       ("RESOURCES.md", "Resources"), ("EGRESS.md", "Egress"),
+                       ("DOCKER-COMPAT.md", "Docker compatibility")]),
+        ("Concepts", [("ARCHITECTURE.md", "Architecture"), ("THREAT_MODEL.md", "Threat model"),
+                      ("BENCHMARKS.md", "Benchmarks")]),
+        ("Help", [("FAQ.md", "FAQ"), ("ROADMAP.md", "Roadmap")]),
+    ]
+
+    def build_side(current: str) -> str:
+        parts = []
+        for group, items in SIDE:
+            links = []
+            for md, label in items:
+                href = f"{BASE}/" if md == "_INDEX" else f"{BASE}/{out_name(md)}"
+                here = ' class="here" aria-current="page"' if md == current else ""
+                links.append(f'<a href="{href}"{here}>{label}</a>')
+            parts.append(f'<details open><summary>{group}</summary><div class="grp">{"".join(links)}</div></details>')
+        return "".join(parts)
+
     written = []
     for md, title in PAGES:
         src = repo / SOURCE.get(md, "docs/" + md)
@@ -564,7 +604,7 @@ def main(argv: list[str]) -> int:
             print(f"MISSING: docs/{md}", file=sys.stderr)
             return 1
         (out / out_name(md)).write_text(
-            localize_images(render(src, title, build_nav(md), token, out_name(md)), out),
+            localize_images(render(src, title, build_nav(md), token, out_name(md), side=build_side(md)), out),
             encoding="utf-8",
         )
         written.append(out_name(md))
@@ -574,14 +614,20 @@ def main(argv: list[str]) -> int:
     # trimming the URL, which is what a reader does to look for the contents, hit nginx refusing to
     # list a directory. Built from PAGES through the same `render` as everything else, so a page
     # added there cannot go missing from here and the index cannot drift into its own style.
-    body = "# kern guide\n\nInstalling, configuring and understanding kern.\n\n" + "\n".join(
-        # The MARKDOWN name, not the html one: `rewrite_links` maps a sibling `.md` to its rendered
-        # page and sends everything else to GitHub, so linking `install.html` here fell through to
-        # the repo branch and the index pointed at eight files that do not exist there. Caught by
-        # reading the SERVED page, not the generator.
-        f"- [{title}]({md})" for md, title in PAGES
-    ) + (
-        "\n\nThese pages are rendered from `docs/` in the "
+    # The index is the sidebar, written out: each group with its pages and their titles.
+    titles = dict(PAGES)
+    body = (
+        "# kern documentation\n\n"
+        "kern runs your images as containers and your agents' code in sandboxes, with no daemon and "
+        "no root, on Linux, Windows (WSL2) and macOS. Start with the install, then the part you came "
+        "for; the reference has every command as `kern --help` lists it.\n\n"
+    )
+    for group, items in SIDE:
+        rows = [f"- [{titles[md]}]({md})" for md, _ in items if md in titles]
+        if rows:
+            body += f"## {group}\n\n" + "\n".join(rows) + "\n\n"
+    body += (
+        "These pages are rendered from `docs/` in the "
         "[repository](https://github.com/getkern/kern), which is where the same material lives.\n"
     )
     tmp = out / "_index.md"
@@ -590,8 +636,8 @@ def main(argv: list[str]) -> int:
     # named itself `-index.html` in its canonical link and sent "this page on GitHub" to a
     # `docs/_index.md` that does not exist, two 404s measured on the served page.
     (out / "index.html").write_text(
-        render(tmp, "kern guide: installing and configuring kern", build_nav(), token,
-               page="index.html", source="docs/"),
+        render(tmp, "kern documentation", build_nav("_INDEX"), token,
+               page="index.html", source="docs/", side=build_side("_INDEX")),
         encoding="utf-8",
     )
     tmp.unlink()
