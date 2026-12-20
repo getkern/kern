@@ -4,7 +4,7 @@
 
 <a href="https://getkern.dev/img/kern-browser-tour-v5-540.mp4"><img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-tour-v9.gif" width="880" alt="A real run of Kern Browser 0.63.7: in one window, the isolated browser and the chat on the right. The AI (Claude Code) guesses Times Square on WorldGuessr, draws a clock with the time in Rome on Excalidraw, plays checkers and finds a flight from Rome to Paris."></a>
 
-<sub>A real run of Kern Browser 0.63.7 in one take, with Claude Code (Opus 5.5) and a Claude plan. This preview is sped up; click it for the whole tour (6.4 min, MP4, with sound): the chat island, Wikipedia, solitaire, sudoku, checkers, a piano, a drum beat, a drawing and a flight search.</sub>
+<sub>A real run of Kern Browser 0.63.7, with Claude Code (Opus 5.5) and a Claude plan. This preview is sped up; click it for the whole tour (6.4 min, MP4, with sound).</sub>
 
 ```sh
 curl -fsSL https://getkern.dev/install.sh | sh
@@ -39,9 +39,9 @@ Mac it runs in kern's VM, and on Windows in kern's WSL distro, which kern.exe ke
 folder's path shows that one folder to it, read-only, as `/tmp/Kern Browser`, to open a file put there
 or to give it to a site that asks for one.
 
-<img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-tasks-v2.png" width="880" alt="Six tasks of the tour, each with the chat island on the right: Wikipedia, solitaire, sudoku, checkers, a drawing of a house and a sun, a flight from Rome to Paris.">
+<img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-tasks-v4.png" width="880" alt="Six tasks, each with the chat on the right: WorldGuessr (Times Square, correct), a clock with the time in Rome on Excalidraw, Alan Turing on Wikipedia, checkers, a drawing of a house and a sun, a flight from Rome to Paris.">
 
-<img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-mac.png" width="880" alt="Kern Browser on a Mac, in a window of its own with the Mac's menu bar and Dock: the AI (Claude Code, Opus 5.5) plays Ode to Joy on a virtual piano while the chat island lists its steps.">
+<img src="https://raw.githubusercontent.com/getkern/kern/main/assets/kern-browser-mac-v2.png" width="880" alt="Kern Browser on a Mac, in a window of its own with the Mac's menu bar and Dock: the AI (Claude Code, Opus 5.5) plays checkers against the computer, step by step in the chat.">
 
 <sub>On a Mac, in a window of its own: [a few of the tasks on a Mac](https://getkern.dev/img/kern-browser-mac-v2.mp4) (1 min, sped up).</sub>
 

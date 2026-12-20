@@ -29,7 +29,7 @@
 
 </div>
 
-<sub>**A real run of Kern Browser 0.63.7, in one take:** you type what you want, the AI does it in the isolated browser, and the chat floats on the right (the island). the island moved, resized, docked and hidden, Wikipedia, solitaire, sudoku, checkers, a piano, a drum beat, a drawing and a flight search. This preview is sped up; click it for the whole tour (6.4 min, MP4, with sound), where long tasks are sped up 2-3x and say so on screen and the voice is the AI's own commentary.</sub>
+<sub>**A real run of Kern Browser 0.63.7:** you type what you want, the AI does it in the isolated browser, with the chat on the right. This preview is sped up; click it for the whole tour (6.4 min, MP4, with sound), with the AI's own voice commenting.</sub>
 
 <div align="left">
 
@@ -284,10 +284,10 @@ kern browser
 browser, with a chat beside it. Browse it yourself, or type or say what you want: the AI you choose
 clicks, types and reads in that browser, step by step in the chat, and you can take over with a click.
 
-<p align="center"><img src="assets/kern-browser-tasks-v2.png" width="880" alt="Six tasks of the tour, each with the chat island on the right: Wikipedia, solitaire, sudoku, checkers, a drawing of a house and a sun, a flight from Rome to Paris."><br>
-<sub>What the AI did in the tour: a fact on Wikipedia, solitaire, sudoku, checkers, a drawing and a flight search.</sub></p>
+<p align="center"><img src="assets/kern-browser-tasks-v4.png" width="880" alt="Six tasks, each with the chat on the right: WorldGuessr (Times Square, correct), a clock with the time in Rome on Excalidraw, Alan Turing on Wikipedia, checkers, a drawing of a house and a sun, a flight from Rome to Paris."><br>
+<sub>What the AI did: guessed a place on WorldGuessr, drew a clock with the time in Rome, found a fact on Wikipedia, played checkers, drew a house and searched for a flight.</sub></p>
 
-<p align="center"><img src="assets/kern-browser-mac.png" width="720" alt="Kern Browser on a Mac, in a window of its own with the Mac's menu bar and Dock: the AI (Claude Code, Opus 5.5) plays Ode to Joy on a virtual piano while the chat island lists its steps."><br>
+<p align="center"><img src="assets/kern-browser-mac-v2.png" width="720" alt="Kern Browser on a Mac, in a window of its own with the Mac's menu bar and Dock: the AI (Claude Code, Opus 5.5) plays checkers against the computer, step by step in the chat."><br>
 <sub>On a Mac it opens in a window of its own: <a href="assets/kern-browser-mac.mp4">watch it</a> (1 min).</sub></p>
 
 - **Any AI**: Claude Code with your Claude plan, Claude, OpenAI, Gemini, OpenRouter or Z.ai with your
