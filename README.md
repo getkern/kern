@@ -22,6 +22,8 @@
 
 <sub>**0 RAM at rest** · no daemon, no socket, nothing to start · one static binary</sub>
 
+<sub>**Cloud**: kern on our servers, at [kern.run](https://kern.run) (early access, invite only)</sub>
+
 </div>
 
 ## Install and quickstart
