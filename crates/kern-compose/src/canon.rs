@@ -1170,229 +1170,6 @@ pub fn emit(root: &Out) -> String {
     e.out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn s(v: &str) -> Out {
-        Out::str(v)
-    }
-
-    /// ONE MOUNT PER TARGET, the last written at the first's position (Compose 5.0.2 prints
-    /// `["./a:/data", "/c:/other", "./b:/data:ro"]` as `./b` on `/data`, then `/c`); a different
-    /// target is kept, the control that only a repeated target collapses.
-    #[test]
-    fn a_repeated_volume_target_keeps_the_last_mount_at_the_first_position() {
-        let env = |_: &str| None;
-        let env_file = |_: &std::path::Path| Ok(Vec::new());
-        let inp = ProjectInput {
-            name: "p",
-            dir: std::path::Path::new("/p"),
-            profiles: &[],
-            env: &env,
-            env_file: &env_file,
-            json: false,
-            prune: true,
-        };
-        let items: Vec<Val> = ["./a:/data", "/c:/other", "./b:/data:ro"]
-            .iter()
-            .map(|t| Val::Scalar((*t).to_string(), true))
-            .collect();
-        let Out::Seq(got) = volumes(&items, &inp) else {
-            panic!("a sequence");
-        };
-        let field = |o: &Out, k: &str| match out_get(o, k) {
-            Some(Out::Str(v)) => v.clone(),
-            _ => String::new(),
-        };
-        let pairs: Vec<(String, String)> = got
-            .iter()
-            .map(|o| (field(o, "source"), field(o, "target")))
-            .collect();
-        assert_eq!(
-            pairs,
-            [
-                ("/p/b".to_string(), "/data".to_string()),
-                ("/c".to_string(), "/other".to_string())
-            ]
-        );
-    }
-
-    /// THE SCALAR STYLES DOCKER PRINTED, one per rule. Measured with `docker compose config` on
-    /// Compose 5.3.1 (an `environment:` of quoted values, keys sorted as Go sorts a map).
-    #[test]
-    fn scalars_are_quoted_and_folded_as_docker_prints_them() {
-        let env = go_map(vec![
-            ("BOOL".into(), s("true")),
-            ("COLON".into(), s("a: b")),
-            ("DASH".into(), s("-x")),
-            ("FLOAT".into(), s("1.5")),
-            ("HASH".into(), s("a #b")),
-            ("HEX".into(), s("0x1F")),
-            ("LEAD".into(), s(" leading")),
-            (
-                "LONG".into(),
-                s("a very long value that will certainly exceed the eighty column limit of the emitter for sure yes"),
-            ),
-            ("MULTI".into(), s("line one\nline two\n")),
-            ("NULLS".into(), s("null")),
-            ("NUM".into(), s("0755")),
-            ("QMARK".into(), s("?x")),
-            ("STAR".into(), s("*star")),
-            ("TAB".into(), s("a\tb")),
-            ("TILDE".into(), s("~")),
-            ("UNICODE".into(), s("café")),
-            ("Y".into(), s("yes")),
-        ]);
-        let doc = Out::Map(vec![(
-            "services".into(),
-            Out::Map(vec![(
-                "a".into(),
-                Out::Map(vec![("environment".into(), env)]),
-            )]),
-        )]);
-        let want = "services:
-  a:
-    environment:
-      BOOL: \"true\"
-      COLON: 'a: b'
-      DASH: -x
-      FLOAT: \"1.5\"
-      HASH: 'a #b'
-      HEX: \"0x1F\"
-      LEAD: ' leading'
-      LONG: a very long value that will certainly exceed the eighty column limit of
-        the emitter for sure yes
-      MULTI: |
-        line one
-        line two
-      NULLS: \"null\"
-      NUM: \"0755\"
-      QMARK: ?x
-      STAR: '*star'
-      TAB: \"a\\tb\"
-      TILDE: \"~\"
-      UNICODE: café
-      'Y': 'yes'
-";
-        assert_eq!(emit(&doc), want);
-    }
-
-    /// SEQUENCES INDENT UNDER THEIR KEY, a mapping item starts on the dash's line, empty
-    /// collections are flow, numbers and null are plain. From Docker's output for a port, a
-    /// volume and a network.
-    #[test]
-    fn collections_are_laid_out_as_docker_prints_them() {
-        let doc = Out::Map(vec![(
-            "web".into(),
-            Out::Map(vec![
-                (
-                    "ports".into(),
-                    Out::Seq(vec![Out::Map(vec![
-                        ("mode".into(), s("ingress")),
-                        ("target".into(), Out::Int(80)),
-                        ("published".into(), s("8080")),
-                    ])]),
-                ),
-                (
-                    "volumes".into(),
-                    Out::Seq(vec![Out::Map(vec![
-                        ("type".into(), s("volume")),
-                        ("volume".into(), Out::Map(vec![])),
-                    ])]),
-                ),
-                (
-                    "networks".into(),
-                    go_map(vec![("default".into(), Out::Null)]),
-                ),
-                ("command".into(), Out::Seq(vec![])),
-                ("cpus".into(), Out::Float("1.5".into())),
-            ]),
-        )]);
-        let want = "web:
-  ports:
-    - mode: ingress
-      target: 80
-      published: \"8080\"
-  volumes:
-    - type: volume
-      volume: {}
-  networks:
-    default: null
-  command: []
-  cpus: 1.5
-";
-        assert_eq!(emit(&doc), want);
-    }
-
-    #[test]
-    fn plain_scalars_type_as_go_yaml_types_them() {
-        assert_eq!(resolve("1"), Typed::Int(1));
-        assert_eq!(resolve("0755"), Typed::Int(493));
-        assert_eq!(resolve("0x1F"), Typed::Int(31));
-        assert_eq!(resolve("1.5"), Typed::Float(1.5));
-        assert_eq!(resolve("yes"), Typed::Str("yes".into()));
-        assert_eq!(resolve("true"), Typed::Bool(true));
-        assert_eq!(resolve("~"), Typed::Null);
-        assert_eq!(
-            resolve("2024-01-02"),
-            Typed::Time("2024-01-02 00:00:00 +0000 UTC".into())
-        );
-        assert_eq!(resolve("1000:1000"), Typed::Str("1000:1000".into()));
-        assert!(!is_base60_float("1000:1000"));
-        assert!(is_base60_float("1:20"));
-        assert_eq!(go_format_float(0.5, 32), "0.5");
-        assert_eq!(go_format_float(1.5, 64), "1.5");
-        assert_eq!(go_format_float(2.0, 32), "2");
-        assert_eq!(go_format_float(1_000_000.0, 64), "1e+06");
-        assert_eq!(go_format_float(123_456.0, 64), "123456");
-        assert_eq!(go_format_float(0.0001, 64), "0.0001");
-        assert_eq!(go_format_float(0.00001, 64), "1e-05");
-    }
-
-    #[test]
-    fn flow_collections_read_back() {
-        assert_eq!(
-            Val::from_flow(r#"["CMD", "true"]"#),
-            Val::Seq(vec![
-                Val::Scalar("CMD".into(), true),
-                Val::Scalar("true".into(), true)
-            ])
-        );
-        assert_eq!(
-            Val::from_flow("{driver: nvidia, count: 1, capabilities: [gpu]}"),
-            Val::Map(vec![
-                ("driver".into(), Val::Scalar("nvidia".into(), false)),
-                ("count".into(), Val::Scalar("1".into(), false)),
-                (
-                    "capabilities".into(),
-                    Val::Seq(vec![Val::Scalar("gpu".into(), false)])
-                ),
-            ])
-        );
-        assert_eq!(
-            Val::from_flow("http://x:8080/y"),
-            Val::Scalar("http://x:8080/y".into(), false)
-        );
-    }
-
-    /// Past the depth the reader stops and CONSUMES the input: the item loop used to face the same
-    /// `[` forever and push a Null each turn, until the allocator gave up.
-    #[test]
-    fn a_flow_value_past_the_depth_ends() {
-        let n = FLOW_MAX_DEPTH + 10;
-        let raw = "[".repeat(n) + &"]".repeat(n);
-        let mut v = Val::from_flow(&raw);
-        let mut levels = 0;
-        while let Val::Seq(mut items) = v {
-            assert!(items.len() <= 1, "level {levels} has {} items", items.len());
-            levels += 1;
-            v = items.pop().unwrap_or(Val::Null);
-        }
-        assert!(levels <= FLOW_MAX_DEPTH + 1, "{levels}");
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // The project: compose-go's normalisation, field by field.
 // ---------------------------------------------------------------------------------------------
@@ -3867,4 +3644,227 @@ pub fn select_services(project: Out, wanted: &[String]) -> Result<Out, String> {
             })
             .collect(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &str) -> Out {
+        Out::str(v)
+    }
+
+    /// ONE MOUNT PER TARGET, the last written at the first's position (Compose 5.0.2 prints
+    /// `["./a:/data", "/c:/other", "./b:/data:ro"]` as `./b` on `/data`, then `/c`); a different
+    /// target is kept, the control that only a repeated target collapses.
+    #[test]
+    fn a_repeated_volume_target_keeps_the_last_mount_at_the_first_position() {
+        let env = |_: &str| None;
+        let env_file = |_: &std::path::Path| Ok(Vec::new());
+        let inp = ProjectInput {
+            name: "p",
+            dir: std::path::Path::new("/p"),
+            profiles: &[],
+            env: &env,
+            env_file: &env_file,
+            json: false,
+            prune: true,
+        };
+        let items: Vec<Val> = ["./a:/data", "/c:/other", "./b:/data:ro"]
+            .iter()
+            .map(|t| Val::Scalar((*t).to_string(), true))
+            .collect();
+        let Out::Seq(got) = volumes(&items, &inp) else {
+            panic!("a sequence");
+        };
+        let field = |o: &Out, k: &str| match out_get(o, k) {
+            Some(Out::Str(v)) => v.clone(),
+            _ => String::new(),
+        };
+        let pairs: Vec<(String, String)> = got
+            .iter()
+            .map(|o| (field(o, "source"), field(o, "target")))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                ("/p/b".to_string(), "/data".to_string()),
+                ("/c".to_string(), "/other".to_string())
+            ]
+        );
+    }
+
+    /// THE SCALAR STYLES DOCKER PRINTED, one per rule. Measured with `docker compose config` on
+    /// Compose 5.3.1 (an `environment:` of quoted values, keys sorted as Go sorts a map).
+    #[test]
+    fn scalars_are_quoted_and_folded_as_docker_prints_them() {
+        let env = go_map(vec![
+            ("BOOL".into(), s("true")),
+            ("COLON".into(), s("a: b")),
+            ("DASH".into(), s("-x")),
+            ("FLOAT".into(), s("1.5")),
+            ("HASH".into(), s("a #b")),
+            ("HEX".into(), s("0x1F")),
+            ("LEAD".into(), s(" leading")),
+            (
+                "LONG".into(),
+                s("a very long value that will certainly exceed the eighty column limit of the emitter for sure yes"),
+            ),
+            ("MULTI".into(), s("line one\nline two\n")),
+            ("NULLS".into(), s("null")),
+            ("NUM".into(), s("0755")),
+            ("QMARK".into(), s("?x")),
+            ("STAR".into(), s("*star")),
+            ("TAB".into(), s("a\tb")),
+            ("TILDE".into(), s("~")),
+            ("UNICODE".into(), s("café")),
+            ("Y".into(), s("yes")),
+        ]);
+        let doc = Out::Map(vec![(
+            "services".into(),
+            Out::Map(vec![(
+                "a".into(),
+                Out::Map(vec![("environment".into(), env)]),
+            )]),
+        )]);
+        let want = "services:
+  a:
+    environment:
+      BOOL: \"true\"
+      COLON: 'a: b'
+      DASH: -x
+      FLOAT: \"1.5\"
+      HASH: 'a #b'
+      HEX: \"0x1F\"
+      LEAD: ' leading'
+      LONG: a very long value that will certainly exceed the eighty column limit of
+        the emitter for sure yes
+      MULTI: |
+        line one
+        line two
+      NULLS: \"null\"
+      NUM: \"0755\"
+      QMARK: ?x
+      STAR: '*star'
+      TAB: \"a\\tb\"
+      TILDE: \"~\"
+      UNICODE: café
+      'Y': 'yes'
+";
+        assert_eq!(emit(&doc), want);
+    }
+
+    /// SEQUENCES INDENT UNDER THEIR KEY, a mapping item starts on the dash's line, empty
+    /// collections are flow, numbers and null are plain. From Docker's output for a port, a
+    /// volume and a network.
+    #[test]
+    fn collections_are_laid_out_as_docker_prints_them() {
+        let doc = Out::Map(vec![(
+            "web".into(),
+            Out::Map(vec![
+                (
+                    "ports".into(),
+                    Out::Seq(vec![Out::Map(vec![
+                        ("mode".into(), s("ingress")),
+                        ("target".into(), Out::Int(80)),
+                        ("published".into(), s("8080")),
+                    ])]),
+                ),
+                (
+                    "volumes".into(),
+                    Out::Seq(vec![Out::Map(vec![
+                        ("type".into(), s("volume")),
+                        ("volume".into(), Out::Map(vec![])),
+                    ])]),
+                ),
+                (
+                    "networks".into(),
+                    go_map(vec![("default".into(), Out::Null)]),
+                ),
+                ("command".into(), Out::Seq(vec![])),
+                ("cpus".into(), Out::Float("1.5".into())),
+            ]),
+        )]);
+        let want = "web:
+  ports:
+    - mode: ingress
+      target: 80
+      published: \"8080\"
+  volumes:
+    - type: volume
+      volume: {}
+  networks:
+    default: null
+  command: []
+  cpus: 1.5
+";
+        assert_eq!(emit(&doc), want);
+    }
+
+    #[test]
+    fn plain_scalars_type_as_go_yaml_types_them() {
+        assert_eq!(resolve("1"), Typed::Int(1));
+        assert_eq!(resolve("0755"), Typed::Int(493));
+        assert_eq!(resolve("0x1F"), Typed::Int(31));
+        assert_eq!(resolve("1.5"), Typed::Float(1.5));
+        assert_eq!(resolve("yes"), Typed::Str("yes".into()));
+        assert_eq!(resolve("true"), Typed::Bool(true));
+        assert_eq!(resolve("~"), Typed::Null);
+        assert_eq!(
+            resolve("2024-01-02"),
+            Typed::Time("2024-01-02 00:00:00 +0000 UTC".into())
+        );
+        assert_eq!(resolve("1000:1000"), Typed::Str("1000:1000".into()));
+        assert!(!is_base60_float("1000:1000"));
+        assert!(is_base60_float("1:20"));
+        assert_eq!(go_format_float(0.5, 32), "0.5");
+        assert_eq!(go_format_float(1.5, 64), "1.5");
+        assert_eq!(go_format_float(2.0, 32), "2");
+        assert_eq!(go_format_float(1_000_000.0, 64), "1e+06");
+        assert_eq!(go_format_float(123_456.0, 64), "123456");
+        assert_eq!(go_format_float(0.0001, 64), "0.0001");
+        assert_eq!(go_format_float(0.00001, 64), "1e-05");
+    }
+
+    #[test]
+    fn flow_collections_read_back() {
+        assert_eq!(
+            Val::from_flow(r#"["CMD", "true"]"#),
+            Val::Seq(vec![
+                Val::Scalar("CMD".into(), true),
+                Val::Scalar("true".into(), true)
+            ])
+        );
+        assert_eq!(
+            Val::from_flow("{driver: nvidia, count: 1, capabilities: [gpu]}"),
+            Val::Map(vec![
+                ("driver".into(), Val::Scalar("nvidia".into(), false)),
+                ("count".into(), Val::Scalar("1".into(), false)),
+                (
+                    "capabilities".into(),
+                    Val::Seq(vec![Val::Scalar("gpu".into(), false)])
+                ),
+            ])
+        );
+        assert_eq!(
+            Val::from_flow("http://x:8080/y"),
+            Val::Scalar("http://x:8080/y".into(), false)
+        );
+    }
+
+    /// Past the depth the reader stops and CONSUMES the input: the item loop used to face the same
+    /// `[` forever and push a Null each turn, until the allocator gave up.
+    #[test]
+    fn a_flow_value_past_the_depth_ends() {
+        let n = FLOW_MAX_DEPTH + 10;
+        let raw = "[".repeat(n) + &"]".repeat(n);
+        let mut v = Val::from_flow(&raw);
+        let mut levels = 0;
+        while let Val::Seq(mut items) = v {
+            assert!(items.len() <= 1, "level {levels} has {} items", items.len());
+            levels += 1;
+            v = items.pop().unwrap_or(Val::Null);
+        }
+        assert!(levels <= FLOW_MAX_DEPTH + 1, "{levels}");
+    }
 }

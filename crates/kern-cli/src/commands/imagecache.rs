@@ -2751,7 +2751,7 @@ pub(crate) fn chain_resolve(chain: &[String], rel: &str) -> String {
                     .filter(|s| !s.is_empty() && *s != ".")
                     .map(str::to_string)
                     .collect();
-                next.extend(pending.drain(..));
+                next.append(&mut pending);
                 pending = next;
             }
             _ => out.push(part),
