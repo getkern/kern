@@ -9,41 +9,6 @@
 [![npm](https://img.shields.io/npm/v/kern-sandbox?label=npm%20kern-sandbox&color=blue)](https://www.npmjs.com/package/kern-sandbox)
 [![Runs on](https://img.shields.io/badge/runs%20on-Linux%20%C2%B7%20Windows%20via%20WSL2%20%C2%B7%20macOS%20via%20a%20Linux%20VM-informational.svg)](docs/INSTALL.md)
 
-## New: Kern Browser, a sandbox for the web
-
-**A browser in a sandbox, for you and for the AI you choose.** Like OpenAI's Skydive, but for the web and in a sandbox: **talk to it and it talks back**, or type, and the AI you choose works in an isolated browser instead of on your computer. Runs on Linux, Windows and macOS, with local models on your own GPU, in eight languages.
-
-<a href="https://getkern.dev/img/kern-browser-highlights-v2.mp4"><img src="assets/kern-browser-tour-v9.gif" width="880" alt="A real run of Kern Browser 0.63.7: in one window, the isolated browser and the chat on the right. The AI (Claude Code) guesses Times Square on WorldGuessr, draws a clock with the time in Rome on Excalidraw, plays checkers and finds a flight from Rome to Paris."></a>
-<br><b>▶ <a href="https://getkern.dev/img/kern-browser-highlights-v2.mp4">Watch it in HD</a></b> (33 s, with sound)<br><sub>A real run of Kern Browser 0.63.7: you type or say what you want, the AI does it in the isolated browser, with the chat on the right.</sub>
-
-**Any AI, local or in the cloud**: Claude Code with your Claude plan (no key), Claude, OpenAI, Gemini, OpenRouter or Z.ai with your key, or a model on your own GPU. This tour uses Claude Code (Opus 5.5).
-
-<div align="left">
-
-**How it works**
-
-1. `kern browser` opens one window: Chromium in a kern container, kept apart from your files and your own browser, with a chat beside it.
-2. **Say or type what you want.** The AI you chose clicks, types and reads in that browser, every step shown in the chat, and it can read its answers aloud. Take over with a click at any time.
-3. **Close the window and it is all gone**: every start is a new session on a blank page.
-
-**Quick start** (Linux, macOS, Windows with WSL2):
-
-```sh
-curl -fsSL https://getkern.dev/install.sh | sh
-```
-
-```sh
-kern browser
-```
-
-On Windows, install with `irm https://getkern.dev/install.ps1 | iex` in PowerShell. The first start downloads the browser image once (about 293 MB) and shows its progress; pick the AI in the window's Settings.
-
-**For your own agent**: `kern browser web --desktop` starts the same isolated browser without the chat and prints a DevTools (CDP) address for Claude Code or Codex through Playwright MCP, Playwright, Puppeteer or your own code, plus a live view to watch it or take over. See [Kern Browser for your agent](#2-kern-browser-for-your-agent).
-
-</div>
-
----
-
 **kern:** fast, rootless container runtime and sandbox with MCP, no daemon and full NVIDIA GPU support. Runs untrusted code and AI agent tool calls under kernel-enforced isolation.
 
 
@@ -58,6 +23,11 @@ On Windows, install with `irm https://getkern.dev/install.ps1 | iex` in PowerShe
 <sub>**0 RAM at rest** · no daemon, no socket, nothing to start · one static binary</sub>
 
 </div>
+
+**Kern Browser** (new in 0.63.7): a browser in a sandbox for you and the AI you choose. Type or talk, and the AI works in an isolated browser instead of on your computer; close the window and it is all gone. Any AI, local or in the cloud. Start it with `kern browser`, see [Kern Browser](#kern-browser-a-browser-for-ai-agents-in-a-kern-container-with-a-live-view).
+
+<a href="https://getkern.dev/img/kern-browser-highlights-v2.mp4"><img src="assets/kern-browser-tour-v9.gif" width="420" alt="A real run of Kern Browser 0.63.7: in one window, the isolated browser and the chat on the right. The AI (Claude Code) guesses Times Square on WorldGuessr, draws a clock with the time in Rome on Excalidraw, plays checkers and finds a flight from Rome to Paris."></a><br>
+<sub><a href="https://getkern.dev/img/kern-browser-highlights-v2.mp4">Watch it in HD</a> (33 s, with sound)</sub>
 
 ## Install and quickstart
 
