@@ -24,11 +24,6 @@
 
 </div>
 
-**Kern Browser** (new in 0.63.7): a browser in a sandbox for you and the AI you choose. Type or talk, and the AI works in an isolated browser instead of on your computer; close the window and it is all gone. Any AI, local or in the cloud. Start it with `kern browser`, see [Kern Browser](#kern-browser).
-
-<a href="https://getkern.dev/img/kern-browser-highlights-v2.mp4"><img src="assets/kern-browser-tour-v9.gif" width="420" alt="A real run of Kern Browser 0.63.7: in one window, the isolated browser and the chat on the right. The AI (Claude Code) guesses Times Square on WorldGuessr, draws a clock with the time in Rome on Excalidraw, plays checkers and finds a flight from Rome to Paris."></a><br>
-<sub><a href="https://getkern.dev/img/kern-browser-highlights-v2.mp4">Watch it in HD</a> (33 s, with sound)</sub>
-
 ## Install and quickstart
 
 <img src="assets/os/macos.svg" alt="macOS, in a Linux VM">
@@ -196,7 +191,7 @@ project root for Claude Code:
 
 Every option: [docs/MCP.md](docs/MCP.md).
 
-## Kern Browser
+## Kern Browser: a browser for AI agents, in a kern container, with a live view
 
 A Chromium in a kern container, kept apart from your files and your own browser. Use it yourself
 with the AI you choose, or give it to your own agent.
@@ -207,8 +202,8 @@ kern browser web --desktop   # for your agent: a DevTools (CDP) URL, plus a live
 kern browser rm web
 ```
 
-<a href="assets/kern-browser-clip-v2.gif"><img src="assets/kern-browser-clip-v2.gif" width="480" alt="A real run of Kern Browser 0.63.5, waits cut: a local model (Qwen2.5-7B, llama.cpp, no cloud LLM) drives Chromium in a kern container over CDP: Wikipedia, 2048 and a Klondike solitaire. On the left the live view, on the right the agent's log."></a><br>
-<sub>A local model (Qwen2.5-7B, llama.cpp) drives the browser over CDP, seen in the live view.</sub>
+<a href="https://getkern.dev/img/kern-browser-highlights-v2.mp4"><img src="assets/kern-browser-tour-v9.gif" width="480" alt="A real run of Kern Browser 0.63.7: in one window, the isolated browser and the chat on the right. The AI (Claude Code) guesses Times Square on WorldGuessr, draws a clock with the time in Rome on Excalidraw, plays checkers and finds a flight from Rome to Paris."></a><br>
+<sub>A real run of Kern Browser 0.63.7 with Claude Code: <a href="https://getkern.dev/img/kern-browser-highlights-v2.mp4">watch it in HD</a> (33 s, with sound).</sub>
 
 - **In the window**: Claude Code with your Claude plan, Claude, OpenAI, Gemini, OpenRouter or Z.ai
   with your key, or a model on your own GPU. Type or talk, in eight languages; a new session at each
