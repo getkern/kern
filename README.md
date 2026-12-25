@@ -22,7 +22,7 @@
 
 <sub>**0 RAM at rest** · no daemon, no socket, nothing to start · one static binary</sub>
 
-<sub>**Cloud**: kern on our servers, at [kern.run](https://kern.run) (early access, invite only)</sub>
+**[kern.run](https://kern.run): the same kern, run for you.** Agent sandboxes, compose stacks and a full Linux desktop for your agent, each in its own microVM, with the commands you already use. Early access, invite only: [request an invite](https://kern.run).
 
 </div>
 
