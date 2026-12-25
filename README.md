@@ -24,7 +24,7 @@
 
 </div>
 
-**Kern Browser** (new in 0.63.7): a browser in a sandbox for you and the AI you choose. Type or talk, and the AI works in an isolated browser instead of on your computer; close the window and it is all gone. Any AI, local or in the cloud. Start it with `kern browser`, see [Kern Browser](#kern-browser-a-browser-for-ai-agents-in-a-kern-container-with-a-live-view).
+**Kern Browser** (new in 0.63.7): a browser in a sandbox for you and the AI you choose. Type or talk, and the AI works in an isolated browser instead of on your computer; close the window and it is all gone. Any AI, local or in the cloud. Start it with `kern browser`, see [Kern Browser](#kern-browser).
 
 <a href="https://getkern.dev/img/kern-browser-highlights-v2.mp4"><img src="assets/kern-browser-tour-v9.gif" width="420" alt="A real run of Kern Browser 0.63.7: in one window, the isolated browser and the chat on the right. The AI (Claude Code) guesses Times Square on WorldGuessr, draws a clock with the time in Rome on Excalidraw, plays checkers and finds a flight from Rome to Paris."></a><br>
 <sub><a href="https://getkern.dev/img/kern-browser-highlights-v2.mp4">Watch it in HD</a> (33 s, with sound)</sub>
@@ -196,126 +196,36 @@ project root for Claude Code:
 
 Every option: [docs/MCP.md](docs/MCP.md).
 
-## Kern Browser: a browser for AI agents, in a kern container, with a live view
+## Kern Browser
 
-Your AI agent browses real websites, opening pages, clicking, filling in forms, logging in and
-reading what comes back, in a Chromium that runs in a kern container, isolated from your machine.
-The agent drives it over CDP (Playwright, Puppeteer, any CDP client); you watch it
-live, or take over, in a web page (noVNC) with `--desktop`.
-
-
-
-**Two ways to use it**
-
-| | `kern browser` | `kern browser NAME` |
-|---|---|---|
-| **What opens** | one window: the isolated browser and a chat | the isolated browser alone |
-| **Who drives it** | you, or the AI you pick in its Settings (Claude Code with your plan, a key, or a model on this computer) | your own agent or code, over CDP (Playwright MCP, Playwright, Puppeteer) |
-| **How you see it** | in its window, the chat floating on it | with `--desktop`: a page to watch it or take over |
-| **For** | browsing safely, and asking the AI to do things for you | agents, scripts, tests and CI |
-
-### 1. Kern Browser in one window: say what you want
+A Chromium in a kern container, kept apart from your files and your own browser. Use it yourself
+with the AI you choose, or give it to your own agent.
 
 ```sh
-kern browser
+kern browser                 # one window: the isolated browser and a chat
+kern browser web --desktop   # for your agent: a DevTools (CDP) URL, plus a live view
+kern browser rm web
 ```
 
-**What it does:** it opens Chromium in a kern container, kept apart from your files and your own
-browser, with a chat beside it. Browse it yourself, or type or say what you want: the AI you choose
-clicks, types and reads in that browser, step by step in the chat, and you can take over with a click.
+<a href="assets/kern-browser-clip-v2.gif"><img src="assets/kern-browser-clip-v2.gif" width="480" alt="A real run of Kern Browser 0.63.5, waits cut: a local model (Qwen2.5-7B, llama.cpp, no cloud LLM) drives Chromium in a kern container over CDP: Wikipedia, 2048 and a Klondike solitaire. On the left the live view, on the right the agent's log."></a><br>
+<sub>A local model (Qwen2.5-7B, llama.cpp) drives the browser over CDP, seen in the live view.</sub>
 
-<p align="center"><img src="assets/kern-browser-tasks-v4.png" width="880" alt="Six tasks, each with the chat on the right: WorldGuessr (Times Square, correct), a clock with the time in Rome on Excalidraw, Alan Turing on Wikipedia, checkers, a drawing of a house and a sun, a flight from Rome to Paris."><br>
-<sub>What the AI did: guessed a place on WorldGuessr, drew a clock with the time in Rome, found a fact on Wikipedia, played checkers, drew a house and searched for a flight.</sub></p>
-
-<p align="center"><img src="assets/kern-browser-mac-v2.png" width="720" alt="Kern Browser on a Mac, in a window of its own with the Mac's menu bar and Dock: the AI (Claude Code, Opus 5.5) plays checkers against the computer, step by step in the chat."><br>
-<sub>On a Mac it opens in a window of its own: <a href="assets/kern-browser-mac.mp4">watch it</a> (1 min).</sub></p>
-
-- **Any AI**: Claude Code with your Claude plan, Claude, OpenAI, Gemini, OpenRouter or Z.ai with your
-  key, or a model on your own GPU (Ollama, LM Studio, llama-server).
-- 🎙️ **Voice in and out**: speak instead of typing (push to talk or hands-free), and it reads its answers aloud, with a cloud voice or your computer's own; in eight languages.
-- **📎** images and text files for the AI; downloads land in `~/Downloads/Kern Browser`.
-- **A sandbox every time**: a new session at each start; closing the window closes it all.
-- **Light**: about one core on a page full of ads (10 before), and it gives way to your programs.
-- **Linux, Windows and macOS**, with an icon on each.
-
-More in [docs/BROWSER.md](docs/BROWSER.md).
-
-### 2. Kern Browser for your agent
-
-<a href="assets/kern-browser-clip-v2.gif"><img src="assets/kern-browser-clip-v2.gif" width="760" alt="A real run of Kern Browser 0.63.5, waits cut: a local model (Qwen2.5-7B, llama.cpp, no cloud LLM) drives Chromium in a kern container over CDP. On Wikipedia it finds Alan Turing's birth year (1912), opens the Turing machine article, finds a Wikimedia Commons video and plays it; then it plays 2048 and an open-source Klondike solitaire. On the left the live view of the container's desktop, on the right the agent's log, at the bottom the kern command."></a>
-
-<sub>**Who does what:** the agent is Qwen2.5-7B running **locally** (llama.cpp, no cloud LLM: Wikipedia on a Linux PC's GPU, the games on a Mac); it decides every step, logged on the **right**. On the **left**, the live view of Chromium in the kern container, driven over CDP. At the **bottom**, the kern command that started it, with the only hosts it may reach. Click the clip for full size. Use any agent: Claude Code, Codex, or your own model.</sub>
-
-<p align="center">
-  <a href="assets/kern-browser-demo.mp4">This clip, as an MP4</a>: a local model drives the browser, google.com is refused by the allow list, and the live view shows it all.
-</p>
-
-```sh
-kern browser web                  # Chromium in a box; prints its DevTools URL on this host's loopback
-kern browser web2 --desktop       # plus a visible desktop in a web page, behind a password
-kern browser ls                   # the browsers, their URLs, and those that ended
-kern browser rm web web2
-```
-
-From Python (`pip install kern-sandbox`; Node: `browser()` from `kern-sandbox`):
-```python
-from kern_sandbox import browser
-from playwright.sync_api import sync_playwright
-
-b = browser("web")
-with sync_playwright() as pw:
-    page = pw.chromium.connect_over_cdp(b.cdp_url).contexts[0].new_page()
-    page.goto("https://example.com")
-    page.screenshot(path="example.png")
-b.close()
-```
-
-- **Two boundaries for a page.** Chromium runs with its own sandbox on, inside a kern box: each
-  renderer has its own user, pid and network namespace and Chromium's seccomp filter. The box has no
-  capabilities, a read-only root, a 2 GiB memory cap (`--memory`) and a task cap (`--pids-limit`).
-- **Any CDP client** drives it: Playwright, Puppeteer, or your agent's own. `--json` prints the URLs.
-- **Watch it, or take over** with `--desktop`: see [Kern Browser live view](#kern-browser-live-view-watch-your-agent-or-take-over) below.
-- **Logins that last.** `--profile NAME` keeps cookies across browsers; `--profile-readonly` lets
-  many browsers start from one profile without writing it back.
-- **The network you choose.** `--egress-allow HOST` keeps it to the hosts you name, `--network none`
-  turns it off, `--ca FILE` trusts your certificate authority.
-- **Nothing left behind.** A browser the SDK started is removed when your program ends, even on
-  SIGKILL; `--close-with PID` does the same from the command line.
+- **In the window**: Claude Code with your Claude plan, Claude, OpenAI, Gemini, OpenRouter or Z.ai
+  with your key, or a model on your own GPU. Type or talk, in eight languages; a new session at each
+  start, and closing the window closes it all.
+- **For your agent**: any CDP client (Playwright MCP, Playwright, Puppeteer). From the SDK,
+  `browser("web")` returns `cdp_url`, and the browser is removed when your program ends.
+- **Two boundaries**: Chromium's own sandbox, inside a kern box with no capabilities, a read-only
+  root, a memory cap and a task cap.
+- **The network you choose**: `--egress-allow HOST`, `--network none`, `--ca FILE`.
+- **Live view** with `--desktop`: a full link and a view-only link, each with its own password;
+  `--desktop-ttl 30m` makes them expire.
 - **Measured** rootless on Linux: ready in 149-173 ms; a page, a DOM read and a screenshot over CDP
   in 328 ms; 240 MB for one page with the desktop.
 
-**You stay in control.** The agent browses as a person would, one page at a time, in a plain
-Chromium as Debian ships it: kern adds nothing that hides automation, changes the browser's
-fingerprint, solves CAPTCHAs or rotates IP addresses. Without `--desktop` it runs headless and its
-user agent says `HeadlessChrome`; the site sees your own connection. You
-decide what the agent does, watch every page it opens with `--desktop`, take over at any moment,
-and confirm logins and payments yourself. Use it on sites whose terms and `robots.txt` allow
-automated browsing, as you would Playwright or Selenium.
-
-The image is kern's own (`ghcr.io/getkern/kern-browser`, amd64 and arm64), pulled on first use.
-### Kern Browser live view: watch your agent, or take over
-
-```sh
-kern browser web --desktop          # prints Desktop (full) and View only, each with its own password
-kern browser web2 --desktop --desktop-ttl 30m   # both links stop working after 30 minutes
-kern browser rm web web2
-```
-
-The same browser your agent drives over CDP, on a virtual display, shown in a web page on this
-host's loopback. Open the **Desktop** link to see every page the agent opens and to click, type or
-log in yourself, for a login or a payment only you should confirm. Open the **View only** link
-to watch without being able to touch it: the box's VNC server refuses its input.
-
-- **A password per box, per link.** The full page and the view-only page each have their own; the
-  page relays the desktop only for the whole password.
-- **Links that expire.** `--desktop-ttl 30m` ends both links after that long, and closes one that is
-  open; the browser keeps running for your agent.
-- **HTTPS on a name of its own** after `kern proxy trust`, instead of a port on 127.0.0.1.
-- **From the SDK:** `browser("web", desktop=True)` returns `desktop_url` and `desktop_view_url`
-  (`desktopUrl`, `desktopViewUrl` in Node).
-- **Measured:** 240 MB for one page with the desktop on; WebGL and video work, in software.
-
-Everything else: [docs/BROWSER.md](docs/BROWSER.md).
+Plain Chromium as Debian ships it: kern adds nothing that hides automation, solves CAPTCHAs or
+rotates IP addresses. Use it on sites that allow automated browsing. More in
+[docs/BROWSER.md](docs/BROWSER.md).
 
 ## Kern Container: run a whole stack, your `docker-compose.yml` unchanged
 
