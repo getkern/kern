@@ -206,21 +206,21 @@ kern browser rm web
 <a href="https://getkern.dev/img/kern-browser-highlights-v2.mp4"><img src="assets/kern-browser-tour-v9.gif" width="480" alt="A real run of Kern Browser 0.63.7: in one window, the isolated browser and the chat on the right. The AI (Claude Code) guesses Times Square on WorldGuessr, draws a clock with the time in Rome on Excalidraw, plays checkers and finds a flight from Rome to Paris."></a><br>
 <sub>A real run of Kern Browser 0.63.7 with Claude Code: <a href="https://getkern.dev/img/kern-browser-highlights-v2.mp4">watch it in HD</a> (33 s, with sound).</sub>
 
-- **In the window**: Claude Code with your Claude plan, Claude, OpenAI, Gemini, OpenRouter or Z.ai
-  with your key, or a model on your own GPU. Type or talk, in eight languages; a new session at each
-  start, and closing the window closes it all.
-- **For your agent**: any CDP client (Playwright MCP, Playwright, Puppeteer). From the SDK,
-  `browser("web")` returns `cdp_url`, and the browser is removed when your program ends.
-- **Two boundaries**: the browser's own sandbox, inside a kern box with no capabilities, a read-only
-  root, a memory cap and a task cap.
-- **The network you choose**: `--egress-allow HOST`, `--network none`, `--ca FILE`.
-- **Live view** with `--desktop`: a full link and a view-only link, each with its own password;
-  `--desktop-ttl 30m` makes them expire.
-- **Measured** rootless on Linux: ready in 149-173 ms; a page, a DOM read and a screenshot over CDP
-  in 328 ms; 240 MB for one page with the desktop.
+**For you.** `kern browser` opens one window: the isolated browser with a chat beside it. Type or
+talk, in eight languages, and the AI you choose (Claude Code with your Claude plan; Claude, OpenAI,
+Gemini, OpenRouter or Z.ai with your key; or a model on your own GPU) clicks, types and reads for you,
+every step in the chat. Each start is a new session, and closing the window closes it all.
 
-The browser is the plain Debian build: kern adds nothing that hides automation, solves CAPTCHAs
-or rotates IP addresses. Use it on sites that allow automated browsing. More in
+**For your agents.** `kern browser web` starts the same browser in a kern box and prints a DevTools
+(CDP) URL for Playwright MCP, Playwright, Puppeteer or your own code; from Python or Node,
+`browser("web")` returns it and removes the browser when your program ends. `--desktop` adds a live
+view to watch the agent or take over (a full link and a view-only link, each with its own password),
+`--egress-allow HOST` keeps it to the sites you name, and `--profile NAME` keeps its logins. Measured
+rootless on Linux: ready in 149-173 ms; a page, a DOM read and a screenshot over CDP in 328 ms.
+
+**Isolated twice.** The browser's own sandbox runs inside a kern box with no capabilities, a
+read-only root, a memory cap and a task cap. kern adds nothing that hides automation, solves CAPTCHAs
+or rotates IP addresses: use it on sites that allow automated browsing. More in
 [docs/BROWSER.md](docs/BROWSER.md).
 
 ## Kern Container: run a whole stack, your `docker-compose.yml` unchanged
