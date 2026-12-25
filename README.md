@@ -193,7 +193,9 @@ Every option: [docs/MCP.md](docs/MCP.md).
 
 ## Kern Browser: a browser for AI agents, in a kern container, with a live view
 
-An isolated browser, for you and the AI you choose, or for your own agent.
+**Like Skydive, but for the web and in a sandbox**: talk or type, and the AI you choose works in an
+isolated browser instead of on your computer. **For your own agents**: the same browser over CDP,
+with a live view to watch or take over.
 
 ```sh
 kern browser                 # one window: the isolated browser and a chat
