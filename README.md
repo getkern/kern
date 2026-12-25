@@ -193,8 +193,7 @@ Every option: [docs/MCP.md](docs/MCP.md).
 
 ## Kern Browser: a browser for AI agents, in a kern container, with a live view
 
-A Chromium in a kern container, kept apart from your files and your own browser. Use it yourself
-with the AI you choose, or give it to your own agent.
+An isolated browser, for you and the AI you choose, or for your own agent.
 
 ```sh
 kern browser                 # one window: the isolated browser and a chat
@@ -210,7 +209,7 @@ kern browser rm web
   start, and closing the window closes it all.
 - **For your agent**: any CDP client (Playwright MCP, Playwright, Puppeteer). From the SDK,
   `browser("web")` returns `cdp_url`, and the browser is removed when your program ends.
-- **Two boundaries**: Chromium's own sandbox, inside a kern box with no capabilities, a read-only
+- **Two boundaries**: the browser's own sandbox, inside a kern box with no capabilities, a read-only
   root, a memory cap and a task cap.
 - **The network you choose**: `--egress-allow HOST`, `--network none`, `--ca FILE`.
 - **Live view** with `--desktop`: a full link and a view-only link, each with its own password;
@@ -218,8 +217,8 @@ kern browser rm web
 - **Measured** rootless on Linux: ready in 149-173 ms; a page, a DOM read and a screenshot over CDP
   in 328 ms; 240 MB for one page with the desktop.
 
-Plain Chromium as Debian ships it: kern adds nothing that hides automation, solves CAPTCHAs or
-rotates IP addresses. Use it on sites that allow automated browsing. More in
+The browser is the plain Debian build: kern adds nothing that hides automation, solves CAPTCHAs
+or rotates IP addresses. Use it on sites that allow automated browsing. More in
 [docs/BROWSER.md](docs/BROWSER.md).
 
 ## Kern Container: run a whole stack, your `docker-compose.yml` unchanged
