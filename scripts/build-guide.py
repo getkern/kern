@@ -131,7 +131,7 @@ h2{font-size:1.6rem;line-height:1.25;margin:2.6rem 0 .8rem}
 h3{font-size:1.2rem;margin:1.8rem 0 .5rem}
 p,li{color:#2b3742}
 code{font-family:var(--mono);font-size:.86em;background:var(--codebg);color:var(--codeink);
-border:1px solid var(--line);padding:.06em .35em;border-radius:5px}
+border:1px solid var(--line);padding:.06em .35em;border-radius:5px;overflow-wrap:anywhere}
 pre{background:var(--codebg);padding:14px 16px;border-radius:6px;overflow-x:auto;border:1px solid var(--line);
 font-size:14px;line-height:1.65}
 pre code{background:none;border:0;padding:0;color:var(--codeink)}
