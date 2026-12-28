@@ -1785,11 +1785,12 @@ test("a binary that is not kern is refused before any code runs", async () => {
 });
 
 test(
-  "the kern the package carries is taken from the package, after $KERN_BIN and before PATH",
+  "the kern the package carries is taken from the package, after $KERN_BIN and before an older one on PATH",
   { skip: process.platform !== "linux" && "the package carries kern for Linux only" },
   () => {
     // A package root laid out as the published tarball is, a PATH directory holding a different
     // kern, and a binding that must pick by ORDER, not by whichever it happens to meet first.
+    // The one on PATH is OLDER: one that is not older wins, and findkern.test.js holds that rule.
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kern-bundled-"));
     const write = (p, version) => {
       fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -1799,7 +1800,7 @@ test(
     };
     const root = path.join(tmp, "pkg");
     const bundled = write(path.join(root, "bin", `linux-${process.arch}`, "kern"), "kern 9.9.9-bundled");
-    const onPath = write(path.join(tmp, "path", "kern"), "kern 9.9.9-path");
+    const onPath = write(path.join(tmp, "path", "kern"), "kern 9.9.8-path");
     const empty = path.join(tmp, "empty");
     fs.mkdirSync(empty);
     const prevBin = process.env.KERN_BIN;
@@ -1808,7 +1809,7 @@ test(
       delete process.env.KERN_BIN;
       process.env.PATH = path.dirname(onPath);
       assert.strictEqual(kern._bundledKern(root), bundled);
-      assert.strictEqual(kern._findKern(root), bundled, "the package's kern must win over PATH");
+      assert.strictEqual(kern._findKern(root), bundled, "the package's kern must win over an older one on PATH");
       // POSITIVE CONTROL: with no `bin/` in the root, the same call reaches PATH. Without it, the
       // assertion above would also pass on a binding that never looks at PATH at all.
       assert.strictEqual(kern._bundledKern(empty), null);
