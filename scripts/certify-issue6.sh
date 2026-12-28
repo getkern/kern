@@ -188,6 +188,10 @@ printf '%s\n' "\$*" >> "$D/argv"
 MODE=$1
 has_no_quit=no
 for a in "\$@"; do [ "\$a" = "--no-netns-quit" ] && has_no_quit=yes; done
+filters=\$(sed -n 's/^Seccomp_filters:[[:space:]]*//p' /proc/self/status)
+[ "\$has_no_quit" = yes ] && how=unwatched || how=watched
+[ "\$filters" = "$FILTERS" ] && how=\$how:plain || how=\$how:filtered
+echo "\$how" >> "$D/attempts"
 case "\$MODE" in
   watch-only)
       if [ "\$has_no_quit" = yes ]; then exec $REAL_PASTA "\$@"; fi
@@ -214,7 +218,24 @@ EOS
     chmod +x "$D/stub/pasta"
     : > "$D/calls"
     : > "$D/argv"
+    : > "$D/attempts"
 }
+# THE ATTEMPTS IN THEIR ORDER, not only how many. kern starts pasta under a filter that keeps it from
+# holding spare pipes, and once more without when that start fails, whatever the reason: so each way
+# of starting it (watching the netns, not watching it) is tried filtered and then plain, and never
+# more. The filter is seen from inside the stub, as one more in its own `Seccomp_filters` than this
+# script has. A kernel older than 5.9 does not count them, and there only the order is compared.
+FILTERS=$(sed -n 's/^Seccomp_filters:[[:space:]]*//p' /proc/self/status)
+attempts_were() {
+    _want=$1
+    _got=$(tr '\n' ' ' < "$D/attempts" | sed 's/ $//')
+    if [ -z "$FILTERS" ]; then
+        _want=$(printf '%s' "$_want" | sed 's/:[a-z]*//g')
+        _got=$(printf '%s' "$_got" | sed 's/:[a-z]*//g')
+    fi
+    [ "$_got" = "$_want" ]
+}
+attempts_seen() { tr '\n' ' ' < "$D/attempts"; }
 calls() { wc -l < "$D/calls" 2>/dev/null | tr -d ' '; }
 
 # The marker `create` writes when the FIRST attempt keeps its netns watch, named here so this file
@@ -345,6 +366,14 @@ else
     else
         skip "this host cannot fetch through a normal pod; the payload cases below would be meaningless"
     fi
+    # THE REAL PASTA TAKES THE FILTER, at its first start. The stubs below refuse on purpose; were this
+    # host's own pasta to refuse, every container here would start it twice.
+    if [ "$CAN_EGRESS" = yes ]; then
+        note=$(cat "$XDG/kern/pods/c6ctl/pasta-filter" 2>/dev/null)
+        [ "$note" = ok ] \
+            && pass "the unmodified pasta starts under the filter, at the first attempt" \
+            || fail "the unmodified pasta did not start under the filter: '${note:-no note}'"
+    fi
     # THE NEGATIVE CONTROL FOR THE MARKER, taken while a normal pod is still up. A pod whose pasta
     # was NOT retried must not carry it, or the escalation would be universal and the per-pod split
     # meaningless. On a host that itself refuses the watch this pod took the retry legitimately, so
@@ -364,9 +393,9 @@ write_stub watch-only
 out=$(PATH="$D/stub:$PATH" XDG_RUNTIME_DIR=$XDG "$KERN" pod create c6fix 2>&1)
 note_pod c6fix
 
-[ "$(calls)" = "2" ] \
-    && pass "exactly two attempts: one refused, one retried (not a loop, not a single try)" \
-    || fail "expected 2 pasta invocations, counted '$(calls)'"
+attempts_were "watched:filtered watched:plain unwatched:filtered" \
+    && pass "the watch refused with the filter and without, then one start without the watch (not a loop)" \
+    || fail "expected watched twice (filtered, plain) and unwatched once, saw '$(attempts_seen)'"
 grep -q -- '--no-netns-quit' "$D/argv" \
     && pass "the retry passed --no-netns-quit" \
     || fail "the retry did not pass --no-netns-quit"
@@ -459,9 +488,9 @@ echo "  both attempts refused: report both reasons, claim nothing"
 write_stub both
 out2=$(PATH="$D/stub:$PATH" XDG_RUNTIME_DIR=$XDG "$KERN" pod create c6both 2>&1)
 note_pod c6both
-[ "$(calls)" = "2" ] \
-    && pass "still exactly two attempts, and it stops there" \
-    || fail "expected 2 invocations when both refuse, counted '$(calls)'"
+attempts_were "watched:filtered watched:plain unwatched:filtered unwatched:plain" \
+    && pass "each way tried once with the filter and once without, and it stops there" \
+    || fail "expected both ways, each filtered then plain, saw '$(attempts_seen)'"
 reports_both_reasons "$out2" \
     && pass "both reasons are reported, so the refused operation is still named" \
     || fail "the first reason was lost: $(printf '%s' "$out2" | tail -1)"
@@ -481,13 +510,13 @@ XDG_RUNTIME_DIR=$XDG "$KERN" pod rm c6both >/dev/null 2>&1
 # so a host that refuses THOSE refuses them identically on the retry: a second attempt could not
 # succeed and would bury the real reason under a second copy of itself.
 echo
-echo "  a different permission error: one attempt, no retry"
+echo "  a different permission error: no start without the watch"
 write_stub other
 out3=$(PATH="$D/stub:$PATH" XDG_RUNTIME_DIR=$XDG "$KERN" pod create c6other 2>&1)
 note_pod c6other
-[ "$(calls)" = "1" ] \
-    && pass "exactly one attempt: an unrelated refusal is not retried" \
-    || fail "expected 1 invocation for an unrelated error, counted '$(calls)'"
+attempts_were "watched:filtered watched:plain" \
+    && pass "an unrelated refusal is asked once more without the filter, and never without the watch" \
+    || fail "expected watched twice (filtered, plain) for an unrelated error, saw '$(attempts_seen)'"
 printf '%s' "$out3" | grep -q 'network namespace' \
     && pass "the unrelated reason is reported as itself" \
     || fail "the unrelated reason was not reported: $(printf '%s' "$out3" | tail -1)"
@@ -512,9 +541,9 @@ note_pod c6bur
 # runs as root and cannot open the holder's user namespace, the outbound form reported that kern had
 # missed the buried refusal when kern had found it and retried correctly. The attempt count is the
 # direct observation and it holds on any host that can execute pasta.
-[ "$(calls)" = "2" ] \
+attempts_were "watched:filtered watched:plain unwatched:filtered" \
     && pass "a refusal on the fourth line is still found, and still retried" \
-    || fail "a refusal below the first line was not retried: $(calls) attempt(s)"
+    || fail "a refusal below the first line was not retried: '$(attempts_seen)'"
 if [ "$CAN_EGRESS" = yes ]; then
     says_outbound "$outb" \
         && pass "and the pod ends up with outbound, as with a first-line refusal" \
