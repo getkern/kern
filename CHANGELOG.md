@@ -7,10 +7,15 @@ earlier. New fields can appear at any time. The same care for [kern sandbox](doc
 results and [Compose](docs/DOCKER-COMPAT.md#what-is-frozen) keys.
 
 ## kern sandbox 0.5.3 - 2026-12-28
+
+[PyPI](https://pypi.org/project/kern-sandbox/0.5.3/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.5.3)
+
 Python and Node. The Linux wheels and the npm package carry kern 0.63.8. No API
 changes.
 
 ## kern v0.63.8 - 2026-12-28
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.63.8)
 
 Faster published ports, steadier uploads and security fixes. Your volumes, images and boxes are kept.
 
@@ -42,11 +47,16 @@ Faster published ports, steadier uploads and security fixes. Your volumes, image
 - kern's data folder is private to your user, also on existing installs.
 
 ## kern sandbox 0.5.2 - 2026-12-19
+
+[PyPI](https://pypi.org/project/kern-sandbox/0.5.2/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.5.2)
+
 Python and Node. The Linux wheels and the npm package carry kern 0.63.7, and use your installed kern
 when it is not older than theirs (an example with a newer kern installed fetched a second browser
 image of the older release). `KERN_BIN` still forces any binary. No API changes.
 
 ## kern v0.63.7 - 2026-12-19
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.63.7)
 
 Kern Browser becomes one window you can talk to: an isolated browser and a chat that drives it with
 the AI you choose (Claude Code with your subscription, an online model with your key, or a model on
@@ -159,6 +169,8 @@ download shows its progress and is 293 MB instead of 365 MB.
 
 ## kern v0.63.5 - 2026-12-14
 
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.63.5)
+
 `kern uninstall` removes kern on a Mac and on Windows too, `kern self-update` updates it on a Mac,
 and `curl -fsSL https://getkern.dev/uninstall.sh | sh` removes it on Linux and macOS.
 
@@ -206,11 +218,16 @@ and `curl -fsSL https://getkern.dev/uninstall.sh | sh` removes it on Linux and m
   looked `localhost` up as an IPv6 address in DNS at every start; the box now names `::1` itself.
 
 ## kern sandbox 0.5.1 - 2026-12-14
+
+[PyPI](https://pypi.org/project/kern-sandbox/0.5.1/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.5.1)
+
 The Python Linux wheels and the Node package carry kern 0.63.2 (0.5.0 carried 0.63.0): `--restart`
 boxes that come back after a reboot or a killed supervisor (0.63.1) and `compose up --remove-orphans`
 (0.63.2). No API changes.
 
 ## kern v0.63.2 - 2026-12-13
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.63.2)
 
 A first run that says what it is doing, on a Mac and on Windows, and `compose up --remove-orphans`.
 
@@ -257,6 +274,8 @@ A first run that says what it is doing, on a Mac and on Windows, and `compose up
 
 ## kern v0.63.1 - 2026-12-13
 
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.63.1)
+
 The same kern as 0.63.0, with a new way to install it and four fixes to `--restart` boxes.
 
 **`--restart always|unless-stopped` boxes come back.** A box's unit refused its own second run
@@ -298,6 +317,8 @@ administrator prompt answered Yes, WSL enabled, a restart, the resume finished t
 first box ran, about 8 minutes from the command.
 
 ## kern v0.63.0 - 2026-12-10
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.63.0)
 
 **`kern browser NAME`: a browser for AI agents, in a kern container.** Chromium runs in a box of its
 own with **its own sandbox on**: each renderer in a user, pid and network namespace of its own under
@@ -369,6 +390,8 @@ layer of about 300 MB on a 0.41 MB/s uplink failed twice, at 600 s each time). A
 when it stalls, under 1 KiB/s for two minutes, as `kern pull` does.
 
 ## kern v0.62.0 - 2026-12-02
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.62.0)
 
 **A box started with `--init` keeps the caller's environment to itself.** Its PID 1 is kern's init,
 which never execs, and until now its environment block was still the one kern was started with: code
@@ -449,6 +472,8 @@ which must stay inside it. `kern inspect` shows that mount as the volume, with t
 `VolumeOptions.Subpath`.
 
 ## kern v0.61.0 - 2026-11-30
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.61.0)
 
 **A sandbox from the shell: `kern sandbox run`, `create`, `exec`, `rm`.** `kern sandbox run 'print(6 *
 7)'` runs code in a one-off box with the SDKs' default posture (no network unless `--net`, a read-only
@@ -1529,6 +1554,9 @@ with v0.56.0 a descriptor 1500 of the caller was open in both services of such a
 
 
 ## kern sandbox 0.4.3 - 2026-12-02
+
+[PyPI](https://pypi.org/project/kern-sandbox/0.4.3/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.4.3)
+
 Carries kern 0.62.0. In a sandbox kept between calls (`persist=True`, `kern sandbox create`), PID 1 is
 kern's own and never execs, and it still held the environment kern was started with: code in the
 sandbox could read the caller's environment from `/proc/1/environ`, and every exec into it got it too.
@@ -1536,17 +1564,23 @@ kern 0.62.0 clears it; the sandbox's own environment is unchanged. No API change
 
 ## kern sandbox 0.4.2 - 2026-11-30
 
+[PyPI](https://pypi.org/project/kern-sandbox/0.4.2/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.4.2)
+
 The package pages catch up with the documentation: the npm README is the current one, and the PyPI
 README's link to the precompiled-image example points to `examples/09-precompiled-image`. No code
 changes.
 
 ## kern sandbox 0.4.1 - 2026-11-30
 
+[PyPI](https://pypi.org/project/kern-sandbox/0.4.1/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.4.1)
+
 The LangChain shell policy's memory cap is the whole budget again: since kern 0.61.0 a box gets as much
 swap as memory unless told, and the policy passed `-m` alone, so its 512 MiB cap allowed 512 MiB of swap
 on top. It passes `--memory-swap-max 0`, as the sandboxes do. Nothing else changes.
 
 ## kern sandbox 0.3.0 - 2026-11-20
+
+[PyPI](https://pypi.org/project/kern-sandbox/0.3.0/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.3.0)
 
 **It carries the kern v0.56.0 binary**, and both bindings gain what v0.56.0 lists under "kern sandbox":
 labels and `Sandbox.list()`, `get_metrics()`, `set_timeout()`, `watch_dir()`, `ports` and `get_host()`,
@@ -1555,6 +1589,8 @@ labels and `Sandbox.list()`, `get_metrics()`, `set_timeout()`, `watch_dir()`, `p
 refused, not cleaned.
 
 ## kern v0.56.0 - 2026-11-20
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.56.0)
 
 **Two commands change what they do by default. Both now behave as the same command of Docker:**
 - **`kern exec <box>` runs as the box's own user** (the image's `USER`, or `--user`);
@@ -1724,9 +1760,13 @@ is refused.
 
 ## kern sandbox 0.2.53 - 2026-11-18
 
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.53/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.53)
+
 **It carries the kern v0.51.3 binary.** Both bindings move together; nothing else in them changed.
 
 ## kern v0.51.3 - 2026-11-18
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.51.3)
 
 **`install.sh` installs a signed release when `minisign` is installed**; it refused every one.
 
@@ -1737,9 +1777,13 @@ or without `--chown`.
 
 ## kern sandbox 0.2.52 - 2026-11-18
 
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.52/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.52)
+
 **It carries the kern v0.51.2 binary.** Both bindings move together; nothing else in them changed.
 
 ## kern v0.51.2 - 2026-11-18
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.51.2)
 
 **Windows (WSL): boxes run as the distro's user `kern` (uid 1000).** A box's root is
 uid 1000 of the distro. `install.ps1` converts an existing distro: images pulled again for the user,
@@ -1794,9 +1838,13 @@ as a box gets them; SELinux counts only when selinuxfs is mounted; `sshfs` is op
 
 ## kern sandbox 0.2.51 - 2026-11-18
 
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.51/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.51)
+
 **It carries the kern v0.51.1 binary.** Both bindings move together; nothing else in them changed.
 
 ## kern v0.51.1 - 2026-11-17
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.51.1)
 
 **`kern stop <name>` no longer stops a box of another runtime directory.** A box whose record is
 gone is stopped by name (v0.51.0), and it was found among every box of the user, so a box another
@@ -1813,6 +1861,8 @@ counts every live box of the user, found as `kern ps` finds one with no record, 
 running while any is there, saying so.
 
 ## kern v0.51.0 - 2026-11-17
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.51.0)
 
 **Minor bump: `--cpus` and `--cpuset-cpus` beyond the host are refused, as Docker refuses them.**
 They were clamped to what the host has, with a warning: `--cpus 64` on 28 CPUs ran with 28, and
@@ -2483,6 +2533,8 @@ An empty or relative value now means unset everywhere, through one resolver.
 
 ## kern sandbox 0.2.50 - 2026-11-17
 
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.50/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.50)
+
 **It carries the kern v0.51.0 binary.** Both bindings move together.
 
 **kern sandbox refuses a mount source that holds a refused path or a credential directory.**
@@ -2521,6 +2573,8 @@ first `kernel()` cell could time out at 30 s. The session's own image fetch now 
 budget, and the first cell runs at once.
 
 ## kern v0.33.0 - 2026-10-17
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.33.0)
 
 **`kern image inspect` emits the labels and healthcheck it already parsed.** `Config.Labels` was in
 no output, `Config.Healthcheck` not in the JSON, so source, version and licence
@@ -2575,6 +2629,8 @@ with `env=`". `scripts/retired-claims.py` refuses retired strings in user-facing
 
 ## kern sandbox 0.2.49 - 2026-10-17
 
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.49/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.49)
+
 **It carries the kern v0.33.0 binary.** Both bindings move together.
 
 **`workspace_max_bytes` is overshot by far less, by an amount set by what the workspace costs to
@@ -2610,11 +2666,15 @@ process; kern keeps a mode-0 file as written, since mode can be data. A closed D
 keeps `snapshot`'s wording, which lists causes, now shared by every surface.
 ## kern sandbox 0.2.48 - 2026-10-13
 
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.48/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.48)
+
 **Carries kern v0.32.0** (`--egress-allow` `Host:` check, below); binding code unchanged since
 0.2.47. Package descriptions no longer say the workspace cannot be bounded (two sentences, false
 since 0.2.47); they say the cap is measured during a call, and what it still is not.
 
 ## kern v0.32.0 - 2026-10-13
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.32.0)
 
 **Minor bump: `--egress-allow` refuses a request it used to forward.** Under an allowlist, a
 plain-HTTP head whose `Host:` is not the vetted request-target, or is doubled, gets 403 (a port-80
@@ -2622,6 +2682,8 @@ escape). The check follows the allowlist, so refusals cannot probe it. Over HTTP
 TLS) a shared CDN still allows it (`docs/EGRESS.md`). Binary otherwise unchanged since v0.31.0.
 
 ## kern sandbox 0.2.47 - 2026-10-13
+
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.47/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.47)
 
 **A call that filled the workspace used to succeed.** `workspace_max_bytes` was checked between
 calls only (one call wrote 8,115 MB in ten seconds past a 50 MiB cap; the NEXT call was refused).
@@ -2643,6 +2705,8 @@ between calls). Carries kern v0.31.0, the install line's binary.
   the one host change in a workspace and what it does not buy.
 
 ## kern v0.31.0 - 2026-10-10
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.31.0)
 
 **`kern run --memory` REFUSES a cap it cannot apply** instead of printing "the command runs
 UNCAPPED" and running; a command that worked yesterday may stop. The verb governs only resources.
@@ -2666,6 +2730,8 @@ UNCAPPED" and running; a command that worked yesterday may stop. The verb govern
 36 more entries: `git log v0.30.2..v0.31.0`.
 
 ## kern sandbox 0.2.45 - 2026-10-05
+
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.45/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.45)
 
 **Both packages carry kern v0.30.2**: a `persist=True` call `kern exec` refused (below) is
 `startup_failed` with kern's message, not a faultless exit 126 (126 with an older kern).
@@ -2691,6 +2757,8 @@ costing about a fresh box (11.4 against 13.9 ms, one host). `sbx.kernel()` is th
 
 ## kern v0.30.2 - 2026-10-05
 
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.30.2)
+
 **`kern exec` no longer reports a refused command as started.** Unable to cap it (box at
 `--pids-limit`, or a shell outside kern's delegated cgroup tree, e.g. plain ssh), it exits 126 but
 wrote "started" on `KERN_STARTED_FD`, so an SDK read the refusal as the code's own 126. Now it
@@ -2702,11 +2770,15 @@ writes nothing, like `kern box` for a never-started box.
 
 ## kern sandbox 0.2.44 - 2026-10-04
 
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.44/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.44)
+
 **Both packages carry kern v0.30.1**: a resident sandbox (`persist=True`, Node `persist: true`)
 reports an OOM as `oom` (was `killed`) and a cell's own `exit(137)` as an exit, not an external
 kill. Measured in both bindings; an older kern on `PATH` still gives `killed`.
 
 ## kern v0.30.1 - 2026-10-04
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.30.1)
 
 **A compose `devices:` entry needs `--allow-device-grants`, as documented.** kern 0.30.0 granted
 `/dev/kvm` or a GPU's modeset node without it; such files now stop, naming the service and every
@@ -2731,6 +2803,8 @@ overlay unavailable").
 `kern pull` names `kern box … --pull always` to refresh; a cached-image read failure no longer says
 to check the name.
 ## kern sandbox 0.2.43 - 2026-10-04
+
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.43/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.43)
 
 **`npm install kern-sandbox` brings kern; both packages carry kern v0.30.0**, realigning Python and
 Node. On Linux x64/arm64 npm ships kern's static release binary (`install.sh`'s file), used after
@@ -2762,6 +2836,8 @@ entry two levels above `DIR`; a kern there won. Now bytes must match; `DIR/bin/k
 
 ## kern v0.30.0 - 2026-10-04
 
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.30.0)
+
 **kern flags outer limits that stall instead of kill.** An outer cgroup's `memory.high` throttles,
 so the box hangs to its timeout: with `MemoryHigh=80M` on `kern.slice` a 0.06 s OOM took 317 s. A
 `kern: note:` names cgroup and fix; `kern doctor`/`kern inspect` report it (`memory_high_outer`,
@@ -2791,10 +2867,14 @@ kern sandbox, Linux wheels carrying this kern.
 
 ## kern sandbox 0.2.42 (Python) - 2026-09-29
 
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.42/)
+
 **Linux wheels carry kern v0.25.1**: a stalled image download ends after 30 s and retries, not ten
 minutes.
 
 ## kern sandbox 0.2.41 (Python) - 2026-09-29
+
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.41/)
 
 **`pip install kern-sandbox` is the whole Linux install.** `x86_64`/`aarch64` wheels carry kern's
 static release binary v0.25.0 (`install.sh`'s file, checked against its published sha256) as `kern`
@@ -2805,6 +2885,8 @@ beside `python`, like ruff and uv; the venv gets `kern doctor`.
 **On a Mac, error and pages point to the Linux VM**, where `pip install` brings kern.
 
 ## kern sandbox 0.2.40 - 2026-09-26
+
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.40/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.40)
 
 **The page names its clients:** Claude Code, Cursor, Claude Desktop, LM Studio, not "MCP clients".
 
@@ -2819,6 +2901,8 @@ first example).
 
 ## kern v0.25.1 - 2026-09-29
 
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.25.1)
+
 **Concurrent memory-cap probes could disagree.** A per-process throwaway cgroup name let one thread's
 retry remove another's directory mid-probe.
 
@@ -2832,6 +2916,8 @@ not the column summed; before, only per-image sizes (sum by hand or `du`).
 `--json` (same four-key array) and `--format` (one line per image) are unchanged.
 
 ## kern v0.25.0 - 2026-09-24
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.25.0)
 
 SDK halves (incl. the bytecode cache) shipped in kern sandbox 0.2.36 through 0.2.39.
 
@@ -2859,6 +2945,8 @@ specs (both readings exist) are refused: `--secret NAME=- < 'path'` has no delim
 `kernel.apparmor_restrict_unprivileged_userns=1` refuses the sandbox; the `hint:` was generic.
 ## kern v0.20.0 - 2026-09-22
 
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.20.0)
+
 It had no entry at release; recorded here, not only in git history.
 
 **`kern top`: first frame in 74.9 ms, no real CPU% for a full second.** Collectors take the
@@ -2876,6 +2964,8 @@ page": once `kern --help` got shorter than `box --help`, a correct binary would 
 
 ## kern sandbox 0.2.35 - 2026-09-23
 
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.35/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.35)
+
 **One fix, and the page.** Both SDKs drop kern's diagnostic lines before cutting. Pages since
 0.2.34 add: the price of "one container per call" (a hundred calls, 1.4 s, nothing left behind),
 the MCP server's persistence level, a corrected `rm -rf ~` claim (root is read-only, the delete
@@ -2885,6 +2975,8 @@ kernel boundary is not a microVM.
 
 ## kern sandbox 0.2.34 - 2026-09-22
 
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.34/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.34)
+
 **Documentation only, published like 0.2.33: a registry page is an imprint of when it was
 published.** Pages add the slogan, an animated demo of the three verdicts, a table against a venv,
 docker per call, bubblewrap, a microVM and cloud services, and limitations led by what this is not
@@ -2892,9 +2984,13 @@ a boundary against. **Description: 198 characters, was 343.**
 
 ## kern sandbox 0.2.33 - 2026-09-22
 
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.33/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.33)
+
 **Documentation only: no code changed since 0.2.32.** Republishing alone moves the imprint.
 
 ## kern sandbox 0.2.32 - 2026-09-21
+
+[PyPI](https://pypi.org/project/kern-sandbox/0.2.32/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.2.32)
 
 Bindings release on their own clock: package version, not runtime tag.
 
@@ -2902,6 +2998,8 @@ Bindings release on their own clock: package version, not runtime tag.
 64 MiB, an explicit value applies to every box, `0` means none.
 
 ## kern v0.10.0 - 2026-09-21
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.10.0)
 
 99 commits in four days since v0.9.35.
 
@@ -2961,6 +3059,8 @@ The timing instrument did not state its coverage, so readers took its phase sum 
 ends with the total from process entry, what the marks cover, and the remainder as a number.
 ## kern v0.9.35 - 2026-09-17
 
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.9.35)
+
 Eight days of work since v0.9.32.
 
 **Upgrading:** a compose service's `127.0.0.1` ports are now private to it; `fault.type` changes for
@@ -2987,6 +3087,8 @@ The stream is neutralised per LINE rather than per chunk.
 17 more entries: `git log v0.9.32..v0.9.35`.
 
 ## kern v0.9.32 - 2026-09-09
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.9.32)
 
 **A published port now binds `0.0.0.0`, not `127.0.0.1`.**
 
@@ -3017,6 +3119,8 @@ The tail moved most: a D-Bus round trip to a shared user manager is a queue.
 
 ## kern v0.9.31 - 2026-09-09
 
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.9.31)
+
 **`kern exec` now obeys the box's limits.** It silently used the CALLER's cgroup, outside
 `--memory` and `--pids-limit`, so a fork bomb or memory hog escaped the ceiling:
 
@@ -3043,6 +3147,8 @@ breaking a plain folded scalar; two real public-repo files now parse.
 `--memory`/`--pids-limit` enforcement has one witness.
 
 ## kern v0.9.3 - 2026-09-07
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.9.3)
 
 **On Ubuntu 23.10 or later, your install needs one action** (why no box starts):
 
@@ -3101,6 +3207,8 @@ The version is still the tag; nothing is carved into the source.
 4 more entries: `git log v0.9.2..v0.9.3`.
 
 ## kern v0.9.2 - 2026-09-06
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.9.2)
 
 **Cut for a defect the first compose user would hit.** The image's own `resolv.conf` looks healthy,
 so it shows as `Could not resolve host` and diagnosis chases DNS, not the missing network.

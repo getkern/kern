@@ -12,6 +12,13 @@ the image is not in memory and no network is ready) against `docker run`'s ~298 
 and without root. It has no overlay networks, no plugin ecosystem and no Swarm, and it does not implement CRI (for Kubernetes,
 use containerd or CRI-O). The compatibility matrix is [docs/DOCKER-COMPAT.md](DOCKER-COMPAT.md).
 
+## What stays on when no container is running?
+
+No daemon. After the first container with a network, kern keeps two networks ready, so that the next
+start does not wait for one: about 30 MB of memory in all, measured with 0.63.8. They have no time
+limit. They stay until the machine restarts or you turn them off with `kern config set net_pool 0`,
+which ends them at once; each container then makes its own network, and starts a little slower.
+
 ## kern vs bubblewrap?
 
 bubblewrap is a sandbox **launcher**; kern is a **runtime**. bwrap has no OCI image pull, no lifecycle
