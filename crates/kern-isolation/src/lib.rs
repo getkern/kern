@@ -345,9 +345,9 @@ pub use sandbox::{Sandbox, SandboxBuilder, SandboxError, SandboxResult, SeccompM
 pub use seccomp::{
     denied_syscall_count, deny_kills as seccomp_deny_kills,
     extra_deny_names as seccomp_extra_deny_names, install_no_vsock_filter,
-    nested_userns as seccomp_nested_userns, set_deny_kills as set_seccomp_deny_kills,
-    set_extra_deny as set_seccomp_extra_deny, set_nested_userns as set_seccomp_nested_userns,
-    syscall_number, SeccompFilter,
+    nested_userns as seccomp_nested_userns, no_spare_pipes,
+    set_deny_kills as set_seccomp_deny_kills, set_extra_deny as set_seccomp_extra_deny,
+    set_nested_userns as set_seccomp_nested_userns, syscall_number, SeccompFilter,
 };
 pub use ssh::SshSetup;
 

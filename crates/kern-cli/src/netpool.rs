@@ -44,6 +44,10 @@ const KIND: &str = "kind";
 const HOLDER: &str = "holder";
 /// The holder's network namespace inode: with the start time, what makes the pid an identity.
 const NETNS: &str = "netns";
+/// The slot's pasta was started without spare pipes (`kern_isolation::no_spare_pipes`). A
+/// slot without it is an older kern's: its pasta holds most of the user's pipe budget for as long as
+/// it lives, so it is never given to a box, and [`end_older`] ends it.
+const NO_PIPES: &str = "no-pipes";
 /// `pid:starttime` of the process building the slot, until it is ready.
 const BUILDER: &str = "builder";
 /// When a slot could not be made, so the next boxes do not each spawn a builder that fails the same
@@ -254,49 +258,66 @@ fn claim_one(kind: Kind) -> Option<NetSlot> {
         if read(&dir, KIND).and_then(|k| Kind::parse(&k)) != Some(kind) {
             continue;
         }
-        // ONE WINNER: `link` fails with EEXIST when another claimer's file is already there.
-        let mine = dir.join(format!("claim.{}", std::process::id()));
-        if std::fs::write(&mine, &me).is_err() {
+        if !dir.join(NO_PIPES).exists() {
             continue;
         }
-        let won = std::fs::hard_link(&mine, dir.join(CLAIMED)).is_ok();
-        let _ = std::fs::remove_file(&mine);
-        if !won {
-            continue;
-        }
-        let _ = std::fs::remove_file(dir.join(READY));
-        // THE HOLDER IS STILL THE ONE THAT WAS PREPARED: same start time, same network namespace.
-        let holder = read(&dir, HOLDER).and_then(|h| alive(&h));
-        let netns: Option<u64> = read(&dir, NETNS).and_then(|n| n.trim().parse().ok());
-        let Some(holder) =
-            holder.filter(|h| netns.is_some() && crate::pod::ns_inode(*h, "net") == netns)
-        else {
-            let _ = std::fs::remove_dir_all(&dir);
+        let Some(slot) = take(dir, &me) else {
             continue;
         };
-        let pin = crate::pidfd::PidFd::open(holder);
-        if pin.is_none() {
-            let _ = std::fs::remove_dir_all(&dir);
-            continue;
-        }
         // THE RANGE IT WAS BUILT WITH MUST STILL BE THE RANGE: the kind says "a range", not which
         // one, and `/etc/subuid` can change between the fill and the claim. A stale slot is ended
         // (it is ours since the claim, so nothing else is in it) and the next one is tried.
-        if kind == Kind::Range && !kern_isolation::pid_maps_current_range(holder) {
-            let _ = std::fs::remove_dir_all(&dir);
-            if let Some(p) = &pin {
-                p.send_signal(libc::SIGKILL);
-            }
+        if kind == Kind::Range && !kern_isolation::pid_maps_current_range(slot.holder) {
+            drop(slot);
             continue;
         }
-        return Some(NetSlot {
-            dir,
-            holder,
-            pin,
-            armed: true,
-        });
+        return Some(slot);
     }
     None
+}
+
+/// Make the ready slot in `dir` this process's. `None`: another process has it, or its holder is gone.
+fn take(dir: PathBuf, me: &str) -> Option<NetSlot> {
+    // ONE WINNER: `link` fails with EEXIST when another claimer's file is already there.
+    let mine = dir.join(format!("claim.{}", std::process::id()));
+    std::fs::write(&mine, me).ok()?;
+    let won = std::fs::hard_link(&mine, dir.join(CLAIMED)).is_ok();
+    let _ = std::fs::remove_file(&mine);
+    if !won {
+        return None;
+    }
+    let _ = std::fs::remove_file(dir.join(READY));
+    // THE HOLDER IS STILL THE ONE THAT WAS PREPARED: same start time, same network namespace.
+    let netns: Option<u64> = read(&dir, NETNS).and_then(|n| n.trim().parse().ok());
+    let held = read(&dir, HOLDER)
+        .and_then(|h| alive(&h))
+        .filter(|h| netns.is_some() && crate::pod::ns_inode(*h, "net") == netns)
+        .and_then(|h| Some((h, crate::pidfd::PidFd::open(h)?)));
+    let Some((holder, pin)) = held else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return None;
+    };
+    Some(NetSlot {
+        dir,
+        holder,
+        pin: Some(pin),
+        armed: true,
+    })
+}
+
+/// End the ready slots an older kern made. Each is TAKEN first, as a box takes one, so a slot some
+/// box has, or is taking now, is out of reach.
+fn end_older(root: &Path) {
+    let me = identity(std::process::id() as i32);
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let dir = e.path();
+        if dir.join(READY).exists() && !dir.join(NO_PIPES).exists() {
+            drop(take(dir, &me));
+        }
+    }
 }
 
 /// Start `kern __netpool-fill <kind>` detached from this process: off the box's path, no thread in
@@ -375,6 +396,7 @@ fn ready_count(root: &Path, kind: Kind) -> usize {
                 .filter(|e| {
                     let d = e.path();
                     d.join(READY).exists()
+                        && d.join(NO_PIPES).exists()
                         && read(&d, KIND).and_then(|k| Kind::parse(&k)) == Some(kind)
                 })
                 .count()
@@ -477,6 +499,7 @@ pub(crate) fn fill_verb(kind: &str) -> i32 {
         return 0; // another filler of this kind is at work
     }
     sweep(&root);
+    end_older(&root);
     let failed_path = root.join(format!("{FAILED}-{}", kind.as_str()));
     // Asked again before each round: the runtime directory can go while this fills.
     while root.is_dir() {
@@ -720,6 +743,9 @@ fn build(root: &Path, kind: Kind) -> Result<(), String> {
     let _ = std::fs::write(dir.join(NETNS), netns.to_string());
     let _ = std::fs::write(dir.join(KIND), kind.as_str());
     crate::pod::attach_own_outbound(&dir, holder).map_err(|why| fail(why, Some(holder)))?;
+    // Not optional: a slot without it is ended by the next filler, which would make it again for ever.
+    std::fs::write(dir.join(NO_PIPES), b"")
+        .map_err(|e| fail(format!("{NO_PIPES} mark: {e}"), Some(holder)))?;
     let _ = std::fs::remove_file(dir.join(BUILDER));
     // LAST, and atomically: a claimer sees a slot only once everything above is in place.
     let tmp = dir.join(".ready");

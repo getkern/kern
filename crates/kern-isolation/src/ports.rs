@@ -33,6 +33,7 @@
 
 use std::cell::Cell;
 use std::mem;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::ptr;
 
 /// One published port mapping. Replaces a bare `(u32, u16, u16, bool)` - the two adjacent `u16`s
@@ -1364,46 +1365,389 @@ pub(crate) fn addr_in(ip: u32, port: u16) -> libc::sockaddr_in {
     a
 }
 
+/// What one direction carries through memory while it is quiet: requests, headers, keystrokes.
+const PUMP_BUF: usize = 16 * 1024;
+
+/// The pipe a busy direction carries its bytes through without copying them (`splice`).
+///
+/// NOT THE LARGEST THE KERNEL ALLOWS. Every pipe of one user counts against one budget
+/// (`fs.pipe-user-pages-soft`, 64 MB), and past it the kernel gives that user's new pipes two pages,
+/// in every program, a shell included.
+const PUMP_PIPE: libc::c_int = 256 * 1024;
+
+/// The least a pipe must really hold to be used. MEASURED: past the budget a pipe holds 8 KB, and
+/// eight uploads through such pipes ran at 15 Gbit/s where copying ran at 22. Two containers with a
+/// network are enough to use the budget up, because each `pasta` keeps pipes of its own.
+const PUMP_PIPE_LEAST: libc::c_int = 64 * 1024;
+
+/// The memory a busy direction copies through when it has no such pipe.
+const PUMP_MEM: usize = 256 * 1024;
+
+/// Times one direction may go on before the other is looked at.
+const PUMP_TURNS: usize = 16;
+
+/// How long the side that stays is still served once the other has gone, when it has something to lose.
+const PUMP_LINGER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long a connection stays quiet before it gives back what its bulk was carried through.
+const PUMP_IDLE_MS: libc::c_int = 1000;
+
+/// What a system call on a non-blocking socket came to.
+enum Moved {
+    Bytes(usize),
+    Wait,
+    Closed,
+    Failed(i32),
+}
+
+fn moved(n: isize) -> Moved {
+    match usize::try_from(n) {
+        Ok(0) => Moved::Closed,
+        Ok(n) => Moved::Bytes(n),
+        Err(_) => match errno() {
+            libc::EAGAIN | libc::EINTR => Moved::Wait,
+            e => Moved::Failed(e),
+        },
+    }
+}
+
+/// Private memory for one busy direction, asked of the kernel directly: this runs in a forked child,
+/// where the allocator may have been copied with its lock held. Only the pages used are ever real.
+struct PumpMem(std::ptr::NonNull<u8>);
+
+impl PumpMem {
+    fn new() -> Option<Self> {
+        // SAFETY: a new anonymous mapping, at an address the kernel chooses.
+        let p = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                PUMP_MEM,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if p == libc::MAP_FAILED {
+            return None;
+        }
+        std::ptr::NonNull::new(p.cast()).map(PumpMem)
+    }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        // SAFETY: the mapping is PUMP_MEM bytes, readable and writable, zeroed by the kernel, and
+        // this value is its only owner, borrowed for as long as the slice lives.
+        unsafe { std::slice::from_raw_parts_mut(self.0.as_ptr(), PUMP_MEM) }
+    }
+}
+
+impl Drop for PumpMem {
+    fn drop(&mut self) {
+        // SAFETY: the mapping made in `new`, unmapped once; no slice of it outlives this value.
+        unsafe { libc::munmap(self.0.as_ptr().cast(), PUMP_MEM) };
+    }
+}
+
+/// What a busy direction is carried through.
+enum Bulk {
+    /// Not busy: the small buffer.
+    No,
+    Pipe(OwnedFd, OwnedFd),
+    Mem(PumpMem),
+}
+
+/// One direction of a relayed connection. It reads only when it holds nothing, so what it holds is
+/// at most one buffer or one pipe, and a receiver that stops reading stops the sender through TCP.
+struct Half {
+    from: i32,
+    to: i32,
+    /// Bytes taken from `from` and not yet given to `to`: in what `bulk` names, from `at` when that is
+    /// memory.
+    held: usize,
+    at: usize,
+    bulk: Bulk,
+    may_splice: bool,
+    /// `to` is gone: what `from` still sends is read and dropped.
+    lost: bool,
+    /// Something was given to `to`.
+    said: bool,
+    done: bool,
+    buf: [u8; PUMP_BUF],
+}
+
+impl Half {
+    fn new(from: i32, to: i32, may_splice: bool) -> Self {
+        Half {
+            from,
+            to,
+            held: 0,
+            at: 0,
+            bulk: Bulk::No,
+            may_splice,
+            lost: false,
+            said: false,
+            done: false,
+            buf: [0; PUMP_BUF],
+        }
+    }
+
+    /// Takes what `from` has, or passes its end on. `false`: nothing now.
+    fn fill(&mut self) -> bool {
+        let into = match &mut self.bulk {
+            // SAFETY: both descriptors are open, owned here or by the caller for the whole pump; no
+            // offsets are passed.
+            Bulk::Pipe(_, w) => Err(unsafe {
+                libc::splice(
+                    self.from,
+                    std::ptr::null_mut(),
+                    w.as_raw_fd(),
+                    std::ptr::null_mut(),
+                    PUMP_PIPE as usize,
+                    libc::SPLICE_F_MOVE | libc::SPLICE_F_NONBLOCK,
+                )
+            }),
+            Bulk::Mem(m) => Ok(m.bytes()),
+            Bulk::No => Ok(&mut self.buf[..]),
+        };
+        let got = moved(match into {
+            // SAFETY: the pointer and the length are of one slice, borrowed for this call alone.
+            Ok(b) => unsafe {
+                libc::recv(
+                    self.from,
+                    b.as_mut_ptr().cast(),
+                    b.len(),
+                    libc::MSG_DONTWAIT,
+                )
+            },
+            Err(n) => n,
+        });
+        match got {
+            Moved::Bytes(n) => {
+                self.held = n;
+                self.at = 0;
+            }
+            Moved::Wait => return false,
+            // A kernel that cannot splice this socket: nothing was taken, the buffer carries on.
+            Moved::Failed(libc::EINVAL | libc::ENOSYS) if matches!(self.bulk, Bulk::Pipe(..)) => {
+                self.bulk = Bulk::No;
+                self.may_splice = false;
+            }
+            // Said on here, not on a later turn: there may be none, and nothing would wake it.
+            Moved::Closed | Moved::Failed(_) => {
+                // SAFETY: plain call on an open socket.
+                unsafe { libc::shutdown(self.to, libc::SHUT_WR) };
+                self.done = true;
+            }
+        }
+        true
+    }
+
+    /// Gives `to` what is held. `false`: it takes nothing now.
+    fn drain(&mut self) -> bool {
+        let rest = match &mut self.bulk {
+            // SAFETY: as in `fill`.
+            Bulk::Pipe(r, _) => Err(unsafe {
+                libc::splice(
+                    r.as_raw_fd(),
+                    std::ptr::null_mut(),
+                    self.to,
+                    std::ptr::null_mut(),
+                    self.held,
+                    libc::SPLICE_F_MOVE | libc::SPLICE_F_NONBLOCK,
+                )
+            }),
+            Bulk::Mem(m) => Ok(&m.bytes()[self.at..self.at + self.held]),
+            Bulk::No => Ok(&self.buf[self.at..self.at + self.held]),
+        };
+        let put = moved(match rest {
+            // SAFETY: the pointer and the length are of `rest`.
+            Ok(b) => unsafe {
+                libc::send(
+                    self.to,
+                    b.as_ptr().cast(),
+                    b.len(),
+                    libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+                )
+            },
+            Err(n) => n,
+        });
+        match put {
+            Moved::Bytes(n) => {
+                self.said = true;
+                self.held -= n;
+                self.at += n;
+                // A FULL BUFFER IS THE SIGN OF BULK, and only then is a pipe worth its calls and its
+                // share of the user's budget. With no good pipe a larger copy, with no memory this one.
+                if self.held == 0 && self.at == PUMP_BUF && matches!(self.bulk, Bulk::No) {
+                    let pipe = if self.may_splice { pump_pipe() } else { None };
+                    self.bulk = match pipe {
+                        Some((r, w)) => Bulk::Pipe(r, w),
+                        None => PumpMem::new().map_or(Bulk::No, Bulk::Mem),
+                    };
+                }
+                true
+            }
+            Moved::Wait => false,
+            // The other direction is not over: what `to` said before it went (an early refusal of a
+            // large upload) is still to be delivered, and a client that reads only once it has sent
+            // everything gets it only if the rest is taken from it.
+            Moved::Closed | Moved::Failed(_) => {
+                self.held = 0;
+                self.bulk = Bulk::No;
+                self.lost = true;
+                true
+            }
+        }
+    }
+
+    /// Drops what `from` has. `false`: nothing now.
+    fn discard(&mut self) -> bool {
+        // SAFETY: with MSG_TRUNC a TCP socket drops the bytes and writes none, and the length is the
+        // buffer's in any case.
+        match moved(unsafe {
+            libc::recv(
+                self.from,
+                self.buf.as_mut_ptr().cast(),
+                PUMP_BUF,
+                libc::MSG_DONTWAIT | libc::MSG_TRUNC,
+            )
+        }) {
+            Moved::Bytes(_) => true,
+            Moved::Wait => false,
+            Moved::Closed | Moved::Failed(_) => {
+                self.done = true;
+                true
+            }
+        }
+    }
+
+    /// What must happen for this direction to go on: on `from`, and on `to`.
+    fn waits_for(&self) -> (libc::c_short, libc::c_short) {
+        if self.done {
+            (0, 0)
+        } else if self.lost || self.held == 0 {
+            (libc::POLLIN, 0)
+        } else {
+            (0, libc::POLLOUT)
+        }
+    }
+
+    fn run(&mut self) {
+        for _ in 0..PUMP_TURNS {
+            if self.done {
+                return;
+            }
+            if self.lost {
+                if !self.discard() {
+                    return;
+                }
+            } else if self.held > 0 {
+                if !self.drain() {
+                    return;
+                }
+            } else if !self.fill() {
+                return;
+            }
+        }
+    }
+}
+
+/// A pipe for [`Half`], or `None` when the process or the user has no room for a useful one.
+fn pump_pipe() -> Option<(OwnedFd, OwnedFd)> {
+    let mut p = [-1i32; 2];
+    // SAFETY: `p` has room for the two descriptors, and on success they are open and ours alone.
+    unsafe {
+        if libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) != 0 {
+            return None;
+        }
+        let ends = (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1]));
+        // Refused past the user's budget, so what counts is the size it has.
+        libc::fcntl(p[1], libc::F_SETPIPE_SZ, PUMP_PIPE);
+        (libc::fcntl(p[1], libc::F_GETPIPE_SZ) >= PUMP_PIPE_LEAST).then_some(ends)
+    }
+}
+
 /// Bidirectional byte pump until both read sides close; each EOF half-closes the peer's write side.
+///
+/// Neither direction waits for the other: a client that sends without reading its answers holds up
+/// the answers alone.
+///
+/// `a` is the client's connection, `b` the server's.
 pub(crate) fn pump_bidir(a: i32, b: i32) {
-    let mut buf = [0u8; 16384];
-    let (mut a_open, mut b_open) = (true, true);
-    while a_open || b_open {
-        let mut fds = [
-            libc::pollfd {
-                fd: if a_open { a } else { -1 },
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: if b_open { b } else { -1 },
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            break;
-        }
-        if a_open && fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
-            let r = unsafe { libc::read(a, buf.as_mut_ptr().cast(), buf.len()) };
-            if r <= 0 {
-                a_open = false;
-                unsafe { libc::shutdown(b, libc::SHUT_WR) };
-            } else {
-                write_all(b, &buf[..r as usize]);
+    pump(a, b, true);
+}
+
+/// Bytes given to `fd` that its peer has not acknowledged; none when the socket cannot say.
+fn unsent(fd: i32) -> libc::c_int {
+    let mut n: libc::c_int = 0;
+    // SAFETY: the request writes one int, into `n`.
+    if unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &mut n) } != 0 {
+        return 0;
+    }
+    n
+}
+
+fn pump(a: i32, b: i32, may_splice: bool) {
+    // `splice` has no MSG_NOSIGNAL, and no per-call way not to wait for a socket.
+    // SAFETY: plain calls; the pump has this process to itself.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        for fd in [a, b] {
+            let fl = libc::fcntl(fd, libc::F_GETFL);
+            if fl < 0 || libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK) != 0 {
+                return;
             }
         }
-        if b_open && fds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
-            let r = unsafe { libc::read(b, buf.as_mut_ptr().cast(), buf.len()) };
-            if r <= 0 {
-                b_open = false;
-                unsafe { libc::shutdown(a, libc::SHUT_WR) };
+    }
+    let (mut ab, mut ba) = (Half::new(a, b, may_splice), Half::new(b, a, may_splice));
+    let mut since: Option<std::time::Instant> = None;
+    loop {
+        ab.run();
+        ba.run();
+        if ab.done && ba.done {
+            return;
+        }
+        // ONE SIDE HAS GONE, and the other is told by closing. At once, unless that loses something:
+        // a client may not have read yet the answer it was given, and closing on what it still sends
+        // resets it; a server may still be taking the last of what a client said before it left.
+        let gone = ba.lost || (ab.lost && ba.done);
+        if gone {
+            let waited = since.get_or_insert_with(std::time::Instant::now).elapsed() >= PUMP_LINGER;
+            let over = if ba.lost {
+                ab.done || waited
             } else {
-                write_all(a, &buf[..r as usize]);
+                !ba.said || (waited && unsent(a) == 0)
+            };
+            if over {
+                return;
             }
+        }
+        let events = |reader: &Half, writer: &Half| reader.waits_for().0 | writer.waits_for().1;
+        // A socket nothing is wanted from is left out: a hang-up on it would be reported at once,
+        // for ever.
+        let slot = |fd: i32, events: libc::c_short| libc::pollfd {
+            fd: if events == 0 { -1 } else { fd },
+            events,
+            revents: 0,
+        };
+        let mut fds = [slot(a, events(&ab, &ba)), slot(b, events(&ba, &ab))];
+        let spare = |h: &Half| !matches!(h.bulk, Bulk::No) && h.held == 0;
+        let wait = if gone || spare(&ab) || spare(&ba) {
+            PUMP_IDLE_MS
+        } else {
+            -1
+        };
+        // SAFETY: `fds` is an array of the two entries named.
+        match unsafe { libc::poll(fds.as_mut_ptr(), 2, wait) } {
+            0 => {
+                for h in [&mut ab, &mut ba] {
+                    if spare(h) {
+                        h.bulk = Bulk::No;
+                    }
+                }
+            }
+            n if n < 0 && errno() != libc::EINTR => return,
+            _ => {}
         }
     }
 }
@@ -1685,6 +2029,297 @@ mod tests {
     /// Asserted by reading the option back with `getsockopt`, on a real TCP socket, so it fails if the
     /// call is dropped, moved after the first write, or given the wrong level (`SOL_SOCKET` instead of
     /// `IPPROTO_TCP` silently sets nothing useful).
+    fn tcp_pair() -> (std::net::TcpStream, std::net::TcpStream) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let c = std::net::TcpStream::connect(l.local_addr().expect("addr")).expect("connect");
+        let (s, _) = l.accept().expect("accept");
+        for x in [&c, &s] {
+            x.set_nodelay(true).expect("nodelay");
+            x.set_read_timeout(Some(std::time::Duration::from_secs(20)))
+                .expect("timeout");
+            x.set_write_timeout(Some(std::time::Duration::from_secs(20)))
+                .expect("timeout");
+        }
+        (c, s)
+    }
+
+    /// A client, a server, and the pump between them; the channel says when the pump has ended.
+    fn pumped(
+        splice: bool,
+    ) -> (
+        std::net::TcpStream,
+        std::net::TcpStream,
+        std::sync::mpsc::Receiver<()>,
+    ) {
+        let (client, near) = tcp_pair();
+        let (far, server) = tcp_pair();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for s in [&near, &far] {
+                s.set_read_timeout(None).expect("timeout");
+                s.set_write_timeout(None).expect("timeout");
+            }
+            pump(near.as_raw_fd(), far.as_raw_fd(), splice);
+            drop((near, far));
+            let _ = tx.send(());
+        });
+        (client, server, rx)
+    }
+
+    const LONG: std::time::Duration = std::time::Duration::from_secs(20);
+
+    /// `len` bytes that differ by position, so one lost, doubled or moved is seen.
+    fn pattern(len: usize, seed: u8) -> Vec<u8> {
+        (0..len)
+            .map(|i| (i ^ (i >> 8) ^ (i >> 16)) as u8 ^ seed)
+            .collect()
+    }
+
+    fn sent_and_received(splice: bool, len: usize) {
+        use std::io::{Read, Write};
+        let (client, server, ended) = pumped(splice);
+        let one = |s: std::net::TcpStream, out: Vec<u8>, want: Vec<u8>| {
+            std::thread::spawn(move || {
+                let mut r = s.try_clone().expect("clone");
+                let w = std::thread::spawn(move || {
+                    let mut s = s;
+                    s.write_all(&out).expect("write");
+                    s.shutdown(std::net::Shutdown::Write).expect("shutdown");
+                });
+                let mut got = Vec::new();
+                r.read_to_end(&mut got).expect("read");
+                w.join().expect("writer");
+                assert!(got == want, "{} bytes of {}", got.len(), want.len());
+            })
+        };
+        let (up, down) = (pattern(len, 1), pattern(len / 2 + 3, 7));
+        let c = one(client, up.clone(), down.clone());
+        let s = one(server, down, up);
+        c.join().expect("client");
+        s.join().expect("server");
+        ended.recv_timeout(LONG).expect("the pump ends");
+    }
+
+    #[test]
+    fn both_directions_at_once_arrive_whole() {
+        for splice in [true, false] {
+            for len in [
+                0,
+                1,
+                PUMP_BUF - 1,
+                PUMP_BUF,
+                PUMP_BUF + 1,
+                PUMP_MEM + 1,
+                48 << 20,
+            ] {
+                sent_and_received(splice, len);
+            }
+        }
+    }
+
+    #[test]
+    fn a_half_closed_client_still_gets_its_answer() {
+        use std::io::{Read, Write};
+        for splice in [true, false] {
+            let (mut client, mut server, ended) = pumped(splice);
+            client.write_all(b"ask").expect("write");
+            client.shutdown(std::net::Shutdown::Write).expect("shut");
+            let mut q = Vec::new();
+            server.read_to_end(&mut q).expect("the end arrives");
+            assert_eq!(q, b"ask");
+            let answer = pattern(3 << 20, 9);
+            server.write_all(&answer).expect("answer");
+            drop(server);
+            let mut got = Vec::new();
+            client.read_to_end(&mut got).expect("read");
+            assert!(got == answer);
+            ended.recv_timeout(LONG).expect("the pump ends");
+        }
+    }
+
+    /// The answers of a client that is not reading fill up; its requests must still go through.
+    #[test]
+    fn a_direction_nobody_reads_does_not_stop_the_other() {
+        use std::io::{Read, Write};
+        for splice in [true, false] {
+            let (mut client, server, ended) = pumped(splice);
+            let mut flood = server.try_clone().expect("clone");
+            let body = pattern(64 << 20, 3);
+            let sent = body.clone();
+            let w = std::thread::spawn(move || {
+                flood.write_all(&sent).expect("flood");
+                flood.shutdown(std::net::Shutdown::Write).expect("shut");
+            });
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(!w.is_finished(), "64 MB must not fit in the sockets");
+            let mut server = server;
+            server
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .expect("timeout");
+            // Many, a moment apart: each packet that arrives lets the kernel widen the full socket a
+            // little, so a pump that waits on it still lets the first few through.
+            for i in 0..200u8 {
+                client.write_all(&[i]).expect("write");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let mut q = [0u8; 200];
+            server
+                .read_exact(&mut q)
+                .expect("the other direction still moves");
+            assert!(q.iter().copied().eq(0..200));
+            client.shutdown(std::net::Shutdown::Write).expect("shut");
+            let mut got = Vec::new();
+            client.read_to_end(&mut got).expect("read");
+            assert!(got == body);
+            w.join().expect("writer");
+            ended.recv_timeout(LONG).expect("the pump ends");
+        }
+    }
+
+    /// Wherever its turns end, a direction is over or has something to be woken by: one left with
+    /// neither would keep the end of the data from the other side. A message a turn, so that the end
+    /// falls on each turn in its time.
+    #[test]
+    fn a_direction_out_of_turns_is_over_or_can_be_woken() {
+        let pair = || {
+            let mut p = [-1i32; 2];
+            // SAFETY: `p` has room for two descriptors, open and ours alone on success.
+            unsafe {
+                assert_eq!(
+                    libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET, 0, p.as_mut_ptr()),
+                    0
+                );
+                (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1]))
+            }
+        };
+        for held in [0, 1] {
+            for messages in 0..=PUMP_TURNS / 2 {
+                let ((sender, from), (to, _receiver)) = (pair(), pair());
+                for _ in 0..messages {
+                    // SAFETY: one byte, from a live buffer.
+                    let n = unsafe { libc::send(sender.as_raw_fd(), [7u8].as_ptr().cast(), 1, 0) };
+                    assert_eq!(n, 1);
+                }
+                drop(sender);
+                let mut h = Half::new(from.as_raw_fd(), to.as_raw_fd(), false);
+                h.held = held;
+                h.run();
+                assert!(
+                    h.done || h.waits_for() != (0, 0),
+                    "{messages} messages, {held} held: asleep for ever"
+                );
+            }
+        }
+    }
+
+    /// One side goes with nothing said that the other could still lose: the other is told at once, and
+    /// not after the time kept for an answer.
+    #[test]
+    fn a_side_that_leaves_is_told_to_the_other_at_once() {
+        use std::io::{Read, Write};
+        for splice in [true, false] {
+            for client_leaves in [true, false] {
+                let (client, server, ended) = pumped(splice);
+                let (mut leaves, mut stays) = if client_leaves {
+                    (client, server)
+                } else {
+                    (server, client)
+                };
+                if client_leaves {
+                    leaves.write_all(b"GET").expect("request");
+                    stays.read_exact(&mut [0u8; 3]).expect("request read");
+                }
+                let w = std::thread::spawn(move || {
+                    while stays.write_all(&[1u8; 65536]).is_ok() {}
+                    std::time::Instant::now()
+                });
+                leaves.read_exact(&mut vec![0u8; 1 << 20]).expect("read");
+                let left = std::time::Instant::now();
+                drop(leaves);
+                let told = w.join().expect("writer").duration_since(left);
+                assert!(
+                    told < std::time::Duration::from_secs(1),
+                    "told after {told:?}, client leaves: {client_leaves}"
+                );
+                ended.recv_timeout(LONG).expect("the pump ends");
+            }
+        }
+    }
+
+    /// The server refuses a large upload early and closes, to a client that reads only once its whole
+    /// upload is sent, as many do: the rest of the upload must be taken from it, and the answer be
+    /// there.
+    #[test]
+    fn a_client_that_reads_after_sending_all_gets_the_early_answer() {
+        use std::io::{Read, Write};
+        for splice in [true, false] {
+            let (mut client, mut server, ended) = pumped(splice);
+            let answer = pattern(1 << 20, 4);
+            let said = answer.clone();
+            let s = std::thread::spawn(move || {
+                let mut some = [0u8; 4096];
+                server.read_exact(&mut some).expect("read");
+                server.write_all(&said).expect("answer");
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                // Closed with the upload unread: the kernel resets the connection.
+            });
+            client
+                .write_all(&vec![5u8; 64 << 20])
+                .expect("the rest of the upload is taken");
+            s.join().expect("server");
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let mut got = vec![0u8; answer.len()];
+            client.read_exact(&mut got).expect("the answer");
+            assert!(got == answer);
+            drop(client);
+            ended.recv_timeout(LONG).expect("the pump ends");
+        }
+    }
+
+    /// The same, to a client that reads while it sends.
+    #[test]
+    fn an_early_answer_survives_the_reset_that_follows_it() {
+        use std::io::{Read, Write};
+        for splice in [true, false] {
+            let (client, mut server, ended) = pumped(splice);
+            let mut up = client.try_clone().expect("clone");
+            let w = std::thread::spawn(move || {
+                let _ = up.write_all(&vec![5u8; 32 << 20]);
+            });
+            let mut some = [0u8; 4096];
+            server.read_exact(&mut some).expect("read");
+            server.write_all(b"too large").expect("answer");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(server);
+            let mut got = [0u8; 9];
+            (&client).read_exact(&mut got).expect("the refusal arrives");
+            assert_eq!(&got, b"too large");
+            drop(client);
+            ended.recv_timeout(LONG).expect("the pump ends");
+            w.join().expect("writer");
+        }
+    }
+
+    /// A server that never stops sending, and a client that left: nothing may go on for nobody.
+    #[test]
+    fn a_stream_to_a_client_that_left_ends() {
+        use std::io::{Read, Write};
+        for splice in [true, false] {
+            let (mut client, server, ended) = pumped(splice);
+            let w = std::thread::spawn(move || {
+                let mut s = server;
+                while s.write_all(&[1u8; 65536]).is_ok() {}
+            });
+            let mut some = vec![0u8; 1 << 20];
+            client.read_exact(&mut some).expect("read");
+            drop(client);
+            ended
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("the pump ends with its client");
+            w.join().expect("writer");
+        }
+    }
+
     #[test]
     fn the_forwarder_turns_nagle_off() {
         let s = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };

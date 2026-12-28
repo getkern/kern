@@ -1162,6 +1162,10 @@ const PASTA_NO_PORT_MAP: [&str; 8] = ["-t", "none", "-u", "none", "-T", "none", 
 /// everywhere, which renamed the interface on two paths that never had the collision.
 /// Where the outcome of the TCP rules for pasta is written, in pasta's state directory.
 const PASTA_TCP_RULES: &str = "tcp-rules";
+
+/// Whether this pasta runs under the filter that leaves it no spare pipes: `ok`, or `not applied:` and
+/// what pasta said. For a person looking at one box, like [`PASTA_TCP_RULES`].
+const PASTA_FILTER: &str = "pasta-filter";
 const PASTA_IF_ALONE: &str = "eth0";
 const PASTA_IF_ON_BRIDGE: &str = "kern0";
 
@@ -1709,6 +1713,23 @@ fn setup_outbound(name: &str, holder: i32) -> Outbound {
     setup_outbound_in(&pod_dir(name), holder, PASTA_IF_ALONE)
 }
 
+/// Starts pasta under the filter that leaves it no spare pipes (`start(true)`), and ONCE more without
+/// (`start(false)`) when it ends with an error: what the filter saves is never worth a container with
+/// no network. With it, why the filter was given up, when pasta started only without. A start that
+/// timed out is not repeated.
+fn filtered_or_not(
+    start: impl Fn(bool) -> std::io::Result<std::process::Output>,
+) -> (std::io::Result<std::process::Output>, Option<String>) {
+    let why = match start(true) {
+        Ok(o) if !o.status.success() => pasta_reason(&o.stderr),
+        Err(e) if e.kind() != std::io::ErrorKind::TimedOut => e.to_string(),
+        done => return (done, None),
+    };
+    let again = start(false);
+    let helped = again.as_ref().is_ok_and(|o| o.status.success());
+    (again, helped.then_some(why))
+}
+
 /// Attach a rootless NAT to the namespaces of `target_pid`, keeping its state in `dir`.
 ///
 /// PARAMETERISED ON (DIRECTORY, PID) RATHER THAN ON A POD NAME, because the same mechanism now has
@@ -1730,15 +1751,22 @@ fn setup_outbound_in(dir: &std::path::Path, holder: i32, ns_ifname: &str) -> Out
     };
     let dir = dir.to_path_buf();
     // stderr is CAPTURED, not discarded: when pasta refuses, its message is the whole diagnosis.
+    let run = |watch_netns: bool, no_pipes: bool| {
+        let mut cmd = std::process::Command::new(&pasta);
+        cmd.args(pasta_args(&dir, holder, watch_netns, ns_ifname))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        if no_pipes {
+            kern_isolation::no_spare_pipes(&mut cmd);
+        }
+        output_within(&mut cmd, PASTA_SPAWN_LIMIT)
+    };
     let spawn = |watch_netns: bool| {
-        output_within(
-            std::process::Command::new(&pasta)
-                .args(pasta_args(&dir, holder, watch_netns, ns_ifname))
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::piped()),
-            PASTA_SPAWN_LIMIT,
-        )
+        let (started, refused) = filtered_or_not(|no_pipes| run(watch_netns, no_pipes));
+        let note = refused.map_or("ok\n".to_string(), |why| format!("not applied: {why}\n"));
+        let _ = std::fs::write(dir.join(PASTA_FILTER), note);
+        started
     };
     // The TCP rules for pasta (below) are written by a child that works while pasta starts.
     let rules = kern_isolation::nft::start_install(holder, ns_ifname);

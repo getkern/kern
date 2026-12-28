@@ -1128,6 +1128,67 @@ fn no_vsock_program() -> Vec<libc::sock_filter> {
     p
 }
 
+/// Refuses a new non-blocking pipe with `EMFILE`, answers `F_SETPIPE_SZ` with 0 and does nothing for
+/// it, and allows everything else.
+fn no_spare_pipes_program() -> Vec<libc::sock_filter> {
+    const OFF_ARG1: u32 = OFF_ARG0 + 8;
+    vec![
+        stmt(BPF_LD | BPF_W | BPF_ABS, OFF_ARCH),
+        jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH, 0, 9),
+        stmt(BPF_LD | BPF_W | BPF_ABS, OFF_NR),
+        jump(BPF_JMP | BPF_JEQ | BPF_K, libc::SYS_pipe2 as u32, 3, 0),
+        jump(BPF_JMP | BPF_JEQ | BPF_K, libc::SYS_fcntl as u32, 0, 6),
+        // The kernel reads both arguments as 32 bits, so the low word is all of each.
+        stmt(BPF_LD | BPF_W | BPF_ABS, OFF_ARG1),
+        jump(BPF_JMP | BPF_JEQ | BPF_K, libc::F_SETPIPE_SZ as u32, 3, 4),
+        stmt(BPF_LD | BPF_W | BPF_ABS, OFF_ARG1),
+        jump(BPF_JMP | BPF_JSET | BPF_K, libc::O_NONBLOCK as u32, 0, 2),
+        stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | libc::EMFILE as u32),
+        stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO),
+        stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    ]
+}
+
+/// Makes the `pasta` that `cmd` starts hold no pipes.
+///
+/// It keeps 32 of them ready for its own local forwarding, which kern turns off, each as large as it
+/// can. All pipes of one user share 64 MB (`fs.pipe-user-pages-soft`): MEASURED 2026-12-28, two
+/// containers with a network used it all, and from there every new pipe of that user, in any program,
+/// held 8 KB. With pipes of the default size ten containers did the same.
+///
+/// THE SPARE ONES ALONE ARE REFUSED, told apart by `O_NONBLOCK`: pasta goes on without them and tries
+/// again later. The blocking ones it makes at its start, to learn what size it may have, are let
+/// through and closed by it at once; refused those, it closes descriptors it never got (read in its
+/// source, `tcp_set_pipe_size`, the same from 2022 to 2026).
+///
+/// The filter needs `no_new_privs`, which pasta sets on itself anyway a moment later.
+pub fn no_spare_pipes(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    let prog = no_spare_pipes_program();
+    // SAFETY: the closure runs in the forked child and makes two `prctl` calls: no allocation, no
+    // lock. `prog` is moved into it, so the program the kernel copies is alive during the call.
+    unsafe {
+        cmd.pre_exec(move || {
+            let fprog = libc::sock_fprog {
+                len: prog.len() as u16,
+                filter: prog.as_ptr().cast_mut(),
+            };
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                || libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER as libc::c_ulong,
+                    std::ptr::addr_of!(fprog) as libc::c_ulong,
+                    0,
+                    0,
+                ) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
 /// The filter kern puts on ITSELF in its own WSL distro, while it is still root and before it becomes
 /// the distro's user, so every process kern starts from there (supervisors, runners, helpers, boxes)
 /// inherits it and none can take it off: `socket(AF_VSOCK)` (and `AF_XDP`) answer `EAFNOSUPPORT`, as
@@ -1462,6 +1523,51 @@ mod tests {
     };
     #[cfg(target_arch = "x86_64")]
     use super::{install_no_vsock_filter, no_vsock_program};
+
+    /// Under the filter a non-blocking pipe is refused and a new size changes nothing; blocking pipes
+    /// and other `fcntl` commands work. The size asked for is a SMALLER one: that is granted even to a
+    /// user whose pipes are over their budget.
+    #[test]
+    fn a_program_with_no_spare_pipes_has_only_blocking_ones_of_one_size() {
+        use std::os::unix::process::CommandExt;
+        for filtered in [false, true] {
+            let mut c = std::process::Command::new("true");
+            if filtered {
+                super::no_spare_pipes(&mut c);
+            }
+            // SAFETY: plain system calls in the forked child, on descriptors it has just made.
+            unsafe {
+                c.pre_exec(move || {
+                    let failed = |n: i32| Err(std::io::Error::from_raw_os_error(n));
+                    let (mut p, mut q) = ([-1i32; 2], [-1i32; 2]);
+                    if libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) != 0
+                        || libc::fcntl(p[1], libc::F_GETFL) != libc::O_WRONLY
+                    {
+                        return failed(libc::ENODATA);
+                    }
+                    let before = libc::fcntl(p[1], libc::F_GETPIPE_SZ);
+                    let set = libc::fcntl(p[1], libc::F_SETPIPE_SZ, 4096);
+                    let after = libc::fcntl(p[1], libc::F_GETPIPE_SZ);
+                    let want = if filtered { (0, before) } else { (4096, 4096) };
+                    if (set, after) != want {
+                        return failed(libc::ERANGE);
+                    }
+                    let spare = libc::pipe2(q.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC);
+                    let refused = spare == -1
+                        && std::io::Error::last_os_error().raw_os_error() == Some(libc::EMFILE);
+                    if refused != filtered {
+                        return failed(libc::EDOM);
+                    }
+                    Ok(())
+                });
+            }
+            let ran = c.status();
+            assert!(
+                ran.as_ref().is_ok_and(|s| s.success()),
+                "filtered: {filtered}: {ran:?}"
+            );
+        }
+    }
 
     /// The no-vsock program: every jump lands inside it, and it ends in a return.
     #[cfg(target_arch = "x86_64")]
