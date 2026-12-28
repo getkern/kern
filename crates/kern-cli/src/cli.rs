@@ -1,7 +1,7 @@
 //! Command parsing and dispatch.
 //!
 //! A tiny hand-rolled parser keeps the binary dependency-free. The roadmap target is a
-//! `clap`-derive command enum + `match` dispatch (same shape, see docs/ARCHITECTURE.md).
+//! `clap`-derive command enum + `match` dispatch (same shape, see .github/CONTRIBUTING.md).
 
 use crate::commands;
 use crate::error::Error;

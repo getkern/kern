@@ -29,6 +29,19 @@ A start is from the command to the end of `true`, container removed. *Warm*: the
 and kern keeps two ready. *Cold*: the image is read from the disk and the network is made during the start; Docker's
 files belong to root, so the script cannot make that case for it. A first run also downloads the image.
 
+## A sandbox for each call
+
+Python code in a new sandbox, from the call to its result, with the image in memory:
+
+|  | median | 99% | unit |
+|---|---:|---:|---|
+| `run_code("print(6 * 7)")`, Python SDK 0.5.3 | **11.7** | 16.7 | ms |
+| `kern sandbox run 'print(6 * 7)'` | **12.0** | 14.4 | ms |
+| the same line with the host's own Python, no sandbox | 5.7 | 7.9 | ms |
+
+Two runs of 200 calls each with kern 0.63.8; the slower of the two is written. In a `kernel()` that stays open a call takes
+0.05 ms ([what stays between calls](SANDBOX.md#what-stays-between-calls)).
+
 ## Published ports
 
 A server in the container and a client on the same machine. Across a real network, the network card is the limit
@@ -94,9 +107,6 @@ Not measured again with 0.63.8: kern v0.9.35, 2026-09-20, same machine, no netwo
 | bubblewrap, with no memory or process cap | 2.7 ms | 0.15 s |
 | runc, rootless | 13.2 ms | 0.32 s |
 | podman `run --rm` | 288 ms | 43.6 s |
-
-Also from September: a box in a pod starts in **2.59 ms**, against 3.89 for one alone, because the pod maps the user ids once for all its boxes. A
-`run_code` call takes 13.8 ms on `python:3.12-slim`, and 0.07 ms in a `kernel()` that stays open.
 
 **Python imports cost more than the box.** `python:3.12-slim` ships no compiled bytecode, so `import json,re` takes 46.8 ms.
 One line in the Dockerfile brings it to 17.7 ms:

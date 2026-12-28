@@ -16,4 +16,4 @@ gates included. Read either one's exit code bare, never through a pipe.
 - [ ] Sandbox/OCI change? characterization stays green + real-syscall test added/kept
 - [ ] Security fixtures are synthetic, minimal, self-contained (no private paths/payloads)
 - [ ] CHANGELOG updated
-- [ ] I agree to the CLA ([CLA.md](../docs/CLA.md))
+- [ ] I agree to the CLA ([CLA.md](CLA.md))

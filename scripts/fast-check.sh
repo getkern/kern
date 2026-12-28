@@ -115,10 +115,10 @@ if has '^SECURITY\.md$\|^README\.md$'; then
         >/tmp/fast-check-doc.$$ 2>&1 || { tail -20 /tmp/fast-check-doc.$$ >&2; die "seccomp counts in SECURITY.md/README.md"; }
     ok "seccomp counts in the pages"
 fi
-if has '^docs/CONFIG\.md$'; then
+if has '^docs/CLI\.md$'; then
     cargo test -q -p kern-compose --lib every_box_key_is_documented \
-        >/tmp/fast-check-doc.$$ 2>&1 || { tail -20 /tmp/fast-check-doc.$$ >&2; die "box keys in docs/CONFIG.md"; }
-    ok "box keys in docs/CONFIG.md"
+        >/tmp/fast-check-doc.$$ 2>&1 || { tail -20 /tmp/fast-check-doc.$$ >&2; die "box keys in docs/CLI.md"; }
+    ok "box keys in docs/CLI.md"
 fi
 if has '^docs/INSTALL\.md$'; then
     cargo test -q -p getkern --bins the_installer_and_the_signing_script_carry_the_same_keys \

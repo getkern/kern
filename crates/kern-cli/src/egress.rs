@@ -1,6 +1,6 @@
 //! `--egress-allow`: a domain allowlist for a box's outbound network.
 //!
-//! Enforcement model (see `docs/EGRESS.md` for the full threat model): the box runs in an ISOLATED
+//! Enforcement model (see `docs/SANDBOX.md` for the full threat model): the box runs in an ISOLATED
 //! network namespace (no route to the internet, a real kernel boundary), and the ONLY egress is a
 //! kern-controlled HTTP proxy. Two helper processes kern owns:
 //!

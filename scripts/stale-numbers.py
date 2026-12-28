@@ -628,7 +628,7 @@ def latency_claims_agree() -> list[str]:
     for path in (
         "README.md",
         "assets/make-demo-gif.py",
-        "docs/FAQ.md",
+        "docs/DOCKER-COMPAT.md",
         "bindings/python/README.md",
         "bindings/node/README.md",
     ):

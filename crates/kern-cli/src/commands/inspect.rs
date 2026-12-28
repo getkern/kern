@@ -292,7 +292,7 @@ pub enum JsonShape {
     /// ONE OBJECT PER LINE. What `docker compose ps --format json` emits since Compose 2.21 (it was
     /// an array before), so a script that reads it line by line works against kern too. The FIELD
     /// NAMES are still kern's and are not Docker's; that difference is recorded in
-    /// docs/RUNTIME-PARITY.md rather than papered over by matching only the framing.
+    /// docs/DOCKER-COMPAT.md rather than papered over by matching only the framing.
     Lines,
 }
 

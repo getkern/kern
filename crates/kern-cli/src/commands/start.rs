@@ -607,7 +607,7 @@ const EGRESS_PROXY_PORT: u16 = 3128;
 /// once the box's netns exists. This points the box's proxy environment at it, after refusing the two
 /// combinations where the flag would mean nothing.
 ///
-/// See egress.rs and docs/EGRESS.md for the enforcement model and its honest limits.
+/// See egress.rs and docs/SANDBOX.md for the enforcement model and its honest limits.
 /// What a box's egress filter is built from: the lists, and the `--egress-secret` keys already read.
 /// ARMED AFRESH FOR EVERY ATTEMPT, because every attempt is a new network namespace: the foreground
 /// box arms it once; a detached box's runner arms it before each attempt, `--restart` included.
@@ -738,7 +738,7 @@ fn say_what_the_egress_filter_cannot_close(args: &BoxRunArgs) {
     }
     // FOR A PERSON AT A TERMINAL, as the rest of kern's narration: an SDK runs a box per call, and this
     // paragraph landed in the stderr of every cell and every transcript (MEASURED, kern-sandbox 0.3.0
-    // with `egress_allow`). A script and an SDK read it in docs/EGRESS.md, which it names.
+    // with `egress_allow`). A script and an SDK read it in docs/SANDBOX.md, which it names.
     if kern_common::progress_wanted() {
         eprintln!(
         "kern: note: --egress-allow gives the box outbound to the listed domains, addresses and ranges \
@@ -750,7 +750,7 @@ fn say_what_the_egress_filter_cannot_close(args: &BoxRunArgs) {
          every other tenant of that CDN, because the site is chosen by the HTTP Host header INSIDE the \
          TLS session, which a non-intercepting proxy cannot read - a matching SNI does not change that. \
          Over plain HTTP that header is in plaintext and a head naming another host is refused. Allow \
-         only origins you know are not shared; see docs/EGRESS.md. For a fully hostile workload prefer \
+         only origins you know are not shared; see docs/SANDBOX.md. For a fully hostile workload prefer \
          a microVM with a real firewall."
     );
     }

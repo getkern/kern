@@ -40,7 +40,7 @@ KERN = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/release/ker
 # Documents after the binary override the default set, which is what makes a POSITIVE CONTROL
 # possible: point it at a file with a block that cannot work and it has to go red, or a green run
 # here says nothing at all.
-DOCS = sys.argv[2:] or ["README.md", "docs/INSTALL.md", "docs/MCP.md"]
+DOCS = sys.argv[2:] or ["README.md", "docs/INSTALL.md", "docs/SANDBOX.md"]
 SKIP_IF = re.compile(
     r"(install\.sh|install\.ps1|irm |brew |colima|apt |dnf |zypper|apk add|systemctl|sudo |"
     r"cargo install|pip install|npm i|npm install|uvx|ssh |wsl|docker |podman |git clone|curl -fsSL|"

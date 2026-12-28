@@ -152,7 +152,7 @@ CASES: list[Case] = [
      prepend("docker run takes 344 ms for the same task.")),
     ("stale-numbers", "bubblewrap stated as ahead of kern", "SECURITY.md",
      prepend("Measured: bubblewrap is 0.8 ms ahead of kern.")),
-    ("stale-numbers", "two documents disagreeing on box start latency", "docs/FAQ.md",
+    ("stale-numbers", "two documents disagreeing on box start latency", "docs/DOCKER-COMPAT.md",
      sub_once(r"with a network of its own, in ~?[0-9.]+ ms", "with a network of its own, in ~9.9 ms")),
     ("stale-numbers", "the README's table row on a start disagreeing with BENCHMARKS.md", "README.md",
      sub_once(r"with a network \| \*\*[0-9.]+ ms", "with a network | **3.60 ms")),
@@ -168,7 +168,7 @@ CASES: list[Case] = [
     # violazione della regola e non una cifra forse vecchia. Il caso inietta la forma vietata.
     # SOGGETTO CAMBIATO il 22/09/2026: era EDGE.md, cancellata. Serve un .md scansionato dal
     # cancello e NON nella lista delle esenzioni, o il caso passerebbe senza misurare niente.
-    ("stale-numbers", "una dimensione del binario dichiarata in prosa", "docs/RESOURCES.md",
+    ("stale-numbers", "una dimensione del binario dichiarata in prosa", "docs/CLI.md",
      append("\nThe kern binary is 1.52 MB, static.\n")),
     # --- flat-continuation: la forma VERA del difetto, con una virgola prima della corsa.
     #

@@ -5,7 +5,7 @@
 //! (build/up/down, dependency waits, GC) lives in the CLI's `commands/` module, not here.
 //!
 //! The TOML side parses a small subset (no external crate): `[box.NAME]` tables whose keys
-//! **mirror the `kern box` CLI** one-to-one (see `docs/CONFIG.md` for the frozen schema). Boxes are
+//! **mirror the `kern box` CLI** one-to-one (see `docs/CLI.md` for the frozen schema). Boxes are
 //! started detached in dependency order (`depends_on`), so `kern compose up.toml` brings up a stack
 //! and `kern ps` shows it. The parser is intentionally strict and reports the offending line.
 //!
@@ -1821,7 +1821,7 @@ impl ComposeBox {
     /// NOT collapsed: two mappings that merely share a host port (`8001:80` and `8001:81`). Docker
     /// accepts that file and fails at RUNTIME, half-started ("Bind for :::8001 failed: port is
     /// already allocated"); kern still refuses it at `config`, before anything runs. That deviation
-    /// is deliberate and recorded in docs/RUNTIME-PARITY.md.
+    /// is deliberate and recorded in docs/DOCKER-COMPAT.md.
     ///
     /// The last value wins at the FIRST position, which matters for volumes and is not cosmetic:
     /// `/a:/data` + `/b:/data/sub` + an override's `/c:/data` mounted in last-occurrence order
@@ -2101,7 +2101,7 @@ pub(crate) fn parse_toml(text: &str) -> Result<Vec<ComposeBox>, String> {
             .ok_or_else(|| format!("line {}: expected `key = value`", i + 1))?;
         let b = &mut boxes[idx];
         let s = |v: &str| parse_string(v).map_err(|e| line_err(i, &e));
-        // BOX-KEYS-BEGIN - every arm below is asserted to appear in docs/CONFIG.md by
+        // BOX-KEYS-BEGIN - every arm below is asserted to appear in docs/CLI.md by
         // `every_box_key_is_documented`. Ten of them were not, and that file is the one the README
         // calls the schema field by field, so a user reading it could not learn that `ulimits`,
         // `sysctls`, `init` or `stop_signal` work at all. Move this marker if the match moves.
@@ -5243,7 +5243,7 @@ mod contract_tests {
             "READERS names fields that ComposeBox no longer has: {stale:?}"
         );
     }
-    /// Every key the `[box.NAME]` parser accepts must appear in `docs/CONFIG.md`, the file the
+    /// Every key the `[box.NAME]` parser accepts must appear in `docs/CLI.md`, the file the
     /// README calls "the `kern.toml` schema, field by field". Ten did not: `add_host`, `expose`,
     /// `init`, `labels`, `port`, `restart_max`, `stop_grace_period`, `stop_signal`, `sysctls` and
     /// `ulimits` were parsed, forwarded and working, and documented nowhere. A schema reference
@@ -5368,14 +5368,14 @@ vcpu = "slim"
         );
 
         let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        while !dir.join("docs").join("CONFIG.md").is_file() {
+        while !dir.join("docs").join("CLI.md").is_file() {
             if !dir.pop() {
-                eprintln!("skip: no docs/CONFIG.md above CARGO_MANIFEST_DIR");
+                eprintln!("skip: no docs/CLI.md above CARGO_MANIFEST_DIR");
                 return;
             }
         }
-        let Ok(doc) = std::fs::read_to_string(dir.join("docs").join("CONFIG.md")) else {
-            eprintln!("skip: cannot read docs/CONFIG.md");
+        let Ok(doc) = std::fs::read_to_string(dir.join("docs").join("CLI.md")) else {
+            eprintln!("skip: cannot read docs/CLI.md");
             return;
         };
         // THE RESOURCE PROFILES ARE HIDDEN, NOT REMOVED (owner 25/11): accepted for whoever has
@@ -5390,7 +5390,7 @@ vcpu = "slim"
         assert!(
             missing.is_empty(),
             "these `[box.NAME]` keys are accepted by the parser and appear nowhere in \
-             docs/CONFIG.md: {missing:?}. Document them, or stop accepting them."
+             docs/CLI.md: {missing:?}. Document them, or stop accepting them."
         );
     }
 }

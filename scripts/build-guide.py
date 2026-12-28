@@ -44,34 +44,32 @@ GH_MARK = (
     '0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"></path></svg>'
 )
 
-# ONE SOURCE FOR THE SANDBOX PAGE, and it is the package README. Until 2026-09-23 the site rendered
-# `docs/SANDBOX.md`, a condensed second copy of the same page, and the two had already drifted: the
-# `rm -rf` correction and the fault table had to be made twice, and the table still stood at four rows
-# on one and six on the other. A page that is rendered from the README cannot disagree with it.
-SOURCE = {"SANDBOX.md": "bindings/python/README.md"}
+# A page whose source is not in `docs/`.
+SOURCE = {"SECURITY.md": "SECURITY.md"}
 
-# The README is written for GitHub, which shows one logo on both themes; the site has a pair.
-README_LOGO = '<img src="https://raw.githubusercontent.com/getkern/kern/main/assets/brand/kern-logo.png" width="220" alt="kern">'
-SITE_LOGOS = ('<img class="onlight" src="/img/kern-logo.png" width="220" alt="kern">'
-              '<img class="ondark" src="/img/kern-logo-ondark.png" width="220" alt="">')
+# PAGES THAT ARE NOW PART OF ANOTHER ONE. Their addresses are in published packages, in old posts and in
+# search results, so each still answers: with a page that sends the reader to the new place.
+MOVED = {
+    "resources.html": "cli.html#limits",
+    "egress.html": "sandbox.html#network-rules",
+    "config.html": "cli.html#settings-kerntoml",
+    "mcp.html": "sandbox.html#mcp-server",
+    "browser.html": "sandbox.html#kern-browser",
+    "threat-model.html": "security.html",
+    "faq.html": f"{SITE}/#faq",
+    "architecture.html": f"{REPO}/blob/main/.github/CONTRIBUTING.md#how-kern-is-built",
+    "roadmap.html": f"{REPO}#roadmap",
+}
 
 # The documents worth a page of their own, in the order a reader meets them. `title` is what goes in
 # `<title>` and in the nav; the file's own H1 stays as the page heading.
 PAGES = [
     ("INSTALL.md", "Install Kern on Linux, Windows and macOS"),
-    ("SANDBOX.md", "Kern Sandbox: run a model's code from Python or Node"),
-    ("RESOURCES.md", "Resources: CPU, memory, disk and devices"),
-    ("EGRESS.md", "Egress control: what a box can reach"),
-    ("CONFIG.md", "kern.toml: configuration reference"),
-    ("MCP.md", "Kern MCP: a code interpreter for any MCP client"),
-    ("BROWSER.md", "Kern Browser: a sandbox for the web"),
-    ("DOCKER-COMPAT.md", "Docker compatibility: what maps and what does not"),
-    ("THREAT_MODEL.md", "Threat model: what the boundary is, and what it is not"),
-    ("FAQ.md", "Kern FAQ: the questions people ask"),
-    ("CLI.md", "Kern CLI reference: every command"),
+    ("SANDBOX.md", "Kern Sandbox: run code you don't trust, and a browser for your agent"),
+    ("DOCKER-COMPAT.md", "Docker compatibility: what works and what differs"),
+    ("CLI.md", "Kern CLI reference: every command and setting"),
     ("BENCHMARKS.md", "Benchmarks: how kern was measured"),
-    ("ARCHITECTURE.md", "Architecture: how kern is built"),
-    ("ROADMAP.md", "Roadmap: what is shipped, in development and planned"),
+    ("SECURITY.md", "Security: what holds, and what does not"),
 ]
 
 CSS = """
@@ -327,8 +325,9 @@ def rewrite_links(body: str, src_dir: str = "docs") -> str:
         target, _, frag = href.partition("#")
         tail = "#" + frag if frag else ""
         resolved = posixpath.normpath(posixpath.join(src_dir, target))
-        if resolved.startswith("docs/") and resolved[len("docs/"):] in have:
-            return f'href="{out_name(resolved[len("docs/"):])}{tail}"'
+        name = posixpath.basename(resolved)
+        if name in have and resolved == SOURCE.get(name, "docs/" + name):
+            return f'href="{out_name(name)}{tail}"'
         kind = "tree" if target.endswith("/") else "blob"
         return f'href="{REPO}/{kind}/main/{resolved}{tail}"'
 
@@ -422,19 +421,14 @@ def render(
     opt-out and costs nothing on a page with no address in it."""
     page = page or out_name(md_path.name)
     # Where the page's source lives, for "this page on GitHub" and for resolving its relative links:
-    # the README for the Sandbox page, `docs/` for the rest, and `docs/` itself for the index.
+    # `docs/` for most, and `docs/` itself for the index.
     src = md_path.resolve()
     src_rel = source or (
         src.relative_to(ROOT).as_posix() if src.is_relative_to(ROOT) else f"docs/{md_path.name}"
     )
     text = md_path.read_text(encoding="utf-8")
-    # The package README centres its header in a raw `<div align="center">`, which Markdown passes
-    # through untouched, so its title, slogan and badges would print as literal `#` and `**`.
-    # `md_in_html` renders inside a block marked `markdown="1"`, and no other page has one.
-    text = text.replace('<div align="center">', '<div align="center" markdown="1">')
-    text = text.replace(README_LOGO, SITE_LOGOS)
     body = markdown.markdown(
-        text, extensions=["tables", "fenced_code", "toc", "attr_list", "md_in_html"]
+        text, extensions=["tables", "fenced_code", "toc", "attr_list"]
     )
     # A DIRECTORY source (the index's `docs/`) is where its links start; a file's links start beside it.
     src_dir = src_rel.rstrip("/") if src_rel.endswith("/") else (posixpath.dirname(src_rel) or ".")
@@ -585,38 +579,18 @@ def main(argv: list[str]) -> int:
     out = pathlib.Path(argv[1])
     out.mkdir(parents=True, exist_ok=True)
 
-    # THE LABEL IS NOT THE FILENAME. Title-casing `MCP.md` gave "Mcp" and `FAQ.md` gave "Faq",
-    # which is a product's own name spelled wrong in its own navigation, on every page.
-    LABELS = {
-        "INSTALL.md": "Install",
-        "SANDBOX.md": "Sandbox",
-        "RESOURCES.md": "Resources",
-        "EGRESS.md": "Egress",
-        "CONFIG.md": "Config",
-        "MCP.md": "MCP",
-        "BROWSER.md": "Browser",
-        "DOCKER-COMPAT.md": "Docker",
-        "THREAT_MODEL.md": "Threat model",
-        "FAQ.md": "FAQ",
-    }
-    # NOT EVERY PAGE BELONGS IN THE BAR. Nine links is a menu to read rather than a way to move,
-    # and these three answer a question a reader arrives with rather than one they browse for: they
-    # are reached from the sentence that raises them (SANDBOX links the threat model and the egress
-    # page, FAQ links Docker compatibility) and from the guide index, which lists all of them.
-    NAV_HIDDEN = {"EGRESS.md", "THREAT_MODEL.md", "DOCKER-COMPAT.md"}
-
     # ONE BAR FOR THE WHOLE SITE, the home's and every guide page's alike (its owner, 19/12: "why does
     # it change every time"): the same links in the same order, by absolute address so each works from
     # any page; the page you are on is marked. The home writes the same list (index.html's <nav>).
     SITE_NAV = [
         ("Guides", "/guide/", "_INDEX"),
         ("Reference", "/guide/cli.html", "CLI.md"),
-        ("Browser", "/guide/browser.html", "BROWSER.md"),
+        ("Browser", "/guide/sandbox.html#kern-browser", "BROWSER.md"),
         ("Sandbox", "/guide/sandbox.html", "SANDBOX.md"),
-        ("MCP", "/guide/mcp.html", "MCP.md"),
+        ("MCP", "/guide/sandbox.html#mcp-server", "MCP.md"),
         ("Benchmarks", "/guide/benchmarks.html", "BENCHMARKS.md"),
         ("Releases", f"{REPO}/releases", None),
-        ("FAQ", "/guide/faq.html", "FAQ.md"),
+        ("FAQ", "/#faq", None),
     ]
 
     def build_nav(current: str | None = None) -> str:
@@ -629,16 +603,11 @@ def main(argv: list[str]) -> int:
         out_links.append(f'<a class="gh" href="{REPO}" aria-label="GitHub" title="GitHub">{GH_MARK}</a>')
         return " ".join(out_links)
 
-    # THE SIDEBAR, every guide page in three groups, the page you are on marked.
+    # THE SIDEBAR, every guide page in two groups, the page you are on marked.
     SIDE = [
-        ("Quick start", [("_INDEX", "Overview"), ("INSTALL.md", "Install"), ("BROWSER.md", "Kern Browser"),
-                   ("SANDBOX.md", "Kern Sandbox"), ("MCP.md", "Kern MCP")]),
-        ("Reference", [("CLI.md", "CLI: every command"), ("CONFIG.md", "Configuration (kern.toml)"),
-                       ("RESOURCES.md", "Resources"), ("EGRESS.md", "Egress"),
-                       ("DOCKER-COMPAT.md", "Docker compatibility")]),
-        ("Concepts", [("ARCHITECTURE.md", "Architecture"), ("THREAT_MODEL.md", "Threat model"),
-                      ("BENCHMARKS.md", "Benchmarks")]),
-        ("Help", [("FAQ.md", "FAQ"), ("ROADMAP.md", "Roadmap")]),
+        ("Quick start", [("_INDEX", "Overview"), ("INSTALL.md", "Install"), ("SANDBOX.md", "Sandboxes, MCP, browser"),
+                         ("DOCKER-COMPAT.md", "Coming from Docker")]),
+        ("Reference", [("CLI.md", "Commands and settings"), ("BENCHMARKS.md", "Benchmarks"), ("SECURITY.md", "Security")]),
     ]
 
     def build_side(current: str) -> str:
@@ -697,6 +666,17 @@ def main(argv: list[str]) -> int:
     )
     tmp.unlink()
     written.append("index.html")
+
+    # `written` first: the sitemap lists the pages, not the addresses that only send elsewhere.
+    for old, new in MOVED.items():
+        to = new if new.startswith("http") else f"{BASE}/{new}"
+        (out / old).write_text(
+            f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Moved</title>'
+            f'<meta http-equiv="refresh" content="0; url={to}"><meta name="robots" content="noindex">'
+            f'<link rel="canonical" href="{to if to.startswith("http") else SITE + to}"></head>'
+            f'<body><p>This page is now <a href="{to}">here</a>.</p>{beacon(token)}</body></html>\n',
+            encoding="utf-8",
+        )
 
     urls = "\n".join(
         f"  <url><loc>{SITE}{BASE}/{p}</loc></url>" for p in written

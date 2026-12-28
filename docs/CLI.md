@@ -1,6 +1,8 @@
 # Kern CLI reference
 
-Every command, as `kern --help` lists it, in its groups and its order. Each verb also answers `kern <verb> --help`; the options of the verbs that have their own are below the tables. This page is generated from that help by `scripts/gen-cli-reference.py`.
+Every command, as `kern --help` lists it, in its groups and its order. Each verb also answers `kern <verb> --help`; the options of the verbs that have their own are below the tables.
+
+Also here: [settings](#settings-kerntoml), [stacks in TOML](#stacks-in-toml-boxname), [limits](#limits), [volumes](#volumes), [local names](#local-names), [JSON for programs](#json-for-programs) and [another computer](#from-another-computer).
 
 ## Essentials
 
@@ -272,7 +274,7 @@ OPTIONS for box and run:
                         One request: if any card named is missing or unreachable the whole
                         grant is refused, never granted in part. Compute and NCCL
                         collectives work on every card granted: ncclAllReduce returns the
-                        right answer with one card and with two (docs/FAQ.md). The
+                        right answer with one card and with two (docs/DOCKER-COMPAT.md). The
                         topology reports as on the host: the box gets a read-only view
                         of the cards' sysfs, their bridges and the CPU topology
     --device <ref>      ONE card, named as CDI names it: nvidia.com/gpu=0, or by UUID. An
@@ -424,3 +426,139 @@ OPTIONS for box and run:
     top --json [--tab T,..] [--stream [--interval S]]               The same frames as JSON for a program: one, or one a line every S s (NDJSON)
     top <name>                                                     The processes of one box, `ps -ef`'s columns (as `docker top`)
 ```
+
+<!-- by hand from here on: scripts/gen-cli-reference.py keeps it -->
+
+## Settings: `kern.toml`
+
+kern reads `~/.config/kern/kern.toml` (another file: `KERN_CONFIG=<path>`). Change it from the command line, which checks the
+value first:
+
+```sh
+kern config get                     # every key, its value and what it does
+kern config set log_max_size 10m
+kern config unset log_max_size      # back to the default
+kern info                           # what is in force, and where everything is
+```
+
+| key in `[kern]` | default | what it does |
+|---|---|---|
+| `publish_bind` | every interface | the address of a published port that names none. `"127.0.0.1"` keeps them on this computer |
+| `privileged_port` | `"shift"` | a port below 1024 kern may not use: `"shift"` moves it (80 to 8080), `"refuse"` stops |
+| `compose_memory_max` | the host's RAM | the most memory a compose service can have |
+| `allow_gpu_grants` | `false` | compose files may take GPUs |
+| `allow_device_grants` | `false` | compose files may take host devices |
+| `compose_privileged` | `false` | compose files may use `privileged: true` |
+| `net_pool` | `2` | networks kept ready for the next start, about 15 MB each; `0` to `8` |
+| `local_domains`, `local_domains_port` | `true`, 80 or 8780 | the [local names](#local-names) |
+| `data_dir` | `~/.local/share/kern` | where everything is kept; `images_dir`, `volumes_dir`, `logs_dir` and `history_dir` move one part |
+| `log_max_size`, `log_max_file` | `16m`, `2` | size and number of the log files of each box |
+| `log_keep_ended` | `7d` | how long the log of an ended box stays |
+| `log_driver` | `json-file` | also `local`, `journald`, `none` |
+| `log_level` | | kern's own messages: `trace`, `debug`, `info`, `warn`, `error` |
+| `build_keep` | all | build records kept |
+| `sandbox_history` | `"memory"` | one line per ended sandbox: until reboot, `"disk"` or `"off"` |
+| `sandbox_history_max_size` | `1m` | the most that history takes |
+| `sandbox_transcripts` | `true` | keep the code and the output of SDK sandboxes. They can hold secrets: `kern sandbox clear` removes them |
+| `sandbox_transcripts_max_size` | `16m` | the most those take |
+
+A file you download cannot give itself anything: the `allow_` keys and `compose_privileged` count only in your own file. If the
+file has an error, none of it is applied, and `kern validate <file>` says where it is.
+
+**What stays on when nothing runs.** No daemon. After the first container with a network, kern keeps two networks ready, about
+30 MB in all. They stay until the machine restarts, or until `kern config set net_pool 0`, which ends them at once; each start
+is then a little slower.
+
+## Stacks in TOML: `[box.NAME]`
+
+A `docker-compose.yml` works as it is. kern's own format has the flags as keys, with `_` for `-`:
+
+```toml
+[box.db]
+image = "redis:7-alpine"
+
+[box.api]
+image      = "alpine:3.19"
+command    = ["/bin/sh", "-c", "exec sleep 60"]
+depends_on = ["db"]
+ports      = ["127.0.0.1:8080:80"]
+memory     = "512m"
+```
+
+| | keys |
+|---|---|
+| source | `image`, `rootfs`, `bind_rootfs`, `pull` or `pull_policy` |
+| command and order | `command`, `depends_on`, `depends_healthy`, `depends_completed`, `init` |
+| files | `workdir`, `read_only`, `tmpfs`, `volumes`, `volumes_from`, `secrets`, `user`, `uid_range`, `hostname` |
+| limits | `memory`, `cpus`, `cpuset`, `swap_max`, `pids_limit`, `cpu_weight`, `io_weight`, `nice`, `mem_reservation` or `memory_reservation`, `shm_size`, `ulimits` |
+| network | `net`, `tun`, `ports`, `port`, `expose`, `networks`, `links`, `add_host`, `dns`, `dns_search`, `dns_opt` or `dns_options`, `ssh`, `ssh_key` |
+| security | `security_profile`, `cap_add`, `cap_drop`, `devices`, `sysctls`, `labels` |
+| environment | `env`, `env_file` |
+| running | `restart`, `restart_max`, `stop_signal`, `stop_grace_period`, `timeout`, `health_cmd`, `health_interval`, `health_retries`, `health_timeout`, `health_start_period`, `health_start_interval`, `health_action` |
+| logs | `log_max_size`, `log_max_file`, `log_driver` |
+
+## Limits
+
+| | flag | what holds it |
+|---|---|---|
+| memory | `--memory`, `--memory-swap-max` | the kernel (cgroup); past it a process of the box is killed, exit 137. `--oom-group` ends the whole box |
+| processes | `--pids-limit` | the kernel; threads count too |
+| CPU | `--cpus`, `--cpuset-cpus`, `--nice` | best effort |
+| disk | `--tmpfs /path:size=2g`, `--io-weight` | the tmpfs is memory, and counts in `--memory` |
+| writes | `--landlock-rw <path>` | writes only under these paths; refuses to start where the kernel cannot do it |
+
+- **No `--memory`** means the host's memory, as under Docker. The SDKs' sandboxes have 512 MiB.
+- **Where your user has no cgroup of its own**, limits are not enforced and kern warns. `--require-limits` refuses to start
+  instead. `kern inspect` and `kern doctor` say what is enforced.
+- `free` and `top` in a box show the host's memory. Its limit is in `/sys/fs/cgroup/memory.max`.
+- **All boxes together**: `KERN_MAX_CONCURRENT=N` refuses one more box.
+
+## Volumes
+
+```sh
+kern run --rm -v data:/out alpine sh -c 'echo hello > /out/note.txt'     # made at the first use
+kern volume create media --path /mnt/ssd2/media                          # in a folder you choose
+kern run --rm -v nfs://server/export:/data alpine ls /data               # also smb:// and sshfs://
+```
+
+`kern volume create --size 2g` is enforced only for a foreground box run as root; elsewhere kern says it is not.
+
+## Local names
+
+`kern compose up` gives each service with a published port a name on this computer, and nothing to install:
+
+| name | goes to |
+|---|---|
+| `http://<service>.<project>.localhost:8780` | the service (port 80 of the container, else 8080, 3000, 8000, 5000, else the first) |
+| `<port>.<service>.<project>.localhost` | that port of the container |
+| `<service>-2.<project>.localhost` | its second replica |
+| `<box>.kern.localhost` | a box with a published port and a name |
+
+The port is 80 where your user may use it. The program that answers stops a few seconds after the last published port.
+
+```sh
+kern proxy trust      # once: https too, on 8443, trusted by Chrome and Firefox
+kern proxy untrust    # takes it out again
+```
+
+The certificate authority is made on your computer and can sign only names under `localhost`. On Windows, `curl.exe` and the
+browsers know these names; a program that uses Windows' own resolver may not.
+
+## JSON for programs
+
+```sh
+kern top --json                       # one frame
+kern top --json --stream              # one a second; --interval 0.5 for two
+kern top --json --tab images,builds,storage,sandboxes    # with these lists too
+```
+
+Every frame starts with `"schema"`, the same number as `json_schema` in `kern version --json`. Under one number no field is
+renamed or removed; new ones can appear. A frame has `host`, `gpus`, `boxes`, `box_starts`, `services` and `counts`.
+
+## From another computer
+
+Over SSH, as any command: `ssh workstation kern ps`, `ssh -t workstation kern top`. Nothing listens on the other side. If SSH
+does not find it, use `'~/.local/bin/kern'`. A box started with `-d` outlives the session only after `loginctl enable-linger`.
+
+**`kern ps` says "also running, not in this list"** when a box was started with another `XDG_RUNTIME_DIR`, as a systemd unit
+does. Run kern with the same one to manage it: `XDG_RUNTIME_DIR=/run/kern kern ps`.

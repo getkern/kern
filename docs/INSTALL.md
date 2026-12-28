@@ -70,7 +70,7 @@ minutes on Apple silicon. After that, `kern` works as on Linux:
 
 - **Files**: the VM sees your home folder, so `-v "$PWD:/w"` works. A folder outside it (`/tmp`, `/Volumes/...`) is refused.
 - **The Mac from a container**: `host.kern.internal`.
-- **Kern Sandbox for Python** runs on the Mac itself and finds this `kern` ([FAQ](FAQ.md#does-it-run-on-macos)).
+- **Kern Sandbox for Python** runs on the Mac itself and finds this `kern`. The Node package is for Linux only for now.
 
 ### Which Macs
 

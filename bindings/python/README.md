@@ -17,7 +17,7 @@ over.**
 <sub>rootless · no daemon · no socket · no cloud · no account</sub>
 
 **[The runtime](https://github.com/getkern/kern)** ·
-**[MCP server](https://github.com/getkern/kern/blob/main/docs/MCP.md)** ·
+**[MCP server](https://github.com/getkern/kern/blob/main/docs/SANDBOX.md#mcp-server)** ·
 **[Security model](https://github.com/getkern/kern/blob/main/SECURITY.md)** ·
 **[Benchmarks](https://github.com/getkern/kern/blob/main/docs/BENCHMARKS.md)**
 
@@ -109,7 +109,7 @@ with kern.Sandbox(setup="pip install numpy") as sb:
 **Let it reach one host.** No network by default. `egress_allow` opens the hosts you name and
 nothing else; `network=True` opens everything, your own loopback included. A key the code needs and
 must not hold goes in `Sandbox(egress_secrets=[...])`: kern adds it to the requests on the way out,
-and it is never in the box ([EGRESS.md](https://github.com/getkern/kern/blob/main/docs/EGRESS.md)).
+and it is never in the box ([SANDBOX.md](https://github.com/getkern/kern/blob/main/docs/SANDBOX.md#network-rules)).
 
 ```python
 code = ("import urllib.request as u; "
@@ -183,7 +183,7 @@ with kern's reason in `stderr`.
 
 `browser()` starts Chromium in a kern container, with its own sandbox on, and returns its DevTools
 URL on this host's loopback; `desktop=True` adds a visible one behind a password
-([docs/BROWSER.md](https://github.com/getkern/kern/blob/main/docs/BROWSER.md)).
+([SANDBOX.md](https://github.com/getkern/kern/blob/main/docs/SANDBOX.md#kern-browser)).
 
 ```python
 import kern_sandbox
@@ -197,7 +197,7 @@ with kern_sandbox.browser(url="https://example.com") as b:
 - **Any MCP client**: Claude Code, Cursor, Claude Desktop, LM Studio, Zed. The package ships
   `kern-mcp`, a stdio server; charts come back as images the model can see. One session backs the
   connection, so files carry between tool calls and variables do not, unless `KERN_MCP_KERNEL=1`:
-  [docs/MCP.md](https://github.com/getkern/kern/blob/main/docs/MCP.md).
+  [SANDBOX.md](https://github.com/getkern/kern/blob/main/docs/SANDBOX.md#mcp-server).
 - **LangChain**: `kern_code_tool()` is a `StructuredTool`, and a fault comes back labelled for the
   model. Shell policy:
   [LANGCHAIN-SHELL.md](https://github.com/getkern/kern/blob/main/bindings/python/LANGCHAIN-SHELL.md).

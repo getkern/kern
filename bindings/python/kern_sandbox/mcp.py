@@ -478,7 +478,7 @@ class _Server:
             # `_env_cap`, not `_env_int`: `_env_int` maps any non-positive value back to the default, so
             # `KERN_MCP_PREWARM=0` would silently mean 1 and "off" would be unreachable from the
             # environment. This is the same sentinel the memory and tmpfs knobs need, for the same
-            # reason, and it is the THIRD one - the table in docs/MCP.md says so.
+            # reason, and it is the THIRD one - the table in docs/SANDBOX.md says so.
             prewarm_cap = _env_cap("KERN_MCP_PREWARM", 1)
             prewarm = 0 if prewarm_cap is None else prewarm_cap
             # THE WORKSPACE CAP, OFF BY DEFAULT AND NOW WORTH HAVING. It was not exposed here while the
@@ -1011,7 +1011,7 @@ prompt it would only wait. Register it once in the client, then ask the model to
 
 The code runs in a kern sandbox with no network. `kern sandbox ls` and `kern top` show the
 sandboxes while they run, `kern sandbox history` afterwards.
-Every client: https://github.com/getkern/kern/blob/main/docs/MCP.md
+Every client: https://github.com/getkern/kern/blob/main/docs/SANDBOX.md#mcp-server
 """
 
 

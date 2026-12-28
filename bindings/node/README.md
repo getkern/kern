@@ -16,7 +16,7 @@ over.**
 <sub>rootless · no daemon · no socket · no cloud · no account</sub>
 
 **[The runtime](https://github.com/getkern/kern)** ·
-**[MCP server](https://github.com/getkern/kern/blob/main/docs/MCP.md)** ·
+**[MCP server](https://github.com/getkern/kern/blob/main/docs/SANDBOX.md#mcp-server)** ·
 **[Security model](https://github.com/getkern/kern/blob/main/SECURITY.md)** ·
 **[Benchmarks](https://github.com/getkern/kern/blob/main/docs/BENCHMARKS.md)**
 
@@ -250,7 +250,7 @@ not resolve, and a domain outside the list gets `403`. A client that cannot spea
 exclusive with `network: true`. The `setup` box keeps full network.
 
 A key the code needs and must not hold goes in `egressSecrets`
-([EGRESS.md](https://github.com/getkern/kern/blob/main/docs/EGRESS.md)).
+([SANDBOX.md](https://github.com/getkern/kern/blob/main/docs/SANDBOX.md#network-rules)).
 
 ## Speed: the image and the prewarm pool
 
@@ -286,7 +286,7 @@ bare expression, every `display(obj)`, and every matplotlib figure open when the
 
 `browser()` starts Chromium in a kern container, with its own sandbox on, and returns its DevTools
 URL on this host's loopback; `desktop: true` adds a visible one behind a password
-([docs/BROWSER.md](https://github.com/getkern/kern/blob/main/docs/BROWSER.md)).
+([SANDBOX.md](https://github.com/getkern/kern/blob/main/docs/SANDBOX.md#kern-browser)).
 
 ```js
 const b = await kern.browser({ url: "https://example.com" });
@@ -297,7 +297,7 @@ await b.close();
 ## Works with
 
 The MCP server, `kern-mcp`, ships in the Python package
-([docs/MCP.md](https://github.com/getkern/kern/blob/main/docs/MCP.md)).
+([SANDBOX.md](https://github.com/getkern/kern/blob/main/docs/SANDBOX.md#mcp-server)).
 [`kern-pi`](https://github.com/getkern/kern/tree/main/bindings/pi), built on this binding, runs
 [pi](https://github.com/earendil-works/pi)'s coding tools in a box.
 

@@ -8,5 +8,5 @@ labels: enhancement
 
 **Proposed behaviour**
 
-**Roadmap fit**: does it belong under one of the directions in [ROADMAP.md](../../docs/ROADMAP.md)?
+**Roadmap fit**: does it belong under one of the directions in [README.md](../../README.md#roadmap)?
 Those are directions rather than commitments or dates, so "none of them" is a fine answer.

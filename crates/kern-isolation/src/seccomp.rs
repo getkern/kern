@@ -237,7 +237,7 @@ const AF_XDP: u32 = 44;
 /// socket family (`AF_XDP`, which carries its own transmit checksum metadata) OPENS in a default box,
 /// and the `vhost*` name refusal it cited lives on the `vgpio` configuration path, not on the `-v`
 /// path a reader would use. An enumeration of doors is the weakest claim available here; what is
-/// measured is the posture, and `docs/CVE-POSTURE.md` states it with its limits.
+/// measured is the posture, and `SECURITY.md` states it with its limits.
 ///
 /// Measured in a default box before this rule: `CAP_NET_RAW` is effective in the box's own user
 /// namespace, a `socket(AF_PACKET, SOCK_RAW)` opens, and BOTH options below are ACCEPTED - while the

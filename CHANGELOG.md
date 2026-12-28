@@ -443,7 +443,7 @@ listed by `kern sandbox ls` and the Sandboxes tab of `kern top`, and `kern sandb
 commands and code they ran. `--warm python` starts the code interpreter's kernel as each sandbox is
 created, so a first run 5 s after the create answers in 8 ms instead of 536 ms. A sandbox whose
 isolation file asks for the hardening floor gets it: capabilities dropped, no new privileges, extra
-denied syscalls, Landlock. [Its page](docs/OPENSANDBOX.md) has the details.
+denied syscalls, Landlock. [Its page](docs/SANDBOX.md#opensandbox) has the details.
 
 **`kern sandbox exec` and `rm` take every sandbox `kern sandbox ls` lists**, by the name it prints
 there (an SDK's, a kept one, one made through the HTTP API), and never a plain box.
@@ -634,7 +634,7 @@ kept box 'web'`: each is the name alone.
 process in a box that runs on, and `restarts:N` for a `--restart` box; the Overview counts how the
 running boxes reach out (`3 nat · 1 none`) and names the Docker API socket and HTTPS; `--json` carries
 `oom_kills`, `oom_killed`, `restarts` and `network` per box and a `services` object
-([TOP-JSON.md](docs/TOP-JSON.md)). `kern info` said "on on port 8443" once HTTPS was trusted.
+([CLI.md](docs/CLI.md#json-for-programs)). `kern info` said "on on port 8443" once HTTPS was trusted.
 
 **A `--restart always` box can be created when its command exits at once, and removed.** `kern run
 -d --restart always alpine false` (and `docker run` through kern's socket) failed with "the box unit
@@ -1460,7 +1460,7 @@ Windows asks you to confirm), and the router then answers `https://<service>.<pr
 (443 where an ordinary user may bind it). `kern proxy untrust` takes it out of every store and
 deletes it; `kern proxy status` says where things are. Without `trust` nothing changes. Measured: a
 certificate this kind of authority signs for another name is refused by OpenSSL, curl, Chrome 157,
-Firefox 157 and Windows' verifier. See [docs/CONFIG.md](docs/CONFIG.md).
+Firefox 157 and Windows' verifier. See [CLI.md](docs/CLI.md#settings-kerntoml).
 
 **`docker logs` through kern's socket keeps stdout and stderr apart.** A container made through
 the socket logs its two streams on two pipes and its log records which stretch came from which;
@@ -1483,17 +1483,17 @@ plain `http://` requests to H and sends them on as `https://`, pinned to the add
 echo of the key in an answer reaches the box as `[kern-secret]`. The key is read from kern's
 environment or the file, and is not in the box, its arguments or kern's records. The SDKs take the
 same rules: `Sandbox(egress_secrets=[...])` in Python, `egressSecrets` in Node. See
-[docs/EGRESS.md](docs/EGRESS.md).
+[SANDBOX.md](docs/SANDBOX.md#network-rules).
 
 **In kern's WSL distro, nothing kern starts opens a vsock socket.** A seccomp filter installed while
 kern is still root, and inherited by every box, supervisor and helper, refuses `socket(AF_VSOCK)`:
 from the distro, vsock reached Windows' own file server. Boxes already refused it. See
-[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+[SECURITY.md](SECURITY.md#what-holds-and-what-does-not).
 
 **`kern top --json` and `kern version --json`.** `kern top --json` prints one frame of the task
 manager as JSON, `--stream` one a line (NDJSON) every `--interval` seconds, `--tab` adds those tabs'
 records; every frame opens with `"schema"`, which `kern version --json` reports as `json_schema`.
-Built by the same function the screen draws from. See [docs/TOP-JSON.md](docs/TOP-JSON.md).
+Built by the same function the screen draws from. See [CLI.md](docs/CLI.md#json-for-programs).
 
 **`kern self-update` in Windows updates `kern.exe` too**, after the distro's kern: to the
 `kern-windows-x86_64.exe` of the release the distro runs, whose signature `kern.exe` checks itself
@@ -1506,7 +1506,7 @@ box is started for every attempt, `--restart` included, and stopped with it; it 
 unshare`. A bind-mounted directory a box's non-root user wrote is owned on the host by a subordinate
 uid (100998 for a box's 999), which you cannot `chown` or remove; `kern unshare -- rm -rf ./old` and
 `kern unshare -- chown -R 0:0 ./data` can. Without a subordinate id range it still runs, as uid 0 of
-your own id only, and says so first. See [docs/RUNTIME-PARITY.md](docs/RUNTIME-PARITY.md) section 38.
+your own id only, and says so first. See [DOCKER-COMPAT.md](docs/DOCKER-COMPAT.md#differences-that-matter) section 38.
 
 **`kern bench` says how much of a number is noise.** Besides min/median/avg/max it prints p10/p90, the
 floor (what spawning `/bin/true` costs on that machine), an A/A interval (the same start in two

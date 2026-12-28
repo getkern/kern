@@ -6053,7 +6053,7 @@ fn service_to_box(name: &str, svc: &Node, cx: &ServiceCtx) -> Result<ComposeBox,
     // the memory limit, so `mem_limit` is really a 2x total; kern leaves `memory.swap.max` at 0, so
     // `mem_limit` is the total it appears to be. That is the stricter direction, it is what makes
     // the number in the file the number in force, and its failure mode is a loud early OOM rather
-    // than a box quietly growing into host swap. It is recorded in docs/RUNTIME-PARITY.md.
+    // than a box quietly growing into host swap. It is recorded in docs/DOCKER-COMPAT.md.
     if let Some(raw) = b.swap_max.take() {
         let spec = raw.trim();
         let Some(mem) = b.memory.as_deref().and_then(parse_binary_size_str) else {

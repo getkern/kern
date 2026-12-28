@@ -5,8 +5,34 @@ sandbox and OCI paths is high, and the tests are the proof.
 
 ## Before you start
 
-- **CLA required.** All contributions are under the [CLA](../docs/CLA.md), accepted on your first PR.
-- Read [ARCHITECTURE.md](../docs/ARCHITECTURE.md). Match the surrounding code's idioms.
+- **CLA required.** All contributions are under the [CLA](CLA.md), accepted on your first PR.
+- Read [how kern is built](#how-kern-is-built). Match the surrounding code's idioms.
+
+## How kern is built
+
+One static binary and no daemon: a box is one short tree of processes.
+
+1. **Namespaces**: `unshare` into new user, pid, mount, network, UTS, IPC and cgroup namespaces. The network is a NAT made by
+   `pasta`; two are kept ready between boxes.
+2. **Files**: the image is a read-only overlay layer, a private one takes the writes, then `pivot_root`.
+3. **Devices, volumes, secrets**: a new `/dev`, and only what was named.
+4. **Lockdown**: capabilities dropped, cgroup limits, seccomp, then `exec`.
+
+`kern box <name> --plan` prints the exact steps for your command, from the code.
+
+| crate | what is in it |
+|---|---|
+| `kern-cli` | the `kern` binary (published as `getkern`) |
+| `kern-isolation` | namespaces, cgroups, mounts, seccomp |
+| `kern-oci` | pulling images and unpacking layers |
+| `kern-compose` | the compose parser |
+| `kern-compat` | Docker's API on a socket |
+| `kern-win` | `kern.exe`, which passes commands to kern in WSL2 |
+| `kern-common` | shared types |
+
+- **Mounts go through the `MountOps` trait**, so a test can compare the list of calls, and their order is checked by the
+  compiler: making the root read-only too early does not build.
+- **After `fork` and before `exec`** the code only calls `exit()`: an error cannot return across a fork.
 
 ## Build and test
 

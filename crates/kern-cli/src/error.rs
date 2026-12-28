@@ -1,7 +1,7 @@
 //! Error type for the CLI.
 //!
 //! A hand-rolled enum keeps the binary dependency-free. The roadmap target is a
-//! `thiserror`-derived enum per crate (see docs/ARCHITECTURE.md); the *shape* - a typed error with
+//! `thiserror`-derived enum per crate (see .github/CONTRIBUTING.md); the *shape* - a typed error with
 //! an optional actionable hint, mapped to an exit code in one place - is already here.
 
 #[derive(Debug)]
@@ -274,7 +274,7 @@ impl Error {
                 None
             }
             Error::Config(_) => {
-                Some("kern's settings live in ~/.config/kern/kern.toml - see docs/CONFIG.md".into())
+                Some("kern's settings live in ~/.config/kern/kern.toml - see docs/CLI.md".into())
             }
             // `kern proxy` speaks about this machine (a tool to install, a store it could not write),
             // never about how the command was typed: its own sentence says what to do.

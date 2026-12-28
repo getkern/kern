@@ -2,8 +2,9 @@
 """Write docs/CLI.md, the CLI reference, from kern's own help.
 
 `kern --help` is the index: one section per group it prints, one row per command, in its order.
-Then each verb that has a help of its own (`kern <verb> --help`) gets its options verbatim. Nothing
-is written by hand, so the page says what the binary says.
+Then each verb that has a help of its own (`kern <verb> --help`) gets its options verbatim. That part
+is never written by hand, so it says what the binary says. What follows the HAND marker in the page
+(settings, limits, volumes, names) is written by hand, and kept as it is.
 
 usage: gen-cli-reference.py [KERN_BINARY] [OUT]   (defaults: kern on PATH, docs/CLI.md)
 """
@@ -14,6 +15,7 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+HAND = "<!-- by hand from here on: scripts/gen-cli-reference.py keeps it -->"
 VERBS = ["box", "run", "compose", "pod", "volume", "image", "config", "top"]
 
 
@@ -57,7 +59,11 @@ def main(argv: list[str]) -> int:
         "",
         "Every command, as `kern --help` lists it, in its groups and its order. Each verb also "
         "answers `kern <verb> --help`; the options of the verbs that have their own are below the "
-        "tables. This page is generated from that help by `scripts/gen-cli-reference.py`.",
+        "tables.",
+        "",
+        "Also here: [settings](#settings-kerntoml), [stacks in TOML](#stacks-in-toml-boxname), [limits](#limits), "
+        "[volumes](#volumes), [local names](#local-names), [JSON for programs](#json-for-programs) and "
+        "[another computer](#from-another-computer).",
         "",
     ]
     # An HTML table, not a Markdown one: a Markdown cell needs `|` escaped, and inside backticks the
@@ -76,7 +82,14 @@ def main(argv: list[str]) -> int:
         if verb == "run":
             continue  # the same options as box, printed once under "kern box and kern run"
         md += [f"## Options: {title}", "", "```text", *[l.rstrip() for l in body], "```", ""]
-    out.write_text("\n".join(md).rstrip() + "\n", encoding="utf-8")
+    page = "\n".join(md).rstrip() + "\n"
+    if out.is_file():
+        _, mark, by_hand = out.read_text(encoding="utf-8").partition(HAND)
+        if not mark:
+            print(f"{out}: no line {HAND!r}, so what is written by hand cannot be told apart; nothing written", file=sys.stderr)
+            return 1
+        page += "\n" + mark + by_hand
+    out.write_text(page, encoding="utf-8")
     print(f"{out}: {sum(len(c) for _, c in groups)} commands in {len(groups)} groups")
     return 0
 

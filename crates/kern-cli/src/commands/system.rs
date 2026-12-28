@@ -449,7 +449,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
                         One request: if any card named is missing or unreachable the whole
                         grant is refused, never granted in part. Compute and NCCL
                         collectives work on every card granted: ncclAllReduce returns the
-                        right answer with one card and with two (docs/FAQ.md). The
+                        right answer with one card and with two (docs/DOCKER-COMPAT.md). The
                         topology reports as on the host: the box gets a read-only view
                         of the cards' sysfs, their bridges and the CPU topology
     --device <ref>      ONE card, named as CDI names it: nvidia.com/gpu=0, or by UUID. An

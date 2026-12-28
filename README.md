@@ -108,7 +108,20 @@ Node, a session that keeps state, GPUs and MCP: [below](#kern-sandbox-run-an-age
 
 ## What kern is
 
-Containers and sandboxes in one small program. There is no daemon, and it runs without root.
+Sandboxes for AI agents and containers, in one small program. There is no daemon, and it runs without root.
+
+**Sandboxes for AI agents**
+
+- **Run code your agent wrote, safely**: each run gets its own sandbox, with no network and none of your files unless you
+  allow them. `kern sandbox run 'print(6 * 7)'`
+- **A new one for every call**: it takes about 12 ms, Python included ([measured](docs/BENCHMARKS.md)), and is gone when the
+  code ends.
+- **From your code**: `pip install kern-sandbox`, `npm install kern-sandbox`, or any MCP client such as Claude Code and
+  Cursor.
+- **Only the sites you choose**: `egress_allow=["pypi.org"]` from Python (`egressAllow` in Node, `--egress-allow` in
+  `kern run`) opens single sites, not the whole internet.
+- **A browser for your agent**: `kern browser web` starts Chromium in a container, for Playwright or Puppeteer. Add
+  `--desktop` to watch it work and take over ([guide](docs/SANDBOX.md#kern-browser)).
 
 **Run containers**
 
@@ -120,13 +133,6 @@ Containers and sandboxes in one small program. There is no daemon, and it runs w
 - **Works with your tools**: the `docker` command, Testcontainers and VS Code, through `kern compat docker`. Docker can
   stay installed.
 - **NVIDIA GPUs**: `--gpus all`, on Linux and WSL2.
-
-**Run code you don't trust**
-
-- **A sandbox for your AI agent**: code it wrote can't see your files or use the network unless you allow it. From
-  Python, Node or any MCP client.
-- **A browser for your agent**: `kern browser web` starts Chromium in a container, for Playwright or Puppeteer. Add
-  `--desktop` to watch it work and take over ([guide](docs/BROWSER.md)).
 
 **Where it runs**
 
@@ -197,7 +203,7 @@ project root for Claude Code:
 }
 ```
 
-Every option: [docs/MCP.md](docs/MCP.md).
+Every option: [MCP server](docs/SANDBOX.md#mcp-server).
 
 ## Kern Browser: a browser for AI agents, in a kern container, with a live view
 
@@ -229,7 +235,7 @@ rootless on Linux: ready in 149-173 ms; a page, a DOM read and a screenshot over
 **Isolated twice.** The browser's own sandbox runs inside a kern box with no capabilities, a
 read-only root, a memory cap and a task cap. kern adds nothing that hides automation, solves CAPTCHAs
 or rotates IP addresses: use it on sites that allow automated browsing. More in
-[docs/BROWSER.md](docs/BROWSER.md).
+[the guide](docs/SANDBOX.md#kern-browser).
 
 ## Kern Container: run a whole stack, your `docker-compose.yml` unchanged
 
@@ -254,9 +260,8 @@ kern compose down
 ```
 
 - **No Docker, no Podman, no daemon.** Images come from Docker Hub, GHCR or any OCI registry
-  (`kern login` for private ones), and each container is a **box** that runs as your user. Nothing
-  stays running between commands. If Docker is installed, kern runs beside it and neither touches
-  the other's containers.
+  (`kern login` for private ones), and each container is a **box** that runs as your user. If Docker is installed, kern runs
+  beside it and neither touches the other's containers.
 - **Real compose files, as written**: 247 of 259 real `docker-compose.yml` files from public
   repositories are accepted, and Docker refuses the same 12. kern reads `depends_on` with its
   conditions, `healthcheck`, `volumes`, `secrets`, `env_file` and the `.env`, `profiles`,
@@ -295,6 +300,7 @@ What maps, what does not, and where the differences bite: [docs/DOCKER-COMPAT.md
 | Start a container, no network | **3.50 ms** | 214 ms | **60x faster** |
 | Start 100 at once, no network | **129 ms** | 4844 ms | **30x faster** |
 | Run a command in a running container | **1.06 ms** | 39.77 ms | **30x faster** |
+| `git status` on 10,000 files, in a running container | **10.1 ms** | 52.3 ms | **5x faster** |
 | Published port, one connection | 102 Gbit/s | 102 Gbit/s | the same |
 | Memory, nothing running | **30 MB** | 128 MB | two networks kept ready |
 | Root to run containers | **no** | yes, unless set up rootless | |
@@ -312,8 +318,8 @@ Namespaces, a `pivot_root`, dangerous capabilities dropped before exec, an alway
 **allowlist** that keeps kern's 37 escape syscalls denied, cgroup v2 limits and a deny-by-default
 `/dev`. Where a boundary is cooperative rather than kernel-enforced, [SECURITY.md](SECURITY.md) says
 so and names the bypass.
-[docs/CVE-POSTURE.md](docs/CVE-POSTURE.md) runs 20 published container-runtime CVEs against this
-tree, one at a time, and [pentest/](pentest/) asserts the boundaries against the kernel.
+It also lists [20 published container escapes](SECURITY.md#known-escapes-tried-on-kern) tried on kern, and
+[pentest/](pentest/) asserts the boundaries against the kernel.
 
 Report a vulnerability privately via GitHub Security Advisories or hello@getkern.dev.
 
@@ -323,22 +329,18 @@ Report a vulnerability privately via GitHub Security Advisories or hello@getkern
 - **In development**: a VM tier (each box in a microVM with its own kernel) and a desktop app.
 - **Planned**: Kubernetes YAML, kern as a Kubernetes runtime (CRI), snapshot and restore.
 
-Details: [ROADMAP.md](docs/ROADMAP.md).
-
 ## Documentation
 
-| Document | What is in it |
-|---|---|
-| [docs/INSTALL.md](docs/INSTALL.md) · [docs/FAQ.md](docs/FAQ.md) | installing, and the questions people ask |
-| [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) · [docs/CVE-POSTURE.md](docs/CVE-POSTURE.md) | the threat model, and every published container-runtime escape reproduced against this tree |
-| [docs/CONFIG.md](docs/CONFIG.md) · [docs/EGRESS.md](docs/EGRESS.md) | the `kern.toml` schema, and egress |
-| [docs/OPENSANDBOX.md](docs/OPENSANDBOX.md) | `kern compat opensandbox`: OpenSandbox's SDKs and CLI on kern boxes |
-| [CHANGELOG.md](CHANGELOG.md) | what changed in each release |
+- [Install](docs/INSTALL.md): Linux, Windows and macOS, updating, removing.
+- [Sandboxes](docs/SANDBOX.md): Python, Node, MCP, network rules, the browser.
+- [Coming from Docker](docs/DOCKER-COMPAT.md): what works and what differs.
+- [Commands and settings](docs/CLI.md)
+- [Benchmarks](docs/BENCHMARKS.md)
 
 ## Contributing
 
 Issues and pull requests are welcome. [CONTRIBUTING.md](.github/CONTRIBUTING.md) has the workflow and the
-gates; contributions are covered by the [CLA](docs/CLA.md).
+gates; contributions are covered by the [CLA](.github/CLA.md).
 
 ## Maintainer
 
@@ -346,6 +348,6 @@ Alessandro Polito, [@realexhub](https://github.com/realexhub).
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE) and [TRADEMARK.md](docs/TRADEMARK.md).
+Apache-2.0. See [LICENSE](LICENSE) and [TRADEMARK.md](.github/TRADEMARK.md).
 
 Other names and logos mentioned here (such as OpenAI, Skydive, Docker, Claude, Anthropic, Google, NVIDIA and the sites shown in the videos) belong to their owners. kern is an independent open-source project, not affiliated with, sponsored or endorsed by them.
