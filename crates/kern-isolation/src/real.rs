@@ -12444,16 +12444,20 @@ mod shed_tests {
                 "setrlimit"
             );
         }
-        let at = |n: i32| -> i32 { unsafe { libc::dup2(0, n) } };
-        // Two kept (40 and `wr`), leaks below, between and above, and one past the old loop's end.
-        let (below, keep_a, between, above, far) = (at(30), at(40), at(50), at(60), at(1500));
-        assert!(
-            [below, keep_a, between, above].iter().all(|&fd| fd >= 3) && far == 1500,
-            "dup2 must land where asked (RLIMIT_NOFILE above 1500?)"
-        );
         let pid = unsafe { libc::fork() };
         assert!(pid >= 0, "fork");
         if pid == 0 {
+            // AT THOSE NUMBERS IN THE CHILD ONLY: they may be a descriptor of a test beside this one.
+            // MEASURED: made and closed in the process the tests share, 8 runs of 13 of them all ended
+            // with "owned file descriptor already closed".
+            let at = |fd: i32, n: i32| -> i32 { unsafe { libc::dup2(fd, n) } };
+            // Two kept (40 and the pipe), leaks below, between and above, one past the old loop's end.
+            let wr = at(wr, 20);
+            let (below, keep_a, between, above, far) =
+                (at(0, 30), at(0, 40), at(0, 50), at(0, 60), at(0, 1500));
+            if [wr, below, keep_a, between, above, far] != [20, 30, 40, 50, 60, 1500] {
+                unsafe { libc::_exit(1) }; // no report: RLIMIT_NOFILE is not above 1500
+            }
             shed_inherited_fds_keeping(&[keep_a, wr, -1, 2, keep_a]);
             let is_open =
                 |fd: i32| -> u8 { (unsafe { libc::fcntl(fd, libc::F_GETFD) } != -1) as u8 };
@@ -12475,9 +12479,7 @@ mod shed_tests {
         let mut buf = [9u8; 7];
         let n = unsafe { libc::read(rd, buf.as_mut_ptr().cast(), buf.len()) };
         unsafe {
-            for fd in [rd, below, keep_a, between, above, far] {
-                libc::close(fd);
-            }
+            libc::close(rd);
             let mut st = 0i32;
             libc::waitpid(pid, &mut st, 0);
         }
