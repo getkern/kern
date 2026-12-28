@@ -90,7 +90,49 @@ struct StoreStats {
     ended: u64,
     /// How full its filesystem is, as `df` counts it (`commands::fs_fill`).
     fill: u64,
+    /// Not on the disk of kern's data, whose fill the Overview already tells.
+    apart: bool,
     fs_type: &'static str,
+}
+
+impl StoreStats {
+    /// The fill as a warning, when lines are about to be dropped: on the data's own disk, where the
+    /// logs are by default, only when that disk is about to end.
+    fn warning(&self) -> Option<&'static str> {
+        if self.fill >= FILL_CRIT_PCT {
+            Some("FULL SOON: a box's output is dropped when it fills (its log says how much)")
+        } else if self.apart && self.fill >= FILL_WARN_PCT {
+            Some("filling: output is dropped when it is full")
+        } else {
+            None
+        }
+    }
+
+    /// What the Logs tab says of the store. What matters first, so a narrow screen cuts the path and
+    /// not the warning.
+    fn text(&self) -> String {
+        let warn = self
+            .warning()
+            .map(|w| format!("{} % full {w} · ", self.fill))
+            .unwrap_or_default();
+        let ended = if self.ended > 0 {
+            format!(
+                " ({} from boxes that ended: `kern prune`)",
+                human_bytes(self.ended)
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "{warn}{} in {} file{}, {}{ended} · {}",
+            human_bytes(self.bytes),
+            self.files,
+            if self.files == 1 { "" } else { "s" },
+            self.fs_type,
+            // `~` for the home, as the Sandboxes tab writes its history file.
+            crate::tui::tilde(std::path::Path::new(&self.dir)),
+        )
+    }
 }
 
 /// How bad a line says it is, read from its text.
@@ -560,9 +602,9 @@ impl LogView {
         let dir_s = dir.to_string_lossy().into_owned();
         let fill = crate::commands::fs_fill(&dir_s).map_or(0, |(pct, _)| pct);
         let fs_type = if is_tmpfs(dir) {
-            "RAM (tmpfs), cleared at reboot"
+            "in memory, cleared at reboot"
         } else {
-            "disk"
+            "on disk"
         };
         self.store = Some(StoreStats {
             dir: crate::ui::scrub(&dir_s),
@@ -570,6 +612,7 @@ impl LogView {
             bytes,
             ended,
             fill,
+            apart: crate::tui::apart_from_the_data(dir),
             fs_type,
         });
     }
@@ -964,41 +1007,19 @@ impl LogView {
         s
     }
 
-    /// Where the logs are, how much they take, and how full the store is, coloured by how close it
-    /// is to the point where lines are dropped.
+    /// How much the logs take and where they are, coloured by how close their place is to the point
+    /// where lines are dropped.
     fn store_line(&self, p: &Palette, width: usize) -> String {
         let (d, y, r, z) = (p.d, p.y, p.r, p.z);
         let Some(st) = self.store.as_ref() else {
             return "\n".to_string();
         };
-        let pct = st.fill;
-        let (col, warn) = if pct >= FILL_CRIT_PCT {
-            (
-                r,
-                " FULL SOON: a box's output is dropped when it fills (its log says how much)",
-            )
-        } else if pct >= FILL_WARN_PCT {
-            (y, " filling: output is dropped when it is full")
-        } else {
-            (d, "")
+        let col = match st.warning() {
+            Some(_) if st.fill >= FILL_CRIT_PCT => r,
+            Some(_) => y,
+            None => d,
         };
-        let ended = if st.ended > 0 {
-            format!(
-                ", {} of it from boxes that ended (`kern prune`)",
-                human_bytes(st.ended)
-            )
-        } else {
-            String::new()
-        };
-        // What matters first, so a narrow screen cuts the path and not the warning.
-        let line = format!(
-            "store {pct} % full{warn} · {} in {} file(s){ended} · {} · {}",
-            human_bytes(st.bytes),
-            st.files,
-            st.fs_type,
-            // `~` for the home, as the Sandboxes tab writes its history file.
-            crate::tui::tilde(std::path::Path::new(&st.dir)),
-        );
+        let line = st.text();
         let line: String = line.chars().take(width.saturating_sub(4)).collect();
         format!("  {col}{line}{z}\n")
     }
@@ -1742,6 +1763,28 @@ fn wrap(text: &str, w: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_store_line_tells_what_the_logs_take_and_warns_only_where_they_are() {
+        let _g = crate::env_guard();
+        let at = |fill: u64, apart: bool| {
+            StoreStats {
+                dir: "/data/kern/logs".into(),
+                files: 44,
+                bytes: 0,
+                ended: 0,
+                fill,
+                apart,
+                fs_type: "on disk",
+            }
+            .text()
+        };
+        assert_eq!(at(85, false), "0 B in 44 files, on disk · /data/kern/logs");
+        assert_eq!(at(94, false), at(0, true));
+        assert!(at(96, false).starts_with("96 % full FULL SOON"));
+        assert!(at(85, true).starts_with("85 % full filling"));
+        assert!(at(96, true).starts_with("96 % full FULL SOON"));
+    }
+
     /// ↑ from a live view moves the cursor up the page; the page moves only at its top edge, and
     /// ↓ back to the end returns to the last page.
     #[test]

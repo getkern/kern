@@ -3511,10 +3511,12 @@ struct HostStats {
     mem_total: u64,
     disk_used: u64,
     disk_total: u64,
-    /// The filesystem the box logs are on (`$XDG_RUNTIME_DIR`, a tmpfs in RAM on a desktop): a box's
-    /// output is dropped when it is full, so its fill is watched like the disk's.
+    /// The filesystem the box logs are on: a box's output is dropped when it is full.
     logs_used: u64,
     logs_total: u64,
+    /// The logs directory when it is NOT on the disk above (`[kern] logs_dir`): only then is its fill
+    /// said apart. On the same disk, which is the default, the disk's own warning is the one.
+    logs_apart: Option<String>,
     /// Percent full as `df` counts it, which is what predicts ENOSPC (`commands::fs_fill`).
     disk_fill: u64,
     logs_fill: u64,
@@ -3994,6 +3996,20 @@ fn data_root_measured() -> std::path::PathBuf {
     )
 }
 
+/// Whether `dir` is on another filesystem than kern's data ([`data_root_measured`]).
+pub(crate) fn apart_from_the_data(dir: &std::path::Path) -> bool {
+    on_another_filesystem(dir, &data_root_measured())
+}
+
+/// Whether `a` and `b` are on two filesystems. `false` when either cannot be read.
+fn on_another_filesystem(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() != b.dev(),
+        _ => false,
+    }
+}
+
 /// The host's logical CPU count (per-CPU lines in `/proc/stat`), resolved once - the core count is
 /// fixed for the process's life, so `top` needn't re-read `/proc/stat` for it every frame.
 fn host_cores() -> usize {
@@ -4039,6 +4055,10 @@ fn read_host(prev_cpu: Option<(u64, u64)>) -> (HostStats, Option<(u64, u64)>) {
         .as_ref()
         .and_then(|d| crate::commands::fs_usage(&d.to_string_lossy()))
         .unwrap_or((0, 0));
+    let logs_apart = logs_dir
+        .as_ref()
+        .filter(|d| apart_from_the_data(d))
+        .map(|d| d.display().to_string());
     let logs_fill = logs_dir
         .as_ref()
         .and_then(|d| crate::commands::fs_fill(&d.to_string_lossy()))
@@ -4055,6 +4075,7 @@ fn read_host(prev_cpu: Option<(u64, u64)>) -> (HostStats, Option<(u64, u64)>) {
             disk_total,
             logs_used,
             logs_total,
+            logs_apart,
             disk_fill,
             logs_fill,
             cpu_pct,
@@ -4125,9 +4146,9 @@ fn render(
         fill_colour(p, host.disk_fill),
         human_bytes(host.disk_used),
         human_bytes(host.disk_total),
-        // THE LOG STORE ONLY WHEN IT IS FILLING: it is in RAM and small, and a full one drops box
-        // output, so it earns a place in the header exactly when that is close.
-        if host.logs_fill >= crate::logview::FILL_WARN_PCT {
+        // THE LOG STORE ONLY WHEN IT IS APART AND FILLING: a full one drops box output, so it earns a
+        // place in the header exactly when that is close.
+        if host.logs_apart.is_some() && host.logs_fill >= crate::logview::FILL_WARN_PCT {
             format!(
                 "   {d}Logs{z} {}{}{z}{d} / {}{z}",
                 fill_colour(p, host.logs_fill),
@@ -5833,10 +5854,14 @@ fn alerts(p: &Palette, host: &HostStats) -> String {
         ));
     }
     let logs = host.logs_fill;
-    if logs >= crate::logview::FILL_WARN_PCT {
+    if let Some(dir) = host
+        .logs_apart
+        .as_deref()
+        .filter(|_| logs >= crate::logview::FILL_WARN_PCT)
+    {
         let c = fill_colour(p, logs);
         out.push_str(&format!(
-            "  {c}Log store {logs} % full{z} ($XDG_RUNTIME_DIR, in RAM): when it is full a box's \
+            "  {c}Log store {logs} % full{z} ({dir}): when it is full a box's \
              output is DROPPED, never the box, and its log says how much was lost. `kern prune` \
              frees the logs of boxes that ended\n"
         ));
@@ -7481,6 +7506,7 @@ mod tests {
         let at = |disk: u64, logs: u64| HostStats {
             disk_fill: disk,
             logs_fill: logs,
+            logs_apart: Some("/mnt/logs".into()),
             ..HostStats::default()
         };
         assert!(
@@ -7492,9 +7518,35 @@ mod tests {
         assert!(!a.contains("Log store"));
         let a = alerts(&plain(), &at(10, 96));
         assert!(
-            a.contains("Log store 96 % full") && a.contains("DROPPED") && a.contains("kern prune")
+            a.contains("Log store 96 % full (/mnt/logs)")
+                && a.contains("DROPPED")
+                && a.contains("kern prune")
         );
         assert!(!a.contains("Disk "));
+        // The logs on the data's own disk, the default: one disk, one warning.
+        let a = alerts(
+            &plain(),
+            &HostStats {
+                logs_apart: None,
+                ..at(87, 87)
+            },
+        );
+        assert!(a.contains("Disk 87 % full"));
+        assert!(!a.contains("Log store") && !a.contains("RAM"), "{a}");
+    }
+
+    #[test]
+    fn a_directory_and_its_parent_are_on_one_filesystem_and_proc_is_on_another() {
+        let here = std::env::temp_dir();
+        assert!(!on_another_filesystem(&here, &here));
+        assert!(on_another_filesystem(
+            std::path::Path::new("/proc"),
+            std::path::Path::new("/")
+        ));
+        assert!(!on_another_filesystem(
+            std::path::Path::new("/no/such/dir"),
+            &here
+        ));
     }
 
     #[test]
@@ -7551,6 +7603,7 @@ mod tests {
             disk_total: 1,
             logs_used: 0,
             logs_total: 1,
+            logs_apart: None,
             disk_fill: 0,
             logs_fill: 0,
             cpu_pct: 0.0,

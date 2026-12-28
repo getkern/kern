@@ -44,6 +44,7 @@ Security, data and network fixes. Volumes, images and boxes are kept.
 - Under `unshare -r`, kern no longer opens a window that asks for your password. The container starts, and
   kern says which limits are not in force.
 - `kern ps` names the running containers that are not in its list in one line, and not with `--json`.
+- `kern top` no longer warns about logs in memory when it is the disk that is filling up.
 - Published ports: when a server refuses an upload early, the client now gets the whole answer instead of a
   connection error.
 - Published ports: a client that sends many requests before reading the answers no longer gets stuck.
