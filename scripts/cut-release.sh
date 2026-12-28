@@ -61,7 +61,7 @@ ok "on main, in step with origin"
 
 # THE CHANGELOG IS PART OF THE RELEASE, and it has to exist BEFORE the tag rather than after. Writing
 # it afterwards is exactly what broke v0.9.31: the entry became a commit the tag did not contain.
-grep -q "^## ${VERSION} " CHANGELOG.md || die "CHANGELOG.md has no '## $VERSION ' entry. Write it, commit it, then cut - not the other way round, which is the mistake this script exists to stop."
+grep -q "^## kern ${VERSION} " CHANGELOG.md || die "CHANGELOG.md has no '## kern $VERSION ' entry. Write it, commit it, then cut - not the other way round, which is the mistake this script exists to stop."
 ok "CHANGELOG.md has an entry for $VERSION"
 
 # THE CHARACTER IS BUILT, NEVER TYPED: this file is scanned by the gate it runs.

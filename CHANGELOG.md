@@ -10,7 +10,7 @@ results and [Compose](docs/DOCKER-COMPAT.md#what-is-frozen) keys.
 Python and Node. The Linux wheels and the npm package carry kern 0.63.8. No API
 changes.
 
-## v0.63.8 - 2026-12-28
+## kern v0.63.8 - 2026-12-28
 
 Faster published ports, steadier uploads and security fixes. Your volumes, images and boxes are kept.
 
@@ -46,7 +46,7 @@ Python and Node. The Linux wheels and the npm package carry kern 0.63.7, and use
 when it is not older than theirs (an example with a newer kern installed fetched a second browser
 image of the older release). `KERN_BIN` still forces any binary. No API changes.
 
-## v0.63.7 - 2026-12-19
+## kern v0.63.7 - 2026-12-19
 
 Kern Browser becomes one window you can talk to: an isolated browser and a chat that drives it with
 the AI you choose (Claude Code with your subscription, an online model with your key, or a model on
@@ -157,7 +157,7 @@ download shows its progress and is 293 MB instead of 365 MB.
   took the kern they carry first, so with a newer kern installed an example fetched a second browser
   image of the older release. `KERN_BIN` still forces any binary.
 
-## v0.63.5 - 2026-12-14
+## kern v0.63.5 - 2026-12-14
 
 `kern uninstall` removes kern on a Mac and on Windows too, `kern self-update` updates it on a Mac,
 and `curl -fsSL https://getkern.dev/uninstall.sh | sh` removes it on Linux and macOS.
@@ -210,7 +210,7 @@ The Python Linux wheels and the Node package carry kern 0.63.2 (0.5.0 carried 0.
 boxes that come back after a reboot or a killed supervisor (0.63.1) and `compose up --remove-orphans`
 (0.63.2). No API changes.
 
-## v0.63.2 - 2026-12-13
+## kern v0.63.2 - 2026-12-13
 
 A first run that says what it is doing, on a Mac and on Windows, and `compose up --remove-orphans`.
 
@@ -255,7 +255,7 @@ A first run that says what it is doing, on a Mac and on Windows, and `compose up
   for the VM is the measured one on Apple silicon (about a minute). The Homebrew notes say that brew
   installs Lima, or upgrades the one already there.
 
-## v0.63.1 - 2026-12-13
+## kern v0.63.1 - 2026-12-13
 
 The same kern as 0.63.0, with a new way to install it and four fixes to `--restart` boxes.
 
@@ -297,7 +297,7 @@ winget is used rather than a second one. MEASURED on a new Windows 11 VM, run wi
 administrator prompt answered Yes, WSL enabled, a restart, the resume finished the install, and the
 first box ran, about 8 minutes from the command.
 
-## v0.63.0 - 2026-12-10
+## kern v0.63.0 - 2026-12-10
 
 **`kern browser NAME`: a browser for AI agents, in a kern container.** Chromium runs in a box of its
 own with **its own sandbox on**: each renderer in a user, pid and network namespace of its own under
@@ -368,7 +368,7 @@ ten-minute limit, so a large one on a slow uplink failed however well it was goi
 layer of about 300 MB on a 0.41 MB/s uplink failed twice, at 600 s each time). An upload now ends
 when it stalls, under 1 KiB/s for two minutes, as `kern pull` does.
 
-## v0.62.0 - 2026-12-02
+## kern v0.62.0 - 2026-12-02
 
 **A box started with `--init` keeps the caller's environment to itself.** Its PID 1 is kern's init,
 which never execs, and until now its environment block was still the one kern was started with: code
@@ -448,7 +448,7 @@ of its filter, for PID 1 and for every `kern exec`. A name kern does not know is
 which must stay inside it. `kern inspect` shows that mount as the volume, with the directory in
 `VolumeOptions.Subpath`.
 
-## v0.61.0 - 2026-11-30
+## kern v0.61.0 - 2026-11-30
 
 **A sandbox from the shell: `kern sandbox run`, `create`, `exec`, `rm`.** `kern sandbox run 'print(6 *
 7)'` runs code in a one-off box with the SDKs' default posture (no network unless `--net`, a read-only
@@ -1554,7 +1554,7 @@ labels and `Sandbox.list()`, `get_metrics()`, `set_timeout()`, `watch_dir()`, `p
 `kern sandbox show`. An `egress_allow`/`egress_deny` entry with a space or a line break around it is
 refused, not cleaned.
 
-## v0.56.0 - 2026-11-20
+## kern v0.56.0 - 2026-11-20
 
 **Two commands change what they do by default. Both now behave as the same command of Docker:**
 - **`kern exec <box>` runs as the box's own user** (the image's `USER`, or `--user`);
@@ -1726,7 +1726,7 @@ is refused.
 
 **It carries the kern v0.51.3 binary.** Both bindings move together; nothing else in them changed.
 
-## v0.51.3 - 2026-11-18
+## kern v0.51.3 - 2026-11-18
 
 **`install.sh` installs a signed release when `minisign` is installed**; it refused every one.
 
@@ -1739,7 +1739,7 @@ or without `--chown`.
 
 **It carries the kern v0.51.2 binary.** Both bindings move together; nothing else in them changed.
 
-## v0.51.2 - 2026-11-18
+## kern v0.51.2 - 2026-11-18
 
 **Windows (WSL): boxes run as the distro's user `kern` (uid 1000).** A box's root is
 uid 1000 of the distro. `install.ps1` converts an existing distro: images pulled again for the user,
@@ -1796,7 +1796,7 @@ as a box gets them; SELinux counts only when selinuxfs is mounted; `sshfs` is op
 
 **It carries the kern v0.51.1 binary.** Both bindings move together; nothing else in them changed.
 
-## v0.51.1 - 2026-11-17
+## kern v0.51.1 - 2026-11-17
 
 **`kern stop <name>` no longer stops a box of another runtime directory.** A box whose record is
 gone is stopped by name (v0.51.0), and it was found among every box of the user, so a box another
@@ -1812,7 +1812,7 @@ uninstall run from a separate world ended a compose stack and three boxes in ano
 counts every live box of the user, found as `kern ps` finds one with no record, and leaves the unit
 running while any is there, saying so.
 
-## v0.51.0 - 2026-11-17
+## kern v0.51.0 - 2026-11-17
 
 **Minor bump: `--cpus` and `--cpuset-cpus` beyond the host are refused, as Docker refuses them.**
 They were clamped to what the host has, with a warning: `--cpus 64` on 28 CPUs ran with 28, and
@@ -2520,7 +2520,7 @@ before anything runs, where `""` first built a bytecode cache for an empty refer
 first `kernel()` cell could time out at 30 s. The session's own image fetch now does it, on its 900 s
 budget, and the first cell runs at once.
 
-## v0.33.0 - 2026-10-17
+## kern v0.33.0 - 2026-10-17
 
 **`kern image inspect` emits the labels and healthcheck it already parsed.** `Config.Labels` was in
 no output, `Config.Healthcheck` not in the JSON, so source, version and licence
@@ -2614,7 +2614,7 @@ keeps `snapshot`'s wording, which lists causes, now shared by every surface.
 0.2.47. Package descriptions no longer say the workspace cannot be bounded (two sentences, false
 since 0.2.47); they say the cap is measured during a call, and what it still is not.
 
-## v0.32.0 - 2026-10-13
+## kern v0.32.0 - 2026-10-13
 
 **Minor bump: `--egress-allow` refuses a request it used to forward.** Under an allowlist, a
 plain-HTTP head whose `Host:` is not the vetted request-target, or is doubled, gets 403 (a port-80
@@ -2642,7 +2642,7 @@ between calls). Carries kern v0.31.0, the install line's binary.
   (`$XDG_RUNTIME_DIR` is already a sized tmpfs; new sized mounts need root); `docs/SANDBOX.md`
   the one host change in a workspace and what it does not buy.
 
-## v0.31.0 - 2026-10-10
+## kern v0.31.0 - 2026-10-10
 
 **`kern run --memory` REFUSES a cap it cannot apply** instead of printing "the command runs
 UNCAPPED" and running; a command that worked yesterday may stop. The verb governs only resources.
@@ -2689,7 +2689,7 @@ reported as before.
 The `persist` docs' 2 ms per call was `kern exec` alone; a resident call starts a fresh `python3`,
 costing about a fresh box (11.4 against 13.9 ms, one host). `sbx.kernel()` is the fast path.
 
-## v0.30.2 - 2026-10-05
+## kern v0.30.2 - 2026-10-05
 
 **`kern exec` no longer reports a refused command as started.** Unable to cap it (box at
 `--pids-limit`, or a shell outside kern's delegated cgroup tree, e.g. plain ssh), it exits 126 but
@@ -2706,7 +2706,7 @@ writes nothing, like `kern box` for a never-started box.
 reports an OOM as `oom` (was `killed`) and a cell's own `exit(137)` as an exit, not an external
 kill. Measured in both bindings; an older kern on `PATH` still gives `killed`.
 
-## v0.30.1 - 2026-10-04
+## kern v0.30.1 - 2026-10-04
 
 **A compose `devices:` entry needs `--allow-device-grants`, as documented.** kern 0.30.0 granted
 `/dev/kvm` or a GPU's modeset node without it; such files now stop, naming the service and every
@@ -2760,7 +2760,7 @@ entry two levels above `DIR`; a kern there won. Now bytes must match; `DIR/bin/k
 - `index.d.ts`: eight missing constructor options (incl. `persist`, `requireLimits`), `destroy()`;
   `depsReadonly` defaults to true, not false.
 
-## v0.30.0 - 2026-10-04
+## kern v0.30.0 - 2026-10-04
 
 **kern flags outer limits that stall instead of kill.** An outer cgroup's `memory.high` throttles,
 so the box hangs to its timeout: with `MemoryHigh=80M` on `kern.slice` a 0.06 s OOM took 317 s. A
@@ -2817,7 +2817,7 @@ flatters most, a heavier call is 7x, not 20x.
 **The Node page gets September's Python-page fix** (rejected title, measurement-method note above the
 first example).
 
-## v0.25.1 - 2026-09-29
+## kern v0.25.1 - 2026-09-29
 
 **Concurrent memory-cap probes could disagree.** A per-process throwaway cgroup name let one thread's
 retry remove another's directory mid-probe.
@@ -2831,7 +2831,7 @@ not the column summed; before, only per-image sizes (sum by hand or `du`).
 
 `--json` (same four-key array) and `--format` (one line per image) are unchanged.
 
-## v0.25.0 - 2026-09-24
+## kern v0.25.0 - 2026-09-24
 
 SDK halves (incl. the bytecode cache) shipped in kern sandbox 0.2.36 through 0.2.39.
 
@@ -2857,7 +2857,7 @@ specs (both readings exist) are refused: `--secret NAME=- < 'path'` has no delim
 
 **Ubuntu 23.10+ boxes show the remedy under the error**, not another command:
 `kernel.apparmor_restrict_unprivileged_userns=1` refuses the sandbox; the `hint:` was generic.
-## v0.20.0 - 2026-09-22
+## kern v0.20.0 - 2026-09-22
 
 It had no entry at release; recorded here, not only in git history.
 
@@ -2901,7 +2901,7 @@ Bindings release on their own clock: package version, not runtime tag.
 **The MCP server starved its own setup box.** Unset now reaches the SDK as `tmpfs=None`: cells get
 64 MiB, an explicit value applies to every box, `0` means none.
 
-## v0.10.0 - 2026-09-21
+## kern v0.10.0 - 2026-09-21
 
 99 commits in four days since v0.9.35.
 
@@ -2959,7 +2959,7 @@ The README has **no latency figure**: one without machine, method or date is unc
 running something. `kern doctor` is the first command after install, on Linux and in the macOS VM.
 The timing instrument did not state its coverage, so readers took its phase sum for the box; it now
 ends with the total from process entry, what the marks cover, and the remainder as a number.
-## v0.9.35 - 2026-09-17
+## kern v0.9.35 - 2026-09-17
 
 Eight days of work since v0.9.32.
 
@@ -2986,7 +2986,7 @@ The stream is neutralised per LINE rather than per chunk.
 
 17 more entries: `git log v0.9.32..v0.9.35`.
 
-## v0.9.32 - 2026-09-09
+## kern v0.9.32 - 2026-09-09
 
 **A published port now binds `0.0.0.0`, not `127.0.0.1`.**
 
@@ -3015,7 +3015,7 @@ The tail moved most: a D-Bus round trip to a shared user manager is a queue.
 
 6 more entries: `git log v0.9.31..v0.9.32`.
 
-## v0.9.31 - 2026-09-09
+## kern v0.9.31 - 2026-09-09
 
 **`kern exec` now obeys the box's limits.** It silently used the CALLER's cgroup, outside
 `--memory` and `--pids-limit`, so a fork bomb or memory hog escaped the ceiling:
@@ -3042,7 +3042,7 @@ breaking a plain folded scalar; two real public-repo files now parse.
 **Known and unchanged:** CI starts no boxes and the second test host lacks cgroup delegation:
 `--memory`/`--pids-limit` enforcement has one witness.
 
-## v0.9.3 - 2026-09-07
+## kern v0.9.3 - 2026-09-07
 
 **On Ubuntu 23.10 or later, your install needs one action** (why no box starts):
 
@@ -3100,7 +3100,7 @@ The version is still the tag; nothing is carved into the source.
 
 4 more entries: `git log v0.9.2..v0.9.3`.
 
-## v0.9.2 - 2026-09-06
+## kern v0.9.2 - 2026-09-06
 
 **Cut for a defect the first compose user would hit.** The image's own `resolv.conf` looks healthy,
 so it shows as `Could not resolve host` and diagnosis chases DNS, not the missing network.
@@ -3108,7 +3108,7 @@ so it shows as `Could not resolve host` and diagnosis chases DNS, not the missin
 **Every compose test ran three services.** `scripts/acceptance-matrix.sh` now covers it; its two new
 assertions run in `--self-check`, with a negative control on the pre-fix summary line.
 
-## v0.9.1 - 2026-09-05
+## kern v0.9.1 - 2026-09-05
 
 **Faster than v0.9.0 on a bare box start.** The supervisor's sibling cgroup exists only for a scope
 or managed unit whose own cgroup is armed with `oom.group`: 0.165 ms back, 24 of 24, in both layouts
