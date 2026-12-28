@@ -10013,12 +10013,20 @@ fn a_box_whose_registry_record_vanished_is_still_reported_by_ps() {
             })
         });
 
-    let (Some(_cg), Some(entry)) = (cg, entry) else {
+    let (Some(cg), Some(entry)) = (cg, entry) else {
         let _ = kern().args(["stop", tag]).output();
         let _ = fs::remove_dir_all(&root);
         eprintln!("skip: this host gave the box no cgroup or no registry entry to remove");
         return;
     };
+    // The supervisor, from the cgroup's own name (`kern-box-<name>-<pid>`): the evidence `ps` reads.
+    let sup_pid: Option<i32> = cg
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.rsplit('-').next())
+        .and_then(|p| p.parse().ok());
+    let alive = |p: i32| PathBuf::from(format!("/proc/{p}")).exists();
+    let sup_was_up = sup_pid.is_some_and(alive);
 
     // The sweep, in miniature: the record goes, the box stays.
     let _ = fs::remove_file(&entry);
@@ -10026,44 +10034,36 @@ fn a_box_whose_registry_record_vanished_is_still_reported_by_ps() {
     let err = String::from_utf8_lossy(&out.stderr).to_string();
 
     // STOP BY NAME STILL REACHES IT. It used to answer "no running box named", found by an external
-    // test after this test had recorded the gap as expected. The pid `ps` reported is checked gone.
-    let sup_pid: Option<i32> = err
-        .lines()
-        .filter(|l| l.split_whitespace().any(|w| w == tag))
-        .find_map(|l| l.split("supervisor pid ").nth(1))
-        .and_then(|p| p.trim_end_matches(')').trim().parse().ok());
+    // test after this test had recorded the gap as expected. The supervisor is checked gone.
     let stopped = kern().args(["stop", tag]).output().expect("run kern stop");
     std::thread::sleep(std::time::Duration::from_millis(300));
-    let sup_gone = sup_pid.is_some_and(|p| !PathBuf::from(format!("/proc/{p}")).exists());
-    // Cleanup that cannot be skipped, then the assertions.
-    // ONLY THIS TEST'S BOX, and the filter is not caution, it is a defect this test HAD. The warning
-    // lists every running box with no registry record, and in a full `cargo test` that set can hold
-    // boxes belonging to OTHER test binaries running at the same moment. Killing every pid it
-    // mentions SIGKILLed them, and two unrelated tests went red - reproducibly, twice on a clean
-    // machine, while the previous commit was green twice. A test that reaches outside its own
-    // subject does not measure that subject; it breaks the suite and blames the code.
-    for line in err.lines() {
-        let mine = line.split_whitespace().any(|w| w == tag);
-        if !mine {
-            continue;
-        }
-        if let Some(p) = line.split("supervisor pid ").nth(1) {
-            if let Ok(pid) = p.trim_end_matches(')').trim().parse::<i32>() {
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-        }
+    let sup_gone = sup_was_up && !sup_pid.is_some_and(alive);
+    // Cleanup that cannot be skipped, then the assertions. ONLY THIS TEST'S BOX: the note can name
+    // boxes of other test binaries running at the same moment, and killing those turned two
+    // unrelated tests red.
+    if let Some(pid) = sup_pid.filter(|p| alive(*p)) {
+        unsafe { libc::kill(pid, libc::SIGKILL) };
     }
     let _ = fs::remove_dir_all(&root);
 
+    // The note names at most three boxes and counts the rest, and says `kern stop` only when it
+    // reaches all of them. Boxes of another runtime dir on this machine can be in the same line, so
+    // this one is looked for by name unless the line was cut, and the advice is required when this
+    // box is alone in it.
+    let note = err
+        .lines()
+        .find_map(|l| l.strip_prefix("kern: note: also running, not in this list: "))
+        .unwrap_or_default();
+    let (names, advice) = note.split_once(" (").unwrap_or((note, ""));
+    let (names, cut) = names.split_once(" and ").unwrap_or((names, ""));
     assert!(
-        // THE WORDING MOVED AND THE CLAIM DID NOT. The warning used to assert one cause ("the runtime
-        // dir was cleared under them") and now names both, plus the dir it looked in, because MEASURED
-        // on the getkern.dev VPS the other cause was the true one: nginx started by a systemd unit that
-        // sets its own XDG_RUNTIME_DIR. What this test is about is that the box is NAMED and the reader
-        // is told `kern stop` cannot reach it, so it asserts those two and not the sentence around them.
-        err.contains(tag) && err.contains("no record in") && err.contains("kern stop <name>"),
-        "a running box with no registry record must be named on stderr, or it is invisible AND \
-         unstoppable; got {err:?}"
+        names.split(", ").any(|n| n == tag) || cut.ends_with(" more"),
+        "a running box with no registry record must be named on stderr, or nobody knows it runs; \
+         got {err:?}"
+    );
+    assert!(
+        names != tag || !cut.is_empty() || advice == "kern stop NAME stops one)",
+        "`kern stop` reaches this box, and the note must say so; got {err:?}"
     );
     assert!(
         stopped.status.success() && sup_gone,

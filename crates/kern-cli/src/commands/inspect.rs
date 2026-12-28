@@ -379,10 +379,15 @@ pub fn ps(
     // loud, with the pid, which is the difference between a leak nobody can see and one an operator can
     // act on with a single `kill`.
     //
-    // Silent when the two agree, which is every ordinary run, and silent under `--quiet`/`--format`,
-    // whose callers are parsing. Silent too in a view narrowed to some boxes (`compose ps`, which
+    // Silent when the two agree, which is every ordinary run, and silent under `--quiet`, `--json`
+    // and `--format`, whose callers are parsing. Silent too in a view narrowed to some boxes (`compose ps`, which
     // names its stack's boxes): a box with no record is not one of them.
-    if !quiet && format.is_none() && filters.is_empty() && view.only.is_none() {
+    if !quiet
+        && shape == JsonShape::No
+        && format.is_none()
+        && filters.is_empty()
+        && view.only.is_none()
+    {
         // A BOX IS KNOWN BY ITS IDENTITY, NOT ITS NAME. The cgroup's directory and a supervisor's
         // command line carry the name the box STARTED with, and `kern rename` changes the record
         // only: MEASURED on 0.56.0, `rename r r2` then `ps` warned that a box `r` ran with no
@@ -438,29 +443,13 @@ pub fn ps(
                 .collect();
         }
         if !lost.is_empty() {
-            // TWO CAUSES, AND THE ADVICE USED TO REST ON ONE OF THEM. This said "the runtime dir was
-            // cleared under them. Kill by pid, or `kern gc` once they exit", and MEASURED on the
-            // getkern.dev VPS the cause was the other one: the box is `getkern-web`, nginx serving the
-            // site, started by a systemd unit that sets `XDG_RUNTIME_DIR=/run/kern`, and it has a
-            // perfectly good record THERE. From root's default runtime dir it looks orphaned, and a
-            // reader who follows the advice kills the box that serves the site.
-            //
-            // kern's own `compose systemd` writes that variable into the units it generates, so the
-            // tool creates this situation itself: naming one cause when the commonest one is the other
-            // is the same defect as a diagnosis that says `oom` for every kill. The directory we looked
-            // in is now part of the message, because it is what makes the second cause checkable.
-            let dir = crate::registry::instances_dir_for_display();
-            eprintln!(
-                "kern: warning: {} box(es) are RUNNING and have no record in {dir}. EITHER that \
-                 runtime dir was cleared under them, OR they were started with a different \
-                 XDG_RUNTIME_DIR - a systemd unit written by `kern compose systemd` sets one, and \
-                 `systemctl show <unit> -p Environment` says which. Check there before stopping \
-                 anything; if the record really is gone, `kern stop <name>` still stops the box:",
-                lost.len()
-            );
-            for (tag, pid) in &lost {
-                eprintln!("kern:   {tag} (supervisor pid {pid})");
-            }
+            // `kern stop` is named only when it would stop every one of them. It leaves alone a box
+            // started with another `XDG_RUNTIME_DIR` (a systemd unit sets one), whose record is there:
+            // MEASURED on a server whose site runs that way.
+            let stoppable = lost
+                .iter()
+                .all(|(_, pid)| crate::registry::same_runtime_dir_as(*pid));
+            eprintln!("{}", unlisted_note(&lost, stoppable));
         }
     }
     // `-a`/`--all` (or an explicit `status=exited`) also surfaces boxes that have exited but whose
@@ -4741,8 +4730,46 @@ pub fn container_prune(force: bool, exact_bytes: bool) -> Result<(), Error> {
     out
 }
 
+/// The line `kern ps` adds for boxes that run and are not in its list, with at most three names.
+/// `stoppable`: `kern stop` from here would stop each of them.
+fn unlisted_note(boxes: &[(String, u32)], stoppable: bool) -> String {
+    const NAMED: usize = 3;
+    let names: Vec<&str> = boxes.iter().take(NAMED).map(|(n, _)| n.as_str()).collect();
+    let mut line = format!(
+        "kern: note: also running, not in this list: {}",
+        names.join(", ")
+    );
+    if boxes.len() > NAMED {
+        line.push_str(&format!(" and {} more", boxes.len() - NAMED));
+    }
+    if stoppable {
+        line.push_str(" (kern stop NAME stops one)");
+    }
+    line
+}
+
 #[cfg(test)]
 mod tests {
+    use super::unlisted_note;
+
+    #[test]
+    fn ps_names_the_running_boxes_it_does_not_list_in_one_line() {
+        let boxes = |n: usize| -> Vec<(String, u32)> {
+            (0..n).map(|i| (format!("b{i}"), 100 + i as u32)).collect()
+        };
+        assert_eq!(
+            unlisted_note(&boxes(2), true),
+            "kern: note: also running, not in this list: b0, b1 (kern stop NAME stops one)"
+        );
+        assert_eq!(
+            unlisted_note(&boxes(3), false),
+            "kern: note: also running, not in this list: b0, b1, b2"
+        );
+        assert_eq!(
+            unlisted_note(&boxes(300), false),
+            "kern: note: also running, not in this list: b0, b1, b2 and 297 more"
+        );
+    }
 
     /// THE CARD NODES AND ONLY THOSE, for the row `kern inspect` prints and the badge `kern top`
     /// shows. The two read this one function so they cannot disagree about one box.

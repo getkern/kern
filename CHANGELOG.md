@@ -34,8 +34,8 @@ Security, data and network fixes. Volumes, images and boxes are kept.
 - kern's data folder is private to your user. Existing installs are fixed on first run.
 - `kern commit` keeps the image's user, command and settings.
 - `box --keep` no longer overwrites a box with the same name.
-- Published ports: a large transfer is up to 3.8 times faster on the same machine, also with ten containers
-  running.
+- Published ports: one large transfer on the same machine is about 2.5 times faster, also with ten
+  containers running.
 - Containers with a network no longer use up the pipe memory that all your programs share.
 - Only on hosts that use BBR congestion control: sending data out of a container no longer stops for up to a
   minute, uploads to distant servers no longer crawl, and eight uploads at once are about 50% faster. When
@@ -43,6 +43,7 @@ Security, data and network fixes. Volumes, images and boxes are kept.
   instead of 0.1 s), and its average time is shorter because none gets stuck.
 - Under `unshare -r`, kern no longer opens a window that asks for your password. The container starts, and
   kern says which limits are not in force.
+- `kern ps` names the running containers that are not in its list in one line, and not with `--json`.
 - Published ports: when a server refuses an upload early, the client now gets the whole answer instead of a
   connection error.
 - Published ports: a client that sends many requests before reading the answers no longer gets stuck.
