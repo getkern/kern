@@ -7048,7 +7048,7 @@ fn install_persistent_box(
     // bus); `enable --now` enables + starts it. systemd auto-loads a freshly-written unit on `start`,
     // so we SKIP the ~150ms `daemon-reload` in the common path and only fall back to it if the first
     // enable fails (e.g. a stale cached view of a same-named unit).
-    let _ = std::process::Command::new("loginctl")
+    let _ = kern_isolation::systemd_tool("loginctl")
         .arg("enable-linger")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -7178,7 +7178,7 @@ fn reexec_exec_in_bare_scope() {
     let systemd_run = kern_isolation::trusted_helper("systemd-run")
         .unwrap_or_else(|| std::path::PathBuf::from("systemd-run"));
     let unit = format!("--unit=kern-exec-{}.scope", std::process::id());
-    let mut cmd = std::process::Command::new(systemd_run);
+    let mut cmd = kern_isolation::systemd_tool(systemd_run);
     // The manager through `/run/user/<uid>` when `XDG_RUNTIME_DIR` points elsewhere, and the
     // caller's own runtime dir handed back to the re-executed kern (see `manager_env`).
     cmd.envs(kern_isolation::manager_envs())
@@ -7409,7 +7409,7 @@ fn reexec_in_scope_if_possible(p: ScopeReexec) {
     // is explicit rather than left to systemd, and it is also what keeps `sweep_orphan_boxes` off
     // this dir: that sweep reads the last `-` field as a pid, which `<pid>.scope` never parses as.
     let unit = format!("--unit=kern-box-{}.scope", std::process::id());
-    let mut cmd = std::process::Command::new(systemd_run);
+    let mut cmd = kern_isolation::systemd_tool(systemd_run);
     cmd.envs(kern_isolation::manager_envs())
         .arg(kern_isolation::systemd_scope_mode()) // `--system` as root, else `--user`
         .args(["--scope", "--quiet", "--collect"])

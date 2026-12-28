@@ -123,7 +123,7 @@ fn spawn_router(exe: &std::path::Path, scoped: bool) -> Option<u16> {
     let mut cmd = if scoped {
         let sr = kern_isolation::trusted_helper("systemd-run")
             .unwrap_or_else(|| std::path::PathBuf::from("systemd-run"));
-        let mut c = std::process::Command::new(sr);
+        let mut c = kern_isolation::systemd_tool(sr);
         c.envs(kern_isolation::manager_envs())
             .args([
                 kern_isolation::systemd_scope_mode(),

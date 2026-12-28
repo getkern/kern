@@ -3134,6 +3134,25 @@ fn set_user(
     Ok(())
 }
 
+/// The limits the user asked for besides memory and pids, for the sentence that says none is in force:
+/// `", and --cpus, --io-weight"`, or nothing.
+fn asked_and_not_in_force(spec: &SandboxSpec) -> String {
+    let asked: Vec<&str> = [
+        ("--cpus", spec.cpus.is_some()),
+        ("--cpu-weight", spec.cpu_weight.is_some()),
+        ("--memory-reservation", spec.memory_low.is_some()),
+        ("the disk speed limits", !spec.io_max.is_empty()),
+        ("--io-weight", spec.io_weight.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(name, on)| on.then_some(name))
+    .collect();
+    if asked.is_empty() {
+        return String::new();
+    }
+    format!(", and {}", asked.join(", "))
+}
+
 /// Pin the workload to the CPUs named in `--cpuset-cpus` (`"0-3"`, `"0,2,4"`) with
 /// `sched_setaffinity`. Portable and rootless - needs neither a delegated `cpuset` cgroup nor any
 /// capability - and inherited across `exec`. Best-effort: a parse or syscall failure leaves the box
@@ -8071,9 +8090,10 @@ pub fn run_in_sandbox_with<F: FnOnce(i32) -> Option<i32>>(
             // user manager at all sends the reader to set a variable that changes nothing.
             crate::cgroup::cap_notice(&format!(
                 "kern: warning: resource caps could not be enforced here (memory + pids, INCLUDING their \
-                 defaults) - the box runs UNCAPPED, with no OOM / fork-bomb backstop. kern could not place \
+                 defaults{}) - the box runs UNCAPPED, with no OOM / fork-bomb backstop. kern could not place \
                  it in a delegated cgroup: {}. `kern doctor` shows the delegation state; \
                  `--require-limits` refuses to start uncapped, `--allow-uncapped` silences this.",
+                asked_and_not_in_force(spec),
                 crate::cgroup::missing_manager_clause()
             ));
         }

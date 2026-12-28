@@ -1221,9 +1221,29 @@ pub fn systemd_scope_mode() -> &'static str {
 /// fail-closed gate call it, no drift.
 pub fn user_systemd_present() -> bool {
     if as_root() {
-        return std::path::Path::new("/run/systemd/system").exists();
+        let owner = fs::metadata("/run/systemd/system")
+            .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
+            .ok();
+        return system_manager_obeys(crate::is_initial_root(), owner);
     }
     user_manager_reachable()
+}
+
+/// Will the system manager do what uid 0 asks? `initial`: this uid 0 is the host's; `owner`: who owns
+/// the manager's directory as seen from here, `None` when there is none. A container that runs a systemd
+/// of its own sees root there. `unshare -r` gives uid 0 to any user, and there the host's directory reads
+/// as nobody's: that manager asks polkit, on a desktop a window for the password, and refused, the box
+/// did not start. So it counts as absent and the box starts as on a host with no systemd.
+fn system_manager_obeys(initial: bool, owner: Option<u32>) -> bool {
+    owner.is_some_and(|uid| initial || uid == 0)
+}
+
+/// `systemd-run`, `systemctl` or `loginctl` for a call that reaches the system manager or logind: never
+/// asking for a password. What this user may not do is an error, which every caller handles.
+pub fn systemd_tool(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.arg("--no-ask-password");
+    cmd
 }
 
 /// Will `systemd-run --user` reach the user manager? It connects to the manager's OWN control socket,
@@ -1494,6 +1514,11 @@ fn user_manager_process_runs() -> bool {
 /// none. Same probe as [`user_manager_reachable`], so the clause cannot contradict the decision.
 pub fn missing_manager_clause() -> String {
     if as_root() {
+        if std::path::Path::new("/run/systemd/system").exists() {
+            return "kern runs as uid 0 of a user namespace (`unshare -r`), and this host's systemd \
+                    takes no orders from that uid. Run kern as your own user to have the limits"
+                .into();
+        }
         return "this host does not run systemd (`/run/systemd/system` is absent)".into();
     }
     let uid = unsafe { libc::getuid() };
@@ -1958,7 +1983,7 @@ fn scope_parent_from_proc_cgroup(reported: &str) -> Option<String> {
 fn scope_probe_read(unit: &str, what: &std::path::Path) -> Option<String> {
     let systemd_run = crate::real::trusted_helper("systemd-run")?;
     let cat = crate::real::trusted_helper("cat")?;
-    let mut child = Command::new(systemd_run)
+    let mut child = systemd_tool(systemd_run)
         .envs(manager_envs())
         .arg(systemd_scope_mode())
         .args(["--scope", "--quiet", "--collect"])
@@ -2323,7 +2348,7 @@ fn start_kern_anchor(anchor: &std::path::Path) -> bool {
                   mkdir -p \"$cg/holder\" && echo 0 > \"$cg/holder/cgroup.procs\" && \
                   while :; do sleep 86400; done";
     let unit = format!("--unit={}", KERN_ANCHOR_UNIT.trim_end_matches(".service"));
-    let started = Command::new(systemd_run)
+    let started = systemd_tool(systemd_run)
         .envs(manager_envs())
         .args([
             systemd_scope_mode(),
@@ -3787,7 +3812,7 @@ pub fn scope_accepts_oom_policy() -> bool {
         let Some(systemd_run) = crate::real::trusted_helper("systemd-run") else {
             return false;
         };
-        let ok = Command::new(systemd_run)
+        let ok = systemd_tool(systemd_run)
             .envs(manager_envs())
             .arg(systemd_scope_mode())
             .args(["--scope", "--quiet", "--collect"])
@@ -8184,6 +8209,21 @@ mod tests {
         assert!(caps_gate_satisfied(true, false, false));
         assert!(caps_gate_satisfied(false, true, false));
         assert!(!caps_gate_satisfied(false, false, false)); // nothing bound: nothing to keep
+    }
+
+    #[test]
+    fn a_borrowed_uid_zero_is_not_obeyed_by_the_hosts_manager() {
+        assert!(system_manager_obeys(true, Some(0)), "the host's root");
+        assert!(system_manager_obeys(false, Some(0)), "a container's own");
+        assert!(!system_manager_obeys(false, Some(65534)), "unshare -r");
+        assert!(!system_manager_obeys(true, None), "no systemd here");
+    }
+
+    #[test]
+    fn a_systemd_tool_never_asks_for_a_password() {
+        let cmd = systemd_tool("systemd-run");
+        let first = cmd.get_args().next().and_then(|a| a.to_str());
+        assert_eq!(first, Some("--no-ask-password"));
     }
 
     #[test]

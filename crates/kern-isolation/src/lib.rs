@@ -221,6 +221,7 @@ pub use cgroup::sweep_orphans_off_hot_path;
 /// The systemd manager kern drives for its scope/slice: `--system` as real root, else `--user`. See
 /// [`cgroup::systemd_scope_mode`].
 pub use cgroup::systemd_scope_mode;
+pub use cgroup::systemd_tool;
 /// The capped cgroup this process created for its box. See [`cgroup::this_box_cgroup_dir`].
 pub use cgroup::this_box_cgroup_dir;
 /// The delegated tree kern caps in when it is not root, resolved the way the runtime resolves it.

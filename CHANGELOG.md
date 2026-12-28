@@ -41,6 +41,8 @@ Security, data and network fixes. Volumes, images and boxes are kept.
   minute, uploads to distant servers no longer crawl, and eight uploads at once are about 50% faster. When
   the CPU is busy, one large upload to the same machine usually takes longer (200 MB on two busy cores: 0.5 s
   instead of 0.1 s), and its average time is shorter because none gets stuck.
+- Under `unshare -r`, kern no longer opens a window that asks for your password. The container starts, and
+  kern says which limits are not in force.
 - Published ports: when a server refuses an upload early, the client now gets the whole answer instead of a
   connection error.
 - Published ports: a client that sends many requests before reading the answers no longer gets stuck.
