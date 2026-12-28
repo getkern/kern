@@ -3980,7 +3980,7 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         .pod
         .filter(|_| args.stack_outbound)
         .or(own_nat.then_some(""))
-        .and_then(|p| HeldNat::arm(p, name.as_str()));
+        .and_then(|p| HeldNat::arm(p, name.as_str(), tcp_chosen(args.sysctls)));
     // THE WORKLOAD WAITS FOR ITS FILTER: armed after `HeldNat`, which `--egress-allow` never meets
     // (it refuses `--pod`), so the two never compete for the one gate a box has.
     let mut egress_gate = egress_pending.as_ref().and_then(|_| EgressGate::arm());
@@ -6055,7 +6055,8 @@ fn supervise_box(
             let pids_baseline: std::cell::OnceCell<
                 Option<(Option<u64>, std::path::PathBuf)>,
             > = std::cell::OnceCell::new();
-            let mut held_nat = outbound_pod.and_then(|p| HeldNat::arm(p, name.as_str()));
+            let mut held_nat = outbound_pod
+                .and_then(|p| HeldNat::arm(p, name.as_str(), tcp_chosen(&spec.sysctls)));
             // HERE, IN THE RUNNER, BEFORE `run_in_sandbox_with`: the same place the foreground box
             // arms its filter, so the helpers are this runner's children in the HOST pid namespace
             // and never members of the box's (the placement `EgressPlan::arm` documents).
@@ -8653,6 +8654,11 @@ fn kept_argv(argv: Vec<std::ffi::OsString>, name: &str) -> Vec<std::ffi::OsStrin
     out
 }
 
+/// The TCP settings among a box's `--sysctl`s, which kern then leaves as they are.
+fn tcp_chosen(sysctls: &[(String, String)]) -> kern_isolation::nft::TcpChosen {
+    kern_isolation::nft::TcpChosen::among(sysctls.iter().map(|(k, _)| k.as_str()))
+}
+
 /// The NAT of a box that joins a compose stack's bridge network, attached while the box waits at a
 /// pre-exec gate: the shape `compose up` gives each of the stack's services (see
 /// [`crate::pod::attach_box_outbound`]), for one box.
@@ -8685,7 +8691,11 @@ impl HeldNat {
     /// directory (which `compose down` removes). `None`, with the reason said, when it cannot be
     /// made; `None` in silence when a launcher's gate is already set, because then `compose up`
     /// started this box and is the one that wires it.
-    pub(crate) fn arm(pod: &str, name: &str) -> Option<HeldNat> {
+    pub(crate) fn arm(
+        pod: &str,
+        name: &str,
+        chosen: kern_isolation::nft::TcpChosen,
+    ) -> Option<HeldNat> {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         if crate::global_env_str("KERN_GATE_FD").is_ok() {
             return None;
@@ -8803,9 +8813,9 @@ impl HeldNat {
                 pause = (pause * 2).min(std::time::Duration::from_millis(50));
             }
             let attached = if own {
-                crate::pod::attach_own_outbound(&dir, pid1)
+                crate::pod::attach_own_outbound(&dir, pid1, chosen)
             } else {
-                crate::pod::attach_box_outbound(&dir, pid1)
+                crate::pod::attach_box_outbound(&dir, pid1, chosen)
             };
             if let Err(why) = attached {
                 if own {

@@ -1521,7 +1521,12 @@ pub fn pasta_probe() -> PastaProbe {
             Ok(()) => {
                 let dir = stack.join("outbound").join("probe");
                 match std::fs::create_dir_all(&dir) {
-                    Ok(()) => setup_outbound_in(&dir, child, PASTA_IF_ALONE),
+                    Ok(()) => setup_outbound_in(
+                        &dir,
+                        child,
+                        PASTA_IF_ALONE,
+                        kern_isolation::nft::TcpChosen::default(),
+                    ),
                     Err(e) => Outbound::Failed(format!("could not create {}: {e}", dir.display())),
                 }
             }
@@ -1710,7 +1715,12 @@ fn output_within(
 
 fn setup_outbound(name: &str, holder: i32) -> Outbound {
     // A pod's SHARED namespace has no veth in it: `eth0` is free and is what a workload expects.
-    setup_outbound_in(&pod_dir(name), holder, PASTA_IF_ALONE)
+    setup_outbound_in(
+        &pod_dir(name),
+        holder,
+        PASTA_IF_ALONE,
+        kern_isolation::nft::TcpChosen::default(),
+    )
 }
 
 /// Starts pasta under the filter that leaves it no spare pipes (`start(true)`), and ONCE more without
@@ -1742,10 +1752,18 @@ fn filtered_or_not(
 /// identity that keeps teardown from signalling a recycled pid. A second implementation for boxes
 /// would be a second set of those decisions to keep in step.
 ///
+/// `chosen`: the TCP settings the user gave the box (`--sysctl`), which a box waiting at its gate has
+/// already set and this must not undo. A pod's or a pool's network is made before any box sets one.
+///
 /// `target_pid` must be a process whose `/proc/<pid>/ns/{user,net}` the caller keeps alive for the
 /// duration of this call. For a box that is the gate: PID 1 is blocked on a read with its namespaces
 /// fully built, so the pid cannot be recycled and the namespaces cannot vanish underneath pasta.
-fn setup_outbound_in(dir: &std::path::Path, holder: i32, ns_ifname: &str) -> Outbound {
+fn setup_outbound_in(
+    dir: &std::path::Path,
+    holder: i32,
+    ns_ifname: &str,
+    chosen: kern_isolation::nft::TcpChosen,
+) -> Outbound {
     let Some(pasta) = which_pasta() else {
         return Outbound::NotInstalled;
     };
@@ -1769,7 +1787,7 @@ fn setup_outbound_in(dir: &std::path::Path, holder: i32, ns_ifname: &str) -> Out
         started
     };
     // The TCP rules for pasta (below) are written by a child that works while pasta starts.
-    let rules = kern_isolation::nft::start_install(holder, ns_ifname);
+    let rules = kern_isolation::nft::start_install(holder, ns_ifname, chosen);
     match spawn(true) {
         // The first attempt kept its netns watch, so this pasta exits by itself when the namespace
         // goes and `teardown` need not wait for it. Best-effort: if the write fails, teardown
@@ -2197,14 +2215,18 @@ pub fn sweep_orphan_nats() -> usize {
 /// Returns `Ok(())` when the NAT is up, and the reason otherwise. `pasta` missing is a reason like
 /// any other here rather than a silent skip: a `--no-pod` stack that expected egress and has none
 /// fails in the workload, far from the cause.
-pub fn attach_box_outbound(dir: &std::path::Path, pid1: i32) -> Result<(), String> {
+pub fn attach_box_outbound(
+    dir: &std::path::Path,
+    pid1: i32,
+    chosen: kern_isolation::nft::TcpChosen,
+) -> Result<(), String> {
     if std::fs::create_dir_all(dir).is_err() {
         return Err(format!("could not create {}", dir.display()));
     }
     // The previous attempt's pasta, if it is still alive, goes first: see [`stop_recorded_pasta`].
     stop_recorded_pasta(dir);
     // This box is a BRIDGE member: its veth is already `eth0`, so the tap takes the other name.
-    match setup_outbound_in(dir, pid1, PASTA_IF_ON_BRIDGE) {
+    match setup_outbound_in(dir, pid1, PASTA_IF_ON_BRIDGE, chosen) {
         // `NoDns` is success HERE, unlike for a pod: the box writes its own `/etc/resolv.conf` from
         // the `--dns` arguments it was given at launch, so the file this function could not write is
         // one nothing reads. Reporting it as a failure would refuse egress that is working.
@@ -2217,12 +2239,16 @@ pub fn attach_box_outbound(dir: &std::path::Path, pid1: i32) -> Result<(), Strin
 /// Attach a NAT to a box ALONE in its network namespace (a `kern run` with no network flag, as Docker's
 /// default bridge gives one): pasta's tap is `eth0`, the name a workload expects, since nothing else
 /// in that namespace has it. `dir` holds pasta's state; [`release_own_outbound`] removes it.
-pub fn attach_own_outbound(dir: &std::path::Path, pid1: i32) -> Result<(), String> {
+pub fn attach_own_outbound(
+    dir: &std::path::Path,
+    pid1: i32,
+    chosen: kern_isolation::nft::TcpChosen,
+) -> Result<(), String> {
     if std::fs::create_dir_all(dir).is_err() {
         return Err(format!("could not create {}", dir.display()));
     }
     stop_recorded_pasta(dir);
-    match setup_outbound_in(dir, pid1, PASTA_IF_ALONE) {
+    match setup_outbound_in(dir, pid1, PASTA_IF_ALONE, chosen) {
         // The box writes its own `/etc/resolv.conf` from the `--dns` it was given, as on a bridge.
         Outbound::Up | Outbound::NoDns => Ok(()),
         Outbound::NotInstalled => Err("pasta (passt) is not installed".to_string()),

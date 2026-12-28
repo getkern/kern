@@ -274,6 +274,10 @@ domains are the host's.
 `internal: true` gives the service no NAT, so there is no route out. The exceptions are named: a
 service on the host network, and one with `restart:`, which becomes a systemd unit.
 
+On a host that uses BBR congestion control, a box with a NAT uses CUBIC and a send buffer of 1 MiB at most
+(`net.ipv4.tcp_wmem`): BBR and pasta get on badly. What leaves the host keeps the host's BBR, and `--sysctl`
+or compose's `sysctls:` still choose the box's settings.
+
 Pasta costs about **3.6 ms per round trip**, about 9% of download throughput, and about 11 ms of a
 box's start.
 

@@ -742,7 +742,8 @@ fn build(root: &Path, kind: Kind) -> Result<(), String> {
     let _ = std::fs::write(dir.join(HOLDER), identity(holder));
     let _ = std::fs::write(dir.join(NETNS), netns.to_string());
     let _ = std::fs::write(dir.join(KIND), kind.as_str());
-    crate::pod::attach_own_outbound(&dir, holder).map_err(|why| fail(why, Some(holder)))?;
+    crate::pod::attach_own_outbound(&dir, holder, kern_isolation::nft::TcpChosen::default())
+        .map_err(|why| fail(why, Some(holder)))?;
     // Not optional: a slot without it is ended by the next filler, which would make it again for ever.
     std::fs::write(dir.join(NO_PIPES), b"")
         .map_err(|e| fail(format!("{NO_PIPES} mark: {e}"), Some(holder)))?;

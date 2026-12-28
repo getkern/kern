@@ -684,24 +684,111 @@ pub fn install_here(ifname: &str) -> io::Result<()> {
     }
 }
 
-/// [`install_here`] in the user and network namespaces of `pid1`, from a child forked for it, so
-/// the caller's own namespaces are untouched. The child enters them as the port forwarders do
-/// ([`crate::ports`]), pinned to one generation of the pid.
+/// The knob that names a namespace's congestion control.
+const CONGESTION: &str = "/proc/sys/net/ipv4/tcp_congestion_control";
+
+/// The most a TCP socket's send buffer grows to in a box that got CUBIC in the place of BBR. MEASURED
+/// from real boxes to this machine, against BBR and the host's 16 MiB: 8 connections send 29.7 Gbit/s
+/// and not 15.7, one as much as before; with CUBIC alone they send 11.0. A box whose host has CUBIC
+/// already keeps its host's limit: there a lower one costs time where cores are few (0.42 to 0.71 s for
+/// 200 MB on two busy cores).
+const SEND_BUFFER_MAX: u64 = 1 << 20;
+
+/// The TCP settings of a box the user chose with `--sysctl`: kern leaves those as they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TcpChosen {
+    send_buffer: bool,
+    congestion: bool,
+}
+
+impl TcpChosen {
+    /// From the names of the `--sysctl` settings of a box.
+    pub fn among<'a>(names: impl Iterator<Item = &'a str>) -> TcpChosen {
+        let mut chosen = TcpChosen::default();
+        for n in names {
+            chosen.send_buffer |= n == "net.ipv4.tcp_wmem";
+            chosen.congestion |= n == "net.ipv4.tcp_congestion_control";
+        }
+        chosen
+    }
+}
+
+/// In the network namespace of a box, which this process is in: CUBIC (or Reno, where the kernel has no
+/// CUBIC) in the place of a BBR inherited from the host, and a send buffer that suits it
+/// ([`SEND_BUFFER_MAX`]). `host` is the control of the namespace kern runs in. Best effort: a kernel that
+/// refuses leaves the box as it was.
+///
+/// The control rules only the step from the box to pasta: on the way out the socket is pasta's, in the
+/// host's namespace, with the host's own choice. BBR gets on badly with the way pasta moves its window.
+/// MEASURED on pasta alone: 30 MB to a server 10 ms away took 3 to 27 s with BBR and 0.5 to 1.1 s with
+/// CUBIC; to this machine, on busy cores, 11 transfers of 218 stood still for over 1 s, up to 53 s, and
+/// with CUBIC none of 219.
+fn no_bbr_towards_pasta_here(host: &str, chosen: TcpChosen) {
+    let inherited = if chosen.congestion {
+        host.to_string()
+    } else {
+        std::fs::read_to_string(CONGESTION).unwrap_or_default()
+    };
+    if !is_bbr(&inherited) {
+        return;
+    }
+    if !chosen.congestion
+        && std::fs::write(CONGESTION, "cubic").is_err()
+        && std::fs::write(CONGESTION, "reno").is_err()
+    {
+        return;
+    }
+    if !chosen.send_buffer {
+        const LIMITS: &str = "/proc/sys/net/ipv4/tcp_wmem";
+        let now = std::fs::read_to_string(LIMITS).unwrap_or_default();
+        if let Some(v) = short_send_buffer(&now) {
+            let _ = std::fs::write(LIMITS, v);
+        }
+    }
+}
+
+/// Is this congestion control a BBR, of any version? PURE.
+fn is_bbr(control: &str) -> bool {
+    control.trim().starts_with("bbr")
+}
+
+/// `tcp_wmem` (least, initial, most) with the last brought down to [`SEND_BUFFER_MAX`], or `None` when
+/// it is not above it, or is not three numbers. PURE.
+fn short_send_buffer(now: &str) -> Option<String> {
+    let v: Vec<u64> = now
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let [least, initial, most] = v[..] else {
+        return None;
+    };
+    (most > SEND_BUFFER_MAX).then(|| {
+        let (least, initial) = (least.min(SEND_BUFFER_MAX), initial.min(SEND_BUFFER_MAX));
+        format!("{least} {initial} {SEND_BUFFER_MAX}")
+    })
+}
+
+/// [`install_here`] and [`no_bbr_towards_pasta_here`], in the user and network
+/// namespaces of `pid1`, from a child forked for it, so the caller's own namespaces are untouched. The
+/// child enters them as the port forwarders do ([`crate::ports`]), pinned to one generation of the pid.
 ///
 /// STARTED, NOT WAITED: the caller starts pasta meanwhile and reaps this with [`Install::wait`]. The
 /// rules name pasta's interface rather than its index, so they can precede it. MEASURED with
 /// `scripts/ab-measure.py` (120 paired `kern run --rm alpine true`): waited for in line, the child
 /// cost +567 us of every start (95% [+299, +904]).
-pub fn start_install(pid1: i32, ifname: &str) -> io::Result<Install> {
+pub fn start_install(pid1: i32, ifname: &str, chosen: TcpChosen) -> io::Result<Install> {
     // SAFETY: fork; the child only enters namespaces, talks netlink and `_exit`s.
     let child = unsafe { libc::fork() };
     if child < 0 {
         return Err(io::Error::last_os_error());
     }
     if child == 0 {
+        let host = std::fs::read_to_string(CONGESTION).unwrap_or_default();
         let code = if !crate::ports::enter_box_ns_pinned(pid1, 0) {
             100
         } else {
+            no_bbr_towards_pasta_here(&host, chosen);
             match install_here(ifname) {
                 Ok(()) => 0,
                 Err(e) => e.raw_os_error().unwrap_or(101).clamp(1, 99),
@@ -789,6 +876,44 @@ pub fn probe() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_send_buffer_is_only_ever_made_shorter() {
+        let short = |s| short_send_buffer(s);
+        assert_eq!(
+            short("4096\t16384\t4194304\n").as_deref(),
+            Some("4096 16384 1048576")
+        );
+        assert_eq!(
+            short("4096 2097152 6291456").as_deref(),
+            Some("4096 1048576 1048576")
+        );
+        for kept in [
+            "4096 16384 1048576",
+            "4096 16384 262144",
+            "",
+            "4096 16384",
+            "a b c",
+            "1 2 3 4",
+        ] {
+            assert_eq!(short(kept), None, "{kept:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_bbr_is_taken_for_one() {
+        assert!(is_bbr("bbr\n") && is_bbr("bbr3"));
+        assert!(!["cubic\n", "reno", "dctcp", ""].iter().any(|c| is_bbr(c)));
+    }
+
+    #[test]
+    fn a_setting_the_user_chose_is_known_by_its_name() {
+        let of = |n: &[&str]| TcpChosen::among(n.iter().copied());
+        assert_eq!(of(&["net.core.somaxconn"]), TcpChosen::default());
+        assert!(of(&["net.ipv4.tcp_wmem"]).send_buffer);
+        assert!(!of(&["net.ipv4.tcp_wmem"]).congestion);
+        assert!(of(&["a", "net.ipv4.tcp_congestion_control"]).congestion);
+    }
 
     /// The batch is framed (BEGIN first, END last, both of the nftables subsystem), every message's
     /// length adds up to the whole, and one acknowledgement is expected per message but the frame.

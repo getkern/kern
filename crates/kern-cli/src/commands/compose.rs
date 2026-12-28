@@ -4894,15 +4894,21 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
                 // `--no-pod` had before this existed, so refusing to start would take away more than
                 // the failure did; but a service that cannot reach the internet fails later, inside
                 // its own code, where the reason is invisible - so it is said here, once, per box.
-                crate::pod::attach_box_outbound(&dir, pid1)
-                    .err()
-                    .map(|why| {
-                        format!(
+                crate::pod::attach_box_outbound(
+                    &dir,
+                    pid1,
+                    kern_isolation::nft::TcpChosen::among(
+                        b.sysctls.iter().filter_map(|s| s.split('=').next()),
+                    ),
+                )
+                .err()
+                .map(|why| {
+                    format!(
                         "kern: warning: service '{}': no outbound - {why}. The box starts, and \
                          reaches its peers; it cannot reach the internet",
                         b.service
                     )
-                    })
+                })
             };
             let subject: Vec<&crate::compose::ComposeBox> = boxes
                 .iter()

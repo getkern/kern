@@ -253,3 +253,68 @@ fn a_pasta_that_refuses_the_filter_is_started_without_it() {
         "{notes:?}"
     );
 }
+
+/// BBR and pasta get on badly: a transfer out of a box stood still for up to half a minute. Where the
+/// host has BBR, a box with a network has CUBIC and a send buffer of 1 MiB at most; where it has not, the
+/// box keeps the host's settings. On a network made in place and on one from the pool, and a `--sysctl`
+/// of the user's wins on both.
+#[test]
+fn a_box_with_a_network_does_not_inherit_bbr_and_the_user_decides() {
+    const WMEM: &str = "/proc/sys/net/ipv4/tcp_wmem";
+    const CONTROL: &str = "/proc/sys/net/ipv4/tcp_congestion_control";
+    let host = |knob| std::fs::read_to_string(knob).unwrap_or_default();
+    let max = |s: &str| {
+        s.split_whitespace()
+            .nth(2)
+            .and_then(|n| n.parse::<u64>().ok())
+    };
+    let Some(host_max) = max(&host(WMEM)) else {
+        eprintln!("skip: no {WMEM} here");
+        return;
+    };
+    let host_control = host(CONTROL).trim().to_string();
+    let (control, limit) = if host_control.starts_with("bbr") {
+        ("cubic", host_max.min(1 << 20))
+    } else {
+        eprintln!("this host has {host_control}: only that a box keeps it is checked");
+        (host_control.as_str(), host_max)
+    };
+    let w = World::new("tcp");
+    let toml = w.root.join("cfg/kern/kern.toml");
+    let wmem = "net.ipv4.tcp_wmem=4096 16384 3000000";
+    let reno = "net.ipv4.tcp_congestion_control=reno";
+    for pool in [0, 2] {
+        std::fs::write(&toml, format!("[kern]\nnet_pool = {pool}\n")).expect("kern.toml");
+        if pool > 0 {
+            let _ = w.out(&["run", "--rm", "alpine:latest", "true"]);
+        }
+        let run = |more: &[&str]| {
+            if pool > 0 {
+                two_ready(&w);
+            }
+            let mut args = vec!["run", "--rm"];
+            args.extend(more);
+            args.extend(["alpine:latest", "cat", WMEM, CONTROL, "/proc/net/dev"]);
+            w.out(&args)
+        };
+        let (ok, out) = run(&[]);
+        if !ok || !out.contains("eth0:") {
+            eprintln!("skip: no box with a network here: {out}");
+            return;
+        }
+        let of = |out: &str| (max(out), out.lines().nth(1).unwrap_or("").to_string());
+        assert_eq!(
+            of(&out),
+            (Some(limit), control.into()),
+            "pool {pool}: {out}"
+        );
+        let (_, out) = run(&["--sysctl", wmem]);
+        assert_eq!(
+            of(&out),
+            (Some(3_000_000), control.into()),
+            "pool {pool}: {out}"
+        );
+        let (_, out) = run(&["--sysctl", reno]);
+        assert_eq!(of(&out), (Some(limit), "reno".into()), "pool {pool}: {out}");
+    }
+}

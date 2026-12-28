@@ -40,6 +40,7 @@ ALLOW = re.compile(
 # Every place that may reach `std::env` directly, and why. A path missing from here fails this gate.
 DECLARED = {
     "crates/kern-cli/src/main.rs": "the chokepoints themselves",
+    "crates/kern-cli/tests/netpool_fill.rs": "its own process: it SPAWNS kern, and only reads PATH",
     "crates/kern-cli/tests/sandbox_run.rs": "its own process: it SPAWNS kern rather than calling in",
     "crates/kern-common/build.rs": "a build script: cargo's own process, no sibling tests",
     "crates/kern-common/src/lib.rs": "not audited for the race yet",
