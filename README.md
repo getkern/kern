@@ -9,18 +9,15 @@
 [![npm](https://img.shields.io/npm/v/kern-sandbox?label=npm%20kern-sandbox&color=blue)](https://www.npmjs.com/package/kern-sandbox)
 [![Runs on](https://img.shields.io/badge/runs%20on-Linux%20%C2%B7%20Windows%20via%20WSL2%20%C2%B7%20macOS%20via%20a%20Linux%20VM-informational.svg)](docs/INSTALL.md)
 
-**kern:** fast, rootless container runtime and sandbox with MCP, no daemon and full NVIDIA GPU support. Runs untrusted code and AI agent tool calls under kernel-enforced isolation.
+**Sandboxes for AI agents, and containers. One small program, no daemon, no root.**
 
-
-**A real, kernel-enforced container in a few milliseconds, out of one static binary with no daemon.**
+A container starts in 3 ms. Your code, your images and your docker-compose.yml work as they are.
 
 **MCP support** for Claude Code, Cursor, Claude Desktop and LM Studio, through Kern Sandbox.
 
 <img src="assets/readme-windows.svg" width="880" alt="Two windows. Container: kern box dev --image alpine -it -- sh; kern compose up -d, for your compose.yaml; kern ps. Sandbox: import kern_sandbox as kern; r = kern.run_code(&quot;print(6 * 7)&quot;); print(r.stdout) prints 42.">
 
 <img src="assets/kern-top.gif" width="880" alt="kern top, recorded live on one machine: the Boxes tab with a GPU box, a dev box, a worker and a compose stack (app and postgres, healthy); the Sandboxes tab with SDK calls running and finishing, ok, exit codes and runs on the GPU; the Logs tab with every box's output in one stream.">
-
-<sub>no daemon, no socket, nothing to start · one static binary</sub>
 
 **[kern.run](https://kern.run): the same kern, run for you.** Agent sandboxes, compose stacks and a full Linux desktop for your agent, each in its own microVM, with the commands you already use. Early access, invite only: [request an invite](https://kern.run).
 

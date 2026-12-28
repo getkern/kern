@@ -468,7 +468,7 @@ def render(
 <meta property="og:url" content="{SITE}{BASE}/{page}">
 <meta property="og:title" content="{html.escape(title)}">
 <meta property="og:description" content="{desc}">
-<meta property="og:image" content="{SITE}/og-image-v8.png">
+<meta property="og:image" content="{SITE}/img/og-image-v9.png">
 {THEME_INIT}
 <style>{CSS}</style>
 </head>

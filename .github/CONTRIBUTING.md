@@ -155,6 +155,9 @@ python3 scripts/stale-numbers.py
 `utilize`, and sentence-opening `Furthermore`. It ignores code spans, link targets and fenced blocks.
 Under `LC_ALL=C` the em-dash search returns zero whatever the file holds.
 
+A published document keeps its address, because kern, PyPI and npm link to it. When you move one, leave its title and
+a link to the new section at the old address, as [docs/MCP.md](../docs/MCP.md) does; `scripts/published-docs.py` checks it.
+
 ## Commits, PRs and the changelog
 
 - Fill in the [PR template](PULL_REQUEST_TEMPLATE.md) checklist; it lists what CI runs.

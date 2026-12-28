@@ -84,6 +84,13 @@ def sub_once(pattern: str, new: str):
 
 
 CASES: list[Case] = [
+    # --- published-docs: an address that is gone, and a pointer that points nowhere ---
+    ("published-docs", "a published document removed with no pointer", "scripts/published-docs.txt",
+     append("docs/REMOVED.md")),
+    ("published-docs", "a pointer that lost its link", "docs/MCP.md",
+     sub_once(r"\[([^\]]+)\]\([^)]+\)", r"\1")),
+    ("published-docs", "a document that is not on the list", "scripts/published-docs.txt",
+     replace_once("docs/MCP.md\n", "")),
     # --- no-ai-slop: the prose pass, on a .md ---
     ("no-ai-slop", "generated vocabulary in prose", "README.md",
      prepend("This comprehensive tapestry seamlessly leverages a robust runtime.")),
@@ -105,10 +112,10 @@ CASES: list[Case] = [
     # the README moves and the picture does not, the picture moves and the README does not, and a
     # phrase banned from every surface comes back through an image where no text gate looks.
     ("og-card-matches-readme", "the README's first line moves and the card does not", "README.md",
-     lambda t: t.replace("container runtime and sandbox", "virtual resource runtime", 1)),
+     lambda t: t.replace("Sandboxes for AI agents, and containers", "A virtual resource runtime", 1)),
     ("og-card-matches-readme", "the card's headline moves and the README does not",
      "assets/make-og-card.py",
-     lambda t: t.replace('"runtime and sandbox"', '"resource slicer"', 1)),
+     lambda t: t.replace('"and containers."', '"and slices."', 1)),
     ("og-card-matches-readme", "a banned absolute comes back inside the picture",
      "assets/make-og-card.py",
      # The mutation has to bite the CURRENT sub-line, not a remembered one: on 2026-09-22 the tagline
@@ -118,7 +125,7 @@ CASES: list[Case] = [
      # 2026-10-03: the sub-line became "Runs agent tool calls ...", and both card cases stopped
      # finding their anchor, measured as a red CI run on the commit that changed the card. And on
      # 2026-11-17: "Runs untrusted code ...", the same red, the same fix.
-     lambda t: t.replace('SUBLINE = "Runs untrusted', 'SUBLINE = "Runs any workload, untrusted', 1)),
+     lambda t: t.replace('SUBLINE = "One small program', 'SUBLINE = "Any workload, one small program', 1)),
     # --- progress-is-tty-gated: both crates, and the multi-line shape that escaped the manual pass ---
     ("progress-is-tty-gated", "a bare eprintln! progress line", "crates/kern-oci/src/pull.rs",
      lambda t: t + '\nfn _selftest() { eprintln!("\u2192 pulling something"); }\n'),

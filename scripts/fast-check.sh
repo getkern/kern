@@ -82,7 +82,7 @@ fi
 # only when a `.md` changed, and v0.56.0 went red on main twice in one push for a gate this script
 # never ran: `progress-is-tty-gated` (two `eprintln!` without `kern: ` in compose.rs). A gate that
 # reads Rust runs on a Rust change, so "green here" has to mean "green in CI" for all of them.
-for g in no-ai-slop stale-numbers docker-vocabulary md-links readme-blocks-complete \
+for g in no-ai-slop stale-numbers docker-vocabulary md-links published-docs readme-blocks-complete \
          og-card-matches-readme flat-continuation test-env-lock progress-is-tty-gated injection-declared; do
     python3 "scripts/$g.py" >/tmp/fast-check-gate.$$ 2>&1 \
         || { cat /tmp/fast-check-gate.$$ >&2; rm -f /tmp/fast-check-gate.$$; die "scripts/$g.py"; }
@@ -91,7 +91,7 @@ python3 scripts/tracked-paths-sane.py --self-check >/tmp/fast-check-gate.$$ 2>&1
     && python3 scripts/tracked-paths-sane.py >>/tmp/fast-check-gate.$$ 2>&1 \
     || { cat /tmp/fast-check-gate.$$ >&2; rm -f /tmp/fast-check-gate.$$; die "scripts/tracked-paths-sane.py"; }
 rm -f /tmp/fast-check-gate.$$
-ok "the static gates CI runs (11)"
+ok "the static gates CI runs (12)"
 
 # THE BINDINGS' OWN TESTS, when a binding changed: CI runs the Python suite on every push, and on
 # v0.56.0 one of its tests (ETXTBSY on a kern double rewritten while the first still ran) was red on

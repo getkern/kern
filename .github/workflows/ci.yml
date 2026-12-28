@@ -98,6 +98,8 @@ jobs:
           # ones need the network and npmjs.com answers 403 to a runner, and a gate that fails on
           # someone else's bot filter teaches people to ignore it.
           python3 scripts/md-links.py
+          # A published document keeps its address: the program, PyPI and npm link to it.
+          python3 scripts/published-docs.py
           # AND THE BLOCKS THEMSELVES, because a reader pastes them. The LangChain block used
           # `create_agent(model, ...)` with neither name imported nor assigned, under an install
           # line that pulls `langchain-core` only, so the import would not have existed either. An

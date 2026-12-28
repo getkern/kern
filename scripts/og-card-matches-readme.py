@@ -64,9 +64,9 @@ def card_constant(name: str) -> str:
 
 def readme_lede() -> str:
     for line in (ROOT / "README.md").read_text(encoding="utf-8").splitlines():
-        if line.startswith("**kern:**"):
+        if line.startswith("**"):
             return line
-    sys.exit("og-card: README.md has no line starting with **kern:**, the check cannot run")
+    sys.exit("og-card: README.md has no bold first line, the check cannot run")
 
 
 def main() -> int:
