@@ -16,7 +16,10 @@
 //! This module's SECURITY CORE is pure and unit-tested: `host_allowed` (exact domain or subdomain, no
 //! substring tricks) and the request parsers. The socket plumbing is a thin byte pump around them.
 
+mod named;
+mod refusal;
 mod secret;
+mod tls;
 pub use secret::{SecretRule, SecretSpec, USAGE as SECRET_USAGE};
 
 use std::io::{Read, Write};
@@ -32,6 +35,7 @@ use kern_common::httphead::has_bare_lf;
 pub(crate) use kern_common::httphead::{
     head_end, host_of_authority, http_head_names_one_host, normalized_host, parse_http_host,
 };
+use tls::{tls_sni_state, valid_host, NO_NAME, UNRECOGNIZED_NAME};
 
 /// Is `host` covered by the allowlist? A match is an EXACT equal to an entry, or a subdomain of one
 /// (`host` ends with `.<entry>`). Case-insensitive; a trailing dot is ignored. This is the whole
@@ -153,11 +157,55 @@ impl std::fmt::Display for IpNet {
     }
 }
 
-/// Addresses no rule opens: loopback, link-local (the cloud metadata service lives there),
+/// The IPv4 address an IPv6 one stands for: mapped (`::ffff:a.b.c.d`), compatible (`::a.b.c.d`), or what a
+/// NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`) or 6to4 (`2002::/16`) gateway sends it to.
+fn embedded_ipv4(a: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let s = a.segments();
+    let of = |hi: u16, lo: u16| {
+        let ([a, b], [c, d]) = (hi.to_be_bytes(), lo.to_be_bytes());
+        Some(std::net::Ipv4Addr::new(a, b, c, d))
+    };
+    match s {
+        [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] | [0x64, 0xff9b, 1, _, _, _, hi, lo] => of(hi, lo),
+        [0x2002, hi, lo, ..] => of(hi, lo),
+        _ => a.to_ipv4(),
+    }
+}
+
+/// The addresses where a cloud hands a machine its configuration and credentials, beyond the link-local ones
+/// (`169.254.0.0/16` and `fe80::/10`: AWS, Google Cloud, Azure, Oracle, DigitalOcean, Hetzner, Tencent,
+/// OpenStack). Several are in private ranges, which a written range opens, and one is public: they are refused
+/// by address, after the name is resolved, whatever name led there.
+fn cloud_metadata(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(a) => matches!(
+            a.octets(),
+            [168, 63, 129, 16]        // Azure (WireServer)
+                | [100, 100, 100, 200] // Alibaba Cloud
+                | [100, 96, 0, 96]     // Volcano Engine
+                | [192, 0, 0, 192] // Oracle Cloud Classic
+        ),
+        std::net::IpAddr::V6(a) => matches!(
+            a.segments(),
+            [0xfd00, 0x0ec2, ..]                               // AWS (metadata, EKS Pod Identity)
+                | [0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254]      // Google Cloud
+                | [0xfd00, 0x00c1, 0, 0, 0, 0, 0xa9fe, 0xa9fe] // Oracle Cloud
+                | [0xfd00, 0x0100, 0, 0, 0, 0, 0x0100, 0x0200] // Alibaba Cloud
+                | [0xfd00, 0x0042, 0, 0, 0, 0, 0, 0x0042]      // Scaleway
+                | [0xfd00, 0xa9fe, 0xa9fe, 0, 0, 0, 0, 1] // Akamai (Linode)
+        ),
+    }
+}
+
+/// Addresses no rule opens: loopback, link-local, [`cloud_metadata`],
 /// multicast, broadcast, unspecified and `0.0.0.0/8`, in either spelling. They are the host's own and
 /// the network's plumbing, never a destination a workload is sent to.
 fn never_reachable(ip: std::net::IpAddr) -> bool {
-    match canonical_ip(ip) {
+    let ip = canonical_ip(ip);
+    if cloud_metadata(ip) {
+        return true;
+    }
+    match ip {
         std::net::IpAddr::V4(a) => {
             a.is_loopback()
                 || a.is_link_local()
@@ -167,7 +215,7 @@ fn never_reachable(ip: std::net::IpAddr) -> bool {
                 || a.octets()[0] == 0
         }
         std::net::IpAddr::V6(a) => {
-            if let Some(v4) = a.to_ipv4() {
+            if let Some(v4) = embedded_ipv4(a) {
                 return never_reachable(std::net::IpAddr::V4(v4));
             }
             a.is_loopback()
@@ -291,6 +339,10 @@ impl EgressPolicy {
                     } else {
                         p.deny_domains.push(d);
                     }
+                } else if let Some(d) = e.strip_prefix("*.").filter(|d| valid_allow_entry(d)) {
+                    return Err(format!(
+                        "egress: {raw:?} in {flag}: a domain covers its subdomains, so write {flag} {d}"
+                    ));
                 } else {
                     return Err(format!(
                         "egress: {raw:?} in {flag} is not a domain, an address, a range (CIDR){}",
@@ -331,6 +383,13 @@ impl EgressPolicy {
         (allow.join(","), deny.join(","))
     }
 
+    /// Whether every name is open on `port` (`*`, or `*@PORT`) and none is denied: then a tunnel has no
+    /// name to be checked against.
+    #[must_use]
+    pub fn every_name(&self, port: u16) -> bool {
+        self.deny_domains.is_empty() && (self.any_public || self.allow_ports.contains(&port))
+    }
+
     /// May a request name `host` (a domain, or an address literal) on TCP `port`?
     pub fn name_permitted(&self, host: &str, port: u16) -> bool {
         let Some(h) = normalized_host(host) else {
@@ -349,18 +408,26 @@ impl EgressPolicy {
         self.any_public || self.allow_ports.contains(&port) || host_allowed(&h, &self.allow_domains)
     }
 
-    /// May the proxy connect to `ip` on TCP `port`? `literal`: the request named the address itself,
-    /// so a public address is not covered by an allowed name and needs `*` (or `*@port`).
-    pub fn address_permitted(&self, ip: std::net::IpAddr, literal: bool, port: u16) -> bool {
-        let ip = canonical_ip(ip);
-        if never_reachable(ip)
-            || self.deny_ports.contains(&port)
+    /// Whether the deny list covers the name `host`, or `port` everywhere.
+    fn denies_name(&self, host: &str, port: u16) -> bool {
+        self.deny_ports.contains(&port) || host_allowed(host, &self.deny_domains)
+    }
+
+    /// Whether the deny list covers the address `ip` on `port`.
+    fn denies_address(&self, ip: std::net::IpAddr, port: u16) -> bool {
+        self.deny_ports.contains(&port)
             || self.deny_nets.iter().any(|n| n.contains(ip))
             || self
                 .deny_scoped
                 .iter()
                 .any(|(n, p)| n.contains(ip) && p.contains(&port))
-        {
+    }
+
+    /// May the proxy connect to `ip` on TCP `port`? `literal`: the request named the address itself,
+    /// so a public address is not covered by an allowed name and needs `*` (or `*@port`).
+    pub fn address_permitted(&self, ip: std::net::IpAddr, literal: bool, port: u16) -> bool {
+        let ip = canonical_ip(ip);
+        if never_reachable(ip) || self.denies_address(ip, port) {
             return false;
         }
         if self.allow_nets.iter().any(|n| n.contains(ip))
@@ -443,10 +510,7 @@ fn vetted_addrs(
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            format!(
-                "refusing {host}: resolves to {}, which the egress rules do not open",
-                bad.ip()
-            ),
+            refusal::of_an_address(policy, &refusal::shown(host), bad.ip(), port),
         ));
     }
     Ok(addrs)
@@ -477,13 +541,14 @@ pub fn ip_is_public(ip: std::net::IpAddr) -> bool {
             || is_cgnat
             || is_ietf_proto
             || is_benchmark
-            || is_reserved_e)
+            || is_reserved_e
+            || cloud_metadata(std::net::IpAddr::V4(a)))
     }
     match ip {
         std::net::IpAddr::V4(a) => v4_public(a),
         std::net::IpAddr::V6(a) => {
-            // `::ffff:a.b.c.d` (mapped) and `::a.b.c.d` (compat) both reduce to a V4 host; check it as V4.
-            if let Some(v4) = a.to_ipv4() {
+            // Every spelling of a V4 host is checked as V4 (`embedded_ipv4`).
+            if let Some(v4) = embedded_ipv4(a) {
                 return v4_public(v4);
             }
             let hi = a.segments()[0];
@@ -967,6 +1032,7 @@ fn proxy_main(
     sock_path: &std::path::Path,
 ) -> ! {
     count_children();
+    refusal::share();
     let mut live = 0usize;
     let mut policy = policy;
     let mut secrets = secrets;
@@ -1197,34 +1263,158 @@ fn proxy_socket_of(sup: i32) -> Option<std::path::PathBuf> {
     None
 }
 
-fn handle_client(mut client: UnixStream, policy: &EgressPolicy, secrets: &[SecretRule]) {
-    // Read the request head (up to the blank line), bounded on BOTH size and time so a client that
-    // connects and then dribbles (or goes silent) can't pin this per-connection proxy child: the 16 KiB
-    // cap stops unbounded buffering, the per-read timeout kills a silent peer, and the wall-clock deadline
-    // stops a maximally-slow byte-per-timeout dribbler. A well-formed head arrives in well under a second.
-    let _ = client.set_read_timeout(Some(std::time::Duration::from_secs(HEAD_READ_SECS)));
+const BAD_REQUEST: &[u8] = b"HTTP/1.1 400 Bad Request\r\n\r\n";
+
+/// How reading a head ended.
+#[derive(Debug, PartialEq, Eq)]
+enum HeadRead {
+    /// The blank line arrived: the head is whole and nothing after it was read.
+    Whole,
+    /// The caller's `stop` recognised what is not a head.
+    Stopped,
+    /// 16 KiB and no blank line.
+    TooLong,
+    /// The peer closed, went silent, or took longer than [`HEAD_READ_SECS`].
+    Gone,
+}
+
+/// Refuse a request: `line` is its answer, and is said once to who started the box.
+fn refuse(client: &mut impl Write, line: &str) {
+    refusal::say(line);
+    let _ = client.write_all(&refusal::answer(line));
+}
+
+/// The answer when `host` could not be connected to: refused for an address it has, or not reached.
+fn not_dialled(client: &mut impl Write, host: &str, port: u16, e: &std::io::Error) {
+    if e.kind() == std::io::ErrorKind::PermissionDenied && e.raw_os_error().is_none() {
+        refuse(client, &e.to_string());
+        return;
+    }
+    refusal::say(&format!(
+        "{}:{port} was not reached: {e}",
+        refusal::shown(host)
+    ));
+    let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n");
+}
+
+/// Why a request for `host` whose headers name another one is refused. PURE.
+fn another_host(policy: &EgressPolicy, host: &str, headers: &str, port: u16) -> String {
+    let other = headers
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("host"))
+        .filter_map(|(_, v)| host_of_authority(v.trim()))
+        .find(|h| normalized_host(h) != normalized_host(host));
+    match other {
+        Some(o) if !policy.name_permitted(&o, port) => refusal::of_a_host(policy, &o, port),
+        Some(o) => format!(
+            "{} was refused: the request was made to {}. Ask for it by its own name",
+            refusal::shown(&o),
+            refusal::shown(host)
+        ),
+        None => format!(
+            "{} was refused: the request names its host twice",
+            refusal::shown(host)
+        ),
+    }
+}
+
+/// Read a head from `from` onto what `head` already holds, a byte at a time so that nothing after it is
+/// taken. Bounded on BOTH size and time, so a peer that dribbles or goes silent cannot hold this
+/// per-connection process: the caller sets the read timeout, the wall-clock deadline is here.
+fn read_head(from: &mut impl Read, head: &mut Vec<u8>, stop: impl Fn(&[u8]) -> bool) -> HeadRead {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(HEAD_READ_SECS);
-    let mut head = Vec::with_capacity(1024);
     let mut byte = [0u8; 1];
     while head.len() < 16 * 1024 {
         if std::time::Instant::now() >= deadline {
+            return HeadRead::Gone;
+        }
+        match from.read(&mut byte) {
+            Ok(n) if n > 0 => head.push(byte[0]),
+            _ => return HeadRead::Gone,
+        }
+        // `head_end` also ends a head on a bare `\n\n`, so its refusal is answered at once instead of
+        // after the deadline. ONLY THE TAIL IS ASKED: the longest terminator (`\n\r\n`) is three bytes,
+        // so this is `head_end`'s answer without rescanning up to 16 KiB per byte, a cost a box could
+        // set at will.
+        if head_end(head.get(head.len().saturating_sub(3)..).unwrap_or_default()).is_some() {
+            return HeadRead::Whole;
+        }
+        if stop(head) {
+            return HeadRead::Stopped;
+        }
+    }
+    HeadRead::TooLong
+}
+
+/// Send a checked request on to `site` and carry its answer back.
+///
+/// A WebSocket's bytes follow only once the site has answered 101: until then this is still HTTP, and
+/// whatever a client pipelined behind the head would be a second request nobody checked.
+fn forward(mut client: UnixStream, mut site: std::net::TcpStream, head: &[u8]) {
+    if site
+        .write_all(&with_connection_close(&origin_form(head)))
+        .is_err()
+    {
+        return;
+    }
+    if is_websocket(&String::from_utf8_lossy(head)) && !switched(&mut site, &mut client) {
+        return;
+    }
+    pump_streams(client, site);
+}
+
+/// Pass the site's answer to an upgrade on to the client: true once it is a 101. Any other answer is
+/// passed on whole, and the connection is over.
+fn switched(site: &mut std::net::TcpStream, client: &mut UnixStream) -> bool {
+    let _ = site.set_read_timeout(Some(std::time::Duration::from_secs(HEAD_READ_SECS)));
+    loop {
+        let mut answer = Vec::with_capacity(512);
+        if read_head(site, &mut answer, |_| false) != HeadRead::Whole
+            || client.write_all(&answer).is_err()
+        {
+            return false;
+        }
+        match answer.get(9..12) {
+            Some(b"101") => return true,
+            // An interim answer: the real one follows.
+            Some([b'1', ..]) => {}
+            _ => {
+                let _ = std::io::copy(site, client);
+                return false;
+            }
+        }
+    }
+}
+
+/// Whether a head asks to become a WebSocket: a `GET` without a body, `Upgrade: websocket`, no
+/// other `Upgrade`, and a `Connection` that names it. PURE.
+fn is_websocket(head: &str) -> bool {
+    let (mut upgrades, mut others) = (0usize, 0usize);
+    let (mut connection, mut body) = (false, false);
+    for (k, v) in head.lines().skip(1).filter_map(|l| l.split_once(':')) {
+        let v = v.trim().to_ascii_lowercase();
+        match k.trim().to_ascii_lowercase().as_str() {
+            "upgrade" if v == "websocket" => upgrades += 1,
+            "upgrade" => others += 1,
+            "connection" => connection |= v.split(',').any(|t| t.trim() == "upgrade"),
+            "content-length" | "transfer-encoding" => body = true,
+            _ => {}
+        }
+    }
+    head.starts_with("GET ") && upgrades > 0 && others == 0 && connection && !body
+}
+
+fn handle_client(mut client: UnixStream, policy: &EgressPolicy, secrets: &[SecretRule]) {
+    let _ = client.set_read_timeout(Some(std::time::Duration::from_secs(HEAD_READ_SECS)));
+    let mut head = Vec::with_capacity(1024);
+    match read_head(&mut client, &mut head, |_| false) {
+        HeadRead::Whole => {}
+        HeadRead::TooLong => {
+            let _ = client.write_all(BAD_REQUEST);
             return;
         }
-        match client.read(&mut byte) {
-            Ok(0) => return,
-            Ok(_) => {
-                head.push(byte[0]);
-                // `head_end` also ends a head on a bare `\n\n`, so the refusal below answers at once
-                // instead of after the read deadline. ONLY THE TAIL IS ASKED: a terminator that was not
-                // there one byte ago can only end on this byte, and the longest one (`\n\r\n`) is three
-                // bytes, so this is `head_end`'s answer without rescanning up to 16 KiB per byte, a cost
-                // a box could set at will.
-                if head_end(&head[head.len().saturating_sub(3)..]).is_some() {
-                    break;
-                }
-            }
-            Err(_) => return,
-        }
+        HeadRead::Stopped | HeadRead::Gone => return,
     }
     // Reject a BARE LF (a '\n' not preceded by '\r'). We terminate the head on strict CRLF, but `.lines()`
     // below AND the upstream we forward the raw head to may treat a lone '\n' as a line end. That
@@ -1255,7 +1445,7 @@ fn handle_client(mut client: UnixStream, policy: &EgressPolicy, secrets: &[Secre
         };
         let port = connect_port(request_line).unwrap_or(443);
         if !policy.name_permitted(&host, port) || !port_allowed(port) {
-            let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n");
+            refuse(&mut client, &refusal::of_a_host(policy, &host, port));
             return;
         }
         // A host with a key kern adds is reached through the proxy's own request, never a tunnel.
@@ -1266,12 +1456,16 @@ fn handle_client(mut client: UnixStream, policy: &EgressPolicy, secrets: &[Secre
         let upstream = match connect_vetted(&host, port, policy) {
             Ok(u) => u,
             Err(e) => {
-                eprintln!("kern: egress proxy: CONNECT upstream {host}:{port} refused/failed: {e}");
-                let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n");
+                not_dialled(&mut client, &host, port, &e);
                 return;
             }
         };
         let _ = client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n");
+        // A SITE BY ITS NAME: what goes in must be for a name the list covers too.
+        if host.parse::<std::net::IpAddr>().is_err() && !policy.every_name(port) {
+            named::tunnel(client, upstream, (&host, port), policy);
+            return;
+        }
         pump_streams(client, upstream);
     } else {
         // Plain HTTP: forward the whole head we read, then splice.
@@ -1286,17 +1480,15 @@ fn handle_client(mut client: UnixStream, policy: &EgressPolicy, secrets: &[Secre
         // port and a non-80/443 target is refused, not silently redirected.
         let port = http_target_port(request_line);
         if !policy.name_permitted(&host, port) || !port_allowed(port) {
-            let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n");
+            refuse(&mut client, &refusal::of_a_host(policy, &host, port));
             return;
         }
         // THE HEAD HAS TO NAME ONE HOST, and it is checked AFTER the allowlist so a refusal cannot be
         // used to probe what is on the list. Without this the proxy dialled the vetted request-target
         // and forwarded a `Host:` naming somewhere else, which on a shared front is served as that
-        // somewhere else: domain fronting over port 80, measured from outside. Silent like its sibling
-        // refusals above: the response says 403 and nothing is logged, because a box that can drive a
-        // log line has a channel.
+        // somewhere else: domain fronting over port 80, measured from outside.
         if !http_head_names_one_host(&host, headers) {
-            let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n");
+            refuse(&mut client, &another_host(policy, &host, headers, port));
             return;
         }
         if let Some(rule) = secret::rule_for(secrets, &host) {
@@ -1323,27 +1515,78 @@ fn handle_client(mut client: UnixStream, policy: &EgressPolicy, secrets: &[Secre
             secret::serve(client, request_line, headers, &host, port, None, policy);
             return;
         }
-        let mut upstream = match connect_vetted(&host, port, policy) {
+        let upstream = match connect_vetted(&host, port, policy) {
             Ok(u) => u,
             Err(e) => {
-                eprintln!("kern: egress proxy: HTTP upstream {host}:{port} refused/failed: {e}");
-                let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n");
+                not_dialled(&mut client, &host, port, &e);
                 return;
             }
         };
         // ONE CHECKED REQUEST PER CONNECTION: the upstream is asked to close after its answer, so a
         // second request pipelined behind this head (with a `Host:` the checks above never saw) is
         // not served on it. Without this the proxy pumped whatever followed the first head.
-        if upstream.write_all(&with_connection_close(&head)).is_err() {
-            return;
-        }
-        pump_streams(client, upstream);
+        forward(client, upstream, &head);
     }
 }
 
+/// `head`, a request head a client sent a proxy, with its request-target in origin form: `GET
+/// http://host:port/path?q HTTP/1.1` becomes `GET /path?q HTTP/1.1`, an empty path `/`. Every byte
+/// after the request line is kept as it came. A head whose target is already a path, or whose request
+/// line cannot be read as three fields, is returned unchanged.
+fn origin_form(head: &[u8]) -> Vec<u8> {
+    let Some(eol) = head.iter().position(|&b| b == b'\n') else {
+        return head.to_vec();
+    };
+    let line_end = if eol > 0 && head.get(eol - 1) == Some(&b'\r') {
+        eol - 1
+    } else {
+        eol
+    };
+    let Some(line) = head
+        .get(..line_end)
+        .and_then(|l| std::str::from_utf8(l).ok())
+    else {
+        return head.to_vec();
+    };
+    let mut fields = line.split(' ');
+    let (Some(method), Some(target), Some(version), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return head.to_vec();
+    };
+    let lower = target.to_ascii_lowercase();
+    let Some(after_scheme) = lower
+        .strip_prefix("http://")
+        .map(|rest| target.get(target.len() - rest.len()..).unwrap_or(""))
+    else {
+        return head.to_vec();
+    };
+    // THE PATH BEGINS AT THE FIRST `/` OR `?` after the authority (userinfo and a port included in
+    // the authority); a fragment is never sent.
+    let path_at = after_scheme.find(['/', '?']).unwrap_or(after_scheme.len());
+    let rest = after_scheme.get(path_at..).unwrap_or("");
+    let rest = rest.split('#').next().unwrap_or("");
+    let path = if rest.is_empty() {
+        "/".to_string()
+    } else if rest.starts_with('?') {
+        format!("/{rest}")
+    } else {
+        rest.to_string()
+    };
+    let mut out = Vec::with_capacity(head.len());
+    out.extend_from_slice(method.as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(path.as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(version.as_bytes());
+    out.extend_from_slice(head.get(line_end..).unwrap_or(&[]));
+    out
+}
+
 /// `head` (a request head, ending in its blank line) with its `Connection`, `Proxy-Connection` and
-/// `Keep-Alive` headers replaced by `Connection: close`. A WebSocket upgrade (`Upgrade:` with a
-/// `Connection` naming `upgrade`) is left as it is: after its 101 the stream is no longer HTTP. PURE.
+/// `Keep-Alive` headers replaced by `Connection: close`. A WebSocket upgrade is left as it
+/// is: after its 101 the stream is no longer HTTP. Any other `Upgrade` (`h2c`) is dropped, as a proxy may
+/// (RFC 9110 7.8): the client goes on in HTTP/1.1, one checked request at a time. PURE.
 pub(crate) fn with_connection_close(head: &[u8]) -> Vec<u8> {
     let text = String::from_utf8_lossy(head);
     let body = text.trim_end_matches(['\r', '\n']);
@@ -1356,13 +1599,7 @@ pub(crate) fn with_connection_close(head: &[u8]) -> Vec<u8> {
             .map(|(k, _)| k.trim().to_ascii_lowercase())
     };
     let rest: Vec<&str> = lines.collect();
-    let upgrade = rest.iter().any(|l| name(l).as_deref() == Some("upgrade"))
-        && rest.iter().any(|l| {
-            name(l).as_deref() == Some("connection")
-                && l.split_once(':')
-                    .is_some_and(|(_, v)| v.to_ascii_lowercase().contains("upgrade"))
-        });
-    if upgrade {
+    if is_websocket(&text) {
         return head.to_vec();
     }
     let mut out = String::with_capacity(head.len() + 20);
@@ -1371,7 +1608,7 @@ pub(crate) fn with_connection_close(head: &[u8]) -> Vec<u8> {
     for l in rest {
         if matches!(
             name(l).as_deref(),
-            Some("connection" | "proxy-connection" | "keep-alive")
+            Some("connection" | "proxy-connection" | "keep-alive" | "upgrade" | "http2-settings")
         ) {
             continue;
         }
@@ -1630,72 +1867,6 @@ pub(crate) fn tls_sni(buf: &[u8]) -> Option<String> {
     tls_sni_state(buf).flatten()
 }
 
-/// [`tls_sni`] telling the two `None`s apart: `None` while the ClientHello is not complete yet,
-/// `Some(None)` once it is (or is not one at all) and names no server. A client sends no SNI for an
-/// IP address (RFC 6066), and waiting for one there held the connection to the client's timeout
-/// (MEASURED: 10 s for `169.254.169.254`, where a name off the list was refused in 7 ms).
-pub(crate) fn tls_sni_state(buf: &[u8]) -> Option<Option<String>> {
-    let (Some(&first), Some(&a), Some(&b)) = (buf.first(), buf.get(3), buf.get(4)) else {
-        return (buf.first().is_some_and(|f| *f != 0x16)).then_some(None);
-    };
-    if first != 0x16 {
-        return Some(None);
-    }
-    let rec_len = usize::from(u16::from_be_bytes([a, b]));
-    if buf.len() < 5 + rec_len {
-        return None;
-    }
-    Some(sni_of_record(buf, rec_len))
-}
-
-fn sni_of_record(buf: &[u8], rec_len: usize) -> Option<String> {
-    let hs = buf.get(5..5 + rec_len)?;
-    if *hs.first()? != 0x01 {
-        return None;
-    }
-    // handshake header (4), version (2), random (32), session id
-    let mut i = 4 + 2 + 32;
-    let sid = usize::from(*hs.get(i)?);
-    i += 1 + sid;
-    let cs = usize::from(u16::from_be_bytes([*hs.get(i)?, *hs.get(i + 1)?]));
-    i += 2 + cs;
-    let cm = usize::from(*hs.get(i)?);
-    i += 1 + cm;
-    let ext_len = usize::from(u16::from_be_bytes([*hs.get(i)?, *hs.get(i + 1)?]));
-    i += 2;
-    let end = i.checked_add(ext_len)?.min(hs.len());
-    while i + 4 <= end {
-        let kind = u16::from_be_bytes([*hs.get(i)?, *hs.get(i + 1)?]);
-        let len = usize::from(u16::from_be_bytes([*hs.get(i + 2)?, *hs.get(i + 3)?]));
-        let body = hs.get(i + 4..i + 4 + len)?;
-        if kind == 0 {
-            // server_name_list: length (2), then entries of type (1), length (2), name
-            let mut j = 2;
-            while j + 3 <= body.len() {
-                let t = *body.get(j)?;
-                let n = usize::from(u16::from_be_bytes([*body.get(j + 1)?, *body.get(j + 2)?]));
-                let name = body.get(j + 3..j + 3 + n)?;
-                if t == 0 {
-                    let s = std::str::from_utf8(name).ok()?;
-                    return valid_host(s).then(|| s.to_ascii_lowercase());
-                }
-                j += 3 + n;
-            }
-            return None;
-        }
-        i += 4 + len;
-    }
-    None
-}
-
-/// A host name as a CONNECT may carry it: letters, digits, `-` and `.`, no more than DNS allows.
-fn valid_host(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 253
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
-}
-
 /// The `Host` of an HTTP request whose headers are complete in `buf` (its port dropped), `None`
 /// before `\r\n\r\n` or without one.
 pub(crate) fn http_host(buf: &[u8]) -> Option<String> {
@@ -1818,7 +1989,16 @@ fn transparent_relay(mut client: std::net::TcpStream, sock_path: &std::path::Pat
             Ok(n) => buf.extend_from_slice(chunk.get(..n).unwrap_or_default()),
         }
     };
-    let Some(host) = host else { return };
+    let Some(host) = host else {
+        if port == 443 && buf.first() == Some(&0x16) {
+            let _ = client.write_all(&NO_NAME);
+        }
+        refusal::say(&format!(
+            "a connection on port {port} was refused: it names no site. To allow it by address: \
+             --egress-allow ADDRESS, and connect to that address"
+        ));
+        return;
+    };
     let _ = client.set_read_timeout(None);
     let Ok(mut up) = UnixStream::connect(sock_path) else {
         return;
@@ -1854,6 +2034,9 @@ fn transparent_relay(mut client: std::net::TcpStream, sock_path: &std::path::Pat
         }
     }
     if !head.starts_with(b"HTTP/1.1 200") && !head.starts_with(b"HTTP/1.0 200") {
+        if head.starts_with(b"HTTP/1.1 403") {
+            let _ = client.write_all(&UNRECOGNIZED_NAME);
+        }
         return;
     }
     if up.write_all(&buf).is_err() {
@@ -2164,6 +2347,63 @@ mod policy_tests {
         }
     }
 
+    /// NO RULE OPENS A CLOUD'S METADATA: not `*`, not a range written over it, not its own address, not a name
+    /// that resolves to it (`literal` false), in any spelling.
+    #[test]
+    fn no_rule_opens_a_clouds_metadata() {
+        let every = p(
+            &[
+                "*",
+                "0.0.0.0/0",
+                "::/0",
+                "100.64.0.0/10",
+                "fc00::/7",
+                "100.100.100.200",
+                "fd00:ec2::254",
+            ],
+            &[],
+        );
+        for a in [
+            "169.254.169.254",
+            "169.254.170.2",
+            "169.254.0.23",
+            "169.254.42.42",
+            "168.63.129.16",
+            "100.100.100.200",
+            "100.96.0.96",
+            "192.0.0.192",
+            "fe80::a9fe:a9fe",
+            "fd00:ec2::254",
+            "fd00:ec2::23",
+            "fd20:ce::254",
+            "fd00:c1::a9fe:a9fe",
+            "fd00:100::100:200",
+            "fd00:42::42",
+            "fd00:a9fe:a9fe::1",
+            "::ffff:100.100.100.200",
+            "::ffff:169.254.169.254",
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b::6464:64c8",
+            "2002:a9fe:a9fe::1",
+        ] {
+            for literal in [true, false] {
+                assert!(
+                    !every.address_permitted(ip(a), literal, 80),
+                    "{a} {literal}"
+                );
+            }
+        }
+        // AND ITS NEIGHBOURS STAY OPEN to a range that is written.
+        for a in [
+            "100.100.100.201",
+            "fd20:ce::255",
+            "fd00:42::43",
+            "168.63.129.17",
+        ] {
+            assert!(every.address_permitted(ip(a), false, 80), "{a}");
+        }
+    }
+
     #[test]
     fn a_list_that_is_not_one_is_refused_and_a_valid_one_round_trips() {
         let v = |l: &[&str]| l.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
@@ -2352,6 +2592,11 @@ mod tests {
             "198.19.255.255",         // benchmarking upper edge
             "240.0.0.1",              // class E reserved (240.0.0.0/4)
             "255.255.255.254",        // class E upper (broadcast itself caught by is_broadcast)
+            "168.63.129.16",
+            "::ffff:168.63.129.16",
+            "64:ff9b::a9fe:a9fe", // cloud metadata through a NAT64
+            "64:ff9b:1::a00:1",   // RFC-1918 through a local one
+            "2002:7f00:1::",      // loopback through 6to4
         ];
         for s in bad {
             assert!(
@@ -2364,8 +2609,9 @@ mod tests {
             "8.8.8.8",
             "93.184.215.14",
             "2606:4700:4700::1111",
-            "100.63.255.255", // just below CGNAT - public
-            "100.128.0.1",    // just above CGNAT - public
+            "64:ff9b::101:101", // a public host through a NAT64
+            "100.63.255.255",   // just below CGNAT - public
+            "100.128.0.1",      // just above CGNAT - public
         ] {
             assert!(
                 ip_is_public(s.parse::<IpAddr>().unwrap()),
@@ -2561,6 +2807,40 @@ mod tests {
         // The trailing dot is trimmed BEFORE the length is measured, so a 253-name with one is still
         // 253. Without this a reader could not tell which of the two orders the code uses.
         assert!(valid_allow_entry(&format!("{at_253}.")));
+    }
+
+    #[test]
+    fn origin_form_is_what_the_origin_is_sent() {
+        let h = |s: &str| origin_form(s.as_bytes());
+        assert_eq!(
+            h("GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n"),
+            b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n".to_vec()
+        );
+        assert_eq!(
+            h("GET http://example.com HTTP/1.1\r\nHost: example.com\r\n\r\n"),
+            b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n".to_vec(),
+            "an empty path is /"
+        );
+        assert_eq!(
+            h("POST HTTP://User@Example.com:8080/a/b?x=1#frag HTTP/1.0\r\nHost: x\r\n\r\nbody"),
+            b"POST /a/b?x=1 HTTP/1.0\r\nHost: x\r\n\r\nbody".to_vec(),
+            "scheme in any case, userinfo and port dropped, fragment never sent, the rest as it came"
+        );
+        assert_eq!(
+            h("GET http://example.com?q=2 HTTP/1.1\r\n\r\n"),
+            b"GET /?q=2 HTTP/1.1\r\n\r\n".to_vec()
+        );
+        assert_eq!(
+            h("GET /already HTTP/1.1\r\n\r\n"),
+            b"GET /already HTTP/1.1\r\n\r\n".to_vec(),
+            "origin form is left alone"
+        );
+        assert_eq!(
+            h("GET http://example.com/ HTTP/1.1\nHost: a\n\n"),
+            b"GET / HTTP/1.1\nHost: a\n\n".to_vec(),
+            "a bare LF line end is kept"
+        );
+        assert_eq!(h("garbage"), b"garbage".to_vec());
     }
 
     #[test]

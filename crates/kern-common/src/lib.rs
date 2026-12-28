@@ -225,6 +225,53 @@ pub fn parse_binary_size(s: &str) -> Option<u64> {
 /// "invalid pod name ... max 64", before a single service started.
 pub const RESOURCE_NAME_MAX: usize = 200;
 
+/// `v` on one line of a record: its tabs, line breaks and backslashes escaped.
+#[must_use]
+pub fn on_one_line(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for ch in v.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// What [`on_one_line`] was given.
+#[must_use]
+pub fn off_one_line(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    let mut it = v.chars();
+    while let Some(ch) = it.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match it.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// A line of an image's record, its key `k` and its value `v`: under a key that ends in `+` the value is one of several lines,
+/// as [`on_one_line`] wrote it.
+#[must_use]
+pub fn record_value<'a>(k: &'a str, v: &'a str) -> (&'a str, std::borrow::Cow<'a, str>) {
+    match k.strip_suffix('+') {
+        Some(k) => (k, off_one_line(v).into()),
+        None => (k, v.into()),
+    }
+}
+
 /// The shared rule for a kern resource name - volume, secret, pod, profile/vdisk. Each becomes a
 /// filesystem path component and/or a `kind:name` attach token, so: non-empty, at most
 /// [`RESOURCE_NAME_MAX`] bytes, charset

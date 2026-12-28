@@ -54,9 +54,19 @@ pub(crate) fn no_content() -> Response {
 // ---------------------------------------------------------------------------------------------
 // Running kern.
 
+/// Says that a `kern box NAME` is a box's own next run and not a new box of that name, which kern
+/// refuses. Set on the runs this server drives: it answers a name that is taken itself (409), and a
+/// container started again has its own.
+pub const KEPT_AGAIN_ENV: &str = "KERN_KEPT_AGAIN";
+
 /// `kern args...` to its end: (exit code, stdout, stderr).
 pub(crate) fn kern(bin: &Path, args: &[&str]) -> (i32, String, String) {
-    match Command::new(bin).args(args).stdin(Stdio::null()).output() {
+    match Command::new(bin)
+        .args(args)
+        .env(KEPT_AGAIN_ENV, "1")
+        .stdin(Stdio::null())
+        .output()
+    {
         Ok(o) => (
             o.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -2587,8 +2597,12 @@ fn merged_env(stem: Option<&str>, own: &[String]) -> Vec<String> {
             std::fs::read_to_string(c.join("images").join(format!("{stem}.image"))).ok()
         })
         .unwrap_or_default();
-    for e in text.lines().filter_map(|l| l.strip_prefix("env\t")) {
-        let key = e.split_once('=').map_or(e, |(k, _)| k);
+    let its = text
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(k, v)| kern_common::record_value(k, v));
+    for (_, e) in its.filter(|(k, _)| *k == "env") {
+        let key = e.split_once('=').map_or(e.as_ref(), |(k, _)| k);
         if !own
             .iter()
             .any(|o| o.split_once('=').map_or(o.as_str(), |(k, _)| k) == key)
@@ -5001,6 +5015,7 @@ fn start_foreground(bin: &Path, name: &str, c: &Created, to: mpsc::Sender<Starte
     let at = argv.len().min(2);
     argv.splice(at..at, extra);
     let mut command = Command::new(bin);
+    command.env(KEPT_AGAIN_ENV, "1");
     let size_file = c.tty.then(|| tty_prepare(name, None)).flatten();
     if let Some(f) = &size_file {
         command.env("KERN_TTY_SIZE_FILE", f);

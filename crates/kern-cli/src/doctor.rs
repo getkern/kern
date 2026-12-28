@@ -352,6 +352,7 @@ fn rows() -> Vec<R> {
     results.push(check_duplicate_installs());
     // How full the two stores are: the disk kern's data lives on, and the (RAM) log store.
     results.extend(check_storage());
+    results.push(check_store_is_private());
     results.push(check_kernel());
     results
 }
@@ -2802,6 +2803,27 @@ fn tool_opt(bin: &str, what: &str, note: &str, hint: &str) -> R {
     }
 }
 
+/// Whether another user of this computer gets into what kern keeps. Every command closes it ([`crate::storemode::close`]),
+/// this one too: what is open here could not be closed.
+fn check_store_is_private() -> R {
+    let open = crate::storemode::still_open();
+    let Some((dir, mode)) = open.first() else {
+        return R::ok("kern's data and images: only this user can open them".to_string());
+    };
+    let more = match open.len() {
+        1 => String::new(),
+        n => format!(", and {} more", n - 1),
+    };
+    R::Warn(
+        format!("{} lets other users of this computer in (mode {mode:o}{more})", dir.display()),
+        format!(
+            "kern could not close it (a file system without permissions, or read-only): `chmod 700 {}`, or keep the data \
+             elsewhere with `kern config set data_dir <path>`",
+            dir.display()
+        ),
+    )
+}
+
 /// How full the two places kern writes to are, and what fails when one fills.
 ///
 /// THE DISK: the filesystem under kern's data root (`$XDG_DATA_HOME/kern`, else
@@ -3186,8 +3208,8 @@ fn gpu_source_row(root: &std::path::Path, libraries: usize) -> (String, String) 
         // it, so "CDI works here" would be worse. The remedy is a spelling they already have.
         Some(dir) => (
             format!(
-                "gpu source: /proc/driver/nvidia, {libraries} host libraries, and a CDI spec \
-                 under {dir} this build cannot read"
+                "gpu source: /proc/driver/nvidia, {libraries} host libraries; cannot read the \
+                 CDI spec in {dir}"
             ),
             "--device will refuse it, so use --gpus N; `kern box --device nvidia.com/gpu=0` names \
              the reason"

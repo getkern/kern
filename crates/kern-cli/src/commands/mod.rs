@@ -13189,6 +13189,7 @@ pub(crate) fn tailored_kern_toml(h: &HostInv) -> String {
 mod watch;
 pub use build::*;
 
+mod committed;
 mod images;
 pub use images::*;
 

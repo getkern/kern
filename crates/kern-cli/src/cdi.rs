@@ -1568,6 +1568,12 @@ containerEdits:
             };
             let spec = match parse_spec(&text) {
                 Ok(s) => s,
+                // A TOOLKIT THAT WRITES HOST GROUPS: refused on purpose, and by that line.
+                Err(e) if text.contains("additionalGids:") => {
+                    assert!(e.describe().contains("sets additionalGids at line"));
+                    eprintln!("skip: this host's spec has additionalGids, which kern refuses");
+                    return;
+                }
                 Err(e) => panic!("the host's spec must parse: {}", e.describe()),
             };
             if spec.kind == "nvidia.com/gpu" {
@@ -2252,6 +2258,12 @@ containerEdits:
         };
         let spec = match parse_spec(&text) {
             Ok(s) => s,
+            // A TOOLKIT THAT WRITES HOST GROUPS: refused on purpose, and by that line.
+            Err(e) if text.contains("additionalGids:") => {
+                assert!(e.describe().contains("sets additionalGids at line"));
+                eprintln!("skip: this host's spec has additionalGids, which kern refuses");
+                return;
+            }
             Err(e) => panic!("the host's own CDI spec must parse: {}", e.describe()),
         };
         assert_eq!(spec.kind, "nvidia.com/gpu");

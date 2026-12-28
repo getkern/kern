@@ -2593,9 +2593,10 @@ mod net_resource_tests {
             exposed_ports: vec![(5432, false), (1194, true)],
             volumes: vec!["/var/lib/postgresql/data".into(), "/backups".into()],
             stop_signal: Some("SIGQUIT".into()),
-            labels: vec!["maintainer=a <b@c>".into(), "team=infra".into()],
+            // A VALUE OF SEVERAL LINES is one an image has: it was left out, and `sh -c` ran with nothing.
+            labels: vec!["maintainer=a <b@c>".into(), "note=x\r\ny\\n\tz\n".into()],
             healthcheck: Some(kern_oci::ImageHealthcheck {
-                test: vec!["CMD-SHELL".into(), "pg_isready".into()],
+                test: vec!["CMD-SHELL".into(), "pg_isready\ntrue".into()],
                 interval_ns: Some(300_000_000_000),
                 timeout_ns: Some(5_000_000_000),
                 start_period_ns: Some(300_000_000_000),
@@ -2634,6 +2635,30 @@ mod net_resource_tests {
         write_image_config(&path, &want).unwrap();
         let got = read_image_config(&path);
         assert_eq!(format!("{got:?}"), format!("{want:?}"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_record_is_read_again_for_a_value_of_lines_it_left_out() {
+        let path = std::env::temp_dir().join(format!("kern-lines-{}.image", std::process::id()));
+        let step = |by: &str| format!("history\t\t0\t\t{by}\t\n");
+        for (body, current) in [
+            (format!("fmt\t4\n{}", step("CMD [\"a\\\\nb\"]")), true),
+            (format!("fmt\t3\ncmd\tsh\n{}", step("CMD [\"sh\"]")), true),
+            (format!("fmt\t3\n{}", step("CMD [\"a\\\\nb\"]")), false),
+            (format!("fmt\t3\n{}", step("ENV A=a\\nb")), false),
+            (
+                format!("fmt\t3\n{}", step("/bin/sh -c #(nop)  CMD [\"a\\\\nb\"]")),
+                false,
+            ),
+            // WHAT A STEP RAN is no value of the image's.
+            (format!("fmt\t3\n{}", step("RUN a \\\\\\n b")), true),
+            ("fmt\t3\ncmd\tsh\n".to_string(), false),
+            (format!("fmt\t2\n{}", step("CMD [\"sh\"]")), false),
+        ] {
+            std::fs::write(&path, &body).unwrap();
+            assert_eq!(image_config_is_current(&path), current, "{body:?}");
+        }
         let _ = std::fs::remove_file(&path);
     }
 

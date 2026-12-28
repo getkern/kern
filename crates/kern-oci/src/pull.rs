@@ -3837,6 +3837,7 @@ pub(crate) fn strip_device_members_capped(
     // Raw bytes (header + data) of GNU L/K and PAX x records staged for the NEXT member: flushed before
     // an accepted member, DROPPED if that member is a device. PAX g (global) is written straight through.
     let mut pending: Vec<u8> = Vec::new();
+    let mut next_pax: Option<PaxInfo> = None;
     loop {
         let n = read_block(r, &mut header).map_err(|e| OciError::Tool("gzip", e.to_string()))?;
         if n == 0 {
@@ -3852,7 +3853,13 @@ pub(crate) fn strip_device_members_capped(
             return Ok(());
         }
         let typeflag = header[156];
-        let size = tar_num(&header[124..136]).ok_or_else(|| bad("bad tar size field"))?;
+        let own_size = tar_num(&header[124..136]).ok_or_else(|| bad("bad tar size field"))?;
+        // As the vetter has it: see `vet_tar_stream_capped`.
+        let its_size = match typeflag {
+            b'L' | b'K' | b'x' | b'g' => None,
+            _ => next_pax.take().and_then(|p| p.size),
+        };
+        let size = its_size.unwrap_or(own_size);
         // Bound emitted bytes up front (a decompression bomb would otherwise stream forever). The
         // re-vet caps again, but a gate must not depend on another gate.
         total = total.saturating_add(size);
@@ -3868,6 +3875,10 @@ pub(crate) fn strip_device_members_capped(
                     return Err(bad("oversized tar meta record"));
                 }
                 let raw = read_raw_blocks(r, size)?;
+                if typeflag == b'x' {
+                    let data = raw.get(..size as usize).unwrap_or(&raw);
+                    next_pax = Some(pax_of_a_member(data, next_pax.is_some())?);
+                }
                 pending.extend_from_slice(&header);
                 pending.extend_from_slice(&raw);
             }
@@ -3877,6 +3888,7 @@ pub(crate) fn strip_device_members_capped(
                     return Err(bad("oversized tar meta record"));
                 }
                 let raw = read_raw_blocks(r, size)?;
+                pax_of_all(raw.get(..size as usize).unwrap_or(&raw))?;
                 wr(w, &header)?;
                 wr(w, &raw)?;
             }
@@ -3916,6 +3928,10 @@ pub(crate) fn strip_device_members_capped(
                 if setuid == SetuidBits::Strip && matches!(typeflag, b'0' | 0 | b'7') {
                     clear_suid_sgid(&mut header);
                 }
+                // IN ITS HEADER TOO, for a `tar` that reads no PAX: BusyBox's goes by the header alone.
+                if its_size.is_some_and(|s| s != own_size) {
+                    set_size(&mut header, size);
+                }
                 wr(w, &header)?;
                 pipe_data(r, size, w)?;
             }
@@ -3942,9 +3958,18 @@ pub(crate) fn filter_layer(
     comp: Compression,
     setuid: SetuidBits,
 ) -> Result<std::path::PathBuf, OciError> {
+    filter_layer_to(tar_path, comp, setuid, tar_path.with_extension("kernflt"))
+}
+
+/// [`filter_layer`], with its copy at `out_path`: beside a file that is the user's is not a place of kern's.
+pub(crate) fn filter_layer_to(
+    tar_path: &Path,
+    comp: Compression,
+    setuid: SetuidBits,
+    out_path: std::path::PathBuf,
+) -> Result<std::path::PathBuf, OciError> {
     let path = tar_path.to_string_lossy();
     let cap = layer_byte_cap(std::fs::metadata(tar_path).map(|m| m.len()).unwrap_or(0));
-    let out_path = tar_path.with_extension("kernflt");
     let mut out = std::fs::File::create(&out_path)
         .map_err(|e| OciError::Extract(format!("create filtered layer: {e}")))?;
     let strip_res = match comp {
@@ -4008,57 +4033,104 @@ pub(crate) fn filter_layer(
 /// What `parse_pax` extracted from a PAX record set: the overriding `path`/`linkpath`, and whether any
 /// `GNU.sparse.*` key was present (the PAX-encoded new-GNU sparse-file variant - a divergence surface we
 /// refuse, same as a raw `'S'` typeflag).
+///
+/// And `size`, how long the member is whatever its header says, with `unlike`: a record two readers would read differently.
 struct PaxInfo {
     path: Option<String>,
     linkpath: Option<String>,
+    size: Option<u64>,
     sparse: bool,
+    unlike: bool,
 }
 
-/// Parse the PAX records we care about (`<len> key=value\n`…). Operates on the RAW bytes - never on a
-/// lossy `&str` - so a `len` that an attacker tuned to fall inside a multi-byte UTF-8 sequence can't
-/// panic on a char-boundary slice; malformed input just stops the scan. Only the final value is decoded
-/// (lossily) to a `String`.
+/// Parse the PAX records we care about (`<len> key=value\n`...). Operates on the RAW bytes - never on a lossy `&str` - so a
+/// `len` that an attacker tuned to fall inside a multi-byte UTF-8 sequence can't panic on a char-boundary slice. Only the
+/// final value is decoded (lossily) to a `String`.
+///
+/// WHAT IS NOT WRITTEN AS THE FORMAT HAS IT IS `unlike`, and refused: GNU tar stops at a record with no newline, reads a
+/// value up to its first NUL and skips blanks before a key, so what we made of one of those was not what it extracted.
 fn parse_pax(data: &[u8]) -> PaxInfo {
     let mut info = PaxInfo {
         path: None,
         linkpath: None,
+        size: None,
         sparse: false,
+        unlike: false,
+    };
+    let digits = |d: &[u8]| -> Option<u64> {
+        let all = !d.is_empty() && d.iter().all(u8::is_ascii_digit);
+        all.then(|| std::str::from_utf8(d).ok()?.parse().ok())?
     };
     let mut rest: &[u8] = data;
-    while !rest.is_empty() {
+    // A NUL where a record would begin ends them, for GNU tar too.
+    while rest.first().is_some_and(|&b| b != 0) {
         // `<len>` is ASCII digits up to the first space; `len` counts the whole "<len> k=v\n" record.
-        let Some(sp) = rest.iter().position(|&b| b == b' ') else {
+        let record = (|| {
+            let sp = rest.iter().position(|&b| b == b' ')?;
+            let len = usize::try_from(digits(rest.get(..sp)?)?).ok()?;
+            let body = rest.get(sp + 1..len)?.strip_suffix(b"\n")?;
+            let eq = body.iter().position(|&b| b == b'=')?;
+            let (key, value) = (body.get(..eq)?, body.get(eq + 1..)?);
+            let blank = key.first().is_none_or(u8::is_ascii_whitespace);
+            (!blank && !key.contains(&0)).then_some((key, value, len))
+        })();
+        let Some((key, value, len)) = record else {
+            info.unlike = true;
             break;
         };
-        let Ok(len_str) = std::str::from_utf8(&rest[..sp]) else {
-            break;
-        };
-        let Ok(len) = len_str.parse::<usize>() else {
-            break;
-        };
-        if len <= sp || len > rest.len() {
-            break;
+        let text = || String::from_utf8_lossy(value).into_owned();
+        match key {
+            b"path" | b"linkpath" if value.contains(&0) => info.unlike = true,
+            b"path" => info.path = Some(text()),
+            b"linkpath" => info.linkpath = Some(text()),
+            b"size" => match digits(value) {
+                // No file is longer than `i64::MAX`, and no sum of blocks passes a `u64`.
+                Some(size) if i64::try_from(size).is_ok() => info.size = Some(size),
+                _ => info.unlike = true,
+            },
+            // Any GNU.sparse.* record marks a PAX-encoded sparse member → refuse (see the 'S' branch).
+            _ if key.starts_with(b"GNU.sparse.") => info.sparse = true,
+            _ => {}
         }
-        // Byte-slice the record body (no char-boundary hazard), then decode only the value lossily.
-        let mut body = &rest[sp + 1..len];
-        if body.last() == Some(&b'\n') {
-            body = &body[..body.len() - 1];
-        }
-        if let Some(eq) = body.iter().position(|&b| b == b'=') {
-            let k = &body[..eq];
-            match k {
-                b"path" => info.path = Some(String::from_utf8_lossy(&body[eq + 1..]).into_owned()),
-                b"linkpath" => {
-                    info.linkpath = Some(String::from_utf8_lossy(&body[eq + 1..]).into_owned())
-                }
-                // Any GNU.sparse.* record marks a PAX-encoded sparse member → refuse (see the 'S' branch).
-                _ if k.starts_with(b"GNU.sparse.") => info.sparse = true,
-                _ => {}
-            }
-        }
-        rest = &rest[len..];
+        rest = rest.get(len..).unwrap_or_default();
     }
     info
+}
+
+/// The PAX header `data` of ONE member, after `before`: that of the same member before it, if there was one. GNU tar keeps
+/// the last of two and forgets the first, so two are refused, as is what it would read otherwise than [`parse_pax`] does.
+fn pax_of_a_member(data: &[u8], before: bool) -> Result<PaxInfo, OciError> {
+    let info = parse_pax(data);
+    if info.unlike || before {
+        return Err(OciError::Extract(
+            "layer has a PAX header that is read in more than one way (ambiguous - refusing)"
+                .into(),
+        ));
+    }
+    Ok(info)
+}
+
+/// The PAX header `data` of every member after it: a size there would be a size for each.
+fn pax_of_all(data: &[u8]) -> Result<PaxInfo, OciError> {
+    let info = pax_of_a_member(data, false)?;
+    if info.size.is_some() {
+        return Err(OciError::Extract(
+            "layer carries a PAX global size (ambiguous - refusing)".into(),
+        ));
+    }
+    Ok(info)
+}
+
+/// `size` in a header, in octal where it fits and as GNU's 256-based number where it does not: every `tar` reads both.
+fn set_size(header: &mut [u8; TAR_BLOCK], size: u64) {
+    if size <= 0o77777777777 {
+        header[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+    } else {
+        header[124..136].fill(0);
+        header[124] = 0x80;
+        header[128..136].copy_from_slice(&size.to_be_bytes());
+    }
+    rechecksum(header);
 }
 
 /// Vet the raw (decompressed) tar stream `r` block by block. Resolves the effective path/linkname
@@ -4076,6 +4148,7 @@ pub(crate) fn vet_tar_stream_capped(r: &mut impl std::io::Read, cap: u64) -> Res
     let mut entries: u64 = 0;
     let mut next_name: Option<String> = None; // override carried by a preceding L / PAX block
     let mut next_link: Option<String> = None; // …K / PAX linkpath
+    let mut next_pax: Option<PaxInfo> = None; // the PAX header of the member that follows
                                               // Paths of symlinks seen SO FAR in this layer whose target ESCAPES the rootfs (absolute / `..`).
                                               // A symlink-following extractor (BusyBox tar) writing THROUGH one would land outside the staging
                                               // dir - so a LATER member that descends through one is the real escape (tracked, not the mere
@@ -4127,7 +4200,12 @@ pub(crate) fn vet_tar_stream_capped(r: &mut impl std::io::Read, cap: u64) -> Res
         }
 
         let typeflag = header[156];
-        let size = tar_num(&header[124..136]).ok_or_else(|| bad("bad tar size field"))?;
+        let own_size = tar_num(&header[124..136]).ok_or_else(|| bad("bad tar size field"))?;
+        // A MEMBER IS AS LONG AS ITS PAX HEADER SAYS, which is what `tar` reads of it.
+        let size = match typeflag {
+            b'L' | b'K' | b'x' | b'g' => own_size,
+            _ => next_pax.take().and_then(|p| p.size).unwrap_or(own_size),
+        };
 
         // GNU long-name/link and PAX headers carry the real path/linkname in their DATA, for the NEXT
         // entry - read (capped) and stash; they aren't entries themselves.
@@ -4163,18 +4241,20 @@ pub(crate) fn vet_tar_stream_capped(r: &mut impl std::io::Read, cap: u64) -> Res
                 if size > TAR_MAX_LONG {
                     return Err(bad("oversized PAX record"));
                 }
-                let info = parse_pax(&take_data(r, size, size as usize)?);
+                let data = take_data(r, size, size as usize)?;
+                let mut info = pax_of_a_member(&data, next_pax.is_some())?;
                 if info.sparse {
                     return Err(bad(
                         "layer has a PAX-encoded sparse member (unsupported - refusing)",
                     ));
                 }
-                if let Some(p) = info.path {
+                if let Some(p) = info.path.take() {
                     set_once(&mut next_name, p, "the path")?;
                 }
-                if let Some(lp) = info.linkpath {
+                if let Some(lp) = info.linkpath.take() {
                     set_once(&mut next_link, lp, "the link target")?;
                 }
+                next_pax = Some(info);
                 continue;
             }
             b'g' => {
@@ -4186,7 +4266,7 @@ pub(crate) fn vet_tar_stream_capped(r: &mut impl std::io::Read, cap: u64) -> Res
                 if size > TAR_MAX_LONG {
                     return Err(bad("oversized PAX record"));
                 }
-                let info = parse_pax(&take_data(r, size, size as usize)?);
+                let info = pax_of_all(&take_data(r, size, size as usize)?)?;
                 if info.sparse {
                     return Err(bad(
                         "layer has a PAX-encoded sparse member (unsupported - refusing)",
@@ -6705,6 +6785,103 @@ mod tests {
                                        // The declared length truncates the value mid-char; lossy decode yields a replacement - fine,
                                        // the point is it does not crash `kern pull`.
         let _ = info.path;
+    }
+
+    /// One PAX record, its length counted as the format does: itself included.
+    fn pax(key: &str, value: &[u8]) -> Vec<u8> {
+        let body = key.len() + value.len() + 3;
+        let mut len = body + 1;
+        while len != body + len.to_string().len() {
+            len = body + len.to_string().len();
+        }
+        let mut record = format!("{len} {key}=").into_bytes();
+        record.extend_from_slice(value);
+        record.push(b'\n');
+        record
+    }
+
+    /// An `x` header with `records`, before the member it is about.
+    fn pax_header(records: &[u8]) -> Vec<u8> {
+        let mut out = hdr(b"pax", b'x', records.len() as u64, b"").to_vec();
+        out.extend(data_block(records));
+        out
+    }
+
+    fn vetted(stream: &[u8]) -> Result<(), OciError> {
+        vet_tar_stream(&mut &stream[..])
+    }
+
+    fn stripped(stream: &[u8]) -> Result<Vec<u8>, OciError> {
+        let mut out = Vec::new();
+        strip_device_members_capped(
+            &mut &stream[..],
+            &mut out,
+            MAX_LAYER_BYTES,
+            SetuidBits::Keep,
+        )
+        .map(|()| out)
+    }
+
+    /// REGRESSION: a member is as long as its PAX header says, as it is for `tar`.
+    #[test]
+    fn a_member_is_as_long_as_its_pax_size() {
+        let hidden = hdr(b"../../escaped", b'0', 0, b"");
+        let mut stream = pax_header(&pax("size", b"0"));
+        stream.extend_from_slice(&hdr(b"innocent", b'0', 1024, b""));
+        stream.extend_from_slice(&hidden);
+        stream.extend_from_slice(&hdr(b"other", b'0', 0, b""));
+        stream.extend(end_marker());
+        assert!(vetted(&stream).is_err(), "the member it hid was not seen");
+        // AND A FILE PAST 8 GiB, as Docker writes one: 0 in the header, which has no room for more, and its size in PAX.
+        let mut stream = pax_header(&pax("size", b"5"));
+        stream.extend_from_slice(&hdr(b"big", b'0', 0, b""));
+        stream.extend(data_block(b"hello"));
+        stream.extend_from_slice(&hdr(b"after", b'0', 0, b""));
+        stream.extend(end_marker());
+        vetted(&stream).expect("a size in PAX is a size");
+        // What is extracted says it in the header too, for a `tar` that reads no PAX.
+        let out = stripped(&stream).expect("copied");
+        vetted(&out).expect("and vetted again");
+        let member = out.get(1024..1536).expect("the member's header");
+        assert_eq!(tar_num(&member[124..136]), Some(5));
+    }
+
+    /// The size a header has no room for in octal, in the form both GNU's and BusyBox's `tar` read.
+    #[test]
+    fn a_size_past_eight_gib_is_written_so_that_it_is_read_back() {
+        for size in [0, 5, 0o77777777777, 0o77777777777 + 1, 1 << 40] {
+            let mut header = hdr(b"big", b'0', 0, b"");
+            set_size(&mut header, size);
+            assert_eq!(tar_num(&header[124..136]), Some(size));
+        }
+    }
+
+    /// REGRESSION: what `tar` reads of a PAX header otherwise than the vetter did is refused, not guessed.
+    #[test]
+    fn a_pax_header_that_two_readers_read_differently_is_refused() {
+        let good = pax("path", b"safe");
+        let no_newline = b"12 path=safe".to_vec();
+        let two_blanks = b"14  path=safe\n".to_vec();
+        let with_nul = pax("path", b"..\0/x");
+        let signed = b"+13 path=safe\n".to_vec();
+        let not_a_size = pax("size", b"-1");
+        let of = |records: &[&[u8]]| {
+            let mut stream: Vec<u8> = records.iter().flat_map(|r| pax_header(r)).collect();
+            stream.extend_from_slice(&hdr(b"named", b'0', 0, b""));
+            stream.extend(end_marker());
+            (vetted(&stream).is_ok(), stripped(&stream).is_ok())
+        };
+        assert_eq!(of(&[&good]), (true, true));
+        for bad in [&no_newline, &two_blanks, &with_nul, &signed, &not_a_size] {
+            assert!(!of(&[bad]).0, "{:?}", String::from_utf8_lossy(bad));
+        }
+        // THE LAST OF TWO IS THE ONE `tar` KEEPS, whatever is in it.
+        assert!(!of(&[&good, &pax("mtime", b"1")]).0);
+        // One for every member that follows would be a size for each.
+        let mut global = hdr(b"pax", b'g', 9, b"").to_vec();
+        global.extend(data_block(b"9 size=1\n"));
+        global.extend(end_marker());
+        assert!(vetted(&global).is_err() && stripped(&global).is_err());
     }
 
     /// REGRESSION (GNU sparse, raw): a `typeflag 'S'` member desyncs the vetter from the extractor (its

@@ -4326,12 +4326,17 @@ pub fn create(name: &str, image: &str, argv: &[String]) -> Result<(), Error> {
 /// the box was given (`/proc`, `/sys`, `/dev`, volumes, secrets) nor their contents. To stdout
 /// without `-o`, refusing a terminal as Docker does.
 ///
-/// THE HOST'S `tar`, RUN IN THE BOX'S USER NAMESPACE against `/proc/<pid1>/root`. From the host
-/// side a file the box's root owns reads as the invoking user's and one a `--uid-range` uid owns is
-/// unreadable; inside that user namespace the owners are the box's and every file is readable. The
-/// mount namespace is NOT entered, so the `tar` that runs is the host's, never one the image ships.
+/// THE HOST'S `tar`, RUN IN THE BOX'S USER NAMESPACE. From the host side a file the box's root owns
+/// reads as the invoking user's and one a `--uid-range` uid owns is unreadable; inside that user
+/// namespace the owners are the box's and every file is readable. The mount namespace is NOT
+/// entered, so the `tar` that runs is the host's, never one the image ships. It reads a copy of the
+/// box's root mount alone ([`root_mount_alone`]), where nothing is mounted over a file or a folder.
+///
+/// ⛔ A NAME IN THE BOX IS ONLY EVER A NAME: after `--`, so that it is no option, and with
+/// `--no-unquote`, or `tar` reads the backslashes in it.
 pub fn export(name: &str, out: Option<&str>) -> Result<(), Error> {
     use std::io::IsTerminal;
+    use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     let Some(inst) = registry::find_ref(name) else {
         return Err(Error::NotRunning(format!(
@@ -4353,50 +4358,42 @@ pub fn export(name: &str, out: Option<&str>) -> Result<(), Error> {
             "export <box> -o <file> (or redirect stdout): a tar is not written to a terminal",
         ));
     }
-    let root = format!("/proc/{pid1}/root");
-    // WHAT IS NOT THE BOX'S FILESYSTEM is what is mounted over it: `/proc`, `/sys`, `/dev`, the
-    // volumes, the secrets. Read from the box's own mount table, because the device of a path is not
-    // the answer: MEASURED on an `alpine` box, `/` was the overlay and `/usr` reported another
-    // `st_dev` (overlayfs gives a lower directory its own), so `--one-file-system` exported 19 empty
-    // directories. A mount point stays, as its directory or file; what it holds does not.
-    let mountinfo = std::fs::read_to_string(format!("/proc/{pid1}/mountinfo"))
-        .map_err(|e| Error::Sandbox(format!("export {}: its mount table: {e}", inst.name)))?;
-    let mut excluded: Vec<String> = mountinfo
-        .lines()
-        .filter_map(|l| l.split(' ').nth(4))
-        .map(unescape_mountinfo)
-        .filter(|m| m != "/")
-        .map(|m| m.trim_start_matches('/').to_string())
-        .collect();
-    excluded.sort();
-    excluded.dedup();
-    let mut entries: Vec<String> = std::fs::read_dir(&root)
-        .map_err(|e| Error::Sandbox(format!("export {}: listing its root: {e}", inst.name)))?
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().map(str::to_string))
-        .collect();
-    entries.sort();
+    let failed = |what: &str, e: std::io::Error| {
+        Error::Sandbox(format!("export {}: {what}: {e}", inst.name))
+    };
     let userns = std::fs::File::open(format!("/proc/{pid1}/ns/user"))
-        .map_err(|e| Error::Sandbox(format!("export {}: its user namespace: {e}", inst.name)))?;
-    let userns_fd = std::os::fd::AsRawFd::as_raw_fd(&userns);
-    // EVERY OPTION BEFORE THE FIRST NAME: GNU tar's selection options are positional and it refuses
-    // one that follows a name (measured: `--no-recursion` after the names ended the export).
+        .map_err(|e| failed("its user namespace", e))?;
+    let root = root_mount_alone(pid1, &userns).map_err(|e| failed("its root", e))?;
+    let (userns_fd, root_fd) = (userns.as_raw_fd(), root.as_raw_fd());
+    let root = format!("/proc/self/fd/{root_fd}");
+    let mut entries: Vec<std::ffi::OsString> = std::fs::read_dir(&root)
+        .and_then(|d| d.map(|e| e.map(|e| e.file_name())).collect())
+        .map_err(|e| failed("listing its root", e))?;
+    entries.sort();
     let mut cmd = std::process::Command::new("tar");
-    cmd.arg("--numeric-owner").arg("--anchored");
-    for m in &excluded {
-        cmd.arg(format!("--exclude={m}/*"));
+    cmd.args([
+        "--numeric-owner",
+        "--no-unquote",
+        "-cf",
+        "-",
+        "-C",
+        &root,
+        "--",
+    ])
+    .args(&entries);
+    if let Some(path) = out.filter(|p| *p != "-") {
+        let file = std::fs::File::create(path).map_err(|e| failed(path, e))?;
+        cmd.stdout(file);
     }
-    cmd.arg("-C")
-        .arg(&root)
-        .arg("-cf")
-        .arg(out.unwrap_or("-"))
-        .args(&entries);
-    // SAFETY: `setns` is async-signal-safe and touches no memory of this process; it runs in the
-    // forked child before `exec`, where the child is single-threaded as `setns(CLONE_NEWUSER)`
-    // requires.
+    // SAFETY: `setns` and `fcntl` are async-signal-safe and touch no memory of this process; they
+    // run in the forked child before `exec`, where the child is single-threaded as
+    // `setns(CLONE_NEWUSER)` requires. The root's descriptor is kept across the `exec`: it is what
+    // `-C` names.
     unsafe {
         cmd.pre_exec(move || {
-            if libc::setns(userns_fd, libc::CLONE_NEWUSER) != 0 {
+            if libc::fcntl(root_fd, libc::F_SETFD, 0) != 0
+                || libc::setns(userns_fd, libc::CLONE_NEWUSER) != 0
+            {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
@@ -4416,31 +4413,64 @@ pub fn export(name: &str, out: Option<&str>) -> Result<(), Error> {
     Ok(())
 }
 
-/// A mount point as `/proc/<pid>/mountinfo` writes it: space, tab, newline and backslash are octal
-/// escapes (`\040`).
-fn unescape_mountinfo(field: &str) -> String {
-    let b = field.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let octal = b.get(i + 1..i + 4).and_then(|d| {
-            std::str::from_utf8(d)
-                .ok()
-                .and_then(|t| u8::from_str_radix(t, 8).ok())
-        });
-        match (b.get(i), octal) {
-            (Some(b'\\'), Some(v)) => {
-                out.push(v);
-                i += 4;
+/// A copy of the box's root mount without what is mounted in it: `/proc`, `/dev`, its volumes and the
+/// files it was given are the empty places they were mounted on. Not attached anywhere, and gone with
+/// the descriptor. Only the box's own namespaces may make one, so a child enters them and sends it.
+fn root_mount_alone(pid1: i32, userns: &std::fs::File) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::io::Error;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let mntns = std::fs::File::open(format!("/proc/{pid1}/ns/mnt"))?;
+    let root = crate::openat2::box_root_fd(pid1)?;
+    let (user, mnt, root) = (userns.as_raw_fd(), mntns.as_raw_fd(), root.as_raw_fd());
+    let mut pair = [0i32; 2];
+    // SAFETY: `pair` holds the two descriptors `socketpair` writes, owned by nothing else.
+    let (ours, theirs) = unsafe {
+        let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+        if libc::socketpair(libc::AF_UNIX, kind, 0, pair.as_mut_ptr()) != 0 {
+            return Err(Error::last_os_error());
+        }
+        (OwnedFd::from_raw_fd(pair[0]), OwnedFd::from_raw_fd(pair[1]))
+    };
+    // SAFETY: the child makes system calls alone and ends with `_exit`: 0, or the call's errno.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        const OPEN_TREE_CLONE: libc::c_int = 1;
+        unsafe {
+            let entered = libc::setns(user, libc::CLONE_NEWUSER) == 0
+                && libc::setns(mnt, libc::CLONE_NEWNS) == 0;
+            let alone = if entered {
+                let how = OPEN_TREE_CLONE | libc::O_CLOEXEC | libc::AT_EMPTY_PATH;
+                libc::syscall(libc::SYS_open_tree, root, c"".as_ptr(), how) as i32
+            } else {
+                -1
+            };
+            if alone >= 0 && kern_isolation::send_fd(theirs.as_raw_fd(), alone) {
+                libc::_exit(0);
             }
-            (Some(c), _) => {
-                out.push(*c);
-                i += 1;
-            }
-            (None, _) => break,
+            libc::_exit((*libc::__errno_location()).clamp(1, 255));
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    if child < 0 {
+        return Err(Error::last_os_error());
+    }
+    drop(theirs);
+    let got = kern_isolation::recv_fd(ours.as_raw_fd());
+    let mut status = 0;
+    // SAFETY: `child` is this function's own, and waited for once.
+    while unsafe { libc::waitpid(child, &mut status, 0) } < 0 {
+        let e = Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    match got {
+        // SAFETY: a descriptor just received, owned by nothing else.
+        Some(fd) => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
+        None if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) != 0 => {
+            Err(Error::from_raw_os_error(libc::WEXITSTATUS(status)))
+        }
+        None => Err(Error::other("the process that reads it ended")),
+    }
 }
 
 /// Whether a recorded `kern box` argv runs detached: `-d`/`--detach` before the workload's `--`.
@@ -4530,6 +4560,7 @@ fn start_one_kept(self_exe: &std::path::Path, name: &str) -> Result<i32, Error> 
     }
     let mut cmd = std::process::Command::new(self_exe);
     cmd.args(&argv);
+    cmd.env(kern_compat::KEPT_AGAIN_ENV, "1");
     if !meta.cwd.is_empty() {
         cmd.current_dir(&cwd);
     }

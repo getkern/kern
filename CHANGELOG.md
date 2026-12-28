@@ -19,6 +19,22 @@ exceptions: `x-*` extension fields, and the keys Docker itself does not act on u
 (`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
 both halves of that rule, so removing one from the parser fails the build by name.
 
+## v0.63.8 - 2026-12-28
+
+Security and data fixes. Volumes, images and boxes are kept.
+
+### Fixed
+
+- **`kern export`: a crafted box could run a command on the host and pull in files that were never mounted.**
+  Fixed.
+- `kern export` no longer includes the content of mounted files.
+- kern now refuses malformed image layers itself. Files over 8 GiB work.
+- `--egress-allow` blocks several ways a box could reach hosts not on the list, including cloud metadata
+  addresses.
+- kern's data folder is private to your user. Existing installs are fixed on first run.
+- `kern commit` keeps the image's user, command and settings.
+- `box --keep` no longer overwrites a box with the same name.
+
 ## kern sandbox 0.5.2 - 2026-12-19
 Python and Node. The Linux wheels and the npm package carry kern 0.63.7, and use your installed kern
 when it is not older than theirs (an example with a newer kern installed fetched a second browser

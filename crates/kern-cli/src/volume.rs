@@ -9,6 +9,7 @@
 //! Network volumes (`nfs://` / `smb://` / `sshfs://`) and per-volume quota are separate slices.
 
 use crate::error::Error;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 
 /// Root directory holding all named volumes.
@@ -121,6 +122,19 @@ fn validate(name: &str) -> Result<(), Error> {
     }
 }
 
+/// Let no other user of this computer into the place of the volume `vol`, one an earlier kern made included.
+///
+/// What a box sees is unchanged: its mount starts at `data`, below this. A volume at a path of the user's (`--path`) keeps
+/// the modes that folder has.
+fn closed_to_others(vol: &std::path::Path) -> std::io::Result<()> {
+    let m = std::fs::symlink_metadata(vol)?;
+    // SAFETY: getuid has no preconditions.
+    if m.is_dir() && m.uid() == unsafe { libc::getuid() } && m.mode() & 0o077 != 0 {
+        std::fs::set_permissions(vol, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// Resolve a named volume to its `data` directory, **auto-creating** it (with a `meta.json`) on
 /// first use - Docker's behaviour. Returns the absolute data path for the caller to bind-mount.
 pub fn resolve_named(name: &str) -> Result<String, Error> {
@@ -134,7 +148,8 @@ pub fn resolve_named(name: &str) -> Result<String, Error> {
     }
     let data = vol.join("data");
     if !data.exists() {
-        std::fs::create_dir_all(&data)
+        crate::storemode::mkdir(&vol)
+            .and_then(|()| std::fs::create_dir_all(&data))
             .map_err(|e| Error::Volume(format!("cannot create volume '{name}': {e}")))?;
         // DECLARED best-effort, unlike the `create` path above, and the difference is the content:
         // this sidecar carries only a creation timestamp, never a `size_limit` - a volume auto-created
@@ -158,6 +173,11 @@ pub fn resolve_named(name: &str) -> Result<String, Error> {
             "volume '{name}' resolves outside the volumes directory (symlink?)"
         )));
     }
+    closed_to_others(&vol).map_err(|e| {
+        Error::Volume(format!(
+            "volume '{name}': closing it to this computer's other users: {e}"
+        ))
+    })?;
     Ok(real.to_string_lossy().into_owned())
 }
 
@@ -917,7 +937,9 @@ fn create(args: &[String]) -> Result<String, Error> {
         }
         None => None,
     };
-    std::fs::create_dir_all(vol.join("data"))
+    crate::storemode::mkdir(&vol)
+        .and_then(|()| std::fs::create_dir_all(vol.join("data")))
+        .and_then(|()| closed_to_others(&vol))
         .map_err(|e| Error::Volume(format!("cannot create volume '{name}': {e}")))?;
     if let Some(dev) = &device {
         std::fs::write(vol.join(DEVICE_FILE), format!("{}\n", dev.display())).map_err(|e| {

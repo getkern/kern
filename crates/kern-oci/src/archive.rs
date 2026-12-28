@@ -222,6 +222,15 @@ pub fn load(src: Option<&Path>, work: &Path) -> Result<Vec<Loaded>, OciError> {
     // VET then extract the OUTER archive (json + layer tars - regular files, no privileged modes, so
     // no `unpack_as_root` needed here; the LAYERS get the privileged path below).
     check_layer_safe(&archive, Compression::Plain)?;
+    // A `tar` THAT READS NO PAX gets a copy whose headers say all of it, as it does for each layer: what it would make of
+    // this one is not what was vetted.
+    let archive = if crate::pull::tar_takes_xattrs() {
+        archive
+    } else {
+        let keep = crate::pull::SetuidBits::Keep;
+        let copy = work.join("archive.tar");
+        crate::pull::filter_layer_to(&archive, Compression::Plain, keep, copy)?
+    };
     let unpacked = work.join("unpacked");
     std::fs::create_dir_all(&unpacked).map_err(|e| OciError::Extract(e.to_string()))?;
     let ok = Command::new("tar")

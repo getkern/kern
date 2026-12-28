@@ -2426,6 +2426,9 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         ));
     }
     let layer_owner: &str = args.layer_of.unwrap_or(name.as_str());
+    if args.detached || args.keep {
+        refuse_a_kept_name(name.as_str())?;
+    }
     if args.keep || args.layer_of.is_some() {
         if let Some(dir) = crate::keepbox::dir_of(layer_owner) {
             // THE LAYER IS TAKEN BEFORE ANYTHING IS WRITTEN TO IT, because the name claim above does
@@ -2455,23 +2458,6 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
             let previous = crate::keepbox::read(&dir);
             if args.keep && previous.is_none() {
                 unrecorded.0 = Some(dir.clone());
-            }
-            // `kern run` AND A NAME ALREADY TAKEN: refused, as `docker run --name` is ("The container
-            // name is already in use"). `kern box --keep` reusing its own layer is that verb's
-            // contract; `run` keeps its boxes only because Docker does, so it must not also adopt a
-            // box it did not make. `kern start` replays the record as `box`, so it is not refused.
-            // THE RUN ITS OWN `--restart` UNIT DRIVES IS NOT A NEW `run`: the record is the one the
-            // unit's previous run left, and refusing it ended every restart after the first with 125,
-            // forever (MEASURED 11/12: `kern run -d --restart unless-stopped --name kbug1` looped on
-            // "already in use" from its second run; a Postgres box stayed down across a reboot).
-            let own_unit = kern_common::env_flag("KERN_MANAGED")
-                && crate::commands::managed_unit_policy(name.as_str()).is_some();
-            if crate::cli::run_verb() && previous.is_some() && !own_unit {
-                return Err(Error::Cli(format!(
-                    "the name '{n}' is already in use by a box `kern ps -a` lists: `kern rm {n}` \
-                     removes it, `kern start {n}` starts it again, or give this one another --name",
-                    n = name.as_str()
-                )));
             }
             // A DIFFERENT IMAGE ON AN EXISTING LAYER IS REFUSED, because a kept layer is a DELTA and
             // a delta only means something on the base it was written against. MEASURED: `kern box
@@ -5754,6 +5740,31 @@ fn await_box_started(
     Ok(())
 }
 
+/// A NAME A KEPT BOX HAS IS TAKEN for a box that would leave something under it (`--keep`: files;
+/// `-d`: a log and an exit code), for `run` and `box` alike, as `docker run --name` answers "The
+/// container name is already in use". A foreground box that keeps nothing leaves the kept one as it
+/// was, and may still have its name.
+///
+/// Not for the box's own next run: `kern start` and `kern restart`, and a container of the Docker
+/// API ([`kern_compat::KEPT_AGAIN_ENV`]); a stack's service, whose stop is not its end; and the run
+/// a `--restart` unit drives, whose record its previous run left (MEASURED 11/12: refusing that one
+/// ended every restart after the first, and a Postgres box stayed down across a reboot).
+fn refuse_a_kept_name(n: &str) -> Result<(), Error> {
+    let kept = crate::keepbox::dir_of(n).is_some_and(|d| crate::keepbox::read(&d).is_some());
+    if !kept
+        || crate::global_env(kern_compat::KEPT_AGAIN_ENV).is_some()
+        || crate::global_env("KERN_COMPOSE_LAUNCH").is_some()
+        || (kern_common::env_flag("KERN_MANAGED")
+            && crate::commands::managed_unit_policy(n).is_some())
+    {
+        return Ok(());
+    }
+    Err(Error::Cli(format!(
+        "the name '{n}' is already in use by a box `kern ps -a` lists: `kern rm {n}` removes it with \
+         its files, `kern start {n}` starts it again, or give this one another name"
+    )))
+}
+
 /// The name of a box `kern run -d` started, alone on stdout (see [`crate::cli::run_verb`]).
 fn print_run_name(name: &str) {
     if crate::cli::run_verb() {
@@ -8503,7 +8514,7 @@ mod twin_tests {
 /// against is read from it. MEASURED before (0.61.0's `kern run`): `kern run --keep --name rk2
 /// alpine:3.21 ...` could not be started again ("its record does not begin `box rk2`"), and `kern run
 /// --keep --name rk2 debian:12` ran on the alpine layer, the check seeing no image in the record.
-fn as_box_argv(argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+pub(super) fn as_box_argv(argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     let words: Option<Vec<&str>> = argv.iter().map(|a| a.to_str()).collect();
     let Some(mut words) = words else {
         return argv;

@@ -385,6 +385,7 @@ mod sandbox;
 mod sandboxcli;
 mod secret;
 mod selfupdate;
+mod storemode;
 mod systemd;
 mod toml_surgery;
 mod transcript;
@@ -526,6 +527,8 @@ fn main() -> ExitCode {
         (m, _) => (m, args),
     };
     let mut print_after: Option<String> = None;
+    // WHAT KERN KEEPS IS ITS USER'S ALONE, what an earlier kern made included. One question to the kernel for each place.
+    storemode::close();
     let args = if shim == dockershim::Mode::Kern {
         args
     } else {

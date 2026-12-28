@@ -251,7 +251,8 @@ pub(crate) fn resolve_image_command(
 ///
 /// So the version decides: an entry stamped with anything older has its sidecar REFRESHED once, by
 /// [`refresh_image_config`], which re-reads the config blob and leaves the rootfs alone. `3`: the
-/// image's `VOLUME` paths (`volume` lines), which a box now mounts anonymous volumes at.
+/// image's `VOLUME` paths (`volume` lines), which a box now mounts anonymous volumes at. `4`: a value of several lines
+/// (`cmd+`), which `3` left out; only an entry that had one is read again.
 ///
 /// ⛔ NOT A CACHE MISS. The first version of this treated an old stamp as an incomplete entry, which
 /// sent it down the repair path - and that path clears the image dir first. An image whose layers
@@ -259,7 +260,7 @@ pub(crate) fn resolve_image_command(
 /// user that pulled it: `remove_dir_all` returns EPERM, and the entry was then unusable until
 /// `--pull always`. Measured by a later pass on a 66-image, 22 GB cache. The rootfs was never
 /// the stale part.
-pub(crate) const IMAGE_CFG_FMT: u32 = 3;
+pub(crate) const IMAGE_CFG_FMT: u32 = 4;
 
 pub(crate) fn write_image_config(
     path: &std::path::Path,
@@ -267,14 +268,17 @@ pub(crate) fn write_image_config(
 ) -> std::io::Result<()> {
     let mut s = format!("fmt\t{IMAGE_CFG_FMT}\n");
     let mut line = |k: &str, v: &str| {
-        // A value with an embedded newline can't round-trip line-based; such values don't occur in
-        // real image configs, so skip one defensively rather than corrupt the file.
-        if !v.contains('\n') {
-            s.push_str(k);
+        s.push_str(k);
+        // ONE OF SEVERAL LINES IS ESCAPED, under its key and a `+`. MEASURED before, when it was left out as a thing no image
+        // has: `CMD ["sh", "-c", "echo first\necho second"]` ran `sh -c` and exited 2.
+        if v.contains(['\n', '\r']) {
+            s.push_str("+\t");
+            s.push_str(&kern_common::on_one_line(v));
+        } else {
             s.push('\t');
             s.push_str(v);
-            s.push('\n');
         }
+        s.push('\n');
     };
     for a in &c.entrypoint {
         line("entrypoint", a);
@@ -327,11 +331,11 @@ pub(crate) fn write_image_config(
             "history",
             &format!(
                 "{}\t{}\t{}\t{}\t{}",
-                history_escape(h.created.as_deref().unwrap_or_default()),
+                kern_common::on_one_line(h.created.as_deref().unwrap_or_default()),
                 if h.empty_layer { 0 } else { 1 },
                 h.layer_size.map_or_else(String::new, |n| n.to_string()),
-                history_escape(&h.created_by),
-                history_escape(h.comment.as_deref().unwrap_or_default()),
+                kern_common::on_one_line(&h.created_by),
+                kern_common::on_one_line(h.comment.as_deref().unwrap_or_default()),
             ),
         );
     }
@@ -362,40 +366,6 @@ pub(crate) fn write_image_config(
     std::fs::write(path, s)
 }
 
-/// A history field on one sidecar line: `\\`, tab, newline and CR escaped, so a line stays a line.
-fn history_escape(v: &str) -> String {
-    let mut out = String::with_capacity(v.len());
-    for ch in v.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn history_unescape(v: &str) -> String {
-    let mut out = String::with_capacity(v.len());
-    let mut it = v.chars();
-    while let Some(ch) = it.next() {
-        if ch != '\\' {
-            out.push(ch);
-            continue;
-        }
-        match it.next() {
-            Some('t') => out.push('\t'),
-            Some('n') => out.push('\n'),
-            Some('r') => out.push('\r'),
-            Some(other) => out.push(other),
-            None => out.push('\\'),
-        }
-    }
-    out
-}
-
 /// Read back a [`write_image_config`] sidecar. A missing/garbled file yields the default config.
 pub(crate) fn read_image_config(path: &std::path::Path) -> kern_oci::ImageConfig {
     let mut c = kern_oci::ImageConfig::default();
@@ -406,6 +376,8 @@ pub(crate) fn read_image_config(path: &std::path::Path) -> kern_oci::ImageConfig
         let Some((k, v)) = l.split_once('\t') else {
             continue;
         };
+        let (k, v) = kern_common::record_value(k, v);
+        let v = v.as_ref();
         match k {
             "entrypoint" => c.entrypoint.push(v.to_string()),
             "cmd" => c.cmd.push(v.to_string()),
@@ -436,10 +408,10 @@ pub(crate) fn read_image_config(path: &std::path::Path) -> kern_oci::ImageConfig
             "history" => {
                 let f: Vec<&str> = v.split('\t').collect();
                 if let [created, layer, size, by, comment] = f.as_slice() {
-                    let opt = |x: &str| (!x.is_empty()).then(|| history_unescape(x));
+                    let opt = |x: &str| (!x.is_empty()).then(|| kern_common::off_one_line(x));
                     c.history.push(kern_oci::HistoryEntry {
                         created: opt(created),
-                        created_by: history_unescape(by),
+                        created_by: kern_common::off_one_line(by),
                         comment: opt(comment),
                         empty_layer: *layer == "0",
                         layer_size: size.parse().ok(),
@@ -481,10 +453,33 @@ pub(crate) fn image_config_is_current(path: &std::path::Path) -> bool {
     let Ok(body) = std::fs::read_to_string(path) else {
         return false;
     };
-    body.lines()
+    let fmt = body
+        .lines()
         .filter_map(|l| l.strip_prefix("fmt\t"))
-        .filter_map(|v| v.trim().parse::<u32>().ok())
-        .any(|v| v >= IMAGE_CFG_FMT)
+        .find_map(|v| v.trim().parse::<u32>().ok());
+    match fmt {
+        Some(IMAGE_CFG_FMT..) => true,
+        // `3` LEFT OUT A VALUE OF SEVERAL LINES, and nothing else: an entry is read again when a step of its history gave one,
+        // or when it has no history to tell by. Every other is as it would be written now.
+        Some(3) => body.contains("\nhistory\t") && !body.lines().any(gave_a_value_of_lines),
+        _ => false,
+    }
+}
+
+/// Whether `line` of a record is a step of the image's history that set a value with a line break in it: as it is, or
+/// written `\n` in what was the step's own text. A step escapes its backslashes ([`kern_common::on_one_line`]).
+fn gave_a_value_of_lines(line: &str) -> bool {
+    let Some(by) = line
+        .strip_prefix("history\t")
+        .and_then(|rest| rest.split('\t').nth(3))
+    else {
+        return false;
+    };
+    let step = by.trim_start_matches("/bin/sh -c #(nop)").trim_start();
+    ["ENV", "CMD", "ENTRYPOINT", "LABEL", "HEALTHCHECK"]
+        .iter()
+        .any(|word| step.starts_with(word))
+        && (by.contains("\\n") || by.contains("\\r"))
 }
 
 /// Bring a sidecar written by an older kern up to [`IMAGE_CFG_FMT`], WITHOUT touching the rootfs.

@@ -32,8 +32,10 @@ resolved address inside a denied range refuses the whole name). Given alone, it 
 kern box … --egress-deny github.com,203.0.113.0/24 --image python:3.12-slim -- …
 ```
 
-Some addresses no rule opens, `0.0.0.0/0` included: loopback, link-local (the cloud metadata service,
-`169.254.169.254`), multicast, broadcast and unspecified. A list kern cannot read is refused before the
+Some addresses no rule opens, `*` and `0.0.0.0/0` included: loopback, link-local, multicast, broadcast,
+unspecified, and the metadata services of the clouds, whichever address they are at: `169.254.169.254` and
+the others that are not link-local (Azure, Alibaba, AWS, Google Cloud, Oracle, Scaleway and Hetzner among
+them), in IPv6 too. The check is on the address a name resolves to, after it is resolved. A list kern cannot read is refused before the
 box starts (`--egress-deny '*'` too: that is a box without a network).
 
 ## The client inside the box: with the proxy variables or without
@@ -118,6 +120,16 @@ host, matched by exact name (a subdomain gets no key). The host is added to `--e
    host-local service, and it tunnels **only ports 80 and 443**, so an allowlisted host's `:22` or
    `:6379` is not reachable.
 
+5. **A tunnel is looked into before it is carried.** Over TLS the handshake must name an allowed site (SNI);
+   one that names another site, or none, is refused and nothing of it is sent on. On port 80 an HTTP request
+   is checked as one outside a tunnel is, one request per connection, and a WebSocket's bytes follow only
+   after the site's `101`. Anything else is refused, SSH included: a program that needs it, or that sends no
+   name, is allowed by address (`--egress-allow 203.0.113.7`). With `*` and no denied domain
+   there is no name to check, and every tunnel is carried.
+
+A refusal is said in the box (the body of the `403`) and on the stderr of the `kern` that started it. It
+names what was refused and, where one exists, the option that allows it.
+
 A workload that opens a raw socket to an address it chose (`1.1.1.1:443`) gets `ENETUNREACH`. One
 that connects by name reaches the proxy through the transparent door above, under the same checks.
 The proxy is the only door.
@@ -132,9 +144,10 @@ The proxy is the only door.
   **Over plain HTTP the same trick is REFUSED**: the header is in plaintext, so a head whose `Host:`
   names a different host than the vetted request-target gets 403, as does a head with more than one
   `Host:` line (invalid under RFC 9112, and exactly the disagreement an upstream could exploit).
-  **This is NOT the SNI-mismatch case, and checking the SNI would not close it.** Measured with an
+  **The SNI check does not close this.** Measured with an
   allowlist of `pypi.org`: `CONNECT pypi.org` with SNI `pypi.org`, a certificate matching the allowed
   name, and an inner `Host: www.python.org` is served as `www.python.org`.
+  A client that encrypts the name it wants (ECH) behind an allowed one is not seen either.
   **If your allowlist includes a domain on a big CDN, treat egress as open to every tenant of that CDN,
   including one an attacker registers there.** Allow only origins you know are not shared, or use a
   microVM with a real firewall.
@@ -158,6 +171,7 @@ The proxy is the only door.
 |---|---|
 | Box has no egress except the proxy | **Hard** (isolated netns; kernel-enforced) |
 | Non-allowlisted domain refused | **Hard** for a normal client (proxy refuses `CONNECT`, no dial) |
+| A tunnel whose TLS names another site, or that is not TLS | **Hard**: refused before a byte of it is sent on |
 | IP-literal target refused | **Hard** (never matches a domain entry) |
 | Connecting an allowlisted NAME that resolves to a private/loopback/metadata IP | **Hard**: the WHOLE name is refused if ANY resolved record is non-public (loopback, link-local, `169.254.169.254`, RFC-1918, ULA, multicast, IPv4-mapped IPv6 such as `::ffff:127.0.0.1`), so reordering DNS records cannot reach a host-local service. A range written in the allowlist opens private addresses inside it |
 | Restricting the PORT on an allowlisted host | **Hard** (only 80 and 443 are tunnelled; `:22`, `:6379`, … are refused) |

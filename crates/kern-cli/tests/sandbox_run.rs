@@ -20129,6 +20129,195 @@ fn a_file_capability_survives_load_build_and_save() {
     );
 }
 
+/// What a box names its files is only ever a name to `kern export`, and what the box was given is not in the archive.
+#[test]
+fn an_export_has_the_boxs_own_files_by_the_names_it_gave_them() {
+    let Some((base, k)) = build_mount_fixture("exportnames", "kern-it-exp:1") else {
+        return;
+    };
+    let name = format!("kern-it-exp-{}", std::process::id());
+    fs::write(base.join("given"), b"GIVEN").unwrap();
+    let mount = format!("{}:/etc/given:ro", base.join("given").display());
+    let names = ["-C", "--", "--exclude=*", "sp ace", "back\\nslash", "a\nb"];
+    let mut make = String::from("cd /;");
+    for n in names {
+        make.push_str(&format!(" echo own >'/{n}';"));
+    }
+    make.push_str(" echo ready; exec /bin/busybox sleep 60");
+    let (up, said) = k.run(
+        &[
+            "run",
+            "-d",
+            "--name",
+            &name,
+            "--pull",
+            "never",
+            "-v",
+            &mount,
+            "kern-it-exp:1",
+            "sh",
+            "-c",
+            &make,
+        ],
+        &[],
+    );
+    let ready = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        k.run(&["logs", &name], &[]).1.contains("ready")
+    });
+    let out = base.join("out.tar");
+    let (exported, why) = k.run(&["export", &name, "-o", out.to_str().unwrap()], &[]);
+    let _ = k.run(&["rm", "-f", &name], &[]);
+    let archive = fs::read(&out).unwrap_or_default();
+    let _ = as_mapped_root(&format!("rm -rf '{}'", base.display()));
+    let _ = fs::remove_dir_all(&base);
+    assert!(up && ready, "the box: {said}");
+    assert!(exported, "export: {why}");
+    // The name is the first field of a member's header, padded with NUL.
+    let members: Vec<&[u8]> = archive
+        .chunks(512)
+        .filter(|b| b.get(257..262) == Some(b"ustar"))
+        .filter_map(|b| b.split(|c| *c == 0).next())
+        .collect();
+    for n in names {
+        assert!(
+            members.contains(&n.as_bytes()),
+            "{n:?} is not in the archive"
+        );
+    }
+    assert!(
+        !archive.windows(5).any(|w| w == b"GIVEN"),
+        "the content of a file the box was given is in the archive"
+    );
+}
+
+/// An image made by `kern commit` has the user, the variables, the folder and the words its box ran with, a word of
+/// several lines included.
+#[test]
+fn a_committed_image_runs_as_its_box_did() {
+    let Some((base, k)) = build_mount_fixture("commitconf", "kern-it-cc:1") else {
+        return;
+    };
+    fs::write(
+        base.join("ctx/Dockerfile"),
+        "FROM kern-it-cc:1\nENV A=1\nUSER 7:8\nWORKDIR /secret\nCMD [\"sh\"]\n",
+    )
+    .unwrap();
+    let ctx = base.join("ctx");
+    let (built, why) = k.run(&["build", "-t", "kern-it-cc:2", ctx.to_str().unwrap()], &[]);
+    let name = format!("kern-it-cc-{}", std::process::id());
+    let words = "/bin/busybox id -u; /bin/busybox pwd\necho A=$A\ntest $$ != 1 || exec /bin/busybox sleep ${LONG:-0}";
+    let (up, said) = k.run(
+        &[
+            "run",
+            "-d",
+            "--name",
+            &name,
+            "--pull",
+            "never",
+            "-e",
+            "A=2",
+            "-e",
+            "LONG=60",
+            "kern-it-cc:2",
+            "sh",
+            "-c",
+            words,
+        ],
+        &[],
+    );
+    let (done, said_commit) = k.run(&["commit", &name, "kern-it-cc:3"], &[]);
+    let _ = k.run(&["rm", "-f", &name], &[]);
+    let (_, ran) = k.run(
+        &[
+            "run",
+            "--rm",
+            "--pull",
+            "never",
+            "-e",
+            "LONG=0",
+            "kern-it-cc:3",
+        ],
+        &[],
+    );
+    let _ = as_mapped_root(&format!("rm -rf '{}'", base.display()));
+    let _ = fs::remove_dir_all(&base);
+    assert!(built, "build: {why}");
+    assert!(up, "the box: {said}");
+    assert!(done, "commit: {said_commit}");
+    assert_eq!(ran, "7\n/secret\nA=2\n");
+}
+
+/// The name of a kept box is not taken by another, whose files and record would be over its own; its own next start is.
+#[test]
+fn a_kept_boxs_name_is_taken_until_it_is_removed() {
+    let Some((base, k)) = build_mount_fixture("keptname", "kern-it-kn:1") else {
+        return;
+    };
+    let name = format!("kern-it-kn-{}", std::process::id());
+    let start = |how: &[&str], say: &str| {
+        let mut args = vec!["box", name.as_str()];
+        args.extend(how);
+        let write = format!("echo {say} >>/made; /bin/busybox cat /made");
+        args.extend([
+            "--image",
+            "kern-it-kn:1",
+            "--pull",
+            "never",
+            "--",
+            "sh",
+            "-c",
+        ]);
+        args.push(&write);
+        k.run(&args, &[])
+    };
+    let (first, said) = start(&["--keep"], "first");
+    let refused: Vec<_> = [&["--keep"][..], &["-d"], &["--keep", "-d"]]
+        .iter()
+        .map(|how| start(how, "second"))
+        .collect();
+    let (_, again) = k.run(&["start", "-a", &name], &[]);
+    let (removed, _) = k.run(&["rm", &name], &[]);
+    let (after, said_after) = start(&["--keep"], "third");
+    let _ = k.run(&["rm", "-f", &name], &[]);
+    let _ = as_mapped_root(&format!("rm -rf '{}'", base.display()));
+    let _ = fs::remove_dir_all(&base);
+    assert!(first, "{said}");
+    for (ok, said) in refused {
+        assert!(!ok && said.contains(&format!("kern rm {name}")), "{said}");
+    }
+    assert!(
+        again.starts_with("first\nfirst\n"),
+        "it starts again with its own files: {again}"
+    );
+    assert!(removed && after, "{said_after}");
+    assert!(said_after.ends_with("third\n"), "{said_after}");
+}
+
+/// kern's folders are entered by their user alone: made so whatever the umask, and closed by the next command when an
+/// earlier release left them open.
+#[test]
+fn the_store_is_closed_to_other_users_also_when_it_was_left_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::env::temp_dir().join(format!("kern-it-store-{}", std::process::id()));
+    let k = KernIn {
+        cache: base.join("cache"),
+        data: base.join("data"),
+    };
+    let store = k.data.join("kern");
+    let mode = || fs::metadata(&store).map(|m| m.permissions().mode() & 0o777);
+    let (made, said) = k.run(&["volume", "create", "v"], &[]);
+    let at_first = mode();
+    let opened = fs::set_permissions(&store, fs::Permissions::from_mode(0o755));
+    let (listed, volumes) = k.run(&["volume", "ls"], &[]);
+    let then = mode();
+    let _ = fs::remove_dir_all(&base);
+    assert!(made && opened.is_ok() && listed, "{said}{volumes}");
+    assert_eq!(at_first.ok(), Some(0o700));
+    assert_eq!(then.ok(), Some(0o700));
+    assert!(volumes.contains('v'), "{volumes}");
+}
+
 /// Every file under `dir`, recursively (no symlink followed).
 fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
     let mut out = Vec::new();

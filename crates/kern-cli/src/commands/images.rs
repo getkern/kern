@@ -1445,6 +1445,9 @@ pub fn commit(box_ref: &str, image: &str) -> Result<(), Error> {
     // device per underlying layer, so the rootfs itself spans several devices.
     let skip = box_mount_points(pid1);
 
+    // READ BEFORE ANYTHING IS REPLACED: the image it ran can be the one this commit takes the name of.
+    let started = super::committed::Started::of(&inst.name);
+    let config = started.config();
     let cache = cache_dir();
     own_only_dir(&cache).map_err(|e| Error::Oci(format!("cache dir: {e}")))?;
     let dst_safe = sanitize_ref(image);
@@ -1461,36 +1464,12 @@ pub fn commit(box_ref: &str, image: &str) -> Result<(), Error> {
     drop(_freeze); // thaw before the (non-filesystem) config/marker writes below
     restore_image_etc_files(&out, &inst.name);
 
-    // A minimal runtime config: default the command to a shell so `kern box --image <image>` works with
-    // no args, while `--image <image> -- <cmd>` still overrides it. (The base image's entrypoint/env are
-    // OCI metadata, not part of the rootfs, so a filesystem snapshot can't recover them; pass what you
-    // need explicitly; this matches `docker commit` without `--change`.)
-    let cfg = kern_oci::ImageConfig {
-        entrypoint: Vec::new(),
-        cmd: vec!["/bin/sh".to_string()],
-        env: Vec::new(),
-        workdir: None,
-        user: None,
-        exposed_ports: Vec::new(),
-        // Same reason as the fields above: a filesystem snapshot cannot recover OCI metadata, so a
-        // commit carries none. `docker commit` without `--change` behaves identically.
-        stop_signal: None,
-        labels: Vec::new(),
-        healthcheck: None,
-        // A local snapshot: no registry names it, so `--pull always` has nothing to compare.
-        digest: None,
-        // Nor a repository digest: `docker commit` leaves `RepoDigests` empty too.
-        repo_digest: None,
-        // The image the box ran, then this commit, as `docker commit` appends one step to its
-        // image's history.
-        history: committed_history(&inst.image, box_ref),
-        // The box ran on this machine, so its filesystem is this machine's architecture.
-        architecture: Some(kern_oci::Platform::host().as_oci_arch().to_string()),
-        // OCI metadata like the rest: a snapshot recovers no `VOLUME`.
-        volumes: Vec::new(),
-        // A snapshot is one directory, not layers with digests: no `RootFS` is reported for it.
-        diff_ids: Vec::new(),
-    };
+    let mut cfg = config;
+    // The image the box ran, then this commit, as `docker commit` appends one step to its
+    // image's history.
+    cfg.history = committed_history(&started.image, box_ref);
+    // The box ran on this machine, so its filesystem is this machine's architecture.
+    cfg.architecture = Some(kern_oci::Platform::host().as_oci_arch().to_string());
     write_image_config(&cache.join(format!("{dst_safe}.image")), &cfg)
         .map_err(|e| Error::Oci(format!("commit image config: {e}")))?;
     super::imagecache::seal_entry(

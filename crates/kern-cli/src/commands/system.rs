@@ -346,9 +346,8 @@ fn help_text(p: &crate::ui::Palette) -> String {
                         and `kern ps -a` lists it. Without it a `kern box` leaves nothing behind;
                         the layer is yours to delete and `gc` will not touch it.
                         `--rm` does NOT undo it: that flag drops the hour-long exit breadcrumb, and
-                        the layer is the thing `--keep` asked to survive. One image per layer: the
-                        same name with another `--image` is refused, because a layer is a delta of
-                        the image it was written against
+                        the layer is the thing `--keep` asked to survive. Its name is taken until
+                        `kern rm`: another box of that name with `--keep` or `-d` is refused
     -e, --env K=V       Set an environment variable (repeatable)
     -w, --workdir <dir> Working directory inside the box
         --entrypoint <a> Replace the image's ENTRYPOINT (repeat for an exec-form list;

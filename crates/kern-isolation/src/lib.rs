@@ -78,7 +78,7 @@ mod ptybox;
 /// `-it`: the socketpair the box hands its own PTY master back on, and the receive side of it.
 /// The CLI creates the channel, puts both ends in the spec, and reads the master inside
 /// `run_in_sandbox_with`'s `on_started`. See [`ptybox`] for the defect this closes.
-pub use ptybox::{fd_channel, recv_fd};
+pub use ptybox::{fd_channel, recv_fd, send_fd};
 /// The two socket ends plus the CLI's `SIGWINCH` hook that `exec -it` needs. See [`real::PtyHandover`].
 pub use real::PtyHandover;
 pub mod nested;

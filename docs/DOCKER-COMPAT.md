@@ -196,7 +196,7 @@ kern replaces `docker compose` on files that do not need:
 | **`.dockerignore`** (also **`.kernignore`**) | ✅ last-match-wins, `!` re-include, `**` |
 | **`docker save` / `load`** | ✅ `kern save` / `kern load` |
 | **`tag` / `push`**, **`images` / `rmi` / `search`** | ✅ same verbs |
-| **`docker commit`** | ✅ `kern commit <box> <image>`; skips volumes and secrets |
+| **`docker commit`** | ✅ `kern commit <box> <image>`; the image keeps the box's user, environment, working directory, command and entrypoint; volumes and secrets are left out |
 | **`docker run` security flags** | ✅ `--cap-drop`/`--cap-add`, `--read-only`, `--tmpfs`, `--apparmor`, `--security-opt no-new-privileges`, `--security-opt seccomp-deny=kill`, `--security-profile untrusted`, `--landlock-rw`; seccomp **always on**. Absent: **SELinux** labelling and a **default** AppArmor profile. [SECURITY.md](../SECURITY.md) |
 | **Docker Engine API** / `docker.sock` | ✅ `kern compat docker enable` ([above](#the-docker-socket-kern-compat-docker-enable)) |
 | **Swarm** | ❌ out of scope for a single-host, daemonless runtime |
@@ -421,7 +421,7 @@ installs its own unit.
 | `top` | `top <box>` | `ps -ef`'s columns; `kern top` alone is the live view |
 | `update` / `diff` / `events` | same | live cgroup limits; `events` is best-effort |
 | `commit` | `commit` | box → image |
-| `rm` | `rm` | `kern run` keeps the box until `kern rm` (`-v` removes its anonymous volumes), unless `--rm`; `kern box` keeps it only with `--keep` |
+| `rm` | `rm` | `kern run` keeps the box until `kern rm` (`-v` removes its anonymous volumes), unless `--rm`; `kern box` keeps it only with `--keep`. A kept box's name is taken until `kern rm` |
 | `restart` / `export` / `container <verb>` | same | |
 | `login` / `logout` / `port` | same | |
 

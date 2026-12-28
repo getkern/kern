@@ -19,7 +19,7 @@
 //! runtime root, which no box may mount; kern refuses to replace a path that is not a socket.
 
 mod api;
-pub use api::{box_processes, image_id_for_entry, TOP_TITLES};
+pub use api::{box_processes, image_id_for_entry, KEPT_AGAIN_ENV, TOP_TITLES};
 mod events;
 mod netvol;
 pub mod osb;

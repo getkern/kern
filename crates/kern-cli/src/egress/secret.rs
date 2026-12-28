@@ -661,13 +661,7 @@ pub(crate) fn serve(
             Some(a) => a.ip(),
             None => return reject(&mut client, 502, "the host did not resolve"),
         },
-        Err(_) => {
-            return reject(
-                &mut client,
-                502,
-                "the host's addresses are not open to this box",
-            )
-        }
+        Err(e) => return super::not_dialled(&mut client, host, o.upstream_port, &e),
     };
     let mut hfds = [0i32; 2];
     // SAFETY: pipe2 into a local array of two descriptors.

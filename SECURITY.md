@@ -336,6 +336,9 @@ hostile is not one to hand a secret to through any of these paths.
   group is. An id the box cannot name goes out as the overflow id (65534), what the box itself sees,
   and loses its setuid/setgid bit. A file capability goes out as v2; a v3 one whose root is not the
   box's is dropped.
+- **kern's data is its user's alone.** Volumes, boxes and images are under folders only that user can enter
+  (`0700`), whatever the umask; the first command after an update closes folders an earlier release left
+  open, and `kern doctor` says whether they are.
 
 ## Registry authentication
 - Auth follows the standard registry-v2 challenge, so any compliant registry works, anonymously or
