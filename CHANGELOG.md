@@ -1,57 +1,45 @@
 # Changelog
 
-**CLI stability.** Since v0.7.0 the verbs, their flags and the `--json` shapes change incompatibly
-only on a minor bump, never on a patch, and only after a deprecation entry here one release earlier.
-`--json` is additive, so consumers must ignore unknown fields. A `cli_surface_is_frozen` test fails
-the build on any undocumented change. Full detail for any entry is in the git history.
+What changed in each release, newest first. To update: `kern self-update`.
 
-**Sandbox result stability.** In kern sandbox (Python, Node and `kern-mcp`), the `fault.type` and
-`exit_code` an outcome reports change only to correct one that was reported wrong, and such a change
-leads that release's entry, naming the outcomes it moves. kern sandbox 0.2.45 is the example:
-`os._exit(N)` in a prewarmed box or a kernel stopped reading as `killed`, and a kernel timeout went from
--1 to 137. New `fault.type` values are additive, so code must treat a value it does not know as a fault
-of the sandbox. A test fails the build when the set of values changes in one binding and not the other.
-
-**Compose surface stability.** A compose key kern reads keeps its meaning: it changes only to correct
-a mapping that was wrong, and such a change leads that release's entry, naming the key. Reading a key
-kern ignores today is additive. A key kern does not read is never silent, with two deliberate
-exceptions: `x-*` extension fields, and the keys Docker itself does not act on under Linux
-(`cpu_count`, `cpu_percent`, `cpus_shares`, `isolation`). A test carries the frozen list of keys and
-both halves of that rule, so removing one from the parser fails the build by name.
+Commands, flags and `--json` fields change incompatibly only in a minor release (0.X.0), announced here one release
+earlier. New fields can appear at any time. The same care for [kern sandbox](docs/SANDBOX.md#the-result-says-who-stopped-the-run)
+results and [Compose](docs/DOCKER-COMPAT.md#what-is-frozen) keys.
 
 ## kern sandbox 0.5.3 - 2026-12-28
-Python and Node. The Linux wheels and the npm package carry kern 0.63.8, with its security fixes. No API
+Python and Node. The Linux wheels and the npm package carry kern 0.63.8. No API
 changes.
 
 ## v0.63.8 - 2026-12-28
 
-Security, data and network fixes. Volumes, images and boxes are kept.
+Faster published ports, steadier uploads and security fixes. Your volumes, images and boxes are kept.
 
-### Fixed
+### Faster
 
-- **`kern export`: a crafted box could run a command on the host and pull in files that were never mounted.**
-  Fixed.
-- `kern export` no longer includes the content of mounted files.
-- kern now refuses malformed image layers itself. Files over 8 GiB work.
-- `--egress-allow` blocks several ways a box could reach hosts not on the list, including cloud metadata
-  addresses.
-- kern's data folder is private to your user. Existing installs are fixed on first run.
+- **Published ports: more than twice the speed.** One transfer on the same machine goes from 29 to 69 Gbit/s in, and
+  from 25 to 68 Gbit/s out. With ten containers running it is about 2.5 times faster too.
+- **Eight uploads at once are 50% faster** on hosts that use BBR congestion control: from 37 to 57 Gbit/s. Uploads are
+  steady there, also to distant servers. When the CPU is busy, one 200 MB upload to the same machine usually takes 0.5 s,
+  it was 0.1 s.
+- **Lighter networks**: a container uses less of the pipe memory that your programs share.
+
+### Better
+
+- Published ports: clients get the whole answer when a server refuses an upload early, and can send many requests before
+  reading the answers.
+- Images with files over 8 GiB work, and layers are checked more closely.
 - `kern commit` keeps the image's user, command and settings.
-- `box --keep` no longer overwrites a box with the same name.
-- Published ports: one large transfer on the same machine is about 2.5 times faster, also with ten
-  containers running.
-- Containers with a network no longer use up the pipe memory that all your programs share.
-- Only on hosts that use BBR congestion control: sending data out of a container no longer stops for up to a
-  minute, uploads to distant servers no longer crawl, and eight uploads at once are about 50% faster. When
-  the CPU is busy, one large upload to the same machine usually takes longer (200 MB on two busy cores: 0.5 s
-  instead of 0.1 s), and its average time is shorter because none gets stuck.
-- Under `unshare -r`, kern no longer opens a window that asks for your password. The container starts, and
-  kern says which limits are not in force.
-- `kern ps` names the running containers that are not in its list in one line, and not with `--json`.
-- `kern top` no longer warns about logs in memory when it is the disk that is filling up.
-- Published ports: when a server refuses an upload early, the client now gets the whole answer instead of a
-  connection error.
-- Published ports: a client that sends many requests before reading the answers no longer gets stuck.
+- `box --keep` keeps a box that already has that name.
+- `kern ps` also names, in one line, the running containers that are not in its list. `--json` is unchanged.
+- `kern top` shows a warning about logs only when they are in memory.
+- Under `unshare -r`, a container starts without asking for a password, and kern says which limits are not in force.
+
+### Security
+
+- `kern export`: exporting a crafted box could run a command on the host and include files that were never mounted.
+  Fixed: nothing in a box can run on the host, and only its own files go in the archive.
+- `--egress-allow`: a box could reach some hosts that were not on the list, cloud metadata addresses included. Fixed.
+- kern's data folder is private to your user, also on existing installs.
 
 ## kern sandbox 0.5.2 - 2026-12-19
 Python and Node. The Linux wheels and the npm package carry kern 0.63.7, and use your installed kern

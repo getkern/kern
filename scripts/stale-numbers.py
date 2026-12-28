@@ -593,13 +593,17 @@ def latency_claims_agree() -> list[str]:
     # states the number again and is CHECKED against BENCHMARKS.md rather than trusted to hold it.
     # That is the whole difference from the arrangement this comment describes above, and it is the
     # one that survives: a front page may carry a figure, it may not be the place the figure lives.
+    # THE ANCHOR IS THE START WITH A NETWORK SINCE 0.63.8 (2026-12-28): the row `./bench.sh` prints, and
+    # the figure the README and the FAQ now state. The older `box --image` row stays in BENCHMARKS.md
+    # with its date, as a record. The table has two decimals and prose may have one, so a claim agrees
+    # when it is the table's figure rounded to the claim's own decimals.
     source = "docs/BENCHMARKS.md"
     anchor = re.search(
-        r"\|\s*\*\*kern\*\*\s*`box --image`\s*\|\s*\*\*~?([\d.]+)\s*ms\*\*",
+        r"\|\s*with a network, warm\s*\|\s*\*\*([\d.]+)\*\*",
         open(source, encoding="utf-8").read(),
     )
     if not anchor:
-        return [f"{source} no longer states the image cold start in its table, so nothing can be "
+        return [f"{source} no longer states the warm start with a network in its table, so nothing can be "
                 "checked against it. Restore the row or drop this check."]
     canonical = anchor.group(1)
     claim = re.compile(
@@ -610,6 +614,8 @@ def latency_claims_agree() -> list[str]:
         # The README's table row. Anchored on the row LABEL rather than on the table, so moving the
         # table, restyling it or adding a column cannot make this quietly stop reading anything.
         r'|\|\s*one container\s*\|\s*\*\*~?([\d.]+)\s*ms\*\*'
+        r'|\|\s*Start a container, with a network\s*\|\s*\*\*~?([\d.]+)\s*ms\*\*'
+        r'|with a network of its own, in ~?([\d.]+)\s*ms'
     )
     bad = []
     # `blog/` IS NOT A CLAIMANT, and that is a decision rather than an oversight. A post carries the
@@ -633,9 +639,9 @@ def latency_claims_agree() -> list[str]:
         for lineno, line in enumerate(text.split("\n"), 1):
             for m in claim.finditer(line):
                 said = next(g for g in m.groups() if g)
-                if said != canonical:
+                if said != f"{float(canonical):.{len(said.partition('.')[2])}f}":
                     bad.append(
-                        f"{path}:{lineno} claims a {said} ms image cold start, "
+                        f"{path}:{lineno} claims a {said} ms start, "
                         f"{source} says {canonical} ms"
                     )
     return bad

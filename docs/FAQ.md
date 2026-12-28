@@ -7,8 +7,9 @@ Short answers to the questions that come up first. The threat model in full is
 
 Partly. kern speaks Docker's **formats** (OCI images, `docker-compose.yml`, Dockerfiles) and, through
 `kern compat docker`, the `docker` CLI and the Engine API that test tools use. It starts a real,
-kernel-enforced container from an OCI image in ~3.6 ms with `--network none` (about 11 ms more with
-the default NAT) against `docker run`'s ~294 ms, with no daemon, rootless, and 0 RAM at rest. It has
+kernel-enforced container from an OCI image, with a network of its own, in ~3.1 ms (about 12 ms when
+the image is not in memory and no network is ready) against `docker run`'s ~298 ms, with no daemon,
+rootless, and 0 RAM at rest. It has
 no overlay networks, no plugin ecosystem and no Swarm, and it does not implement CRI (for Kubernetes,
 use containerd or CRI-O). The compatibility matrix is [docs/DOCKER-COMPAT.md](DOCKER-COMPAT.md).
 
@@ -58,6 +59,16 @@ Other Linux guests work too, with differences:
   `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (which a VM restart undoes; `kern
   doctor` prints it), and with no `systemd --user` manager the caps are not enforced. kern says so at
   every box start, and `--require-limits` refuses to run uncapped. The isolation itself is unaffected.
+
+## Why does `kern ps` say "also running, not in this list"?
+
+kern keeps the list of running containers in `$XDG_RUNTIME_DIR/kern`. A container started with another
+`XDG_RUNTIME_DIR` is in that other list: a systemd unit written by `kern compose systemd` sets one, and
+`systemctl show <unit> -p Environment` prints it. `kern stop` leaves such a container alone. To list or stop
+it, run kern with the same value: `XDG_RUNTIME_DIR=/run/kern kern ps`.
+
+If the list itself was deleted while a container ran, the line ends with `(kern stop NAME stops one)`, and
+that works.
 
 ## Can I use kern on another machine?
 

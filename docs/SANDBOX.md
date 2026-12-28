@@ -51,7 +51,8 @@ In the last row the network was off, so the **code** raised and the sandbox did 
 read from a pipe kern writes, not from stdout, so code that prints `[exit 0]` cannot fake it. The other
 values are `killed`, `workspace_full`, `escape_blocked`, `exec_failed` and `startup_failed`. They and
 the exit codes are stable: one changes only to correct a wrong outcome, and the
-[CHANGELOG](https://github.com/getkern/kern/blob/main/CHANGELOG.md) entry says so first.
+[CHANGELOG](https://github.com/getkern/kern/blob/main/CHANGELOG.md) entry says so first. New values can
+appear: treat one you do not know as a fault of the sandbox.
 
 ## Safe by default
 

@@ -197,7 +197,7 @@ kern replaces `docker compose` on files that do not need:
 | **`docker save` / `load`** | ✅ `kern save` / `kern load` |
 | **`tag` / `push`**, **`images` / `rmi` / `search`** | ✅ same verbs |
 | **`docker commit`** | ✅ `kern commit <box> <image>`; the image keeps the box's user, environment, working directory, command and entrypoint; volumes and secrets are left out |
-| **`docker run` security flags** | ✅ `--cap-drop`/`--cap-add`, `--read-only`, `--tmpfs`, `--apparmor`, `--security-opt no-new-privileges`, `--security-opt seccomp-deny=kill`, `--security-profile untrusted`, `--landlock-rw`; seccomp **always on**. Absent: **SELinux** labelling and a **default** AppArmor profile. [SECURITY.md](../SECURITY.md) |
+| **`docker run` security flags** | ✅ `--cap-drop`/`--cap-add`, `--read-only`, `--tmpfs`, `--apparmor`, `--security-opt no-new-privileges`, `--security-opt seccomp-deny=kill`, `--security-profile untrusted`, `--landlock-rw`; seccomp **always on**, native 64-bit calls only ([32-bit programs](#differences-that-bite)). Absent: **SELinux** labelling and a **default** AppArmor profile. [SECURITY.md](../SECURITY.md) |
 | **Docker Engine API** / `docker.sock` | ✅ `kern compat docker enable` ([above](#the-docker-socket-kern-compat-docker-enable)) |
 | **Swarm** | ❌ out of scope for a single-host, daemonless runtime |
 
@@ -278,8 +278,8 @@ On a host that uses BBR congestion control, a box with a NAT uses CUBIC and a se
 (`net.ipv4.tcp_wmem`): BBR and pasta get on badly. What leaves the host keeps the host's BBR, and `--sysctl`
 or compose's `sysctls:` still choose the box's settings.
 
-Pasta costs about **3.6 ms per round trip**, about 9% of download throughput, and about 11 ms of a
-box's start.
+Pasta costs about **3.6 ms per round trip** and about 9% of download throughput. A box's start does not wait
+for it when a network is ready (kern keeps two); making one during a cold start takes about 5 ms.
 
 ## Differences that bite
 
@@ -313,6 +313,10 @@ no `mem_limit:`, or `kern run`/`docker run` with no `--memory`. `--memory M` alo
 
 **A refused syscall answers `EPERM`**, and the program goes on. `--security-opt seccomp-deny=kill`
 (and `--security-profile untrusted`) kills it instead.
+
+**32-bit programs do not run in a box**: neither i386 on x86_64 nor 32-bit ARM on ARM64. The seccomp
+filter accepts native 64-bit calls only, so they end with `Bad system call` (exit 159). This is by
+design. Running i386 programs through `qemu-i386` works, but is slower.
 
 **An empty named volume is seeded from the image**, contents, owner and mode; a bind mount never is.
 

@@ -153,7 +153,9 @@ CASES: list[Case] = [
     ("stale-numbers", "bubblewrap stated as ahead of kern", "SECURITY.md",
      prepend("Measured: bubblewrap is 0.8 ms ahead of kern.")),
     ("stale-numbers", "two documents disagreeing on box start latency", "docs/FAQ.md",
-     sub_once(r"from an OCI image in ~?[0-9.]+ ms", "from an OCI image in ~9.9 ms")),
+     sub_once(r"with a network of its own, in ~?[0-9.]+ ms", "with a network of its own, in ~9.9 ms")),
+    ("stale-numbers", "the README's table row on a start disagreeing with BENCHMARKS.md", "README.md",
+     sub_once(r"with a network \| \*\*[0-9.]+ ms", "with a network | **3.60 ms")),
     # IL CASO SULLA SIZE DEL BINARIO E' STATO TOLTO, insieme al controllo che provava. Iniettava
     # "9.9 MB binary" in assets/demo.svg e si aspettava che `size_claims_agree()` diventasse rosso.
     # Il 01/09/2026 ogni dichiarazione di size e' sparita dalla prima pagina (titolo, tabella,

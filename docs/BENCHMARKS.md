@@ -1,141 +1,114 @@
 # Benchmarks
 
-One isolated `/bin/true`, on kern **v0.9.35-77-g1ed9ebd** built exactly as it ships (static-pie
-musl), measured on 2026-09-20: Intel i7-14700KF, Linux 7.0.0, `powersave` governor, free scheduler.
+kern **0.63.8** and Docker **29.1.3** on the same machine, 2026-12-28. Run them on yours:
 
-| runtime | one container | 200 in parallel | what it does per start |
+```sh
+./bench.sh --against docker
+```
+
+Every number is a median, in bold where one is clearly better; the script also prints the 99% and the worst round. kern and Docker take turns, with the
+images already on the disk.
+
+<sub>Intel i7-14700KF (4 fast cores used), 31 GB, Samsung 990 PRO, Ubuntu 24.04, kernel 7.0. kern is rootless with default
+settings; Docker is as its packages install it, with its daemon as root. Two full runs agree within 5% on most rows; memory of
+idle containers and 8 connections into a port move more.</sub>
+
+## Start and run
+
+|  | kern | kern 99% | Docker | Docker 99% | unit |
+|---|---:|---:|---:|---:|---|
+| with a network, warm | **3.07** | 4.67 | 298 | 354 | ms |
+| no network, warm | **3.50** | 3.97 | 214 | 252 | ms |
+| with a network, cold | **12.02** | 14.20 | - | - | ms |
+| no network, cold | **6.61** | 8.02 | - | - | ms |
+| with a network, warm, 1 core | **8.09** | 11.62 | 297 | 327 | ms |
+| a command in a running container | **1.06** | 1.50 | 39.77 | 51.64 | ms |
+| 100 starts at once, no network | **129** | - | 4844 | - | ms |
+
+A start is from the command to the end of `true`, container removed. *Warm*: the image is in memory and a network is ready,
+and kern keeps two ready. *Cold*: the image is read from the disk and the network is made during the start; Docker's
+files belong to root, so the script cannot make that case for it. A first run also downloads the image.
+
+## Published ports
+
+A server in the container and a client on the same machine. Across a real network, the network card is the limit
+long before these numbers.
+
+|  | kern | Docker | no container | unit |
+|---|---:|---:|---:|---|
+| in, 1 connection | 102 | 102 | 104 | Gbit/s |
+| out, 1 connection | 102 | 103 | 103 | Gbit/s |
+| in, 1 connection, 10 more containers running | 101 | 103 | - | Gbit/s |
+| in, 8 connections | **146** | 136 | 193 | Gbit/s |
+| out, 8 connections | 125 | **172** | 177 | Gbit/s |
+| one byte and back | 13.51 | 13.48 | 6.70 | us |
+| one byte and back, at the machine's own address | 13.19 | **6.94** | 6.74 | us |
+| connect, ask, answer | 365 | **327** | 288 | us |
+
+At `127.0.0.1` where not said. At the machine's own address Docker is also faster with 8 connections (in: 163 against 138,
+out: 153 against 126 Gbit/s), and kern with one going out (103 against 86).
+
+## Disk and real programs
+
+|  | kern | Docker | no container | unit |
+|---|---:|---:|---:|---|
+| one large file, write | 3322 | 3326 | 3355 | MB/s |
+| one large file, read | 4158 | 4162 | 4171 | MB/s |
+| random reads of 4 KB | 23403 | 23472 | 23685 | per second |
+| writes of 4 KB, each made safe on the disk | 199 | 200 | 202 | per second |
+| SQLite, 200 commits | 3021 | 3023 | - | ms |
+| `npm ci`, 90 packages, nothing downloaded | **412** | 460 | - | ms |
+| `git status`, 10,000 files, start included | **10.12** | 52.30 | - | ms |
+
+## Where Docker does better
+
+- **Memory of idle containers**: 50 of them take 538 MB with kern and 278 MB with Docker, its daemon not counted. Each
+  kern box has a process that looks after it and one for its network. With nothing running, kern uses 0.
+- **Many connections out of a container, and short messages at the machine's own address**: Docker, as root, has the
+  kernel pass the data on. kern needs no root, so a small process of its own does it.
+
+## What changed in 0.63.8
+
+|  | 0.63.7 | 0.63.8 | unit |
 |---|---:|---:|---|
-| **kern** `box --rootfs` | **2.7 ms** | **0.10 s** | namespaces, overlay, `pivot_root`, seccomp allowlist, memory and PID cap |
-| **kern** `box --image` | **3.6 ms** | **0.12 s** | the same, plus unpacking an OCI image into the overlay |
-| bubblewrap | 2.7 ms | 0.15 s | namespaces, bind mount, no seccomp and no cgroup cap |
-| runc, rootless | 13.2 ms | 0.32 s | OCI runtime, normally driven by an engine above it |
-| podman `run --rm` | 288 ms | 43.6 s | forks `conmon` and the full OCI stack every run |
-| docker `run --rm` | 294 ms | 16.6 s | client, daemon round trip, containerd, runc |
+| published port, in | 29.2 | **69.5** | Gbit/s |
+| published port, out | 25.4 | **67.9** | Gbit/s |
+| published port, in, 10 containers running, 4 slow cores | 14.9 | **58.0** | Gbit/s |
+| published port, out, 10 containers running, 4 slow cores | 15.6 | **57.6** | Gbit/s |
+| 8 uploads at once, host with BBR, 4 fast cores | 37.4 | **56.6** | Gbit/s |
+| one 200 MB upload, host with BBR, 2 busy cores, longest | 107 | **2.5** | s |
+| the same upload, the typical one | **0.08** | 0.48 | s |
 
-The kern rows are a box with no network, which is `--network none` since v0.61.0: a box now gets a
-NAT of its own by default, and that adds about 11 ms to a start (14.7 ms against 4.0 ms).
+One connection where not said. The two versions ran in the same session, without choosing the cores where not said, so
+compare inside a row and not with the tables above. With 10 containers and the cores not chosen, 0.63.8 is about 2.5 times faster.
 
-**Method.** Each runtime starts one container running `/bin/true` and tears it down, caches warm. The
-figure is total time divided by runs, not a per-call timer. Five replicas of five batches of 200,
-medians of medians, in one session, with the CPU read idle from `/proc/stat` before and after each
-replica. Across the replicas `runc` read 12.2 to 13.8 ms and `podman` 286 to 299.
+## Other runtimes
 
-**Read the 3.6 ms as the quiet-machine figure.** It is the fastest of 34 replicas taken that day; their
-median is 4.05 ms and the slowest 4.31. On a working machine expect about 4 ms.
+Not measured again with 0.63.8: kern v0.9.35, 2026-09-20, same machine, no network, image already local.
 
-The parallel cell on the `--image` row was measured on 2026-09-21 on kern **v0.10.0-2-gdcb1d1a**:
-the median of three replicas of 200 starts at once (0.10 / 0.12 / 0.12 s, 200 of 200 succeeding each
-time), alternating with docker at 16.36 to 16.93 s.
+| runtime | one container | 200 at once |
+|---|---:|---:|
+| **kern** `box --rootfs` | **2.7 ms** | **0.10 s** |
+| **kern** `box --image` | **3.6 ms** | **0.12 s** |
+| bubblewrap, with no memory or process cap | 2.7 ms | 0.15 s |
+| runc, rootless | 13.2 ms | 0.32 s |
+| podman `run --rm` | 288 ms | 43.6 s |
 
-kern and bubblewrap are inside each other's run-to-run noise, and kern applies a memory and PID cap
-that bubblewrap does not. The engines are two orders of magnitude slower serially, and further behind
-in parallel, because a daemon serialises the starts.
+Also from September: a box in a pod starts in **2.59 ms**, against 3.89 for one alone, because the pod maps the user ids once for all its boxes. A
+`run_code` call takes 13.8 ms on `python:3.12-slim`, and 0.07 ms in a `kernel()` that stays open.
 
-## On your machine: `kern bench`
-
-```sh
-kern bench --image alpine:3.19                    # 20 runs, image in the cache first
-kern bench --image alpine:3.19 --compare podman   # paired with podman, run by run
-kern bench --image alpine:3.19 --json             # one JSON object
-```
-
-It prints the median with p10 and p90, the floor (what spawning `/bin/true` costs there, below which
-no difference is real), and an A/A interval: the same start in two interleaved series, so the noise of
-the machine is a number. A comparison is reported as the median of the per-pair differences with a
-95% interval, never as a ratio. Each run is saved under `~/.local/share/kern/bench/`. Measured on
-2026-11-20 on the machine above, load 1.4: kern 4.48 ms median (p10 4.00, p90 4.76), floor 0.31 ms,
-A/A [-0.25, +0.35] ms, podman 283.5 ms more per pair [+278.9, +289.9].
-
-To reproduce the table against whatever runtimes you have installed:
-
-```sh
-python3 examples/benchmark.py --runs 200 --conc 200
-```
-
-## A first run is a pull
-
-Every row above is warm: the image is already local. A first run pays a registry pull, which is
-almost all of it. Measured 2026-11-01 on this host, `alpine:3.19`, both caches cleared before every
-replica: kern 9.50 to 11.29 s end to end, docker 10.68 to 15.18 s. That is mostly the network
-connection, so it is not a row in the table.
-
-## In a pod: 2.59 ms
-
-An `--image` box maps a sub-uid range so an official image can drop privilege in its entrypoint.
-Rootless, the range is written by the setuid helpers `newuidmap`/`newgidmap`: 886 us of a 3.9 ms
-start. A pod maps one user namespace once and every member uses it, so a member box measures
-**2.59 ms**, a paired delta of -1.185 ms [-1208, -1166]. The range is still there: `chown` to a
-non-root uid succeeds inside a member.
-
-Pod members share the **user** namespace (one identity and capability domain) and the **network**
-namespace (`127.0.0.1` and abstract sockets). Mount, PID, IPC, UTS and cgroup stay private:
-
-```sh
-kern pod create p
-kern box srv --image alpine --pod p -d -- sh -c 'echo secret | nc -l -p 9999 -s 127.0.0.1'
-kern box cli --image alpine --pod p    -- nc -w 2 127.0.0.1 9999    # prints: secret
-```
-
-So 2.59 ms is the figure for workloads you would already put in one pod, not one to compare with the
-3.6 ms row, which is a box with all seven namespaces of its own.
-
-## Python imports cost more than the box
-
-A `run_code` call that imports two stdlib modules measures **46.8 ms** on `python:3.12-slim`, against
-13.8 ms for one that imports nothing. That image ships 164 `.py` files in the standard library and 9
-`.pyc`, so every import compiles its source (`-X importtime`: 29.5 ms in `re`, 34.0 cumulative in
-`json`). Precompiling the bytecode is one line:
+**Python imports cost more than the box.** `python:3.12-slim` ships no compiled bytecode, so `import json,re` takes 46.8 ms.
+One line in the Dockerfile brings it to 17.7 ms:
 
 ```dockerfile
-FROM python:3.12-slim
 RUN python3 -m compileall -q -j 0 /usr/local/lib/python3.12
 ```
 
-| `run_code` | `python:3.12-slim` | precompiled | |
-|---|---:|---:|---:|
-| `print(1)` | 13.82 ms | 12.27 ms | -1.55 |
-| `import json,re` | **46.82 ms** | **17.66 ms** | **-29.15** |
+## A quick check
 
-On the same image, `import json,re` reads **45.4 ms** through kern-sandbox against **329.7 ms**
-through `docker run --rm` (2026-09-22, p50 of 24 each, alternated call by call): 7.3x, where
-`print(1)` gives 20x.
+```sh
+kern bench --image alpine:3.19
+kern bench --image alpine:3.19 --compare podman
+```
 
-## A hundred calls, so "one container per call" has a price on it
-
-Measured 2026-09-22, kern 0.20.0: one hundred sequential `run_code` calls in one process, each
-printing a different value:
-
-| image | 100 calls, wall | per call | CPU the children burned | left behind |
-|---|---:|---:|---:|---|
-| `python:3.12-slim` | **1.36 s** | 13.6 ms | 1.30 s | nothing |
-| precompiled | **1.15 s** | 11.5 ms | 1.10 s | nothing |
-
-The kern state directory was 90266 bytes in 336 files before the hundred calls and byte for byte the
-same after, and `kern ps -a` listed zero boxes. Peak RSS of the largest child was 15.9 MiB. Where state
-has to carry, a `Sandbox()` kept open shares `/workspace` across fresh boxes, and `kernel()` holds one
-warm interpreter: both are measured in [docs/SANDBOX.md](SANDBOX.md).
-
-## Against nono, by model rather than by verb
-
-[nono](https://github.com/nolabs-ai/nono) fences the environment you already have with Landlock;
-kern builds a new one from an image. Each row is a model, measured on both.
-
-Measured 2026-09-22 on the machine above, load average under 0.6: nono 0.78.0, kern 0.20.0,
-`kern-sandbox` 0.2.34. Nine replicas, medians, arms alternated, each arm checking its own output.
-`scripts/bench-nono.py` runs it.
-
-| | nono | kern |
-|---|---:|---:|
-| **one command, from cold** | 60.3 ms (59.0 to 65.4) | **15.3 ms** (12.9 to 17.7) |
-| **50 commands in an environment opened once**, per command | 7.74 ms (7.66 to 8.26) | **0.07 ms** (0.05 to 0.13) |
-
-Read the second row as a cost, not a ratio: kern's figure is tens of microseconds, so the ratio moves
-between 61x and 161x across runs. nono's fence costs nothing per command, but each `python3` inside
-it is a fresh interpreter (7.74 ms). kern's `kernel()` keeps one interpreter warm, so a cell is a round
-trip; the trade is that a warm interpreter carries state between cells, and a box per call does not.
-
-A fresh container per command costs about 2.8 ms and nono's fence about 57 ms once, so below roughly
-20 commands a container each is cheaper end to end, and above it the fence is.
-
-Numbers for older releases are not kept here. They are in the git history, with the commit that
-measured them.
+It prints the median, the spread, and how much your machine's own noise moves the result.

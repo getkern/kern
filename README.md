@@ -280,27 +280,25 @@ What maps, what does not, and where the differences bite: [docs/DOCKER-COMPAT.md
 ## Speed and footprint
 
 <p align="center">
-  <img src="assets/kern-demo.gif" width="720" alt="Terminal: 'kern box app --image alpine -- echo hello from a real container' prints the greeting, then reports that kern is 80x faster than docker run. A real OCI image, rootless, a static binary, no daemon, measured on x86 on 2026-09-20 with the image already pulled, and you should measure your own.">
+  <img src="assets/kern-demo.gif" width="720" alt="Terminal: 'kern box app --image alpine -- echo hello from a real container' prints the greeting, then reports that kern is 90x faster than docker run. A real OCI image, rootless, a static binary, no daemon, measured on x86 on 2026-12-28 with the image already pulled, and you should measure your own.">
 </p>
 
-| one isolated `/bin/true`&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | kern is |
-|---|---:|
-| one container with its default network, against `docker run --rm` | **20x faster** |
-| one container, no network, against `docker run --rm` | **70x faster** |
-| 200 at once, no network, against `docker run --rm` | **over 100x faster** |
-| one container, against rootless `runc` | **3x faster** |
+| | kern | Docker | kern against Docker |
+|---|---:|---:|---|
+| Start a container, with a network | **3.07 ms** | 298 ms | **90x faster** |
+| Start a container, no network | **3.50 ms** | 214 ms | **60x faster** |
+| Start 100 at once, no network | **129 ms** | 4844 ms | **30x faster** |
+| Run a command in a running container | **1.06 ms** | 39.77 ms | **30x faster** |
+| Published port, one connection | 102 Gbit/s | 102 Gbit/s | the same |
+| Memory, nothing running | **0** | 128 MB | no daemon |
+| Root | **never** | yes, unless set up rootless | |
 
-| | kern | Docker | Podman&emsp;&emsp;&emsp;&emsp;&emsp; |
-|---|---|---|---|
-| Daemon | **no** | yes (`dockerd` + `containerd`) | no |
-| Resident memory, nothing running | **0** | 154 to 160 MB | 0 |
-| Root required | **never** | opt-in to avoid it | never |
+Measure it on your machine: `./bench.sh --against docker`
 
-<sub>Same machine, same workload, same day, rounded down, with the image already local; kern's boxes
-ran with `--network none`, and the default NAT adds about 11 ms to a start. A first run
-includes the registry pull, which dominates: about 11 s for `alpine:3.19` on this link against 3.6 ms
-to start the box. The method and every runtime: [BENCHMARKS.md](docs/BENCHMARKS.md); on your machine:
-`kern bench --image alpine:3.19`.</sub>
+<sub>kern 0.63.8 and Docker 29.1.3 on the same machine (i7-14700KF, Ubuntu 24.04, 2026-12-28): medians, ratios rounded
+down, Docker with `docker run --rm`, the image already local. When the image is not in memory and no network is ready, a start takes about 12 ms; a
+first run also downloads the image. Against rootless `runc`, one container starts 3x faster (2026-09-20). Every number,
+and where Docker does better: [BENCHMARKS.md](docs/BENCHMARKS.md).</sub>
 
 ## Security
 

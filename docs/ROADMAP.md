@@ -4,6 +4,7 @@ Nothing here is a commitment or a date. Every release is in [CHANGELOG.md](../CH
 
 ## Shipped recently
 
+- **v0.63.8**: published ports more than twice as fast, steadier uploads, and security fixes.
 - **v0.63.7**: **Kern Browser in one window**, a sandbox for the web: you browse, or the AI you
   choose does it, by voice or by text, on Linux, Windows and macOS.
 - **v0.63.1**: signed installers, `.deb` and `.rpm` packages, Homebrew, `--restart` boxes.

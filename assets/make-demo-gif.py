@@ -59,8 +59,12 @@ from PIL import Image, ImageDraw, ImageFont
 # The CPU model is gone and the DATE is not: a figure with no date is a figure nobody can check
 # against a later one. What was measured, on which command, with how many replicas, is in
 # BENCHMARKS.md.
-KERN_VS_DOCKER = "80x faster than docker run"
-HOST = "x86, ARM boards nearer 30x . 2026-09-20 . measure your own"
+#
+# 2026-12-28, kern 0.63.8: 298 / 3.07 = 97, published as 90. Both medians are of 200 rounds of
+# `./bench.sh --against docker`, a start with the default network, as this command has. The ARM boards
+# were not measured again, so their figure keeps its own date.
+KERN_VS_DOCKER = "90x faster than docker run"
+HOST = "x86, 2026-12-28 . ARM boards nearer 30x, 2026-09-22 . measure your own"
 
 COMMAND = 'kern box app --image alpine -- echo "hello from a real container"'
 OUTPUT = "hello from a real container"
