@@ -8,9 +8,8 @@ Short answers to the questions that come up first. The threat model in full is
 Partly. kern speaks Docker's **formats** (OCI images, `docker-compose.yml`, Dockerfiles) and, through
 `kern compat docker`, the `docker` CLI and the Engine API that test tools use. It starts a real,
 kernel-enforced container from an OCI image, with a network of its own, in ~3.1 ms (about 12 ms when
-the image is not in memory and no network is ready) against `docker run`'s ~298 ms, with no daemon,
-rootless, and 0 RAM at rest. It has
-no overlay networks, no plugin ecosystem and no Swarm, and it does not implement CRI (for Kubernetes,
+the image is not in memory and no network is ready) against `docker run`'s ~298 ms, with no daemon
+and without root. It has no overlay networks, no plugin ecosystem and no Swarm, and it does not implement CRI (for Kubernetes,
 use containerd or CRI-O). The compatibility matrix is [docs/DOCKER-COMPAT.md](DOCKER-COMPAT.md).
 
 ## kern vs bubblewrap?

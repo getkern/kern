@@ -63,7 +63,8 @@ out: 153 against 126 Gbit/s), and kern with one going out (103 against 86).
 ## Where Docker does better
 
 - **Memory of idle containers**: 50 of them take 538 MB with kern and 278 MB with Docker, its daemon not counted. Each
-  kern box has a process that looks after it and one for its network. With nothing running, kern uses 0.
+  kern box has a process that looks after it and one for its network. With nothing running, kern
+  holds about 30 MB for the two networks it keeps ready, from the first container on, and Docker 128 MB.
 - **Many connections out of a container, and short messages at the machine's own address**: Docker, as root, has the
   kernel pass the data on. kern needs no root, so a small process of its own does it.
 

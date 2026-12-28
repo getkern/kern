@@ -20,7 +20,7 @@
 
 <img src="assets/kern-top.gif" width="880" alt="kern top, recorded live on one machine: the Boxes tab with a GPU box, a dev box, a worker and a compose stack (app and postgres, healthy); the Sandboxes tab with SDK calls running and finishing, ok, exit codes and runs on the GPU; the Logs tab with every box's output in one stream.">
 
-<sub>**0 RAM at rest** · no daemon, no socket, nothing to start · one static binary</sub>
+<sub>no daemon, no socket, nothing to start · one static binary</sub>
 
 **[kern.run](https://kern.run): the same kern, run for you.** Agent sandboxes, compose stacks and a full Linux desktop for your agent, each in its own microVM, with the commands you already use. Early access, invite only: [request an invite](https://kern.run).
 
@@ -108,28 +108,34 @@ Node, a session that keeps state, GPUs and MCP: [below](#kern-sandbox-run-an-age
 
 ## What kern is
 
-A rootless container runtime in one static binary, with no daemon. The same binary is the sandbox an
-agent's code runs in, called from Python, Node or any MCP client. kern calls a container a **box**.
+Containers and sandboxes in one small program. There is no daemon, and it runs without root.
 
-- **Containers**: its own container runtime, for any OCI image: `kern run --rm alpine echo hi`.
-- **A sandbox for code your AI agent or LLM wrote.** It runs where it can't reach your files unless
-  you hand them over, with no network unless you ask.
-- **Your `docker-compose.yml`, unchanged**, and the `docker` CLI, Testcontainers and VS Code
-  through `kern compat docker`, beside Docker or without it.
-- **Every service by name**: `compose up` prints `http://<service>.<project>.localhost`.
-- **No daemon, and root is never required.** Six namespaces, a read-only or overlay root, a seccomp
-  allowlist by default, cgroup v2 limits.
-- **A browser for AI agents**: `kern browser web` starts Chromium in a kern container with its own
-  sandbox on, driven over CDP from Playwright or Puppeteer on this host's loopback; `--desktop`
-  adds a live view in a web page, to watch your agent work or take over, behind a password made
-  for the box, plus a view-only link ([docs/BROWSER.md](docs/BROWSER.md)).
-- **Full NVIDIA GPU support**: `--gpus all`, `--gpus 2`, `--gpus device=0,1`,
-  and compose's `deploy.resources.reservations.devices`, on Linux and WSL2.
-- **macOS**: containers, compose, sandboxes, the Python SDK and `kern-mcp` run on a Mac, in a small
-  Linux VM the installer sets up; the Node SDK is Linux-only for now. A box reaches the Mac at
-  `host.kern.internal`, so a sandbox can call a model server running on macOS, which uses the Mac's
-  GPU; no GPU is passed into the VM itself.
-- **The tools you expect**: `ps`, `logs`, `exec`, `stats`, `inspect`, `top`, `doctor`.
+**Run containers**
+
+- **Fast**: with the network ready, a container starts in about 3 ms, where Docker takes 298 ms on the same machine
+  ([benchmarks](docs/BENCHMARKS.md)).
+- **Any 64-bit Linux image**: `kern run --rm alpine echo hi`
+- **Your `docker-compose.yml`, unchanged**: `kern compose up` gives every service that publishes a port its own address,
+  `http://<service>.<project>.localhost:8780`.
+- **Works with your tools**: the `docker` command, Testcontainers and VS Code, through `kern compat docker`. Docker can
+  stay installed.
+- **NVIDIA GPUs**: `--gpus all`, on Linux and WSL2.
+
+**Run code you don't trust**
+
+- **A sandbox for your AI agent**: code it wrote can't see your files or use the network unless you allow it. From
+  Python, Node or any MCP client.
+- **A browser for your agent**: `kern browser web` starts Chromium in a container, for Playwright or Puppeteer. Add
+  `--desktop` to watch it work and take over ([guide](docs/BROWSER.md)).
+
+**Where it runs**
+
+- **Linux**, x86 and ARM. Ubuntu 23.10 and newer need one setup command as root, once ([install](docs/INSTALL.md)).
+- **Windows** 10 and 11, inside WSL2.
+- **macOS**, in a small Linux VM the installer sets up. The Node SDK is Linux-only for now, and containers can't use the
+  Mac's GPU directly, but they can call a model server running on the Mac.
+
+In the docs, a container is also called a **box**.
 
 ## Kern Sandbox: run an agent's code from Python or Node
 
@@ -228,7 +234,7 @@ or rotates IP addresses: use it on sites that allow automated browsing. More in
 ## Kern Container: run a whole stack, your `docker-compose.yml` unchanged
 
 kern is a container runtime of its own. It pulls, builds and runs OCI images by itself: **it does
-not need Docker or Podman installed**, runs no daemon, and never needs root. Your compose file and
+not need Docker or Podman installed**, runs no daemon, and runs without root. Your compose file and
 your images work as they are.
 
 ```yaml
@@ -290,8 +296,8 @@ What maps, what does not, and where the differences bite: [docs/DOCKER-COMPAT.md
 | Start 100 at once, no network | **129 ms** | 4844 ms | **30x faster** |
 | Run a command in a running container | **1.06 ms** | 39.77 ms | **30x faster** |
 | Published port, one connection | 102 Gbit/s | 102 Gbit/s | the same |
-| Memory, nothing running | **0** | 128 MB | no daemon |
-| Root | **never** | yes, unless set up rootless | |
+| Memory, nothing running | **30 MB** | 128 MB | two networks kept ready |
+| Root to run containers | **no** | yes, unless set up rootless | |
 
 Measure it on your machine: `./bench.sh --against docker`
 

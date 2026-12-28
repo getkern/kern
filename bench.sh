@@ -2,7 +2,7 @@
 # bench.sh: every number about kern's speed, from one command, on this machine.
 #
 #   ./bench.sh [--kern PATH] [--against docker] [--rounds N] [--only LIST]
-#              [--cores LIST] [--dir DIR]
+#              [--cores LIST] [--dir DIR] [--busy]
 #
 #   --kern PATH       the kern to measure (default: the one on PATH)
 #   --against docker  the same measures on Docker, when it is installed; the rounds alternate
@@ -10,11 +10,13 @@
 #   --only LIST       some sections only: start,exec,burst,idle,disk,port,apps
 #   --cores LIST      cores to use (default: four of the fastest, one per physical core)
 #   --dir DIR         where the containers' files go, so the disk to measure (default: /var/tmp)
+#   --busy            measure on a busy machine too: the numbers are worse, and the table says so
 #
 # HOW IT MEASURES. The rounds alternate between the things compared, one each, and the order moves by
 # one every round, so a clock or temperature drift falls on all of them alike. It keeps to its own
-# data, image and runtime directories and removes them. On a busy machine it says who is busy and
-# stops (exit 3): a number taken then describes the other program.
+# data, image and runtime directories and removes them. On a busy machine it says who is busy,
+# waits up to a minute for it to end, and then stops (exit 3): a number taken then describes the other
+# program. --busy goes on instead.
 #
 # Exit: 0 all measured, 1 something failed (the table says what), 2 wrong usage, 3 machine busy.
 command -v python3 >/dev/null || { echo "bench.sh needs python3: install it with your package manager" >&2; exit 2; }
@@ -27,6 +29,7 @@ NODE = "public.ecr.aws/docker/library/node:22-alpine"
 GIT = "docker.io/alpine/git:2.47.2"
 SECTIONS = ["start", "exec", "burst", "idle", "disk", "port", "apps"]
 IDLE_BOXES, BURST, NEIGHBOURS = 50, 100, 10
+CALM_SECONDS = 60
 
 # The work done inside a container and, for the comparison, outside: the same file in both places.
 JOB = r'''
@@ -136,16 +139,31 @@ def ticks():
     return t
 
 
-def check_quiet(cores):
+def who_is_busy(cores):
+    """The programs that would spoil a measure now, in words; empty on a quiet machine. Takes 2 s."""
     a, pa = cpu_times(), ticks()
     time.sleep(2)
     b, pb = cpu_times(), ticks()
     use = {c: 100 * (b[c][0] - a[c][0]) / max(1, b[c][1] - a[c][1]) for c in b if c in a}
     mine = sum(use[f"cpu{c}"] for c in cores) / len(cores)
-    if use["cpu"] > 12 or mine > 10:
-        top = sorted(((v[0] - pa[k][0], k[0], v[1]) for k, v in pb.items() if k in pa), reverse=True)[:3]
-        who = ", ".join(f"{n} (pid {p}, {t * 100 / os.sysconf('SC_CLK_TCK') / 2:.0f}% of a core)" for t, p, n in top if t)
-        raise Busy(f"the machine is busy: {use['cpu']:.0f}% of the CPU, {mine:.0f}% of the cores to measure on. Most busy: {who or 'short-lived processes'}. Close them and run this again.")
+    if use["cpu"] <= 12 and mine <= 10:
+        return ""
+    top = sorted(((v[0] - pa[k][0], k[0], v[1]) for k, v in pb.items() if k in pa), reverse=True)[:3]
+    who = ", ".join(f"{n} (pid {p}, {t * 100 / os.sysconf('SC_CLK_TCK') / 2:.0f}% of a core)" for t, p, n in top if t)
+    return f"{use['cpu']:.0f}% of the CPU, {mine:.0f}% of the cores to measure on. Most busy: {who or 'short-lived processes'}"
+
+
+def wait_quiet(cores, go_on):
+    busy = who_is_busy(cores)
+    if not busy or go_on:
+        return
+    print(f"bench: the machine is busy: {busy}. Waiting up to {CALM_SECONDS} s for it to calm down.", file=sys.stderr, flush=True)
+    end = time.monotonic() + CALM_SECONDS
+    while busy and time.monotonic() < end:
+        busy = who_is_busy(cores)
+    if busy:
+        raise Busy(f"the machine is still busy: {busy}. Close them, or run with --busy: the numbers will be worse.")
+    print("bench: quiet now, going on.", file=sys.stderr, flush=True)
 
 
 class Engine:
@@ -625,6 +643,7 @@ def main():
     p.add_argument("--only", default=",".join(SECTIONS), help="sections, comma separated: " + ",".join(SECTIONS))
     p.add_argument("--cores", help="cores to use, comma separated (default: four of the fastest)")
     p.add_argument("--dir", default="/var/tmp", help="where the containers' files go (default: /var/tmp)")
+    p.add_argument("--busy", action="store_true", help="measure on a busy machine too: the numbers will be worse")
     a = p.parse_args()
     only = a.only.split(",")
     if not a.kern or not os.access(a.kern, os.X_OK):
@@ -648,7 +667,7 @@ def main():
     run = tempfile.mkdtemp(prefix="kern-bench.", dir=base if os.path.isdir(base) else "/dev/shm")
     code, docker, bench = 0, None, None
     try:
-        check_quiet(cores)
+        wait_quiet(cores, a.busy)
         shutil.copy(a.kern, top + "/kern")
         kern = Kern(top + "/kern", top, run)
         engines = [kern]
@@ -663,7 +682,7 @@ def main():
                     for e in engines:
                         e.pull(image)
                 time.sleep(1)
-                check_quiet(cores)
+                wait_quiet(cores, a.busy)
                 print(f"        {time.strftime('%H:%M:%S')} {s}", file=sys.stderr, flush=True)
                 try:
                     getattr(bench, s)()
@@ -687,6 +706,8 @@ def main():
                   "outside: the same job with no container. 99%: 99 rounds in 100 are at least this good.\n"
                   "port: a published port, with the client on this machine and not across a network."
                   + ("\nDocker's own service cannot be held to the chosen cores; its containers are. It has no cold row:\nits files belong to root." if a.against else ""))
+            if a.busy:
+                print("\nmeasured on a busy machine")
         if docker:
             try:
                 docker.clean()
