@@ -225,6 +225,7 @@ pub fn print_unit(file: &str, project: &str, allow_device_grants: bool) -> Resul
     // `PATH`. `current_exe` is the binary actually running, which is also the one the user just
     // invoked, so the unit cannot end up pointing at a different kern than the one that wrote it.
     let bin = std::env::current_exe()
+        .map(crate::selfupdate::lasting_path)
         .map_err(|e| Error::Compose(format!("cannot resolve this kern binary's own path: {e}")))?;
     let bin = bin.to_string_lossy().into_owned();
 

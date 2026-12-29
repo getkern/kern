@@ -1527,6 +1527,7 @@ fn enable(with_cli: bool) -> Result<(), Error> {
     }
     let kern = std::env::current_exe()
         .and_then(std::fs::canonicalize)
+        .map(crate::selfupdate::lasting_path)
         .map_err(|e| {
             Error::Cli(format!(
                 "compat docker enable: cannot name kern's own binary: {e}"

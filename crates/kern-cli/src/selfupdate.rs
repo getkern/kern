@@ -254,6 +254,29 @@ pub(crate) fn owner_of(exe: &Path) -> Owner {
     }
 }
 
+/// The path to write in a file that starts kern LATER (a systemd unit): `exe`, or for a Homebrew kern the
+/// link Homebrew keeps for whatever version is installed, `<prefix>/opt/<formula>/...`. The binary itself is
+/// in `<prefix>/Cellar/<formula>/<version>/...`, a folder `brew upgrade` deletes: MEASURED, a
+/// `--restart always` box did not come back after one, because its unit named a file that was gone.
+pub(crate) fn lasting_path(exe: PathBuf) -> PathBuf {
+    let parts: Vec<_> = exe.components().collect();
+    let Some(at) = parts.iter().position(|c| c.as_os_str() == "Cellar") else {
+        return exe;
+    };
+    // Cellar, the formula, the version, and what is inside that version.
+    let (Some(formula), Some(inside)) = (parts.get(at + 1), parts.get(at + 3..)) else {
+        return exe;
+    };
+    let mut link: PathBuf = parts[..at].iter().collect();
+    link.push("opt");
+    link.push(formula);
+    link.extend(inside);
+    match (std::fs::canonicalize(&link), std::fs::canonicalize(&exe)) {
+        (Ok(a), Ok(b)) if a == b => link,
+        _ => exe,
+    }
+}
+
 /// The refusal for a binary another tool owns, naming that tool's own command.
 fn owned_elsewhere(owner: &Owner, exe: &Path) -> Option<String> {
     let what = match owner {
@@ -1025,6 +1048,36 @@ mod tests {
             }
         }
         Some(out)
+    }
+
+    #[test]
+    fn a_unit_names_the_homebrew_link_that_outlives_an_upgrade() {
+        let top = std::env::temp_dir().join(format!("kern-lasting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let bin = top.join("Cellar/kern/0.64.0/bin");
+        std::fs::create_dir_all(&bin).expect("cellar");
+        std::fs::create_dir_all(top.join("opt")).expect("opt");
+        let exe = bin.join("kern");
+        std::fs::write(&exe, "x").expect("kern");
+        // No link yet, or one to another version: the binary's own path, which at least is there.
+        assert_eq!(lasting_path(exe.clone()), exe);
+        std::fs::create_dir_all(top.join("Cellar/kern/0.64.9/bin")).expect("other");
+        std::fs::write(top.join("Cellar/kern/0.64.9/bin/kern"), "y").expect("other kern");
+        let opt = top.join("opt/kern");
+        std::os::unix::fs::symlink("../Cellar/kern/0.64.9", &opt).expect("link");
+        assert_eq!(lasting_path(exe.clone()), exe);
+        std::fs::remove_file(&opt).expect("unlink");
+        std::os::unix::fs::symlink("../Cellar/kern/0.64.0", &opt).expect("link");
+        assert_eq!(lasting_path(exe), top.join("opt/kern/bin/kern"));
+        // Anything else is left as it is, a path that only looks like a cellar's included.
+        for other in [
+            "/usr/local/bin/kern",
+            "/x/Cellar/kern",
+            "/x/Cellar/kern/1.0.0/bin/kern",
+        ] {
+            assert_eq!(lasting_path(PathBuf::from(other)), Path::new(other));
+        }
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     /// The command a Homebrew user is told must be one that works. MEASURED: `brew upgrade kern` answers

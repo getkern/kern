@@ -353,6 +353,7 @@ fn enable(args: &[String]) -> Result<(), Error> {
     }
     let kern = std::env::current_exe()
         .and_then(std::fs::canonicalize)
+        .map(crate::selfupdate::lasting_path)
         .map_err(|e| {
             Error::Cli(format!(
                 "compat opensandbox enable: cannot name kern's own binary: {e}"

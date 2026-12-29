@@ -7032,6 +7032,7 @@ fn install_persistent_box(
     let (memory, memory_swap_max, pids_max) = (args.memory, args.memory_swap_max, args.pids_limit);
     let unit_name = unit_file_name(name.as_str());
     let self_exe = std::env::current_exe()
+        .map(crate::selfupdate::lasting_path)
         .map_err(|e| Error::Sandbox(format!("cannot locate the kern binary: {e}")))?;
     // Rebuild the argv for the managed foreground run so systemd re-runs exactly this each start.
     // The DECIDED argv, for the same reason the scope re-exec uses it, and here the stakes are

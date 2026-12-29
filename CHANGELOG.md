@@ -97,6 +97,9 @@ boxes are kept.
   power failure left behind.
 - **`kern self-update` of a `kern` that Homebrew installed** named `brew upgrade kern`, which upgrades nothing: Homebrew has
   another program of that name. It names `brew update && brew upgrade getkern/tap/kern`.
+- **A `--restart` box of a `kern` from Homebrew on Linux** did not come back after `brew upgrade`: its systemd unit named a
+  folder that Homebrew deletes. The same for `kern compose systemd` and `kern compat ... enable`. Boxes started before
+  this release: remove and start them again once.
 - Mac: a command that was running during an update, such as `kern compose up`, could run again when it ended.
 - When a `--restart` box does not come up, kern removes what it left, or names it with the command that ends it.
 - Mac: a date set on a file right after it is written stays.
