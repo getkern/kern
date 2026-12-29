@@ -10724,3 +10724,28 @@ fn rmi_forces_only_the_image_of_a_stopped_container() {
     assert!(said.contains(&format!("`kern rm {name}`")), "{said}");
     assert!(forced, "{forced_said}");
 }
+
+/// `kern build rm` of what is not there fails, and `--pull never` says how to get the image.
+#[test]
+fn what_is_not_there_is_an_error_with_its_remedy() {
+    let out = kern()
+        .args(["build", "rm", "no-such-build"])
+        .output()
+        .expect("run kern");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("no build 'no-such-build'"), "{said}");
+
+    let image = "kern-smoke-absent:1";
+    let out = kern()
+        .args(["run", "--rm", "--pull", "never", image, "true"])
+        .output()
+        .expect("run kern");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains(&format!("`kern pull {image}`")), "{said}");
+    assert!(
+        !said.contains("sentinel") && !said.contains("kern login"),
+        "{said}"
+    );
+}

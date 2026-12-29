@@ -5065,11 +5065,7 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
                 "ended: the stack stops and `up` returns the status",
             );
         } else {
-            crate::progress::service(
-                row,
-                "exited",
-                "within the bring-up: `kern compose logs` says why",
-            );
+            crate::progress::service(row, "exited", "`kern compose logs` says why");
         }
     }
     if !dead.is_empty() && !abort_on_exit {
@@ -5180,7 +5176,7 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
             &format!("\"ok\":true,\"started\":{total},\"exited\":{}", dead.len()),
         );
     } else {
-        println!("compose up: {total} box(es) started");
+        println!("{}", up_line(total, dead.len()));
         for (service, url) in &local_urls {
             println!("  {service}: {url}");
         }
@@ -5963,9 +5959,27 @@ fn attach_to_stack(
     Ok(())
 }
 
+/// The last line of `up -d`: what started, and what of it was already gone again. It counted a service
+/// that died at once among the started ones and said no more.
+fn up_line(started: usize, exited: usize) -> String {
+    match exited {
+        0 => format!("compose up: {started} box(es) started"),
+        n => format!("compose up: {started} box(es) started, {n} already exited"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_line_of_up_counts_what_already_exited() {
+        assert_eq!(up_line(4, 0), "compose up: 4 box(es) started");
+        assert_eq!(
+            up_line(4, 1),
+            "compose up: 4 box(es) started, 1 already exited"
+        );
+    }
     use crate::compose::ComposeBox;
 
     /// `up` attaches unless told `-d` (or `--wait`, which implies it), on a terminal or not, as Docker.

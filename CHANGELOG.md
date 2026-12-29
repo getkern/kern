@@ -67,6 +67,8 @@ boxes are kept.
 - `kern exec` names the program it could not start, and says where it must be.
 - `kern load` names the file it could not read, `kern save` to a terminal says what to type instead, and neither speaks
   of a registry login. A filtered `kern images` says that its total is of every image.
+- `kern build rm` of a build that is not there exits 1, `--pull never` says how to get the missing image, and the last
+  line of `kern compose up` counts the services that already exited.
 - **The help of `kern top` (`?`) opens at its first line and can be read to the end** with the arrows; only its last lines
   were shown. On some terminals the last character of a full line was missing.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",

@@ -226,16 +226,20 @@ pub fn build_inspect(id: &str, json: bool) -> Result<(), Error> {
 
 /// `kern build rm <id>...` - delete build-history records.
 pub fn build_rm(ids: &[String]) -> Result<(), Error> {
+    let mut left = Vec::new();
     for id in ids {
         // Three outcomes, three messages. "removed" used to be printed whenever the record had
-        // existed, whether or not the removal succeeded.
+        // existed, whether or not the removal succeeded. What was not removed is the exit status too.
         match crate::builds::remove(id) {
             Ok(true) => println!("removed build '{id}'"),
-            Ok(false) => eprintln!("kern: no build '{id}'"),
-            Err(e) => eprintln!("kern: build '{id}' could NOT be removed: {e}"),
+            Ok(false) => left.push(format!("no build '{id}'")),
+            Err(e) => left.push(format!("build '{id}' could NOT be removed: {e}")),
         }
     }
-    Ok(())
+    if left.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Build(left.join("; ")))
 }
 
 /// `kern build prune [--keep N]` - keep the N newest build records, delete the rest.

@@ -672,7 +672,7 @@ mod tests {
         let row = || Row {
             name: format!("shop-{name}"),
             state: "exited".into(),
-            detail: "within the bring-up: `kern compose logs` says why".into(),
+            detail: "`kern compose logs` says why".into(),
             since: std::time::Instant::now(),
         };
         let card = |cols| {
