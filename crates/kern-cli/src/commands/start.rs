@@ -92,6 +92,13 @@ pub fn box_plan(
                     {
                         println!("  gpu grant: {msg}");
                     }
+                    if let Some(msg) = crate::cdi::describe_gids_not_applied(
+                        reference,
+                        &resolved.gids_not_applied,
+                        &resolved.unopenable,
+                    ) {
+                        println!("  gpu grant: {msg}");
+                    }
                     for kv in &resolved.env {
                         println!("  gpu grant: env {kv} (from the CDI spec)");
                     }
@@ -1986,13 +1993,20 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
                         {
                             eprintln!("kern: warning: {msg}");
                         }
+                        if let Some(msg) = crate::cdi::describe_gids_not_applied(
+                            reference,
+                            &resolved.gids_not_applied,
+                            &resolved.unopenable,
+                        ) {
+                            eprintln!("kern: warning: {msg}");
+                        }
                         cdi_env = resolved.env;
                         match resolved.indices {
                             Some(indices) => crate::gpu_grant::GpuSelection::These(indices),
                             None => crate::gpu_grant::GpuSelection::All,
                         }
                     })
-                    .map_err(|(_, e)| {
+                    .map_err(|(which, e)| {
                         use crate::cdi::DeviceRefError as D;
                         Error::Cli(match e {
                             D::NotQualified { given } if given.starts_with('/') => {
@@ -2030,10 +2044,16 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
                         "--device: the spec names {uuid} and this host's driver reports no card \
                          with that UUID"
                     ),
+                            // THE FLAG THAT NEEDS NO SPEC, for the cards it is about.
                             D::Unreadable { path, why } => format!(
-                                "--device: {} could not be read: {}",
+                                "--device: {} could not be read: {}{}",
                                 path.display(),
-                                why.describe()
+                                why.describe(),
+                                if which.starts_with("nvidia.com/gpu=") {
+                                    ". Use --gpus all, which needs no spec"
+                                } else {
+                                    ""
+                                }
                             ),
                             // THE NESTING RULE REACHING THE READER. A spec describes the host it
                             // was generated on, so inside a nested container its paths are wrong

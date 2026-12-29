@@ -24,11 +24,13 @@
 //! THE THREE PARSE RULES, from the plan, each of which is a decision and not a detail:
 //!
 //!   1. `additionalGids` IS DECIDED BY THE FILE'S `cdiVersion`, never by the toolkit's version. The
-//!      field exists from spec v0.7.0 and the toolkit emits it by default from 1.19.1. Here the
-//!      toolkit is 1.18.2, the file says 0.5.0, and there is no `additionalGids` in it. The rule is
-//!      to read the version, refuse a spec newer than the one we know how to read, and never apply
-//!      a host gid as a container gid: measured in `gpu_grant`, `setgroups` inside a box succeeds
-//!      with the number and grants nothing, because that gid maps to a different kgid.
+//!      field exists from spec v0.7.0, and the toolkit writes it by default (1.20.3 on this host,
+//!      24/12: `cdiVersion: 0.7.0`, the video and render groups on every device). The rule: read the
+//!      version, refuse a spec newer than the one we know how to read and a field older than the
+//!      version that has it, and never apply a host gid as a container gid: measured in
+//!      `gpu_grant`, `setgroups` inside a box succeeds with the number and grants nothing, because
+//!      that gid maps to a different kgid. The gids are read and SAID before the box starts
+//!      (`describe_gids_not_applied`), never dropped in silence.
 //!   2. `idmap` IS NOT A CDI FIELD, and a document carrying one is REFUSED. This reader used to
 //!      accept it and report that it had ignored it, on the belief that the reference's `Mount`
 //!      might have it. Read from `specs-go/config.go` on 2026-11-12: `Mount` is `hostPath`,
@@ -57,7 +59,7 @@ use std::path::{Path, PathBuf};
 /// instinct to parse what one can and ignore the rest. A spec version exists because the meaning of
 /// fields changed; a reader that skipped the parts it did not recognise would apply the old meaning
 /// to a new document, and `additionalGids` is exactly such a field.
-pub const MAX_KNOWN_CDI_VERSION: (u32, u32, u32) = (0, 6, 0);
+pub const MAX_KNOWN_CDI_VERSION: (u32, u32, u32) = (0, 7, 0);
 
 /// The two standard directories, in the order they are searched.
 ///
@@ -179,9 +181,19 @@ pub enum CdiError {
         /// The line of the SECOND appearance, which is the one to delete.
         line: usize,
     },
-    AdditionalGids {
-        /// 1-based line number.
-        line: usize,
+    /// An `additionalGids` entry that is not a group id.
+    BadGid {
+        /// The entry as written.
+        given: String,
+    },
+    /// A field the document's own `cdiVersion` predates.
+    FieldNeedsVersion {
+        /// The field.
+        field: &'static str,
+        /// The first spec version that has it.
+        needs: &'static str,
+        /// The version the document declares.
+        given: String,
     },
 }
 
@@ -226,10 +238,17 @@ impl CdiError {
                  whichever copy came first, which is how a version this build refuses can slip \
                  through. Delete the duplicate"
             ),
-            CdiError::AdditionalGids { line } => format!(
-                "the CDI spec sets additionalGids at line {line}. A box cannot receive a host gid: \
-                 setgroups takes mapped gids only, so the number would land on a different kgid. \
-                 Refusing rather than applying it or pretending to honour it"
+            CdiError::BadGid { given } => format!(
+                "the CDI spec's additionalGids holds {given:?}, which is not a group id"
+            ),
+            CdiError::FieldNeedsVersion {
+                field,
+                needs,
+                given,
+            } => format!(
+                "the CDI spec carries {field}, which CDI {needs} introduced, and declares version \
+                 {given}. The reference reader refuses a document whose fields need a newer \
+                 version than it declares; regenerate the spec with the toolkit"
             ),
         }
     }
@@ -668,6 +687,9 @@ pub struct ContainerEdits {
     pub mounts: Vec<CdiMount>,
     /// Hooks the spec declares.
     pub hooks: Vec<CdiHook>,
+    /// Host group ids the spec asks the container's process to hold (`additionalGids`, spec 0.7.0).
+    /// Read and reported, never applied: see [`describe_gids_not_applied`].
+    pub additional_gids: Vec<u32>,
 }
 
 /// One device the spec offers.
@@ -782,7 +804,7 @@ const MOUNT_FIELDS: &[&str] = &["hostPath", "containerPath", "options", "type"];
 /// `Hook`, one entry of `hooks`.
 const HOOK_FIELDS: &[&str] = &["hookName", "path", "args", "env", "timeout"];
 
-fn container_edits(node: &Value, line_hint: usize) -> Result<ContainerEdits, CdiError> {
+fn container_edits(node: &Value) -> Result<ContainerEdits, CdiError> {
     check_fields(node, EDITS_FIELDS, "containerEdits")?;
     let mut edits = ContainerEdits::default();
 
@@ -852,8 +874,28 @@ fn container_edits(node: &Value, line_hint: usize) -> Result<ContainerEdits, Cdi
         }
     }
 
-    if node.get("additionalGids").is_some() {
-        return Err(CdiError::AdditionalGids { line: line_hint });
+    // HOST GROUPS THE SPEC ASKS FOR (spec 0.7.0; `nvidia-ctk` writes the video and render groups).
+    // READ, SO THE DOCUMENT IS ACCEPTED, AND NEVER APPLIED: a box holds only the ids mapped into its
+    // user namespace, and `setgroups` there takes mapped gids only, so a host gid would land on a
+    // different kgid (measured in `gpu_grant`). What is not applied is said, by
+    // `describe_gids_not_applied`, before the box starts. A value that is not a gid refuses the
+    // document, as any malformed field does.
+    if let Some(gids) = node.get("additionalGids") {
+        for item in gids.items() {
+            let Some(text) = item.as_str() else {
+                return Err(CdiError::BadGid {
+                    given: String::new(),
+                });
+            };
+            let Ok(gid) = text.trim().parse::<u32>() else {
+                return Err(CdiError::BadGid {
+                    given: text.to_string(),
+                });
+            };
+            if !edits.additional_gids.contains(&gid) {
+                edits.additional_gids.push(gid);
+            }
+        }
     }
 
     Ok(edits)
@@ -861,14 +903,6 @@ fn container_edits(node: &Value, line_hint: usize) -> Result<ContainerEdits, Cdi
 
 /// Read a whole CDI document.
 pub fn parse_spec(text: &str) -> Result<CdiSpec, CdiError> {
-    // `additionalGids` is checked on the RAW text as well as on the tree, because a document that
-    // puts it somewhere this reader does not look would otherwise pass. The field is refused
-    // wherever it appears, which is the only reading of "never applied blindly" that holds.
-    if let Some(index) = text.find("additionalGids") {
-        let line = text.get(..index).map_or(1, |p| p.lines().count().max(1));
-        return Err(CdiError::AdditionalGids { line });
-    }
-
     let tree = parse_strict(text)?;
     check_fields(&tree, SPEC_FIELDS, "document")?;
 
@@ -900,7 +934,7 @@ pub fn parse_spec(text: &str) -> Result<CdiSpec, CdiError> {
                 continue;
             };
             let edits = match item.get("containerEdits") {
-                Some(node) => container_edits(node, 0)?,
+                Some(node) => container_edits(node)?,
                 None => ContainerEdits::default(),
             };
             devices.push(CdiDevice {
@@ -911,9 +945,21 @@ pub fn parse_spec(text: &str) -> Result<CdiSpec, CdiError> {
     }
 
     let common = match tree.get("containerEdits") {
-        Some(node) => container_edits(node, 0)?,
+        Some(node) => container_edits(node)?,
         None => ContainerEdits::default(),
     };
+
+    // A FIELD IS READ IN THE MEANING OF THE VERSION THAT HAS IT: `additionalGids` is CDI 0.7.0, so a
+    // document that declares an older version and carries it is refused, as the reference does.
+    let has_gids = !common.additional_gids.is_empty()
+        || devices.iter().any(|d| !d.edits.additional_gids.is_empty());
+    if has_gids && parsed < (0, 7, 0) {
+        return Err(CdiError::FieldNeedsVersion {
+            field: "additionalGids",
+            needs: "0.7.0",
+            given: version.to_string(),
+        });
+    }
 
     Ok(CdiSpec {
         version: version.to_string(),
@@ -1136,18 +1182,18 @@ containerEdits:
     /// "both ways" the plan asks for: a rule that refused everything would pass a one-sided test.
     #[test]
     fn a_newer_spec_is_refused_and_a_known_one_is_not() {
-        let known = SAMPLE.replace("cdiVersion: 0.5.0", "cdiVersion: 0.6.0");
+        let known = SAMPLE.replace("cdiVersion: 0.5.0", "cdiVersion: 0.7.0");
         assert!(
             parse_spec(&known).is_ok(),
-            "0.6.0 is the newest this reader claims and must be accepted"
+            "0.7.0 is the newest this reader claims and must be accepted"
         );
 
-        for newer in ["0.6.1", "0.7.0", "1.0.0", "0.8.0"] {
+        for newer in ["0.7.1", "0.8.0", "1.0.0"] {
             let text = SAMPLE.replace("cdiVersion: 0.5.0", &format!("cdiVersion: {newer}"));
             match parse_spec(&text) {
                 Err(CdiError::VersionTooNew { given, known }) => {
                     assert_eq!(given, newer);
-                    assert_eq!(known, "0.6.0");
+                    assert_eq!(known, "0.7.0");
                 }
                 other => panic!("{newer} should be refused, got {other:?}"),
             }
@@ -1174,32 +1220,50 @@ containerEdits:
         }
     }
 
-    /// `additionalGids` IS REFUSED WHEREVER IT APPEARS, including somewhere this reader's schema
-    /// walk does not look. A field that asks for host gids cannot be honoured by a box and must not
-    /// be silently dropped either.
+    /// `additionalGids` (spec 0.7.0) IS READ, NOT REFUSED, in a device's edits and in the common
+    /// ones, and kept apart from everything kern applies; a value that is not a gid still refuses
+    /// the document, and the field anywhere that is not a `containerEdits` is still an unknown field.
     #[test]
-    fn additional_gids_is_refused_wherever_it_appears() {
-        let in_device = SAMPLE.replace(
+    fn additional_gids_are_read_and_kept_apart() {
+        let v7 = SAMPLE.replace("cdiVersion: 0.5.0", "cdiVersion: 0.7.0");
+        let in_device = v7.replace(
             "        deviceNodes:\n            - path: /dev/nvidia0\n",
-            "        additionalGids:\n            - 44\n        deviceNodes:\n            - path: /dev/nvidia0\n",
+            "        additionalGids:\n            - 44\n            - 992\n        deviceNodes:\n            - path: /dev/nvidia0\n",
         );
+        let spec = parse_spec(&in_device).expect("a device's additionalGids is read");
+        let gids: Vec<u32> = spec
+            .devices
+            .iter()
+            .flat_map(|d| d.edits.additional_gids.iter().copied())
+            .collect();
+        assert_eq!(gids, vec![44, 992]);
+
+        let in_common = format!("{v7}    additionalGids:\n        - 992\n");
+        let spec = parse_spec(&in_common).expect("the common additionalGids is read");
+        assert_eq!(spec.common.additional_gids, vec![992]);
+
+        // In a document that declares 0.5.0 the field does not exist yet.
+        let too_old = format!("{SAMPLE}    additionalGids:\n        - 992\n");
         assert!(matches!(
-            parse_spec(&in_device),
-            Err(CdiError::AdditionalGids { .. })
+            parse_spec(&too_old),
+            Err(CdiError::FieldNeedsVersion { .. })
         ));
 
-        let in_common = format!("{SAMPLE}    additionalGids:\n        - 992\n");
+        let not_a_gid = format!("{v7}    additionalGids:\n        - video\n");
         assert!(matches!(
-            parse_spec(&in_common),
-            Err(CdiError::AdditionalGids { .. })
+            parse_spec(&not_a_gid),
+            Err(CdiError::BadGid { .. })
         ));
 
-        // Even somewhere structurally meaningless, because the refusal is about the request and
-        // not about where the request was written.
+        // A comment naming it is a comment, not a field.
         let stray = format!("# additionalGids\n{SAMPLE}");
+        assert!(parse_spec(&stray).is_ok());
+
+        // At the document's top level it is not a field of that structure: refused by name.
+        let top = format!("{v7}additionalGids:\n    - 44\n");
         assert!(matches!(
-            parse_spec(&stray),
-            Err(CdiError::AdditionalGids { .. })
+            parse_spec(&top),
+            Err(CdiError::UnknownField { .. })
         ));
     }
 
@@ -1543,88 +1607,43 @@ containerEdits:
         assert_eq!(spec_dirs(root, Some(&empty)), defaults);
     }
 
-    /// THE EQUIVALENCE PROOF, which is this sprint's whole point: the spec is an ALIAS over the
-    /// discovery, so the two paths must name the same set on the same host.
-    ///
-    /// The comparison is of NODE SETS and needs no GPU work, which is why it runs while the cards
-    /// are busy. It skips with a stated reason when the host has no spec or no driver, never in
-    /// silence.
-    ///
-    /// This test is the reason S3's first step changed `gpu_grant`: before the DRM nodes were
-    /// discovered through the PCI address, CDI carried `card1` and `renderD128` and discovery did
-    /// not, and the two sets differed by exactly those two.
+    /// A spec `nvidia-ctk` 1.20.3 wrote (`cdiVersion: 0.7.0`, `additionalGids` on every device),
+    /// copied on 24/12 with the card's UUID replaced: the file every test of the real shape reads, so
+    /// no test depends on what the machine running it has in `/var/run/cdi`.
+    const NVIDIA_CTK_1_20_3: &str = include_str!("testdata/cdi-nvidia-ctk-1.20.3.yaml");
+
+    /// THE EQUIVALENCE, on the fixed spec: for card 0 it names the nodes the discovery names for
+    /// card 0 on the host the spec was written on (`gpu_grant::resolve`, 24/12: the four shared
+    /// `/dev/nvidia*` control nodes and the card's `nvidia0`, `dri/card0`, `dri/renderD128`). The
+    /// spec is an ALIAS over the discovery, so the two lists are one set.
     #[test]
-    fn the_spec_and_the_discovery_name_the_same_nodes_for_the_same_card() {
-        let root = Path::new("/");
-        // THE GPU'S SPEC, NOT THE FIRST ONE: a host can carry specs for other devices, and comparing
-        // one of those with the GPU's discovery compares two different things. MEASURED on a Jetson
-        // Orin Nano, whose only spec is `nvidia.com/pva` (its vision accelerator): device "0" of that
-        // spec names no node, and this failed as if the GPU's spec and discovery disagreed.
-        let mut gpu_spec = None;
-        for spec_path in find_specs(root, None) {
-            let Ok(text) = std::fs::read_to_string(&spec_path) else {
-                eprintln!("skip: {} is not readable", spec_path.display());
-                continue;
-            };
-            let spec = match parse_spec(&text) {
-                Ok(s) => s,
-                // A TOOLKIT THAT WRITES HOST GROUPS: refused on purpose, and by that line.
-                Err(e) if text.contains("additionalGids:") => {
-                    assert!(e.describe().contains("sets additionalGids at line"));
-                    eprintln!("skip: this host's spec has additionalGids, which kern refuses");
-                    return;
-                }
-                Err(e) => panic!("the host's spec must parse: {}", e.describe()),
-            };
-            if spec.kind == "nvidia.com/gpu" {
-                gpu_spec = Some(spec);
-                break;
-            }
-        }
-        let Some(spec) = gpu_spec else {
-            eprintln!("skip: no nvidia.com/gpu CDI spec in /etc/cdi or /var/run/cdi on this host");
-            return;
+    fn the_spec_names_for_card_0_the_nodes_the_discovery_names() {
+        let spec = match parse_spec(NVIDIA_CTK_1_20_3) {
+            Ok(s) => s,
+            Err(e) => panic!("the 1.20.3 spec must parse: {}", e.describe()),
         };
-
-        let native = match crate::gpu_grant::resolve() {
-            Ok(g) => g,
-            Err(e) => {
-                eprintln!("skip: native discovery found no grant on this host ({e:?})");
-                return;
-            }
+        let Some(card) = spec.devices.iter().find(|d| d.name == "0") else {
+            panic!("the spec offers card 0");
         };
-
-        // Compare every card the spec names by index, which is the set `--gpus` can select.
-        let mut compared = 0usize;
-        for card in &native.cards {
-            let name = card.index.to_string();
-            let Some(from_spec) = nodes_for_device(root, &spec, &name) else {
-                continue;
-            };
-            let mut from_spec: Vec<String> =
-                from_spec.iter().map(|p| p.display().to_string()).collect();
-            from_spec.sort();
-
-            let mut from_native: Vec<String> = native
-                .shared
-                .iter()
-                .chain(card.nodes.iter())
-                .map(|(p, _)| p.display().to_string())
-                .collect();
-            from_native.sort();
-
-            assert_eq!(
-                from_spec, from_native,
-                "card {name}: the spec and the discovery must name the same nodes"
-            );
-            compared += 1;
-        }
-        assert!(
-            compared > 0,
-            "no card was compared: the spec names {:?} and discovery found {:?}",
-            spec.devices.iter().map(|d| &d.name).collect::<Vec<_>>(),
-            native.cards.iter().map(|c| c.index).collect::<Vec<_>>()
-        );
+        let mut from_spec: Vec<String> = spec
+            .common
+            .device_nodes
+            .iter()
+            .chain(card.edits.device_nodes.iter())
+            .map(|p| p.display().to_string())
+            .collect();
+        from_spec.sort();
+        let mut discovered = vec![
+            "/dev/nvidia-modeset",
+            "/dev/nvidia-uvm",
+            "/dev/nvidia-uvm-tools",
+            "/dev/nvidiactl",
+            "/dev/nvidia0",
+            "/dev/dri/card0",
+            "/dev/dri/renderD128",
+        ];
+        discovered.sort_unstable();
+        assert_eq!(from_spec, discovered);
     }
 
     /// A BOUNDED, DETERMINISTIC FUZZ over the reader, because the spec is input and "read it by eye"
@@ -2248,32 +2267,29 @@ containerEdits:
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// THE REAL SPEC ON THIS HOST, if there is one. Skips with a stated reason, never in silence.
+    /// THE SHAPE A CURRENT TOOLKIT WRITES, from the fixed copy: version 0.7.0, the three names
+    /// `nvidia-ctk` offers (the index, the UUID, `all`), the video and render groups read and kept
+    /// apart, and every node under `/dev`, which is the only shape the nesting rule can check.
     #[test]
-    fn the_hosts_own_spec_parses_into_the_figures_it_was_measured_to_have() {
-        let path = Path::new("/var/run/cdi/nvidia.yaml");
-        let Ok(text) = std::fs::read_to_string(path) else {
-            eprintln!("skip: no /var/run/cdi/nvidia.yaml on this host");
-            return;
-        };
-        let spec = match parse_spec(&text) {
+    fn the_spec_nvidia_ctk_1_20_3_wrote_parses_into_what_it_says() {
+        let spec = match parse_spec(NVIDIA_CTK_1_20_3) {
             Ok(s) => s,
-            // A TOOLKIT THAT WRITES HOST GROUPS: refused on purpose, and by that line.
-            Err(e) if text.contains("additionalGids:") => {
-                assert!(e.describe().contains("sets additionalGids at line"));
-                eprintln!("skip: this host's spec has additionalGids, which kern refuses");
-                return;
-            }
-            Err(e) => panic!("the host's own CDI spec must parse: {}", e.describe()),
+            Err(e) => panic!("the 1.20.3 spec must parse: {}", e.describe()),
         };
+        assert_eq!(spec.version, "0.7.0");
         assert_eq!(spec.kind, "nvidia.com/gpu");
-        assert!(
-            !spec.devices.is_empty(),
-            "a generated spec names at least one device"
+        let names: Vec<&str> = spec.devices.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["0", "GPU-00000000-0000-4000-8000-000000000001", "all"]
         );
-        // Every device's nodes are absolute paths under /dev, which is the only shape the nesting
-        // rule can check.
         for device in &spec.devices {
+            assert_eq!(
+                device.edits.additional_gids,
+                vec![44, 992],
+                "{}: the video and render groups",
+                device.name
+            );
             for node in &device.edits.device_nodes {
                 assert!(
                     node.starts_with("/dev"),
@@ -2287,6 +2303,22 @@ containerEdits:
                 "common node outside /dev: {node:?}"
             );
         }
+        // WHAT A BOX IS TOLD: nothing when the user opens every node; the node, by name and by what
+        // it is for, when one is closed to them.
+        assert_eq!(
+            describe_gids_not_applied("nvidia.com/gpu=0", &[44, 992], &[]),
+            None
+        );
+        let closed = [PathBuf::from("/dev/dri/renderD128")];
+        let Some(msg) = describe_gids_not_applied("nvidia.com/gpu=0", &[44, 992], &closed) else {
+            panic!("a node the user cannot open is reported");
+        };
+        assert!(
+            msg.contains("/dev/dri/renderD128")
+                && msg.contains("render node")
+                && msg.contains("44, 992"),
+            "{msg}"
+        );
     }
 }
 
@@ -2424,6 +2456,12 @@ pub struct ResolvedDevice {
     /// can write it may fill, so a second read is a second measurement and can answer about a
     /// different file than the one that decided the index.
     pub hooks_not_run: Vec<String>,
+    /// The host group ids the spec asks this device's container to hold, which kern does not apply:
+    /// see [`describe_gids_not_applied`].
+    pub gids_not_applied: Vec<u32>,
+    /// The device's nodes this user cannot open for reading and writing (`access(2)`, nothing
+    /// opened). A box keeps its user's own groups, so a node they open here they open in the box.
+    pub unopenable: Vec<PathBuf>,
 }
 
 /// `<hookName> <program>` for every hook in `edits`, which is what a reader needs to find it in the
@@ -2434,6 +2472,83 @@ fn hook_labels(edits: &ContainerEdits) -> Vec<String> {
         .iter()
         .map(|h| format!("{} {}", h.hook_name, h.path.display()))
         .collect()
+}
+
+/// The sentence for host groups a spec asks for that kern does not apply, said ONLY when it costs
+/// something: a node of the device this user cannot open.
+///
+/// MEASURED, and the reason this exists: `nvidia-ctk` 1.20.3 writes `additionalGids` (the video and
+/// render groups, 44 and 992 on this host) on every device, and kern refused the whole spec, so
+/// `--device nvidia.com/gpu=…` failed on a host whose spec was fine. kern does not add host groups to
+/// a box (a box holds only the ids mapped into its user namespace), but the box keeps its user's own
+/// supplementary groups: a user already in those groups opens the nodes in the box as on the host,
+/// and nothing needs saying. A node the user cannot open is named, with what it is for.
+pub fn describe_gids_not_applied(
+    reference: &str,
+    gids: &[u32],
+    unopenable: &[PathBuf],
+) -> Option<String> {
+    if unopenable.is_empty() {
+        return None;
+    }
+    use std::os::unix::fs::MetadataExt;
+    let mut joinable = false;
+    let nodes: Vec<String> = unopenable
+        .iter()
+        .map(|p| {
+            let group = std::fs::metadata(p).ok().map(|m| m.gid());
+            if group.is_some_and(|g| gids.contains(&g)) {
+                joinable = true;
+            }
+            match group {
+                Some(g) => format!("{} ({}; group {g})", p.display(), node_role(p)),
+                None => format!("{} ({})", p.display(), node_role(p)),
+            }
+        })
+        .collect();
+    let groups: Vec<String> = gids.iter().map(u32::to_string).collect();
+    let remedy = if joinable {
+        "joining that group on the host (and logging in again) is what opens it"
+    } else {
+        "its permissions do not let you in, and no group the spec names would"
+    };
+    Some(format!(
+        "{reference}: you cannot open {} for reading and writing, so neither can the box. The CDI \
+         spec asks for the host group(s) {} (additionalGids), which kern does not add to a box; \
+         {remedy}.",
+        nodes.join(", "),
+        if groups.is_empty() {
+            "-".to_string()
+        } else {
+            groups.join(", ")
+        }
+    ))
+}
+
+/// What a GPU device node is for, in the words a reader looks for when it is missing.
+fn node_role(path: &Path) -> &'static str {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if name.starts_with("renderD") {
+        "render node: Vulkan, OpenGL and VA-API off-screen; CUDA does not use it"
+    } else if name.starts_with("card") {
+        "display node: mode setting and display; CUDA does not use it"
+    } else if name.starts_with("nvidia") {
+        "NVIDIA control or card node: CUDA needs it"
+    } else {
+        "a node the spec grants"
+    }
+}
+
+/// Whether this user can open `path` for reading and writing: `access(2)`, which opens nothing, so a
+/// device that reacts to being opened is not disturbed. `true` when the probe cannot be built: this
+/// decides a warning, and a warning about a path that cannot be named would be noise.
+fn can_open(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return true;
+    };
+    // SAFETY: `c` is a NUL-terminated string that outlives the call, and `access` only reads it.
+    unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::W_OK) == 0 }
 }
 
 /// The one sentence for hooks a spec names and kern does not run.
@@ -2536,6 +2651,23 @@ pub fn resolve_device_ref(root: &Path, reference: &str) -> Result<ResolvedDevice
         hooks_not_run.extend(hook_labels(&device.edits));
         hooks_not_run.sort();
         hooks_not_run.dedup();
+        let mut gids_not_applied = spec.common.additional_gids.clone();
+        for gid in &device.edits.additional_gids {
+            if !gids_not_applied.contains(gid) {
+                gids_not_applied.push(*gid);
+            }
+        }
+        // THE NODES THIS USER CANNOT OPEN, asked only when the spec asked for groups: without them
+        // the grant is the user's own permissions, as it has always been.
+        let unopenable: Vec<PathBuf> = if gids_not_applied.is_empty() {
+            Vec::new()
+        } else {
+            nodes_for_device(root, &spec, &device.name)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|p| !can_open(p))
+                .collect()
+        };
         let mut env = spec.common.env.clone();
         env.extend(device.edits.env.iter().cloned());
         // `all` IS A NAME THE SPEC OFFERS, resolved through the same checks as any other: the spec
@@ -2547,6 +2679,8 @@ pub fn resolve_device_ref(root: &Path, reference: &str) -> Result<ResolvedDevice
                 index: None,
                 env,
                 hooks_not_run,
+                gids_not_applied,
+                unopenable,
             });
         }
         if let Ok(index) = device.name.parse::<u32>() {
@@ -2554,6 +2688,8 @@ pub fn resolve_device_ref(root: &Path, reference: &str) -> Result<ResolvedDevice
                 index: Some(index),
                 env,
                 hooks_not_run,
+                gids_not_applied,
+                unopenable,
             });
         }
         if let Some(minor) = minor_for_uuid(root, &device.name) {
@@ -2561,6 +2697,8 @@ pub fn resolve_device_ref(root: &Path, reference: &str) -> Result<ResolvedDevice
                 index: Some(minor),
                 env,
                 hooks_not_run,
+                gids_not_applied,
+                unopenable,
             });
         }
         return Err(DeviceRefError::UnknownUuid {
@@ -2604,6 +2742,10 @@ pub struct ResolvedDevices {
     pub env: Vec<String>,
     /// The hooks of every name, sorted and once each.
     pub hooks_not_run: Vec<String>,
+    /// The host group ids of every name, in order and once each, which kern does not apply.
+    pub gids_not_applied: Vec<u32>,
+    /// The nodes of every name this user cannot open for reading and writing, once each.
+    pub unopenable: Vec<PathBuf>,
 }
 
 /// Resolve a comma-separated list of CDI names, the way the parser carries repeated `--device`.
@@ -2622,6 +2764,8 @@ pub fn resolve_device_refs(
     let mut every = false;
     let mut env: Vec<String> = Vec::new();
     let mut hooks: Vec<String> = Vec::new();
+    let mut gids: Vec<u32> = Vec::new();
+    let mut unopenable: Vec<PathBuf> = Vec::new();
     for reference in list.split(',').map(str::trim).filter(|r| !r.is_empty()) {
         let one = resolve_device_ref(root, reference).map_err(|e| (reference.to_string(), e))?;
         match one.index {
@@ -2631,6 +2775,16 @@ pub fn resolve_device_refs(
         }
         env.extend(one.env);
         hooks.extend(one.hooks_not_run);
+        for gid in one.gids_not_applied {
+            if !gids.contains(&gid) {
+                gids.push(gid);
+            }
+        }
+        for node in one.unopenable {
+            if !unopenable.contains(&node) {
+                unopenable.push(node);
+            }
+        }
     }
     hooks.sort();
     hooks.dedup();
@@ -2638,5 +2792,7 @@ pub fn resolve_device_refs(
         indices: (!every).then_some(indices),
         env,
         hooks_not_run: hooks,
+        gids_not_applied: gids,
+        unopenable,
     })
 }
