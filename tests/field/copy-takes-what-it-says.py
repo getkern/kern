@@ -20,7 +20,7 @@ I = os.environ.get("IMAGE", "busybox:1.36")
 ENV = dict(os.environ, DOCKER_BUILDKIT="1", **({"KERN_BUILD_FLAT": "1"} if os.environ.get("FLAT") else {}))
 CONTEXT = {"app": "the context's", "dist/local": "local", "build/local": "local", "node_modules/m/i.js": "local", "x": "x", "keep.js": "keep",
            "main.js": "main", ".env": "SECRET", "src/a.go": "a", "src/a.log": "log", "src/deep/x": "x", "src/deep/b.log": "log", "src/deep/er/c.go": "c",
-           "src/secret/key": "SECRET", "conf/a.txt": "a", "conf/b.md": "b"}
+           "src/secret/key": "SECRET", "with space.txt": "sp", "conf/a.txt": "a", "conf/b.md": "b"}
 # A stage with the names a context has too.
 MADE = f"FROM {I} AS made\nRUN mkdir -p /w/dist/in/x /w/build /w/node_modules/m && cd /w && echo 1 >dist/f && echo 2 >dist/in/main.js && echo 3 >dist/in/x/y" \
        " && echo 4 >build/f && echo 5 >node_modules/m/i.js && echo 6 >x && echo 7 >main.js && echo 8 >app && echo 9 >.env && chmod 750 dist/in && ln -s f dist/l" \
@@ -98,6 +98,8 @@ CASES |= {
     "same-name-of-stage": ("", OWNED + FROM + "RUN mkdir /o\nCOPY --from=o /h/f /h/in/x /h/in /o/\n", None, ["/o/f", "/o/x"], []),
     "nothing-stage-glob": ("", MADE + FROM + "COPY --from=made /w/gone* /o/\n", "gone", [], []),
     "env-line": ("", FROM + "ENV A=1 C=${A}x\nENV A=2 D=${A}y P=/p:$PATH Q=$PATH\nENV E=$D F=${E}z\nRUN mkdir /o && echo \"$A $C $D $E $F $P $Q\" >/o/f\n", None, ["/o/f"], []),
+    "json": ("", OWNED + "RUN echo 5 >'/h/a b'\n" + FROM + "ARG V=conf\nCOPY [\"with space.txt\", \"/o/\"]\nCOPY --chmod=600 --chown=5 [ \"with space.txt\",\"app\" , \"/o/new dir/\" ]\n"
+             "ADD [\"$V\", \"/o/$V\"]\nCOPY --from=o [\"/h/a b\", \"/o/b c\"]\n", None, ["/o/with space.txt", "/o/new dir/app", "/o/conf/a.txt", "/o/b c"], []),
     "nothing-named": ("", FROM + "COPY gone /o/\n", "gone", [], []),
     "nothing-glob": ("", FROM + "COPY gone* /o/\n", "gone", [], []),
     "nothing-ignored": (".env", FROM + "COPY .env /o/\n", ".env", [], []),
@@ -156,7 +158,7 @@ def one(name):
         if fails not in said:
             bad.append(f"the error does not name {fails}: {said[-300:]}")
     else:
-        there = {l.split(" ", 1)[0] for l in got}
+        there = {re.split(" (?:dir|file|link) ", l)[0] for l in got}
         bad += [f"{f} is not there" for f in has if f not in there] + [f"{f} is there" for f in hasnt if f in there]
         bad += [l for l in got if l.startswith("it does")]
     if DOCKER:

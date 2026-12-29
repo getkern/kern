@@ -983,6 +983,17 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                         return err(&format!("{kw} flag {flag} isn't supported yet"));
                     }
                 }
+                // `COPY ["with space.txt", "/x/"]`: each string is one path. What is no list of strings is words, as in docker.
+                if toks.first().is_some_and(|t| t.starts_with('[')) {
+                    let mut list = rest.trim_start();
+                    while list.starts_with("--") {
+                        list = list.split_once(char::is_whitespace).map_or("", |(_, l)| l);
+                        list = list.trim_start();
+                    }
+                    if let Some(paths) = parse_exec_array(list.trim_end()) {
+                        toks = paths.iter().map(|p| subst(p, &vars)).collect();
+                    }
+                }
                 if kw == "ADD"
                     && toks
                         .iter()
