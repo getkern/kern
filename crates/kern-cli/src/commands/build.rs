@@ -109,7 +109,7 @@ pub fn builds_list(
 ) -> Result<(), Error> {
     let status = match status {
         Some(s) => Some(crate::builds::Status::filter_label(s).ok_or(Error::Usage(
-            "build --status ok|warn|failed|running|interrupted",
+            "builds --status ok|warn|failed|running|interrupted",
         ))?),
         None => None,
     };
@@ -248,7 +248,8 @@ pub fn build_rm(ids: &[String]) -> Result<(), Error> {
 /// `kern build prune [--keep N]` - keep the N newest build records, delete the rest.
 pub fn build_prune(keep: usize) -> Result<(), Error> {
     let n = crate::builds::prune(keep);
-    println!("pruned {n} build record(s); kept the {keep} newest");
+    let left = crate::builds::list().len();
+    println!("pruned {n} build record(s), kept {left}");
     Ok(())
 }
 

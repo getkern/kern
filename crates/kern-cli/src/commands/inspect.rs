@@ -4136,7 +4136,11 @@ pub fn pause(names: &[String], all: bool, freeze: bool) -> Result<(), Error> {
         boxes_matching_refs(running, names)
     };
     if targets.is_empty() {
-        return Err(Error::NotRunning(format!("no running box to {verb}")));
+        return Err(Error::NotRunning(if names.is_empty() {
+            format!("no running container to {verb}")
+        } else {
+            format!("no running container named '{}'", names.join("', '"))
+        }));
     }
     // A box that MATCHED but could not actually be (un)frozen - it has no dedicated cgroup (freeze is
     // a cgroup-v2 operation that needs a delegated scope), or the `cgroup.freeze` write errored - is a
@@ -4843,6 +4847,9 @@ fn unlisted_note(boxes: &[(String, u32)], stoppable: bool) -> String {
     }
     if stoppable {
         line.push_str(" (kern stop NAME stops one)");
+    } else {
+        // Why they are not listed, and what lists them.
+        line.push_str(" (from another XDG_RUNTIME_DIR: `kern ps` with that one lists them)");
     }
     line
 }
@@ -4862,11 +4869,11 @@ mod tests {
         );
         assert_eq!(
             unlisted_note(&boxes(3), false),
-            "kern: note: also running, not in this list: b0, b1, b2"
+            "kern: note: also running, not in this list: b0, b1, b2 (from another XDG_RUNTIME_DIR: `kern ps` with that one lists them)"
         );
         assert_eq!(
             unlisted_note(&boxes(300), false),
-            "kern: note: also running, not in this list: b0, b1, b2 and 297 more"
+            "kern: note: also running, not in this list: b0, b1, b2 and 297 more (from another XDG_RUNTIME_DIR: `kern ps` with that one lists them)"
         );
     }
 

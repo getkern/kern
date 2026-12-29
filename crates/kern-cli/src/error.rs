@@ -167,7 +167,7 @@ impl Error {
             // `kern images` and `kern pull` itself. A generic pointer under that reads as a fourth
             // suggestion and sends the reader back to the one surface they already ruled out.
             Error::NotRunning(msg) => {
-                (!msg.contains('`')).then(|| "run `kern ps` to see running boxes".into())
+                (!msg.contains('`')).then(|| "run `kern ps -a` to see the containers, ended ones too".into())
             }
             // A refusal that names its own remedy (a taken PORT says who holds it and what frees it)
             // gets no generic line about names under it; measured on `compose up` with a port held by
@@ -176,9 +176,11 @@ impl Error {
             // free the name there: `rm -f` does, which is Docker's answer to the same conflict.
             Error::AlreadyRunning(msg) => (!msg.contains('`')).then(|| {
                 if crate::cli::run_verb() {
-                    "run `kern ps` to see running boxes; `kern rm -f <name>` frees the name".into()
+                    "run `kern ps` to see the running containers; `kern rm -f <name>` frees the name"
+                        .into()
                 } else {
-                    "run `kern ps` to see running boxes; `kern stop <name>` frees the name".into()
+                    "run `kern ps` to see the running containers; `kern stop <name>` frees the name"
+                        .into()
                 }
             }),
             // A volume error that already carries its own remedy needs no generic pointer under it:
@@ -202,7 +204,9 @@ impl Error {
             Error::Oci(msg) if msg.contains("`kern login") => None,
             // These name the command to type themselves.
             Error::Oci(msg)
-                if msg.starts_with("no such image") || msg.starts_with("an image archive is not") =>
+                if msg.starts_with("no such image")
+                    || msg.starts_with("no local image")
+                    || msg.starts_with("an image archive is not") =>
             {
                 None
             }
@@ -279,14 +283,21 @@ impl Error {
             {
                 None
             }
+            // The message names the file and the command already.
+            Error::Config(msg) if msg.contains("`kern examples`") => None,
+            // The file in effect, not the default one: `XDG_CONFIG_HOME` and `KERN_CONFIG` move it.
             Error::Config(_) => {
-                Some("kern's settings live in ~/.config/kern/kern.toml - see docs/CLI.md".into())
+                let at = crate::config::active_path()
+                    .map_or("~/.config/kern/kern.toml".into(), |p| p.display().to_string());
+                Some(format!("kern's settings live in {at} - see docs/CLI.md"))
             }
             // `kern proxy` speaks about this machine (a tool to install, a store it could not write),
             // never about how the command was typed: its own sentence says what to do.
             Error::Cli(msg) if msg.starts_with("proxy ") => None,
             // The same for a network that is not there or cannot be joined.
             Error::Cli(msg) if msg.starts_with("network ") => None,
+            // One that names the help of its own verb needs no pointer to the whole of it.
+            Error::Cli(msg) if msg.contains("--help`") => None,
             Error::Cli(_) | Error::Usage(_) => Some("run `kern --help` for full usage".into()),
             Error::SelfUpdate(_) => None,
         }

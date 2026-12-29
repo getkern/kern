@@ -1186,13 +1186,14 @@ fn sandbox_stats(json: bool, all: bool) -> Result<(), crate::error::Error> {
     for (label, since) in windows {
         let (n, by, p50, p99) = summary(&rows, since);
         let by: Vec<String> = by.iter().map(|(k, v)| format!("{k} {v}")).collect();
+        if n == 0 {
+            // No run, no time: "p50 0ms" was one nobody measured.
+            println!("{label:<10} {n:>6} runs");
+            continue;
+        }
         println!(
             "{label:<10} {n:>6} runs   {}   ran p50 {} p99 {}",
-            if by.is_empty() {
-                "-".to_string()
-            } else {
-                by.join(" · ")
-            },
+            by.join(" · "),
             dur(p50),
             dur(p99)
         );

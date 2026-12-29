@@ -1761,7 +1761,7 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
                         "reference" | "dangling" | "label" | "before" | "since" => {}
                         other => {
                             return Err(Error::Cli(format!(
-                                "images --filter {other}=: kern's image cache keeps no value for that key. It has reference= (a name pattern, `*` allowed), dangling= (true|false), label= (k or k=v), and before=/since= (another image's ref)"
+                                "images --filter {other}={v}: kern's image cache keeps no value for that key. It has reference= (a name pattern, `*` allowed), dangling= (true|false), label= (k or k=v), and before=/since= (another image's ref)"
                             )))
                         }
                     }
@@ -3535,6 +3535,14 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
                     }
                     services.push(svc.to_string());
                     scale.push(c);
+                }
+            }
+            // `compose ls` names no file: read as one, it answered "reading ls: No such file".
+            if let [only] = files.as_slice() {
+                if action.is_none() && !std::path::Path::new(only).exists() {
+                    if let Some(why) = refused_compose_verb(only) {
+                        return Err(Error::Compose(why));
+                    }
                 }
             }
             let mut files_from = commands::ComposeFilesFrom::Named;
@@ -5840,6 +5848,13 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                                  address in brackets ([::1]:8080:80)",
                             ))
                         }
+                        None if rest.get(i).is_some_and(|v| crate::ports::too_big(v).is_some()) => {
+                            let spec = rest.get(i).copied().unwrap_or_default();
+                            return Err(Error::Cli(format!(
+                                "-p {spec}: {} is not a port, the highest is 65535",
+                                crate::ports::too_big(spec).unwrap_or_default()
+                            )));
+                        }
                         None => {
                             return Err(Error::Usage(
                                 "-p [ip:]<hostport>:<boxport>[/tcp|/udp] (e.g. 8080:80, 8000-8010:8000-8010, or 8080-8095:80 for a free port of the range)",
@@ -6175,7 +6190,8 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
                 // `pull` has quoted the offending flag since the day it stopped ignoring them.
                 s if s.starts_with('-') => {
                     return Err(Error::Cli(format!(
-                        "box: unknown flag {s:?} - run `kern box --help` for what it accepts"
+                        "{verb}: unknown flag {s:?} - run `kern {verb} --help` for what it accepts",
+                        verb = if run_verb() { "run" } else { "box" }
                     )))
                 }
                 // A `vcpu:`/`vgpio:`/`vdisk:`/`vgpu:` token is a resource profile, not the box name.
@@ -7178,6 +7194,10 @@ fn refused_compose_verb(verb: &str) -> Option<String> {
             "a stack is created by `up`. `kern create` makes one box that is not started; for a \
              stack, `kern compose <file> pull` fetches the images and `kern compose <file> build` \
              builds what the file builds"
+        }
+        "ls" => {
+            "`kern ps` lists the running containers of every stack, under the stack's name, and \
+             `kern compose ps` those of the file in this directory"
         }
         "alpha" | "beta" => {
             "that is Docker's staging area for unreleased subcommands, and kern implements the \

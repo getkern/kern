@@ -2699,7 +2699,6 @@ pub fn remove(names: &[String]) -> Result<(), Error> {
         let (existed, members) = teardown(name);
         if !existed {
             missing.push(name.clone());
-            eprintln!("kern: no pod named '{name}'");
             continue;
         }
         println!("removed pod '{name}'");
@@ -2711,9 +2710,12 @@ pub fn remove(names: &[String]) -> Result<(), Error> {
     // can tell the removal failed - parity with `config rm` / `volume rm` on an unknown name.
     if missing.len() == names.len() {
         return Err(Error::NotRunning(format!(
-            "no pod named '{}'",
+            "no pod named '{}': `kern pod ls` lists them",
             missing.join("', '")
         )));
+    }
+    for name in &missing {
+        eprintln!("kern: no pod named '{name}'");
     }
     Ok(())
 }

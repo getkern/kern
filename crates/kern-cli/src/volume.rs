@@ -1192,9 +1192,11 @@ fn json_u64(s: &str, key: &str) -> Option<u64> {
 fn parse_size(s: &str) -> Result<u64, Error> {
     kern_common::parse_binary_size(s)
         .filter(|b| *b <= MAX_VDISK_BYTES)
-        .ok_or(Error::Usage(
-            "--size <N>[k|m|g|t] (e.g. 512m, 2g), up to 64t",
-        ))
+        .ok_or_else(|| {
+            Error::Volume(format!(
+                "'{s}' is not a size: `--size` takes a number with k, m, g or t (512m, 2g), up to 64t"
+            ))
+        })
 }
 
 /// A named volume for the `kern top` Volumes tab.

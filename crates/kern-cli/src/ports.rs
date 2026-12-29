@@ -169,6 +169,15 @@ pub fn parse_with_default(spec: &str, default_ip: IpAddr) -> Option<Vec<kern_iso
     )
 }
 
+/// The number of a refused `-p` value that is over 65535: the usage line alone does not say which
+/// part of the value is wrong.
+pub fn too_big(spec: &str) -> Option<&str> {
+    let ports = spec.rsplit_once(']').map_or(spec, |(_, rest)| rest);
+    ports
+        .split(['/', ':', '-'])
+        .find(|n| n.bytes().all(|b| b.is_ascii_digit()) && n.len() > 4 && n.parse::<u16>().is_err())
+}
+
 /// Parse a `PORT` or a `START-END` range (each 1..=65535, `START <= END`). Returns `(start, end)`
 /// with `end == start` for a single port; `None` if malformed or out of range.
 fn parse_port_or_range(s: &str) -> Option<(u16, u16)> {

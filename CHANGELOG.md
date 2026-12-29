@@ -83,6 +83,11 @@ boxes are kept.
   `kern builds inspect`, `kern top`). The number and the JSON are the same as before.
 - **A volume's quota** says when it is a limit: in `kern volume create`, `edit`, `ls` and `inspect` and in `kern top`.
   Only the container that mounted the volume said it.
+- **Error messages say what is wrong and what to do**: `kern validate` with no settings file, `kern compose ls`, a port over
+  65535, a bad `--size`, `--pull never` with no local image, `kern port`, `pause`, `pod rm` and `images --filter`. A hint
+  names the settings file in effect, and a container that is not running is looked for with `kern ps -a`.
+- **`kern ps`** says why some running containers are not in its list, `kern build prune` how many builds are left, and
+  `kern sandbox stats` no longer shows a time for no runs.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
 - **Windows: an update that could not finish erased the images, containers and volumes.** One download that failed was

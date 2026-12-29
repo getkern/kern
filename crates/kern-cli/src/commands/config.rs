@@ -1235,8 +1235,20 @@ pub fn validate(path: Option<&str>) -> Result<(), Error> {
             Error::Config("no config path in effect (set $HOME or KERN_CONFIG)".to_string())
         })?,
     };
-    let text = std::fs::read_to_string(&target)
-        .map_err(|e| Error::Config(format!("{}: {e}", target.display())))?;
+    let text = std::fs::read_to_string(&target).map_err(|e| {
+        // No file is the ordinary state of a new install, and the raw os error read as a fault.
+        Error::Config(
+            if path.is_none() && e.kind() == std::io::ErrorKind::NotFound {
+                format!(
+                "there is no {} to check: kern uses its defaults. `kern examples` shows what the \
+                 file can hold",
+                target.display()
+            )
+            } else {
+                format!("{}: {e}", target.display())
+            },
+        )
+    })?;
     // Syntax is judged by `parse` itself, the reader every box start uses, so a file this command
     // calls valid is a file kern reads the same way (a BOM, a stray line, a repeated key: see `parse`).
     let cfg = crate::config::parse(&text)

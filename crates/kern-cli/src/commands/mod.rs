@@ -8156,13 +8156,16 @@ pub fn port(name: &str, want: Option<&str>) -> Result<(), Error> {
     // Parsed first, so `kern port web notaport` is a usage error whether or not `web` is running.
     let wanted = want.map(parse_container_port).transpose()?;
     let Some(inst) = registry::find(name) else {
-        return Err(Error::Cli(format!(
+        return Err(Error::NotRunning(format!(
             "no running box '{name}' - `kern ps` lists them"
         )));
     };
     let published = crate::ports::parse_display_list(&inst.ports);
     if published.is_empty() {
-        return Err(Error::Cli(format!("box '{name}' publishes no ports")));
+        return Err(Error::NotRunning(format!(
+            "container '{name}' publishes no ports: they are given when it starts, `kern run -p \
+             8080:80 ...`"
+        )));
     }
     let Some((want_port, want_udp)) = wanted else {
         // Docker's listing form, ordered as the box recorded it.
@@ -8192,8 +8195,8 @@ pub fn port(name: &str, want: Option<&str>) -> Result<(), Error> {
         // `want.unwrap_or_default()` would print an empty string here, but this arm is only reached
         // when `wanted` was `Some`, which only happens when `want` was: echo back exactly what was
         // typed, protocol suffix included.
-        return Err(Error::Cli(format!(
-            "container port {} is not published by '{name}'; it publishes: {}",
+        return Err(Error::NotRunning(format!(
+            "container port {} is not published by '{name}' (`kern port {name}`); it publishes: {}",
             want.unwrap_or_default(),
             have.join(", ")
         )));

@@ -2096,7 +2096,8 @@ pub(crate) fn pull_to_cache(
     // pre-check); the `.image` sidecar layout stays owned by this one function.
     if policy == PullPolicy::Never && !cache_entry_complete(&cache, &safe) {
         return Err(Error::Oci(format!(
-            "no such image here: '{image}', and `--pull never` was given: `kern pull {image}` gets it"
+            "no local image '{image}', and `--pull never` keeps kern from downloading it: `kern \
+             pull {image}`, or run without `--pull never`"
         )));
     }
     own_only_dir(&cache).map_err(|e| Error::Oci(format!("cache dir: {e}")))?;

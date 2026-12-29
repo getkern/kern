@@ -3994,6 +3994,89 @@ fn compose_up_of_one_service_does_not_build_the_others() {
     );
 }
 
+/// An error says what is wrong in the words that were typed, and its remedy is about that error.
+#[test]
+fn an_error_names_what_is_wrong_and_what_to_do() {
+    let dir = std::env::temp_dir().join(format!("kern-smoke-said-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for d in ["run", "config", "data", "cache", "work"] {
+        std::fs::create_dir_all(dir.join(d)).expect("dir");
+    }
+    let said = |args: &[&str]| {
+        let out = kern()
+            .current_dir(dir.join("work"))
+            .env("XDG_RUNTIME_DIR", dir.join("run"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env_remove("KERN_CONFIG")
+            .args(args)
+            .output()
+            .expect("run kern");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let own_config = dir.join("config/kern/kern.toml").display().to_string();
+    // (command, what it must say, what it said and must not)
+    let cases: &[(&[&str], &str, &str)] = &[
+        (&["validate"], "kern uses its defaults", "os error"),
+        (&["validate", "/no/such.toml"], &own_config, "~/.config"),
+        (
+            &["compose", "ls"],
+            "`compose ls` is not implemented",
+            "reading ls",
+        ),
+        (
+            &["images", "--filter", "foo=bar"],
+            "--filter foo=bar",
+            "foo=:",
+        ),
+        (
+            &["run", "--nosuchflag", "x"],
+            "`kern run --help`",
+            "kern box",
+        ),
+        (
+            &["run", "-p", "99999:80", "x"],
+            "99999 is not a port, the highest is 65535",
+            "usage:",
+        ),
+        (&["port", "nope"], "no running box 'nope'", "kern --help"),
+        (&["build", "prune"], "kept 0", "20 newest"),
+        (&["sandbox", "stats"], "0 runs", "p50"),
+        (&["pod", "rm", "nope"], "`kern pod ls`", "kern: no pod"),
+        (
+            &["run", "--pull", "never", "nosuch:1", "true"],
+            "`kern pull nosuch:1`",
+            "kern login",
+        ),
+        (&["pause", "nope"], "named 'nope'", "box to pause"),
+        (
+            &["volume", "create", "v", "--size", "1q"],
+            "'1q' is not a size",
+            "usage:",
+        ),
+        (
+            &["builds", "--status", "bogus"],
+            "kern builds --status",
+            "kern build ",
+        ),
+        (&["logs", "nope"], "`kern ps -a`", "running boxes"),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(args, want, not)| {
+            let out = said(args);
+            (!out.contains(want) || out.contains(not)).then(|| format!("kern {args:?}: {out}"))
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A quota that most containers do not have is not shown as if it were in force.
 #[test]
 fn every_place_that_shows_a_volume_quota_says_when_it_is_a_limit() {
