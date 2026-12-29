@@ -207,7 +207,10 @@ pub fn build_inspect(id: &str, json: bool) -> Result<(), Error> {
             "  duration   {}",
             fmt_dur(r.shown_ms(crate::registry::now_unix()))
         );
-        println!("  size       {}", human_bytes(r.size));
+        println!(
+            "  size       {} (what the build adds to its base)",
+            human_bytes(r.size)
+        );
         println!("  warnings   {}", r.warnings);
         println!("  dockerfile {}", s(&r.dockerfile));
         println!("  context    {}", s(&r.context));

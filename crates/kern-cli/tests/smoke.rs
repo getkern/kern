@@ -3994,6 +3994,50 @@ fn compose_up_of_one_service_does_not_build_the_others() {
     );
 }
 
+/// The size of a built image is what the build added, and `6 B` for an image of 7 MB says so.
+#[test]
+fn the_size_of_a_built_image_says_it_is_what_the_build_added() {
+    let dir = std::env::temp_dir().join(format!("kern-smoke-size-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("ctx")).expect("dir");
+    std::fs::write(dir.join("ctx/f"), "12345").expect("write");
+    let k = |args: &[&str]| {
+        let out = kern()
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .args(args)
+            .output()
+            .expect("run kern");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let ctx = dir.join("ctx").to_string_lossy().into_owned();
+    let build = |tag: &str, file: &str| {
+        std::fs::write(dir.join("ctx/Dockerfile"), file).expect("write");
+        k(&["build", "-t", tag, &ctx])
+    };
+    let first = build("sz-base:1", "FROM scratch\nCOPY f /f\n");
+    let alone = k(&["images"]);
+    let second = build("sz-app:1", "FROM sz-base:1\nCOPY f /g\n");
+    let both = k(&["images"]);
+    let base = k(&["image", "inspect", "sz-base:1"]);
+    let app = k(&["image", "inspect", "sz-app:1"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    if first.contains("user namespaces") {
+        eprintln!("skip: no user namespaces to build in: {first}");
+        return;
+    }
+    let note = "the SIZE of a built image is what it adds to its base";
+    assert!(second.contains("built 'sz-app:1'"), "{second}");
+    assert!(both.contains(note), "{both}");
+    assert!(!alone.contains(note), "no image has a base: {alone}");
+    assert!(app.contains("added to sz-base:1"), "{app}");
+    assert!(!base.contains("added to"), "{base}");
+}
+
 /// ⛔ `image:` + `build:` FOLLOWS DOCKER, MEASURED with Compose v5.0.2: an image that is here (or can
 /// be pulled) is used and not rebuilt, one that is not is built, and `--build` builds. kern built
 /// every time, so open-webui's `up` was a full build from source where docker downloads the image.

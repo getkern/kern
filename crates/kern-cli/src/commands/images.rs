@@ -572,6 +572,14 @@ pub fn images(
             d = p.d,
             z = p.z
         );
+        let cache = cache_dir();
+        if rows.iter().any(|e| built_on(&cache, &e.stem).is_some()) {
+            println!(
+                "{d}the SIZE of a built image is what it adds to its base{z}",
+                d = p.d,
+                z = p.z
+            );
+        }
     }
     Ok(())
 }
@@ -593,9 +601,18 @@ fn normalised_ref(r: &str) -> String {
     }
 }
 
+/// What the entry `stem` is built on, for a size that says it is only what the build ADDED: its base
+/// is another entry with a size of its own. `None` for a pulled image and for `FROM scratch`.
+pub(crate) fn built_on(cache: &std::path::Path, stem: &str) -> Option<String> {
+    base_of_entry(cache, stem).filter(|b| b != "scratch")
+}
+
 /// The reference `image` is built on, from its `.layers` or the older `.base`; `None` for a pulled one.
 fn base_of(cache: &std::path::Path, image: &str) -> Option<String> {
-    let stem = super::imagecache::cache_entry_for(cache, image);
+    base_of_entry(cache, &super::imagecache::cache_entry_for(cache, image))
+}
+
+fn base_of_entry(cache: &std::path::Path, stem: &str) -> Option<String> {
     let text = std::fs::read_to_string(cache.join(format!("{stem}.layers")))
         .or_else(|_| std::fs::read_to_string(cache.join(format!("{stem}.base"))))
         .ok()?;

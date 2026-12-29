@@ -1736,7 +1736,10 @@ fn inspect_image(name: &str, json: bool) -> Result<(), Error> {
             println!("  {k:<14} {v}");
         }
     };
-    row("size", &human_bytes(size));
+    let on = crate::commands::built_on(&cache, &safe).map_or_else(String::new, |b| {
+        format!(" added to {}", crate::ui::scrub(&b))
+    });
+    row("size", &format!("{}{on}", human_bytes(size)));
     row("digest", cfg.repo_digest.as_deref().unwrap_or_default());
     row("entrypoint", &cfg.entrypoint.join(" "));
     row("command", &cfg.cmd.join(" "));

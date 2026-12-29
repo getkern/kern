@@ -1528,7 +1528,16 @@ fn image_detail(img: &crate::commands::ImageEntry) -> String {
     let size = if img.dangling {
         "dangling (missing layers - would fail to run)".to_string()
     } else {
-        human_bytes(img.size)
+        crate::commands::built_on(&crate::commands::cache_dir(), &img.stem).map_or_else(
+            || human_bytes(img.size),
+            |b| {
+                format!(
+                    "{} added to {}",
+                    human_bytes(img.size),
+                    crate::ui::scrub(&b)
+                )
+            },
+        )
     };
     format!(
         "image {}\nsize     {}\npulled   {}\n\ndelete with `d` · reclaim layers with `p`",
