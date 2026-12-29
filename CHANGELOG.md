@@ -10,166 +10,109 @@ results and [Compose](docs/DOCKER-COMPAT.md#what-is-frozen) keys.
 
 [Release and downloads](https://github.com/getkern/kern/releases/tag/v0.64.0)
 
-**This release includes security and data-safety fixes. Please update.** Your volumes, images and containers are kept.
+Fixes for stopping containers, builds, image cleanup, networking and updates. This release includes security and data-safety
+fixes. Please update.
 
-Three things to know:
+- `kern stop` now waits for work in progress, up to 10 seconds.
+- `ADD` unpacks local archives.
+- If you use `.dockerignore`, rebuild the images that have more than one stage or a `COPY` with a `*`. A private file it leaves
+  out, such as `.env`, could be inside only if the Dockerfile has a `COPY` with a `*` (`COPY * .`), a `COPY` that names the
+  file, or a `RUN --mount=type=bind` that copies the folder: check those. `COPY . .` left it out.
+- On Windows, update with: `kern self-update`
 
-- **`kern stop` waits as Docker does.** A program that does not hear the stop gets its 10 seconds before it is ended:
-  `tail -f /dev/null`, or a script in a loop. To wait less: `kern stop -t 1`.
-- **`ADD` opens archives**, as Docker does. To keep one closed, use `COPY`, or `ADD --unpack=false`.
-- **Build again the images you made with a `.dockerignore` or with more than one stage.** Files could be missing, or be in
-  the image though `.dockerignore` leaves them out. Check that none holds a `.env`: `kern run --rm IMAGE find / -name .env`.
-  If one does and you gave the image to others, change the passwords and keys in it.
+### Changed
 
-### Better
+- `kern stop`: a program that does not handle the stop signal gets its 10 seconds, `tail -f /dev/null` for one. For less:
+  `kern stop -t 1`.
+- `ADD app.tar.gz /app/` unpacks a tar of the build context, plain or compressed with gzip, bzip2, xz or zstd. To keep it
+  closed: `COPY`, or `ADD --unpack=false`. A damaged archive, or one that writes outside the image, stops the build.
+- New files in a container have mode 644 and new folders 755, whatever the umask of your shell, also in a folder shared
+  with `-v`.
+- A file from `ADD <url>` has mode 600, unless `--chmod` says another.
+- The first build after the update makes every step again.
+- The two networks kept ready for the next container end after ten minutes without a new one, and free about 30 MB.
+- `kern info` and `kern doctor` say "container", and "ready networks" for "net pool". `--json` is unchanged.
 
-- **kern gives its idle memory back.** The two networks kept ready for the next container, about 30 MB together, end
-  after ten minutes without a new one. The next container with a network makes them again.
-- **`--device nvidia.com/gpu=...` works with the files `nvidia-ctk` 1.19 and later writes.** kern refused them. If your
-  user cannot open one of the card's nodes, kern names it before the box starts.
-- **`kern top` is easier to read**: each alert is one line, with the command that solves it, and a line longer than the
-  window ends clean at its edge. `--json` is unchanged.
-- **`kern compose down` ends an idle service at once** when its program cannot hear the stop: 5 ms where one `httpd`
-  took 10 seconds. A program that hears it, is at work, or has another process beside it keeps all its time.
-- **The Mac install says only what you need**: that it is setting kern up, that containers can use the files in your
-  home folder, and that kern is ready. When something fails, one line says why and one what to do. Every step is in
-  `~/.kern/install.log`.
-- `kern top`, `kern doctor` and `kern info` also list a graphics card reserved for virtual machines.
-- **`kern info` and `kern doctor` say "container", in shorter sentences.** In `kern info`, "net pool" is now "ready
-  networks". `--json` is unchanged.
-- `kern doctor` says when the build history is past 1,000 records, and the command that limits it.
-- `bench.sh` shows its progress, has a `--quick` mode of about a minute, and ends with kern and Docker side by side.
+### Fixed: data
 
-### Fixed
+- `kern stop` ended some programs in the middle of their work: a script with something running under it, as the first start
+  of a database is, and programs that close in their own time.
+- `kern gc --images` deleted the image under a running container.
+- `kern gc`, `kern rmi` and `kern compose down --rmi` could take files from a container that was starting, from a build or a
+  pull at work, or from a container of another `XDG_RUNTIME_DIR`.
+- `kern rmi -f` took the image of a running container.
+- `kern build`, `load`, `tag` and `commit` deleted the files of a running container when they replaced its image.
+- `kern load` of an image already there failed, and left no image, when it had a private folder of another user.
+- A stopped container could not start again after its tag was rebuilt, when its image had a private folder of another user.
+- Containers of several images on one base, started together, could fail to start again after a stop.
+- `kern load` accepted an image with a damaged layer or settings.
+- A tag built again without layers (`KERN_BUILD_FLAT=1`) could fail and lose files of the old image.
+- Two kerns of the same user with different runtime directories could end each other's containers.
+- Windows: an update that could not finish erased the images, containers and volumes. An `install.ps1` saved from 0.63.8 or
+  earlier still can: use `kern self-update`.
+- Windows: an update ended every running container. They go on running, and when the distro has to restart the installer
+  names them first.
+- An update with the install script wrote over the `kern` in use. The new one takes its place only once it is whole and runs.
 
-- **A running container keeps its files when its image is replaced** by `kern build`, `load`, `tag` or `commit`: the old files
-  were deleted under it. It also starts again after a stop when its image has a private folder of another user.
-- **`kern load` of an image already there** failed when it had a private folder of another user, and left no image.
-- **`kern save` and `kern push` write a file with several names once**, and a link with its owner. A 4 MB busybox was saved
-  as 414 MB, one file for each of its 400 commands, and links made with `chown -h` or `COPY --chown` went out as root's.
-- **`ADD` opens an archive.** `ADD app.tar.gz /app/` copied the closed file, and the build did not say so. It now unpacks a
-  tar of the build context, plain or compressed with gzip, bzip2, xz or zstd, as Docker does. If a build of yours unpacks
-  the file itself in a later `RUN`, use `COPY`, or `ADD --unpack=false`. An archive that is cut, damaged, or writes outside
-  the image stops the build.
-- **`kern load` took a damaged image for a good one**: a byte changed in a layer or in the settings of a saved image was
-  loaded with nothing said. Each part is now compared with the digest the archive gives for it, as a pull always did.
-- **A build copies what its lines say, as Docker does.** `.dockerignore` applied also to `COPY --from`: with `dist` in it,
-  `COPY --from=build /app/dist` made an empty directory. Two stages with a file of the same name could be exchanged, and
-  `COPY *` took files that `.dockerignore` leaves out. `--exclude` and `--parents` are now followed.
-  **If a Dockerfile of yours has more than one stage, build its image again.** The first build after the update makes
-  every step again.
-- **The build cache sees every change**: a `--chown` added, a file or folder renamed, the mode of a folder, a private
-  folder of a stage. Before, kern said `cached` and kept the old files. A date alone still changes nothing.
-- **`COPY --from` keeps the owner of the files**, links give the file they lead to, and a copy into a folder leaves the
-  folder's owner and mode as they are. A copy into a private home of another user no longer fails.
-- **Builds without layers** (`KERN_BUILD_FLAT=1`, or a system that has none for a normal user) see that the base image or a
-  file of `RUN --mount` changed.
-- **`COPY <<EOF` replaces variables** and keeps the last newline. Put the word in quotes to keep the text as it is.
-- **Patterns in `COPY`**: `COPY package.json yarn.lock* ./` works without a `yarn.lock`, and `COPY --from=build /out/*.txt /x/`
-  copies what matches. A `COPY` that finds nothing at all still stops the build.
-- **`RUN --mount=type=bind` does not show files that `.dockerignore` leaves out**, such as a `.env`.
-- **An `ARG` is in the environment of the programs a `RUN` starts**: a script that read it found it empty. `RUN cat <<EOF`
-  replaces variables, and `'$NAME'` in single quotes stays as written. The later of an `ARG` and an `ENV` of one name wins.
-  A file of `ADD <url>` has mode 600 unless `--chmod` says another, as Docker does.
-- **New files in a container are 644 and new folders 755, as with Docker**, in `run`, `exec`, `build` and compose. They had
-  the umask of your shell, on most desktops 664 and 775. This is true also in a folder shared with `-v`; a program that sets
-  its own umask keeps it.
-- **A tag built again without layers is whole.** With `KERN_BUILD_FLAT=1`, or on a system that has no layers for a normal
-  user, building a tag again failed when its image had a private directory of another user, and the old image lost files.
-- **`kern stop` ends the program in two cases where it kept running**: a `--restart` box started as root, and a program
-  with an AppArmor profile on the computer, such as MySQL on Ubuntu 24.04. `--timeout` and Ctrl-C had the same problem
-  with those profiles. A box that does not end stays in `kern ps`, and kern says so.
-- **Containers of several images on one base, started together, all start again** after a stop. The copy kern keeps of
-  their base could be missing, and `kern start` then asked a registry for `kern-pin/...`.
-- **A container that starts while its image is built again** reads the old settings or the new ones, never a half written
-  file.
-- **`kern gc --images` broke running containers**: it deleted the image under them, and every `kern exec` then failed. It
-  now removes only the images no container uses, running or stopped, and names those it keeps and what frees them.
-- **No removal takes files a container or a build still needs**: `kern gc`, `kern gc --images`, `kern rmi` and `kern compose
-  down --rmi` see the containers that are starting, the builds and pulls at work, and the running containers of another
-  `XDG_RUNTIME_DIR`. A tag built again leaves the old files to the containers that run on them, until `kern gc`.
-- **`kern rmi -f` no longer takes the image of a running container**, nor one it is built on: "cannot be forced", as with
-  Docker, and it says what to stop. A stopped container's image still goes with `-f`.
-- **Two kerns of the same user with different runtime directories** no longer end each other's boxes.
-- **`--restart always` with `--egress-secret env=NAME`** said the box had started, and then every start failed because the
-  key was not there. kern refuses it at once and says what to write: `file=PATH`.
-- **`kern run IMAGE df -h`** and every other command with `-h` or `--help` in it, after `kern run`, `kern exec` and
-  `kern compose run` or `exec`, printed kern's own help and did not run. The words after the image are the command's now.
-- **A registry's pull limit is named as such.** Reached in the middle of a pull, it was reported as a damaged image
-  ("manifest digest mismatch"). kern says to log in, or to wait.
-- **`kern compose start` brings back every copy of a service.** After `up --scale web=3` and `stop` it started one, and on
-  a running stack it stopped the other two. `kern compose ps -a` lists the stopped copies too.
-- `kern ps` shows a stack's containers by their whole name, the one `kern stop`, `logs` and `exec` take. The card of
-  `kern compose up` counts what was already running as ready, and says where it cuts a line.
-- **`kern stop` killed some programs in the middle of their work**: a script with something running under it, as the
-  first start of a database is; those that read the stop signal themselves, as `tini` does; and those that give up their
-  handler as they begin to close. They now have all their time, as with Docker.
-- **`kern top` cut port numbers**: `127.0.0.1:18095->80` was shown as `127.0.0.1:1809`.
-- **`kern inspect` showed wrong limits**: no process cap where 512 was in force, and a memory cap that looked ignored
-  because the swap beside it was counted. The text now says "with swap". `--json` is unchanged.
-- **`kern inspect` works on a container that exited and is kept**, with its exit code. For the first hour it refused.
-- `kern exec` names the program it could not start, and says where it must be.
-- `kern load` names the file it could not read, `kern save` to a terminal says what to type instead, and neither speaks
-  of a registry login. A filtered `kern images` says that its total is of every image.
-- `kern build rm` of a build that is not there exits 1, `--pull never` says how to get the missing image, and the last
-  line of `kern compose up` counts the services that already exited.
-- **The help of `kern top` (`?`) opens at its first line and can be read to the end** with the arrows; only its last lines
-  were shown. On some terminals the last character of a full line was missing.
-- **`kern history`**: WHEN is the start of a running container and the end of one that exited, not
-  the age of its last log line.
-- **`kern wait`** of an unknown name: it no longer says that kern keeps no stopped containers, and
-  says how long an exit code is kept.
-- **`kern network connect` and `inspect`**: a network that exists is no longer called missing. The
-  message says which networks a running container can join, and how to join the others at start.
-- **`kern sandbox`** with an unknown verb: the list it prints starts with `run`, `create`, `exec` and `rm`.
-- **`kern top`**, a live sandbox: when its last calls do not fit the window, a line says how many lines are below.
-- **The size of a built image** says what it is: what the build adds to its base (`kern images`, `kern image inspect`,
-  `kern builds inspect`, `kern top`). The number and the JSON are the same as before.
-- **A volume's quota** says when it is a limit: in `kern volume create`, `edit`, `ls` and `inspect` and in `kern top`.
-  Only the container that mounted the volume said it.
-- **Error messages say what is wrong and what to do**: `kern validate` with no settings file, `kern compose ls`, a port over
-  65535, a bad `--size`, `--pull never` with no local image, `kern port`, `pause`, `pod rm` and `images --filter`. A hint
-  names the settings file in effect, and a container that is not running is looked for with `kern ps -a`.
-- **`kern ps`** says why some running containers are not in its list, `kern build prune` how many builds are left, and
-  `kern sandbox stats` no longer shows a time for no runs.
-- **`kern top`**: image, build and volume names are whole when they fit, and end in `…` when they do not; a path keeps its
-  end; the column titles stand over their columns; the Overview counts containers and sandboxes apart.
-- **`kern run -p 80 -p 81`**, two ports with no host port written, was refused as a duplicate. Each gets a free port.
-- **`kern ps`** keeps its rows in the terminal when a container publishes many ports: whole ports, then `+N`. A pipe and
-  `--no-trunc` get them all. Its section titles, and the empty `kern history`, say "container".
-- **`kern top`: a key could act on another container** than the selected one, when one started or ended: the cursor was a
-  position. It now stays on its container, image, build or volume; when that one is gone, the next action key does nothing.
-- **`kern stats NAME`** of a container that is not running is an error, as with Docker: it answered 0.
-- **`kern history -n x`** is refused: it printed the default number of rows.
-- **`kern build`** says how to name a Dockerfile it does not find, and shows a LABEL with its value. **`kern push`** and
-  `pull` show curl's own error with a hint about it. **`kern config`** lists the `[kern]` settings of the file.
-- **`kern search`** and **`kern sandbox history`** keep their rows in the terminal, and `kern sandbox run` says when the image
-  does not have the language.
-- **`kern top`, Sandboxes**: at 80 columns the outcome of the finished ones is on the line. When more run than the list
-  shows it names `kern sandbox ls`, not a tab that does not have them.
-- **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
-  or the box ran without its network.
-- **Windows: an update that could not finish erased the images, containers and volumes.** One download that failed was
-  enough for the installer to make kern's WSL distro again, empty. It never removes a distro that is there any more: the
-  kern you had stays, and it says what failed.
-  An `install.ps1` saved from 0.63.8 or earlier still can: update with `kern self-update`.
-- **Windows: an update ended every running container** and did not say so. They go on running now. When new settings need
-  the distro to restart, the installer names the containers first, with the command that starts them again.
-- **An update with the install script** wrote over the `kern` in use: a full disk or a download cut short left none that
-  worked, and a command given meanwhile failed. The new one now takes its place only once it is whole and runs, on
-  Linux, Mac and Windows.
-- `kern self-update` on a full disk says so, instead of blaming the network, and removes what an update cut short by a
-  power failure left behind.
-- **`kern self-update` of a `kern` that Homebrew installed** named `brew upgrade kern`, which upgrades nothing: Homebrew has
-  another program of that name. It names `brew update && brew upgrade getkern/tap/kern`.
-- **A `--restart` box of a `kern` from Homebrew on Linux** did not come back after `brew upgrade`: its systemd unit named a
-  folder that Homebrew deletes. The same for `kern compose systemd` and `kern compat ... enable`. Boxes started before
-  this release: remove and start them again once.
-- Mac: a command that was running during an update, such as `kern compose up`, could run again when it ended.
-- When a `--restart` box does not come up, kern removes what it left, or names it with the command that ends it.
+### Fixed: builds
+
+- `COPY` with a `*`, or with the file's own name, took files that `.dockerignore` leaves out, and
+  `RUN --mount=type=bind` showed them.
+- `COPY package.json yarn.lock* ./` works without a `yarn.lock`, and `COPY --from=build /out/*.txt /x/` copies what matches.
+- `.dockerignore` was applied to `COPY --from`: with `dist` in it, `COPY --from=build /app/dist` made an empty folder.
+- Two stages with a file of the same name could be exchanged.
+- `COPY --exclude` and `COPY --parents` are followed.
+- `COPY --from` keeps the owner and the time of files, folders and links.
+- The build cache sees an added `--chown`, a renamed file or folder, the mode of a folder, a changed base or a changed file of
+  `RUN --mount`.
+- `COPY <<EOF` replaces variables and keeps the last newline. In quotes, the text stays as it is.
+- An `ARG` is in the environment of the programs a `RUN` starts, and `'$NAME'` in single quotes stays as written.
+- Identical builds with `--no-cache` at the same time could fail with "No such file or directory".
+- A container that starts while its image is built again no longer reads a half written file.
+- `kern save` and `kern push` write a file with several names once, and keep the owner of a link.
+
+### Fixed: containers
+
+- `kern stop`, `--timeout` and Ctrl-C did not end a `--restart` container started as root, or a program with an AppArmor
+  profile on the computer.
+- `kern run -d` of several containers together could fail with "the network prepared for this box went away".
+- `--restart always` with `--egress-secret env=NAME` is refused at once: it could not start again. Use `file=PATH`.
+- `kern run IMAGE df -h`: `-h` and `--help` after the image go to the command.
+- `kern run -p 80 -p 81` was refused as a duplicate.
+- A `--restart` container that does not come up leaves nothing behind, or is named with the command that ends it.
+- `--device nvidia.com/gpu=...` works with the files that `nvidia-ctk` 1.19 and later writes.
+- `kern compose start` starts every copy of a scaled service.
+- `kern compose down` ends an idle service at once when its program cannot receive the stop signal.
+
+### Fixed: updates
+
+- `kern self-update` says when the disk is full, and removes what an interrupted update left.
+- `kern self-update` of a kern from Homebrew names the right command: `brew update && brew upgrade getkern/tap/kern`.
+- Homebrew on Linux: a `--restart` container did not come back after `brew upgrade`. Remove and start it again once.
+- Mac: a command that was running during an update could run again when it ended.
+- Mac: updating with the Lima VM stopped no longer asks to start it.
+- Mac: the installer prints less. Every step is in `~/.kern/install.log`.
 - Mac: a date set on a file right after it is written stays.
-- Mac: updating with the Lima VM stopped no longer asks to start it. After `brew upgrade`, `kern --version` says that
-  images and volumes are kept.
+
+### Fixed: what kern shows
+
+- `kern top`: a key acts on the container you selected, also when another one starts or ends.
+- `kern top`: each alert is one line, port numbers and names are whole, columns are aligned, and the help (`?`) scrolls to its
+  end.
+- `kern top`: the sandboxes list fits 80 columns and says how many lines are below.
+- `kern inspect` showed a wrong process and memory limit, and now works on a container that exited.
+- `kern stats NAME` of a container that is not running is an error.
+- `kern ps` shows whole container names, keeps its rows when many ports are published, and says why a container is not listed.
+- `kern history` shows the start of a running container and the end of one that exited, and refuses `-n x`.
+- `kern wait`, `kern network connect` and `kern network inspect` no longer say that something is missing when it is not.
+- A registry's pull limit is named, instead of "manifest digest mismatch".
+- `kern build` names a Dockerfile it does not find, and `kern build rm` of an unknown build exits 1.
+- `kern compose up` counts what was already running, and what already exited.
+- `kern images`, `kern builds` and `kern volume` say what a size or a quota means. The numbers are unchanged.
+- Clearer errors, with what to do: `kern exec`, `load`, `save`, `push`, `pull`, `validate`, `config`, `search`, `port`, `pause`
+  and `sandbox`.
+- `kern doctor` says when the build history is past 1,000 records, and lists a graphics card reserved for virtual machines.
+- `bench.sh` shows its progress and has a `--quick` mode.
 
 ## kern sandbox 0.5.3 - 2026-12-28
 
