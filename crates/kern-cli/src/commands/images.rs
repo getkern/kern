@@ -564,7 +564,7 @@ pub fn images(
                 if all.len() == 1 { "" } else { "s" }
             )
         } else {
-            format!("{} of {} images", rows.len(), all.len())
+            format!("{} of {} images; all {}", rows.len(), all.len(), all.len())
         };
         println!(
             "{d}{shown}, {} (a layer shared by several is counted once){z}",
@@ -1077,6 +1077,15 @@ pub fn save(images: &[String], out: Option<&str>) -> Result<(), Error> {
     if let Some(o) = out {
         crate::secret::guard_host_write_path(o, "save -o")?;
     }
+    // SAID BEFORE ANYTHING IS READ: tar's own refusal arrived in the system's language, with a hint
+    // about the disk under it.
+    if out.is_none() && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        return Err(Error::Oci(format!(
+            "an image archive is not written to a terminal: `kern save {} -o image.tar`, or \
+             redirect the output to a file",
+            images.join(" ")
+        )));
+    }
     // ONE ATTEMPT that ran: a failure inside the namespace is not repeated (see `as_box_root_first`),
     // so an archive already streaming to stdout never gets a second one appended after it.
     as_box_root_first("save", |ids| save_once(images, out, ids))?;
@@ -1205,8 +1214,10 @@ pub fn load(input: Option<&str>) -> Result<(), Error> {
     own_only_dir(&cache).map_err(|e| Error::Oci(format!("cache dir: {e}")))?;
     let work = cache.join(format!(".load-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
-    let loaded = kern_oci::load(input.map(std::path::Path::new), &work)
-        .map_err(|e| Error::Oci(e.to_string()));
+    let loaded = kern_oci::load(input.map(std::path::Path::new), &work).map_err(|e| match input {
+        Some(f) => Error::Oci(format!("load {f}: {e}")),
+        None => Error::Oci(format!("load from standard input: {e}")),
+    });
     let loaded = match loaded {
         Ok(l) => l,
         Err(e) => {

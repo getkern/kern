@@ -200,6 +200,12 @@ impl Error {
             // carries its remedy; the generic "private images need `kern login` first" under it is
             // wrong when the credentials were just sent and refused.
             Error::Oci(msg) if msg.contains("`kern login") => None,
+            // These name the command to type themselves.
+            Error::Oci(msg)
+                if msg.starts_with("no such image") || msg.starts_with("an image archive is not") =>
+            {
+                None
+            }
             Error::Oci(msg) => Some(oci_hint(msg)),
             // THE HINT USED TO DESCRIBE THE WRONG FILE FORMAT. kern reads two kinds of stack: a
             // `docker-compose.yml` and its own TOML. The hint named only the TOML
@@ -291,6 +297,9 @@ impl Error {
 fn oci_hint(msg: &str) -> String {
     if msg.starts_with("bad image reference") {
         "image refs look like `alpine`, `alpine:3.19`, or `ghcr.io/user/app:tag`".into()
+    } else if msg.starts_with("load ") && !msg.contains("decompression bomb") {
+        // A file on this disk: no name to check and no registry to log in to.
+        "`kern load` reads an archive made by `kern save` or `docker save`, plain or gzip".into()
     } else if msg.contains("curl failed")
         || msg.contains("tar failed")
         || msg.contains("sha256sum")
@@ -391,6 +400,26 @@ mod tests {
             h.contains("docker-compose.yml") && h.contains("kern TOML"),
             "{h}"
         );
+    }
+
+    /// An image that is not here, and an archive that cannot be read, are facts of this disk: neither
+    /// is answered with a registry login.
+    #[test]
+    fn a_local_image_error_is_not_answered_with_a_login() {
+        for named in [
+            "no such image 'nope' - `kern images` lists cached images",
+            "an image archive is not written to a terminal: `kern save a -o image.tar`",
+        ] {
+            assert_eq!(Error::Oci(named.into()).hint(), None, "{named}");
+        }
+        for load in [
+            "load nope.tar: No such file or directory (os error 2)",
+            "load f.txt: truncated tar header",
+            "load from standard input: tar failed",
+        ] {
+            let h = Error::Oci(load.into()).hint().expect("a hint");
+            assert!(h.contains("kern save") && !h.contains("login"), "{h}");
+        }
     }
 
     #[test]

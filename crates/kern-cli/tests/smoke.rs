@@ -10490,3 +10490,95 @@ fn exec_names_the_program_that_is_not_there() {
     assert!(err.contains("cannot start 'nosuch'"), "{err}");
     assert!(err.contains("hint: ") && !err.contains("execvp"), "{err}");
 }
+
+/// A `kern` with an image cache of its own, holding `images` by name only: enough for what is said
+/// about them, on any host.
+fn with_cache(tag: &str, images: &[(&str, &str)]) -> (std::path::PathBuf, Command) {
+    let root = std::env::temp_dir().join(format!("kern-{tag}-{}", std::process::id()));
+    let dir = root.join("kern/images");
+    std::fs::create_dir_all(&dir).expect("cache");
+    let _ = Command::new("chmod")
+        .arg("-R")
+        .arg("700")
+        .arg(&root)
+        .status();
+    for (stem, name) in images {
+        std::fs::create_dir_all(dir.join(stem)).expect("image");
+        std::fs::write(dir.join(stem).join("f"), vec![b'x'; 4096]).expect("file");
+        std::fs::write(dir.join(format!("{stem}.ok")), name).expect("ok");
+    }
+    let mut cmd = kern();
+    cmd.env("XDG_CACHE_HOME", &root);
+    (root, cmd)
+}
+
+/// The total under a filtered `kern images` is of the whole cache, and says so.
+#[test]
+fn a_filtered_image_list_says_what_its_total_is_of() {
+    let (root, mut cmd) = with_cache(
+        "imgtotal",
+        &[("aa-1", "aa:1"), ("bb-1", "bb:1"), ("bb-2", "bb:2")],
+    );
+    let out = cmd.args(["images", "aa"]).output().expect("run kern");
+    let _ = std::fs::remove_dir_all(&root);
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(said.contains("1 of 3 images; all 3, "), "{said}");
+}
+
+/// `kern load` of a file that is missing or no archive names the file, and does not speak of a login.
+#[test]
+fn load_names_the_file_it_could_not_read() {
+    let (root, _) = with_cache("loadname", &[]);
+    let text = root.join("f.txt");
+    std::fs::write(&text, "not an archive\n").expect("file");
+    for file in [root.join("nope.tar"), text] {
+        let file = file.display().to_string();
+        let out = kern()
+            .env("XDG_CACHE_HOME", &root)
+            .args(["load", "-i", &file])
+            .output()
+            .expect("run kern");
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success());
+        assert!(err.contains(&format!("load {file}: ")), "{err}");
+        assert!(err.contains("kern save") && !err.contains("login"), "{err}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `kern save` with nowhere to write but the terminal says what to type, in kern's words and not
+/// `tar`'s, and before it reads the image.
+#[test]
+fn save_to_a_terminal_says_where_to_write() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let (mut m, mut s) = (0, 0);
+    // SAFETY: two out-parameters this frame owns; no name, no settings.
+    let rc = unsafe {
+        libc::openpty(
+            &mut m,
+            &mut s,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if rc != 0 {
+        eprintln!("SKIP: no pseudo-terminal here");
+        return;
+    }
+    // SAFETY: fresh descriptors from openpty, each owned once.
+    let (_master, slave) = unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
+    let (root, mut cmd) = with_cache("savetty", &[("aa-1", "aa:1")]);
+    let out = cmd
+        .args(["save", "aa:1"])
+        .stdout(std::process::Stdio::from(slave))
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(std::process::Child::wait_with_output)
+        .expect("run kern");
+    let _ = std::fs::remove_dir_all(&root);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success());
+    assert!(err.contains("`kern save aa:1 -o image.tar`"), "{err}");
+    assert!(!err.contains("hint:") && !err.contains("tar:"), "{err}");
+}
