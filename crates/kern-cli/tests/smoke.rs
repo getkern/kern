@@ -3339,6 +3339,43 @@ fn a_detached_box_gets_its_egress_filter() {
     );
 }
 
+/// What stands between a box and its filter is started with an empty environment: it reads none.
+#[test]
+fn a_box_relay_starts_with_an_empty_environment() {
+    if let Some(why) = no_box_here() {
+        eprintln!("skip: {why}");
+        return;
+    }
+    let name = format!("egenv-{}", std::process::id());
+    let mark = format!("KERN_IT_MARK={name}");
+    let o = kern()
+        .env("KERN_IT_MARK", &name)
+        .args(["box", &name, "--image", "alpine:latest", "-d"])
+        .args(["--egress-allow", "example.com", "--", "sleep", "60"])
+        .output()
+        .expect("kern box -d");
+    // This box's own: the supervisor that started it carries the mark, and is its parent.
+    let read = |pid: &str, what: &str| {
+        let raw = std::fs::read(format!("/proc/{pid}/{what}")).unwrap_or_default();
+        String::from_utf8_lossy(&raw).into_owned()
+    };
+    let mut relays = Vec::new();
+    for e in std::fs::read_dir("/proc").expect("/proc").flatten() {
+        let pid = e.file_name().to_string_lossy().into_owned();
+        if read(&pid, "cmdline").split('\0').nth(1) != Some("__egress-pump") {
+            continue;
+        }
+        let status = read(&pid, "status");
+        let parent = status.lines().find_map(|l| l.strip_prefix("PPid:"));
+        if parent.is_some_and(|p| read(p.trim(), "environ").contains(&mark)) {
+            relays.push(read(&pid, "environ"));
+        }
+    }
+    let _ = kern().args(["stop", "-t", "0", &name]).output();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(relays, [""], "one relay, with nothing in its environment");
+}
+
 /// `kern top --json` is one versioned frame and `--stream` one frame a line; `kern version --json`
 /// reports the same schema number the frames open with, which is how a reader decides by a number.
 #[test]

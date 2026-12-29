@@ -831,6 +831,8 @@ pub fn spawn(
         .arg(ready_w.to_string())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null());
+    // IT TALKS TO THE BOX, and reads no variable: it is given none.
+    cmd.env_clear();
     // Custom pre_exec: like `helper_pre_exec` but KEEP the pid-pipe read end (shed everything else).
     unsafe {
         cmd.pre_exec(move || {
