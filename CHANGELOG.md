@@ -103,10 +103,6 @@ boxes are kept.
 - Mac: updating with the Lima VM stopped no longer asks to start it. After `brew upgrade`, `kern --version` says that
   images and volumes are kept.
 
-### Security
-
-No security fixes in this release.
-
 ## kern sandbox 0.5.3 - 2026-12-28
 
 [PyPI](https://pypi.org/project/kern-sandbox/0.5.3/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.5.3)

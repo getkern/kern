@@ -128,6 +128,8 @@ refused with the right name. Only `x-*` fields and the keys Docker itself ignore
 - **A container that cannot hear the stop** ends at once if it is one program at rest (`sleep 9999`, a small web server).
   If it has work to finish, or may have, it gets its 10 seconds, as with Docker: a script, `tail -f /dev/null`. To wait
   less: `kern stop -t 1`.
+- **`kern commit` and `kern export` want a running container.** For a stopped one: `kern start NAME`, then the command.
+  `kern cp` and `kern diff` take a stopped one too.
 - **`kern run` keeps the container** until `kern rm`, unless `--rm`. `kern box` removes it at the end, unless `--keep`.
 - **`--privileged`** gives a container that can run containers, not the host's root: no host devices, no host kernel settings.
 - **`ptrace` works** (`strace`, `gdb`); `process_vm_readv` does not.
