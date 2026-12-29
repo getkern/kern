@@ -49,11 +49,12 @@ i=0; until pgrep -x mysqld | while read -r q; do grep -q "$n" "/proc/$q/cgroup" 
 kill -TERM $front; (sleep 5; kill -KILL $front 2>/dev/null) & late=$!
 wait $front; rc=$?; kill $late 2>/dev/null
 if [ $rc = 7 ]; then echo "ok   TERM to a kern in the foreground: exit 7"; else echo "FAIL TERM to a kern in the foreground: exit $rc for 7"; bad=1; fi
-# In the foreground, past its time, and deaf to SIGTERM: only a SIGKILL ends it, or its cgroup.
+# In the foreground, past its time, and deaf to SIGTERM: SIGKILL 2 s later, or its cgroup, and exit 137. The outer
+# `timeout` answers 137 too, after 20 s: the time tells them apart.
 n="hp$$-late"; echo "$n" >>"$OWN_STATE/names"; t=$(now)
 timeout -s KILL 20 "$K" run --timeout 1 --name "$n" -v "$OWN_STATE/prog:$P:ro" "$I" "$P" deaf >/dev/null 2>&1; rc=$?; t=$(($(now) - t))
 left=no; for q in $(pgrep -x mysqld); do grep -q "$n" "/proc/$q/cgroup" 2>/dev/null && left=yes; done
-if [ $rc != 0 ] && [ $rc != 137 ] && [ $left = no ] && [ $t -lt 15000 ]; then echo "ok   --timeout 1 of a deaf one: exit $rc, $t ms"
+if [ $rc = 137 ] && [ $left = no ] && [ $t -lt 15000 ]; then echo "ok   --timeout 1 of a deaf one: exit $rc, $t ms"
 else echo "FAIL --timeout 1 of a deaf one: exit $rc, $t ms, still running: $left"; bad=1; fi
 [ $bad = 0 ] && echo "ok: stopped past the computer's own profile"
 exit $bad
