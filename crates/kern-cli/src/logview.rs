@@ -100,7 +100,7 @@ impl StoreStats {
     /// logs are by default, only when that disk is about to end.
     fn warning(&self) -> Option<&'static str> {
         if self.fill >= FILL_CRIT_PCT {
-            Some("FULL SOON: a box's output is dropped when it fills (its log says how much)")
+            Some("FULL SOON: a container's output is dropped when it fills (its log says how much)")
         } else if self.apart && self.fill >= FILL_WARN_PCT {
             Some("filling: output is dropped when it is full")
         } else {
@@ -117,7 +117,7 @@ impl StoreStats {
             .unwrap_or_default();
         let ended = if self.ended > 0 {
             format!(
-                " ({} from boxes that ended: `kern prune`)",
+                " ({} from containers that ended: `kern prune`)",
                 human_bytes(self.ended)
             )
         } else {
@@ -833,10 +833,10 @@ impl LogView {
             b"x" => KeyOutcome::Overlay(match self.export_csv() {
                 Ok((path, n)) => format!(
                     "logs exported\n\n  {n} line(s), the ones the filter shows, to\n  {}\n\n  \
-                     columns: timestamp (UTC, the line's time mark), object (the box), message\n  \
+                     columns: timestamp (UTC, the line's time mark), object (the container), message\n  \
                      a cell that starts with = + - @ is prefixed with ' so a spreadsheet does not \
                      run it as a formula\n  the file is readable by you only (0600): logs carry \
-                     whatever the boxes printed",
+                     whatever the containers printed",
                     crate::ui::scrub(&path.display().to_string())
                 ),
                 Err(e) => format!("logs NOT exported\n\n  {e}"),
@@ -897,7 +897,9 @@ impl LogView {
         let state = match (self.follow, self.flooded) {
             (true, false) => format!("{g}live{z}"),
             // Said, so a reader does not take the stream for every line written.
-            (true, true) => format!("{y}live, skipping: a box writes faster than this shows{z}"),
+            (true, true) => {
+                format!("{y}live, skipping: a container writes faster than this shows{z}")
+            }
             (false, _) => format!("{y}paused{z}"),
         };
         let mut filters: Vec<String> = Vec::new();
@@ -916,7 +918,7 @@ impl LogView {
             format!("   {d}·{z} {}", filters.join(&format!(" {d}·{z} ")))
         };
         s.push_str(&format!(
-            "\n  {b}LOGS{z}  {state}  {d}{} shown of {} · {} box(es) · {:.1} lines/s read{z}{filters}\n",
+            "\n  {b}LOGS{z}  {state}  {d}{} shown of {} · {} container(s) · {:.1} lines/s read{z}{filters}\n",
             self.view.len(),
             self.lines.len(),
             self.held.iter().filter(|n| **n > 0).count(),
@@ -947,7 +949,7 @@ impl LogView {
         let rows = body_rows.saturating_sub(4).max(1);
         if self.view.is_empty() {
             let why = if self.lines.is_empty() {
-                "no box has written anything yet; lines appear here as they are written"
+                "no container has written anything yet; lines appear here as they are written"
             } else {
                 "nothing passes the filter ([Esc] in search clears it, [e] cycles the level)"
             };
@@ -1344,7 +1346,7 @@ fn read_tail(t: &mut Tail, out: &mut Vec<Fresh>) -> bool {
             src: t.src,
             level: Level::Info,
             text: format!(
-                "… {} skipped here: this box writes faster than a screen can show (`kern logs` \
+                "… {} skipped here: this container writes faster than a screen can show (`kern logs` \
                  keeps them, within its rotation)",
                 human_bytes(gap)
             )

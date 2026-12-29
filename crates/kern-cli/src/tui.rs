@@ -1176,7 +1176,7 @@ fn nav_boxes(k: u8, sel: usize, rows: &[Row], mode: &mut Mode) -> bool {
         // it is a mnemonic, and it is what the help has always listed first.
         b's' => {
             let what = if crate::history::kind_of(&name) == "box" {
-                "box"
+                "container"
             } else {
                 "sandbox"
             };
@@ -4342,7 +4342,7 @@ fn render(
                     let budget = body_rows
                         .saturating_sub(usize::from(live > 0))
                         .saturating_sub(kept_lines);
-                    s.push_str(&boxes_table(p, &boxes, budget, sel, host));
+                    s.push_str(&boxes_table_at(p, &boxes, budget, sel, host, cols));
                     if shown > 0 {
                         s.push_str(&kept_section(
                             p,
@@ -4390,7 +4390,11 @@ fn render(
             }
         }
     };
-    s.push_str(&format!("\n{d}{}{z}\n  {keys}\n", "─".repeat(width)));
+    s.push_str(&format!(
+        "\n{d}{}{z}\n  {}\n",
+        "─".repeat(width),
+        fit_footer(&keys, cols.saturating_sub(2))
+    ));
     // HARD CAP, at the boundary where the invariant belongs: `render` never returns more lines than
     // the screen has. The row budget above keeps every pane inside it at normal sizes, but a pane
     // with FIXED content (the Overview) cannot shrink below its own height, so a very small window
@@ -4399,9 +4403,56 @@ fn render(
     // Losing the bottom of a pane in a 10-row window is a small, local, visible loss; a screen that
     // scrolls itself is a broken TUI. Capping here rather than at the paint site keeps ONE place
     // that decides the frame height, and lets a test hold it.
-    let mut lines: Vec<&str> = s.lines().collect();
-    lines.truncate(term_rows.max(1));
+    // AND CUT AT THE EDGE HERE: with wrapping off the terminal puts every letter past it on the last column.
+    let lines: Vec<String> = s
+        .lines()
+        .take(term_rows.max(1))
+        .map(|l| clip(l, cols, z))
+        .collect();
     lines.join("\n")
+}
+
+/// How many columns `line` takes. Colour codes take none.
+fn columns(line: &str) -> usize {
+    let mut code = false;
+    line.chars()
+        .filter(|&ch| {
+            let shown = !code && ch != '\u{1b}';
+            code = ch == '\u{1b}' || (code && !ch.is_ascii_alphabetic());
+            shown
+        })
+        .count()
+}
+
+/// The footer's keys in `cols` columns: groups (three spaces apart) go from the middle until it fits, so
+/// the last, `[?] help`, which names all the others, is always there.
+fn fit_footer(keys: &str, cols: usize) -> String {
+    let mut groups: Vec<&str> = keys.split("   ").collect();
+    while groups.len() > 2 && columns(&groups.join("   ")) > cols {
+        groups.remove(groups.len() - 2);
+    }
+    groups.join("   ")
+}
+
+/// `line` in at most `cols` columns, its end replaced by `…` where it is longer. Colour codes take no room.
+fn clip(line: &str, cols: usize, reset: &str) -> String {
+    let (mut seen, mut cut, mut code) = (0usize, 0usize, false);
+    for (at, ch) in line.char_indices() {
+        if code {
+            code = !ch.is_ascii_alphabetic();
+        } else if ch == '\u{1b}' {
+            code = true;
+        } else {
+            seen += 1;
+            if seen == cols {
+                cut = at;
+            }
+        }
+    }
+    if seen <= cols {
+        return line.to_string();
+    }
+    format!("{}…{reset}", &line[..cut])
 }
 
 /// The `?` help overlay: the complete keymap + what each tab is for, in plain language. Rendered in the
@@ -5201,30 +5252,15 @@ fn confirm_pane(p: &Palette, prompt: &str) -> String {
 /// what it means, how many sandboxes it holds and the file. The Sandboxes tab and the Overview both
 /// print it, so the choice is visible where the history is read and not only behind `m`.
 /// Reads no history file: the count is the cached list's, the path is computed.
-fn history_choice_line(p: &Palette, held: usize) -> String {
+fn history_choice_line(p: &Palette) -> String {
     use crate::history::Keep;
-    let (b, c, d, g, y, z) = (p.b, p.c, p.d, p.g, p.y, p.z);
-    let now = crate::history::keep();
-    let marks: Vec<String> = Keep::ALL
-        .into_iter()
-        .map(|k| {
-            if k == now {
-                let col = if k == Keep::Off { y } else { g };
-                format!("{col}●{z} {b}{}{z}", k.word())
-            } else {
-                format!("{d}○ {}{z}", k.word())
-            }
-        })
-        .collect();
-    let what = now.meaning();
-    let file = crate::history::current_file()
-        .map(|f| format!(" in {}", tilde(&f)))
-        .unwrap_or_default();
-    format!(
-        // Short enough for the 120 columns the tab draws: it wrapped with the path in it.
-        "{}   {d}{what} · {held}{file} ·{z} {c}m{z}{d} to change{z}",
-        marks.join("  ")
-    )
+    let (c, d, z) = (p.c, p.d, p.z);
+    let what = match crate::history::keep() {
+        Keep::Memory => "kept until you restart the computer",
+        Keep::Disk => "kept on disk, also when you restart the computer",
+        Keep::Off => "off: nothing new is recorded",
+    };
+    format!("{d}{what} ·{z} {c}m{z}{d} to change{z}")
 }
 
 /// The history picker: the three places, the current one marked, and what each means.
@@ -5574,16 +5610,11 @@ fn sandboxes_table_at(
 ) -> String {
     const LIVE_ROWS: usize = SBX_LIVE_ROWS;
     let (b, c, d, g, r, y, z) = (p.b, p.c, p.d, p.g, p.r, p.y, p.z);
-    let mut s = format!(
-        "\n  {d}code the SDKs, the MCP server or {z}{c}kern sandbox run{z}{d} ran, live and finished · {z}{c}kern sandbox history{z}{d} on the CLI{z}\n"
-    );
+    let mut s = format!("\n  {d}Code run by your agents and by {z}{c}kern sandbox run{z}{d}.{z}\n");
     // HISTORY, A LINE OF ITS OWN: where the finished ones are kept is a choice, and the default
     // clears them at reboot. A reader learns that here, with the other two choices beside it, rather
     // than from a reboot; `m` opens the picker.
-    s.push_str(&format!(
-        "  {b}HISTORY{z}  {}\n",
-        history_choice_line(p, done.len())
-    ));
+    s.push_str(&format!("  {b}HISTORY{z}  {}\n", history_choice_line(p)));
 
     // LIVE.
     let live = live_sandboxes(rows);
@@ -5621,7 +5652,7 @@ fn sandboxes_table_at(
                 row.cpu_pct
             )),
             None if slot == 0 => s.push_str(&format!(
-                "    {d}nothing running now (a Kernel or a persist sandbox stays here; a call is gone in ms){z}\n"
+                "    {d}Nothing running now. Most runs last a few milliseconds, look under FINISHED.{z}\n"
             )),
             None => s.push('\n'),
         }
@@ -5639,7 +5670,7 @@ fn sandboxes_table_at(
     ));
     if done.is_empty() {
         s.push_str(&format!(
-            "  {d}none yet: a line is kept for every sandbox that ends (never its output){z}\n"
+            "  {d}Nothing yet. Try: {z}{c}kern sandbox run 'print(6*7)'{z}{d}  The output is never saved.{z}\n"
         ));
         return s;
     }
@@ -5933,19 +5964,24 @@ fn reserved_rows(p: &Palette, seen: &[GpuStat], reserved: &[crate::gpu::Reserved
 fn gpu_header_with(p: &Palette, gpus: &[GpuStat], detected: usize) -> String {
     let (d, g, z) = (p.d, p.g, p.z);
     if gpus.is_empty() {
-        if detected > 0 {
-            return format!("{d}GPU{z} {g}{detected}{z} {d}· usage n/a{z}");
-        }
-        return format!("{d}GPU none{z}");
+        return match detected {
+            0 => format!("{d}GPU none{z}"),
+            1 => format!("{d}GPU{z} {g}0{z} {d}· usage n/a{z}"),
+            n => format!("{d}GPUs{z} {g}{n}{z} {d}· usage n/a{z}"),
+        };
     }
+    // One card by its number, as its own row says it; more by how many.
+    let which = match gpus {
+        [one] => format!("{d}GPU{z} {g}{}{z}", one.index),
+        _ => format!("{d}GPUs{z} {g}{}{z}", gpus.len()),
+    };
     let used: u64 = gpus.iter().filter_map(|x| x.mem_used_mib).sum();
     let total: u64 = gpus.iter().filter_map(|x| x.mem_total_mib).sum();
     if total == 0 {
-        return format!("{d}GPU{z} {g}{}{z}", gpus.len());
+        return which;
     }
     format!(
-        "{d}GPU{z} {g}{}{z} {d}·{z} {g}{}{z}{d} / {}{z}",
-        gpus.len(),
+        "{which} {d}·{z} {g}{}{z}{d} / {}{z}",
         human_bytes(used.saturating_mul(1 << 20)),
         human_bytes(total.saturating_mul(1 << 20))
     )
@@ -6169,7 +6205,7 @@ fn overview(p: &Palette, rows: &[Row], host: &HostStats) -> String {
             crate::history::last_hour_line(&done)
         ),
     ));
-    s.push_str(&row("Sandbox history", history_choice_line(p, done.len())));
+    s.push_str(&row("Sandbox history", history_choice_line(p)));
     // Fleet budget: the SUM cap across all boxes on `kern.slice` (KERN_FLEET_MEMORY_MAX / _PIDS_MAX),
     // the real-enforcement backstop to the cooperative KERN_MAX_CONCURRENT counter. Shown only when a
     // budget is actually set (otherwise the slice usually doesn't even exist).
@@ -6384,6 +6420,45 @@ fn builds_table(
 }
 
 fn boxes_table(p: &Palette, rows: &[Row], max_rows: usize, sel: usize, host: &HostStats) -> String {
+    boxes_table_at(p, rows, max_rows, sel, host, usize::MAX)
+}
+
+/// The columns of the Containers table that give way in a narrow window, the least needed first, each
+/// with the room it takes: PORTS never loses a digit to them.
+const GIVING_WAY: [(&str, usize); 6] = [
+    ("PIDS", 6),
+    ("CPU%", 7),
+    ("HEALTH", 11),
+    ("UPTIME", 10),
+    ("PID", 9),
+    ("MEM", 10),
+];
+
+/// The ports of one row in `room` columns: whole, or as many WHOLE ones as fit and how many more there
+/// are. A cut port number reads as another port.
+fn ports_cell(ports: &str, room: usize) -> String {
+    if ports.chars().count() <= room {
+        return ports.to_string();
+    }
+    let all: Vec<&str> = ports.split(',').map(str::trim).collect();
+    for n in (1..all.len()).rev() {
+        let some = format!("{} +{}", all[..n].join(", "), all.len() - n);
+        if some.chars().count() <= room {
+            return some;
+        }
+    }
+    format!("+{}", all.len())
+}
+
+/// [`boxes_table`] for a window `width` columns wide.
+fn boxes_table_at(
+    p: &Palette,
+    rows: &[Row],
+    max_rows: usize,
+    sel: usize,
+    host: &HostStats,
+    width: usize,
+) -> String {
     let (b, c, d, g, y, z) = (p.b, p.c, p.d, p.g, p.y, p.z);
     // The caption every other list pane has and this one did not, though the row budget above
     // already reserves its three lines (blank, caption, blank) for EVERY pane: Boxes was spending
@@ -6433,9 +6508,56 @@ fn boxes_table(p: &Palette, rows: &[Row], max_rows: usize, sel: usize, host: &Ho
         .max()
         .unwrap_or(16)
         .min(48);
+    // PORTS IS AS WIDE AS ITS WIDEST ROW. Where that does not fit, `127.0.0.1:` goes first, then the
+    // columns of `GIVING_WAY`, then the name; what is left shows whole ports only (`ports_cell`).
+    let widest = |ports: &[String]| {
+        let w = ports.iter().map(|x| x.chars().count()).max();
+        w.unwrap_or(0).max(14)
+    };
+    // The lead, every column but PORTS, and `running` at the end.
+    const FIXED: usize = 4 + 2 + 9;
+    let mut ports: Vec<String> = rows.iter().map(|r| r.ports.clone()).collect();
+    let mut taken = FIXED + GIVING_WAY.iter().map(|(_, w)| w).sum::<usize>();
+    let fits = |taken: usize, nw: usize, ports: &[String]| {
+        taken.saturating_add(nw).saturating_add(widest(ports)) <= width
+    };
+    if !fits(taken, nw, &ports) {
+        for x in &mut ports {
+            *x = x.replace("127.0.0.1:", "");
+        }
+    }
+    let mut gone: Vec<&str> = Vec::new();
+    for (name, w) in GIVING_WAY {
+        if fits(taken, nw, &ports) {
+            break;
+        }
+        gone.push(name);
+        taken -= w;
+    }
+    let nw = if fits(taken, nw, &ports) {
+        nw
+    } else {
+        width.saturating_sub(taken + widest(&ports)).clamp(16, nw)
+    };
+    let pw = widest(&ports).min(width.saturating_sub(taken + nw).max(3));
+    let has = |name: &str| !gone.contains(&name);
+    let cell = |name: &str, text: String| {
+        if has(name) {
+            format!("  {text}")
+        } else {
+            String::new()
+        }
+    };
     s.push_str(&format!(
-        "    {b}{:<nw$}  {:>7}  {:>8}  {:>8}  {:>5}  {:>4}  {:<9}  {:<14}  STATUS{z}\n",
-        "NAME", "PID", "UPTIME", "MEM", "CPU%", "PIDS", "HEALTH", "PORTS"
+        "    {b}{:<nw$}{}{}{}{}{}{}  {:<pw$}  STATUS{z}\n",
+        "NAME",
+        cell("PID", format!("{:>7}", "PID")),
+        cell("UPTIME", format!("{:>8}", "UPTIME")),
+        cell("MEM", format!("{:>8}", "MEM")),
+        cell("CPU%", format!("{:>5}", "CPU%")),
+        cell("PIDS", format!("{:>4}", "PIDS")),
+        cell("HEALTH", format!("{:<9}", "HEALTH")),
+        "PORTS"
     ));
     if rows.is_empty() {
         s.push_str(&format!("  {d}no running containers{z}\n"));
@@ -6520,10 +6642,9 @@ fn boxes_table(p: &Palette, rows: &[Row], max_rows: usize, sel: usize, host: &Ho
             "starting" => format!("{d}{:<9}{z}", "starting"),
             _ => format!("{d}{:<9}{z}", "-"),
         };
-        let ports = if r.ports.is_empty() {
-            format!("{d}{:<14}{z}", "-")
-        } else {
-            format!("{:<14}", trunc(&r.ports, 14))
+        let ports = match ports.get(i).filter(|x| !x.is_empty()) {
+            None => format!("{d}{:<pw$}{z}", "-"),
+            Some(x) => format!("{:<pw$}", ports_cell(x, pw)),
         };
         // Trailing flag only when the box is LESS isolated than default (net:host / root-mapped) - in
         // yellow so it reads as "heads-up", never a green all-clear badge.
@@ -6548,17 +6669,20 @@ fn boxes_table(p: &Palette, rows: &[Row], max_rows: usize, sel: usize, host: &Ho
         };
         let (lead, name_col) = sel_marker(p, i == sel);
         s.push_str(&format!(
-            "  {lead}{name_col}{:<nw$}{z}  {:>7}  {:>8}  {:>8}  {:>4.0}%  {:>4}  {health}  {ports}  {status}{kind}{iso}{sec}\n",
-            name_cell,
-            if r.restarting {
-                "-".to_string()
-            } else {
-                r.pid.to_string()
-            },
-            fmt_uptime(r.uptime),
-            mem,
-            pct(r.cpu_pct),
-            tasks
+            "  {lead}{name_col}{name_cell:<nw$}{z}{}{}{}{}{}{}  {ports}  {status}{kind}{iso}{sec}\n",
+            cell(
+                "PID",
+                if r.restarting {
+                    format!("{:>7}", "-")
+                } else {
+                    format!("{:>7}", r.pid)
+                }
+            ),
+            cell("UPTIME", format!("{:>8}", fmt_uptime(r.uptime))),
+            cell("MEM", format!("{mem:>8}")),
+            cell("CPU%", format!("{:>4.0}%", pct(r.cpu_pct))),
+            cell("PIDS", format!("{tasks:>4}")),
+            cell("HEALTH", health),
         ));
     }
     // Unconditional: the marker is empty when the whole list fits, so the caller has one code path
@@ -7124,8 +7248,8 @@ mod tests {
                     if tab == TAB_OVERVIEW && term_rows >= 40 {
                         assert!(
                             frame.lines().any(|l| l.contains("Sandbox history")
-                                && l.contains("○")
-                                && l.contains("m to change")),
+                                && !l.contains('/')
+                                && l.contains("· m to change")),
                             "{frame}"
                         );
                     }
@@ -7313,25 +7437,17 @@ mod tests {
         );
         let empty = sandboxes_table(&plain(), &[], &[], 20, 0);
         assert!(
-            empty.contains("none yet") && empty.contains("0 running"),
+            empty.contains("Nothing yet. Try: kern sandbox run ") && empty.contains("0 running"),
             "{empty}"
         );
-        // WHERE THE HISTORY IS KEPT is on the tab, all three choices with one marked, the count and
-        // the key: a reader must not have to press `m` to learn the default clears at reboot.
+        // WHERE THE HISTORY IS KEPT is on the tab, and the key that changes it: a reader must not have to
+        // press `m` to learn that the default clears at reboot.
         let hist = out
             .lines()
             .find(|l| l.contains("HISTORY"))
             .unwrap_or_default();
-        let marked = ["● memory", "● disk", "● off"]
-            .iter()
-            .filter(|m| hist.contains(*m))
-            .count();
-        let open = ["○ memory", "○ disk", "○ off"]
-            .iter()
-            .filter(|m| hist.contains(*m))
-            .count();
         assert!(
-            marked == 1 && open == 2 && hist.contains(" · 300") && hist.contains("m to change"),
+            hist.contains("restart the computer · m to change") && !hist.contains('/'),
             "{out}"
         );
         // THE LIVE SECTION HAS ONE HEIGHT, whatever runs: the list under it must not jump.
@@ -7518,6 +7634,99 @@ mod tests {
             out.contains("kern run -d --name <name> <image>"),
             "and the command that makes one, as every other pane's caption does"
         );
+    }
+
+    /// A PORT NUMBER IS NEVER CUT. MEASURED before: `127.0.0.1:18095->80` was shown as `127.0.0.1:1809`,
+    /// another port, with room to its right.
+    #[test]
+    fn a_port_number_is_never_cut() {
+        let table = |ports: &str| {
+            let mut r = row("web", false);
+            r.ports = ports.into();
+            boxes_table(&plain(), &[r], 10, 0, &HostStats::default())
+        };
+        for whole in [
+            "127.0.0.1:18095->80",
+            "127.0.0.1:18095->80, 127.0.0.1:18443->443",
+            "[::1]:18095->80",
+        ] {
+            assert!(table(whole).contains(whole), "{}", table(whole));
+        }
+    }
+
+    /// The same in every window: no row is wider than it, every port shown is one the container has, and
+    /// what does not fit is counted.
+    #[test]
+    fn a_narrow_window_shows_whole_ports_or_says_how_many_more() {
+        let ten: Vec<String> = (0..10).map(|i| format!("127.0.0.1:1809{i}->{i}")).collect();
+        let sets = [
+            "127.0.0.1:18095->80".to_string(),
+            "127.0.0.1:18095->80, 127.0.0.1:18443->443".to_string(),
+            "[2001:db8::1]:18095->80".to_string(),
+            ten.join(", "),
+        ];
+        for name in ["web", "a-project-with-a-long-name-0123456789-web-server"] {
+            for ports in &sets {
+                for width in [40, 60, 80, 100, 120, 200] {
+                    let mut r = row(name, false);
+                    r.ports = ports.clone();
+                    let out = boxes_table_at(&plain(), &[r], 10, 0, &HostStats::default(), width);
+                    let line = out
+                        .lines()
+                        .find(|l| l.contains("running"))
+                        .expect("the row");
+                    assert!(line.chars().count() <= width, "{width}: {line:?}");
+                    let has: Vec<&str> = ports.split(", ").collect();
+                    let shown: Vec<&str> = line
+                        .split([' ', ','])
+                        .filter(|w| w.contains("->"))
+                        .collect();
+                    let known = |w: &&str| {
+                        has.iter()
+                            .any(|h| h == w || h.strip_prefix("127.0.0.1:") == Some(*w))
+                    };
+                    assert!(shown.iter().all(known), "{width}: {line:?}");
+                    let more = has.len() - shown.len();
+                    assert!(
+                        more == 0 || line.contains(&format!("+{more}")),
+                        "{width}: {line:?}"
+                    );
+                }
+            }
+        }
+        let mut r = row("web", false);
+        r.ports = sets[0].clone();
+        let out = boxes_table_at(&plain(), &[r], 10, 0, &HostStats::default(), 80);
+        assert!(out.contains("18095->80"), "{out}");
+    }
+
+    /// In a narrow window the footer gives up whole keys and still ends with the one that names them all.
+    #[test]
+    fn a_narrow_footer_keeps_whole_keys_and_help() {
+        let all =
+            "\u{1b}[2m[↑↓] select   [s]top [p]ause   [Tab] next   [q] quit   [?] help\u{1b}[0m";
+        assert_eq!(columns(all), 63);
+        assert_eq!(fit_footer(all, 63), all);
+        assert_eq!(
+            fit_footer(all, 50),
+            "\u{1b}[2m[↑↓] select   [s]top [p]ause   [?] help\u{1b}[0m"
+        );
+        assert!(fit_footer(all, 5).ends_with("[?] help\u{1b}[0m"));
+    }
+
+    /// A line longer than the window ends in `…` at its edge, colours closed, and a shorter one is itself.
+    #[test]
+    fn a_long_line_ends_clean_at_the_edge() {
+        assert_eq!(
+            clip("\u{1b}[2mabcdef\u{1b}[0m", 6, "\u{1b}[0m"),
+            "\u{1b}[2mabcdef\u{1b}[0m"
+        );
+        assert_eq!(
+            clip("\u{1b}[2mabcdef\u{1b}[0m", 5, "\u{1b}[0m"),
+            "\u{1b}[2mabcd…\u{1b}[0m"
+        );
+        assert_eq!(clip("●○●", 2, ""), "●…");
+        assert_eq!(clip("", 5, "x"), "");
     }
 
     #[test]
@@ -9439,11 +9648,12 @@ mod gpu_overview_tests {
             "  GPU 1           GeForce RTX 5060 Ti  reserved for virtual machines\n"
         );
         assert!(reserved_rows(&p, &[], &given).starts_with("  GPU 0 "));
-        assert_eq!(gpu_header(&p, &jet), "GPU 1");
+        assert_eq!(gpu_header(&p, &jet), "GPU 0");
         assert_eq!(gpu_header_with(&p, &[], 0), "GPU none");
         // A card doctor sees and the per-card reader cannot read (WSL2's /dev/dxg): counted, not "none".
-        assert_eq!(gpu_header_with(&p, &[], 1), "GPU 1 · usage n/a");
-        assert_eq!(gpu_header(&p, &g), "GPU 2 · 7.1G / 31.9G");
+        assert_eq!(gpu_header_with(&p, &[], 1), "GPU 0 · usage n/a");
+        assert_eq!(gpu_header_with(&p, &[], 2), "GPUs 2 · usage n/a");
+        assert_eq!(gpu_header(&p, &g), "GPUs 2 · 7.1G / 31.9G");
         assert_eq!(service_of("aistack-e1c0723b-llm0"), "llm0");
         assert_eq!(service_of("my-app-0a1b2c3d-api-v2"), "api-v2");
         assert_eq!(

@@ -448,17 +448,6 @@ pub(crate) fn local_datetime_pub(ms: u64) -> String {
     local_datetime(ms)
 }
 
-/// The file the history is written to now (for `off`, the one that holds what came before), for
-/// display: what `kern top` names on every frame, so the disk path is COMPUTED and nothing is made
-/// or checked on disk to name it.
-pub fn current_file() -> Option<PathBuf> {
-    match keep() {
-        Keep::Disk => disk_dir_path(),
-        Keep::Memory | Keep::Off => memory_dir().ok(),
-    }
-    .map(|d| d.join(CURRENT))
-}
-
 /// Append one entry, unless the history is `off`. Best-effort and silent: a box's result must
 /// never depend on its history.
 fn record(e: &Entry) {
