@@ -22,8 +22,13 @@ pub(crate) struct InUse {
     building: bool,
     /// One of those starts did not say its image, as an older kern's does not.
     nameless_start: bool,
+    /// The names of `names` whose files are not seen under a mount yet: of the starts, of the builds, and
+    /// of a container whose mounts could not be read.
+    not_seen: HashSet<String>,
     /// The cache's directories (an image's, or `L/<key>`) under a live overlay mount.
     mounted: HashSet<String>,
+    /// Of those that a container listed here has: when the oldest of them began, in ticks since boot.
+    mounted_since: HashMap<String, u64>,
     /// Those of them a container this registry does not list has mounted.
     mounted_elsewhere: HashSet<String>,
     /// A registered container whose root is not mounted yet, or cannot be read.
@@ -92,6 +97,7 @@ impl InUse {
         let on_the_way = crate::registry::on_the_way(cache);
         let boxes = crate::registry::list();
         let (mounted, mounted_elsewhere) = mounted_from(cache, &boxes);
+        let (mounted_since, no_mounts_read) = mounted_by(cache, &boxes);
         let unseen = boxes
             .iter()
             .any(|b| !b.orphaned && !b.image.is_empty() && !root_is_up(b.live_pid1()));
@@ -103,12 +109,16 @@ impl InUse {
             nameless_start: on_the_way.iter().any(|(n, i)| !is_build(n) && i.is_empty()),
             mounted,
             mounted_elsewhere,
+            mounted_since,
             unseen,
             counted: seen_now(&on_the_way, &boxes),
             ..InUse::default()
         };
         for b in &boxes {
             used.needs(cache, &b.image, &Holder::Running(b.name.clone()));
+        }
+        for image in no_mounts_read {
+            used.no_mounts_of(cache, image);
         }
         // Not the build or pull that asks: it has mounted what it had to.
         let mine = std::process::id().to_string();
@@ -121,7 +131,10 @@ impl InUse {
             } else {
                 Holder::Starting(n.clone())
             };
-            images.iter().for_each(|i| used.needs(cache, i, &who));
+            for i in images {
+                used.needs(cache, i, &who);
+                used.no_mounts_of(cache, i);
+            }
         }
         for k in &kept {
             used.needs(cache, &k.meta.image, &Holder::Kept(k.name.clone()));
@@ -141,12 +154,17 @@ impl InUse {
         }
         self.starting = true;
         for (n, images) in &on_the_way {
-            images
-                .iter()
-                .for_each(|i| self.needs(cache, i, &Holder::Starting(n.clone())));
+            for i in images {
+                self.needs(cache, i, &Holder::Starting(n.clone()));
+                self.no_mounts_of(cache, i);
+            }
         }
         for b in &boxes {
             self.needs(cache, &b.image, &Holder::Running(b.name.clone()));
+            // Those already counted had their mounts read.
+            if !self.counted.contains(&(b.name.clone(), b.pid)) {
+                self.no_mounts_of(cache, &b.image);
+            }
         }
         hold
     }
@@ -182,6 +200,20 @@ impl InUse {
         }
     }
 
+    /// Somebody has `image`, and all it is built on, and its mounts do not say which copy of it.
+    fn no_mounts_of(&mut self, cache: &Path, image: &str) {
+        let mut next = (!image.is_empty()).then(|| image.to_string());
+        while let Some(at) = next.take() {
+            if !self
+                .not_seen
+                .insert(super::imagecache::cache_entry_for(cache, &at))
+            {
+                return;
+            }
+            next = super::images::base_of(cache, &at);
+        }
+    }
+
     /// Nothing at all has, or is about to have, an image of this cache.
     pub(crate) fn nobody(&self) -> bool {
         self.nothing_moves() && self.mounted.is_empty() && self.names.is_empty()
@@ -195,12 +227,23 @@ impl InUse {
     }
 
     /// Whether a container has, or a start or a build is about to mount, what was the directory `name`
-    /// (`<stem>` or `<stem>.diff`) before it was replaced. Only those that name that image count: with any
-    /// start counted, a computer where containers start all the time kept every replaced image.
-    pub(crate) fn may_have(&self, name: &str) -> bool {
+    /// (`<stem>` or `<stem>.diff`) until `aside_at` (ticks since boot), when it was replaced. Only those that
+    /// name that image count: with any start counted, a computer where containers start all the time kept
+    /// every replaced image.
+    ///
+    /// THE KERNEL NAMES THE PATH, and the new image is at the same one; the moment tells them apart. MEASURED
+    /// without it: a service started again after each of five `kern load` of its tag used the newest, and
+    /// `kern gc` kept the other five, 2 GB, for as long as it ran.
+    pub(crate) fn may_have(&self, name: &str, aside_at: Option<u64>) -> bool {
         let stem = name.strip_suffix(".diff").unwrap_or(name);
-        let named = self.names.get(stem);
-        self.nameless_start || self.has_mounted(name) || named.is_some_and(|h| !h.can_be_forced())
+        let here = self.mounted_since.get(name);
+        self.nameless_start
+            || self.not_seen.contains(stem)
+            || self.mounted_elsewhere.contains(name)
+            || match (here, aside_at) {
+                (Some(&began), Some(aside)) => began <= aside,
+                _ => self.has_mounted(name),
+            }
     }
 
     /// Whether the directory `name` of the cache (`<stem>`, `<stem>.diff` or a layer key) is mounted.
@@ -256,6 +299,39 @@ fn root_is_up(pid1: Option<i32>) -> bool {
             info.lines()
                 .any(|l| l.split(' ').nth(4) == Some("/") && l.contains(" - overlay "))
         })
+}
+
+/// What the containers `listed` have mounted of `cache`, by the mounts of each one's PID 1: every directory
+/// with the start of the oldest container that has it, and the images of those whose mounts name none.
+///
+/// The start is the SUPERVISOR'S, which is there before the mounts; 0, older than any copy, when it is not
+/// known.
+fn mounted_by<'a>(
+    cache: &Path,
+    listed: &'a [crate::registry::Instance],
+) -> (HashMap<String, u64>, Vec<&'a str>) {
+    let (mut since, mut not_read) = (HashMap::new(), Vec::new());
+    let cache = std::fs::canonicalize(cache).unwrap_or_else(|_| cache.to_path_buf());
+    for b in listed {
+        let mut found = HashSet::new();
+        if let Some(info) = b
+            .live_pid1()
+            .and_then(|p| std::fs::read_to_string(format!("/proc/{p}/mountinfo")).ok())
+        {
+            lowers_in(&info, &cache, &mut found);
+        }
+        if found.is_empty() && !b.image.is_empty() {
+            not_read.push(b.image.as_str());
+        }
+        let began = b.starttime.min(b.pid1_starttime);
+        for dir in found {
+            since
+                .entry(dir)
+                .and_modify(|s: &mut u64| *s = began.min(*s))
+                .or_insert(began);
+        }
+    }
+    (since, not_read)
 }
 
 /// The names of `cache`'s directories that are a lower of an overlay mounted anywhere this user can
@@ -398,6 +474,7 @@ mod tests {
             ..InUse::default()
         };
         used.needs(cache, "app:1", &Holder::Starting("web".into()));
+        used.no_mounts_of(cache, "app:1");
         used.needs(cache, "base:1", &Holder::Building);
         used.needs(cache, "db:1", &Holder::Kept("old".into()));
         assert!(matches!(used.holder(cache, "app:1"), Some(Holder::Starting(n)) if n == "web"));
@@ -411,11 +488,30 @@ mod tests {
         // What an image was before it was replaced waits for those that name it, not for every start.
         let entry = |r| super::super::imagecache::cache_entry_for(cache, r);
         assert!(
-            used.may_have(&entry("app:1")) && used.may_have(&format!("{}.diff", entry("app:1")))
+            used.may_have(&entry("app:1"), Some(1))
+                && used.may_have(&format!("{}.diff", entry("app:1")), Some(1))
         );
-        assert!(!used.may_have(&entry("free:1")) && !used.may_have(&entry("db:1")));
+        assert!(!used.may_have(&entry("free:1"), None) && !used.may_have(&entry("db:1"), None));
         used.nameless_start = true;
-        assert!(used.may_have(&entry("free:1")));
+        assert!(used.may_have(&entry("free:1"), Some(1)));
         assert!(InUse::default().nobody());
+    }
+
+    #[test]
+    fn a_replaced_copy_is_only_of_the_containers_that_began_before_it_was_moved() {
+        let mut used = InUse::default();
+        used.mounted.insert("app-1".into());
+        used.mounted_since.insert("app-1".into(), 500);
+        // Moved at 400: the container found the new one. In the same tick, later, or nobody knows: it may.
+        assert!(!used.may_have("app-1", Some(400)));
+        assert!(used.may_have("app-1", Some(500)) && used.may_have("app-1", Some(600)));
+        assert!(used.may_have("app-1", None));
+        // One of another runtime directory is not dated here.
+        used.mounted_elsewhere.insert("app-1".into());
+        assert!(used.may_have("app-1", Some(400)));
+        // A start of the runtime directory has not mounted yet, beside a container that has.
+        used.mounted_elsewhere.clear();
+        used.not_seen.insert("app-1".into());
+        assert!(used.may_have("app-1", Some(400)) && used.may_have("app-1.diff", Some(400)));
     }
 }

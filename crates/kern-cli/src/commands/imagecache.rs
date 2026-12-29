@@ -860,7 +860,11 @@ pub(crate) fn sweep_retired_images(cache: &std::path::Path, used: &InUse) -> usi
             // Skip a leftover whose creator process is still ALIVE: a `.pull-<pid>` may be an in-flight
             // concurrent `--pull always` writing its staging dir. A dead pid falls through to deletion;
             // pid reuse only delays cleanup, it never deletes early.
-            if used.may_have(stem) || kern_isolation::signal::alive(pid) {
+            if used.may_have(stem, aside_at(&name)) || kern_isolation::signal::alive(pid) {
+                // One an older kern, or a killed one, left without its moment has it from now on.
+                if name.contains(".old-") && aside_at(&name).is_none() {
+                    stamp_aside(&e.path());
+                }
                 continue;
             }
             if name.contains(".new-") {
@@ -880,7 +884,7 @@ pub(crate) fn sweep_retired_images(cache: &std::path::Path, used: &InUse) -> usi
 }
 
 /// What a process that was killed, or a replaced image, left in the cache: `(entry, pid)` of
-/// `<entry>.old-<pid>[.<n>]`, `<entry>.pull-<pid>`, `<file>.new-<pid>` ([`write_whole`]).
+/// `<entry>.old-<pid>[.<n>][.t<ticks>]`, `<entry>.pull-<pid>`, `<file>.new-<pid>` ([`write_whole`]).
 fn leftover(name: &str) -> Option<(&str, i32)> {
     let (entry, pid) = name
         .rsplit_once(".old-")
@@ -894,6 +898,54 @@ fn leftover(name: &str) -> Option<(&str, i32)> {
         })?;
     let pid = pid.split('.').next()?.parse().ok()?;
     (pid > 0).then_some((entry, pid))
+}
+
+/// Add to the name of `aside` the moment by which it was there, in the kernel's ticks since boot, as it
+/// dates a process: a container that began after it found the new image at the old path, and does not have
+/// this one. Read AFTER the move, and one name more: killed in between, the copy waits for all of them.
+fn stamp_aside(aside: &std::path::Path) -> std::path::PathBuf {
+    let mut to = aside.as_os_str().to_owned();
+    let Some(now) = ticks_since_boot() else {
+        return aside.to_path_buf();
+    };
+    to.push(format!(".t{now}"));
+    let to = std::path::PathBuf::from(to);
+    match std::fs::rename(aside, &to) {
+        Ok(()) => to,
+        Err(_) => aside.to_path_buf(),
+    }
+}
+
+/// The moment [`stamp_aside`] wrote.
+fn aside_at(name: &str) -> Option<u64> {
+    name.rsplit_once(".old-")?
+        .1
+        .rsplit_once(".t")?
+        .1
+        .parse()
+        .ok()
+}
+
+/// Now, in the unit and on the clock of a process's start time in `/proc/<pid>/stat`.
+fn ticks_since_boot() -> Option<u64> {
+    // SAFETY: a plain struct of integers, for which all zeros is a value.
+    let mut now: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: `now` is writable and outlives the call; `sysconf` has no preconditions.
+    let (rc, hz) = unsafe {
+        (
+            libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now),
+            libc::sysconf(libc::_SC_CLK_TCK),
+        )
+    };
+    let (secs, nanos) = (u64::try_from(now.tv_sec), u64::try_from(now.tv_nsec));
+    let (Ok(secs), Ok(nanos), Ok(hz)) = (secs, nanos, u64::try_from(hz)) else {
+        return None;
+    };
+    if rc != 0 || hz == 0 {
+        return None;
+    }
+    secs.checked_mul(hz)?
+        .checked_add(nanos.checked_mul(hz)? / 1_000_000_000)
 }
 
 /// A free `<at>.old-<pid>` for what is at `at`: one this pid made before may still be a container's root.
@@ -1558,9 +1610,12 @@ pub(crate) fn delete_aside(at: &std::path::Path, aside: &std::path::Path) {
     let (Some(cache), Some(name)) = (at.parent(), at.file_name()) else {
         return;
     };
-    let used = InUse::read(cache);
-    if !used.may_have(&name.to_string_lossy()) {
-        let _ = force_remove_dir_all(aside);
+    let aside = stamp_aside(aside);
+    let at = aside
+        .file_name()
+        .and_then(|n| aside_at(&n.to_string_lossy()));
+    if !InUse::read(cache).may_have(&name.to_string_lossy(), at) {
+        let _ = force_remove_dir_all(&aside);
     }
 }
 
@@ -2425,7 +2480,10 @@ pub(crate) fn pull_to_cache(
             // After the exchange, `staging` holds the retired image.
             let exchanged = exchange(&dir, &staging)?;
             if exchanged {
-                let _ = std::fs::rename(&staging, &retired); // old content aside for `kern gc`
+                // old content aside for `kern gc`
+                if std::fs::rename(&staging, &retired).is_ok() {
+                    stamp_aside(&retired);
+                }
             } else {
                 // RENAME_EXCHANGE unsupported (pre-3.15 kernel / a fs without it): fall back to the
                 // two-step rename. The residual window is two rename syscalls; the flock already
@@ -2441,6 +2499,7 @@ pub(crate) fn pull_to_cache(
                     }
                     return Err(Error::Oci(format!("cache swap (install): {e}")));
                 }
+                stamp_aside(&retired);
             }
         } else {
             std::fs::rename(&staging, &dir)
