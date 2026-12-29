@@ -3994,6 +3994,44 @@ fn compose_up_of_one_service_does_not_build_the_others() {
     );
 }
 
+/// A quota that most containers do not have is not shown as if it were in force.
+#[test]
+fn every_place_that_shows_a_volume_quota_says_when_it_is_a_limit() {
+    let dir = std::env::temp_dir().join(format!("kern-smoke-quota-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let k = |args: &[&str]| {
+        let out = kern()
+            .env("XDG_DATA_HOME", &dir)
+            .args(args)
+            .output()
+            .expect("run kern");
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let when = "is a limit only in a container in the foreground";
+    let free = k(&["volume", "create", "qfree"]);
+    let ls_free = k(&["volume", "ls"]);
+    let made = k(&["volume", "create", "qcap", "--size", "32m"]);
+    let edited = k(&["volume", "edit", "qcap", "--size", "64m"]);
+    let ls = k(&["volume", "ls"]);
+    let inspect = k(&["volume", "inspect", "qcap"]);
+    let json = k(&["volume", "ls", "--json"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(made.0, "qcap\n", "stdout is the name and nothing else");
+    assert!(made.1.contains(when), "create: {made:?}");
+    assert!(edited.1.contains(when), "edit: {edited:?}");
+    assert!(ls.0.contains(when), "ls: {ls:?}");
+    assert!(inspect.0.contains(when), "inspect: {inspect:?}");
+    assert!(!json.0.contains(when), "json: {json:?}");
+    assert!(
+        !free.1.contains(when) && !ls_free.0.contains(when),
+        "no quota, nothing to say: {free:?} {ls_free:?}"
+    );
+}
+
 /// The size of a built image is what the build added, and `6 B` for an image of 7 MB says so.
 #[test]
 fn the_size_of_a_built_image_says_it_is_what_the_build_added() {

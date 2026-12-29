@@ -698,7 +698,10 @@ pub fn run(args: &[String]) -> Result<(), Error> {
     // through verbatim, so this is the first place the subcommand is known.
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.first().map(String::as_str) {
-        Some("create" | "c") => create(&args[1..]).map(|name| println!("{name}")),
+        Some("create" | "c") => create(&args[1..]).map(|name| {
+            println!("{name}");
+            say_quota(size_limit(&name));
+        }),
         Some("ls" | "list") => {
             // `--format json` IS DOCKER'S SPELLING of what `--json` asks for here, and a script
             // ported across carries it. Mapped onto the one renderer; any other template is refused
@@ -1101,7 +1104,17 @@ fn edit_cmd(args: &[String]) -> Result<(), Error> {
     edit(orig, &new_name, final_size)?;
     let p = crate::ui::Palette::detect();
     println!("{}updated{} {new_name}", p.g, p.z);
+    if size_set {
+        say_quota(final_size);
+    }
     Ok(())
+}
+
+/// [`QUOTA_WHEN`] after a quota is set, on stderr: stdout is the volume's name, which scripts read.
+fn say_quota(size: Option<u64>) {
+    if size.is_some() {
+        eprintln!("kern: note: {QUOTA_WHEN}");
+    }
 }
 
 /// Parse a named-volume `-v` spec `name:/dest[:ro|:rw]` → (name, dest, read_only). The dest is an
@@ -1349,6 +1362,12 @@ fn list_json() -> Result<(), Error> {
     Ok(())
 }
 
+/// When a volume's size is a limit. Said wherever the number is shown or set: it was said only by the
+/// container that mounted the volume without it.
+pub(crate) const QUOTA_WHEN: &str =
+    "a volume's quota is a limit only in a container in the foreground, without -t, that root or \
+     the `disk` group starts";
+
 fn list() -> Result<(), Error> {
     let p = crate::ui::Palette::detect();
     // Same `meta.json`-sidecar detection, scrubbing and sort as the TUI - one scanner, `entries()`.
@@ -1360,6 +1379,7 @@ fn list() -> Result<(), Error> {
     // the width has to be known before the header prints.
     let vols: Vec<_> = entries();
     let nw = crate::ui::name_col_width(vols.iter().map(|v| v.name.as_str()), 28, 22);
+    let limited = vols.iter().any(|v| v.quota.is_some());
     println!(
         "{d}{:<nw$} {:>10} {:>10}{z}",
         "NAME",
@@ -1400,6 +1420,9 @@ fn list() -> Result<(), Error> {
             d = p.d,
             z = p.z
         );
+    }
+    if limited {
+        println!("{d}{QUOTA_WHEN}{z}", d = p.d, z = p.z);
     }
     Ok(())
 }
@@ -1501,10 +1524,10 @@ fn inspect(name: Option<&String>, json: bool) -> Result<(), Error> {
     row("path", &data.to_string_lossy());
     row("size", &human_bytes(dir_size(&data)));
     match size_limit(name) {
-        Some(n) => row(
-            "quota",
-            &format!("{} (ext4-loop when mounted as root)", human_bytes(n)),
-        ),
+        Some(n) => {
+            row("quota", &human_bytes(n));
+            println!("{}{QUOTA_WHEN}{}", p.d, p.z);
+        }
         // "unlimited", not "none". The table two functions up already refuses a bare `-` because it
         // "reads as unset/error", and `none` carries exactly that ambiguity: a reader cannot tell
         // "no ceiling" from "nothing allowed", which are opposite facts about the same volume. The

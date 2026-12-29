@@ -2462,7 +2462,12 @@ fn delete_profile(section: &str, name: &str) -> Result<(), String> {
 fn volume_detail(v: &crate::volume::VolInfo) -> String {
     let quota = v.quota.map_or_else(
         || "∞ (unlimited - grows until the disk is full)".to_string(),
-        human_bytes,
+        |n| {
+            format!(
+                "{} (a limit only in a foreground container of root)",
+                human_bytes(n)
+            )
+        },
     );
     // WHERE THE DATA IS, for one made with `--path` (or compose's `driver_opts` bind): the table of
     // `kern volume ls` says `at <dir>`, and this pane is where top answers the same question.
