@@ -1529,6 +1529,9 @@ fn decide_supervision(args: &BoxRunArgs) -> Result<Supervision, Error> {
              supervise the restarts (use -d and systemd or kern's supervisor takes over)",
         ));
     }
+    if systemd_supervises {
+        refuse_a_key_systemd_has_not(args.egress_secrets)?;
+    }
     Ok(Supervision {
         health_action,
         restart,
@@ -1537,6 +1540,47 @@ fn decide_supervision(args: &BoxRunArgs) -> Result<Supervision, Error> {
         managed,
         standalone_persistent,
     })
+}
+
+/// `--egress-secret env=NAME` of a box systemd starts: each start reads the key again, after a reboot too, from
+/// the environment of the user's systemd, and never from the shell this command was typed in. Without it the
+/// box was announced as started and then refused every second. The unit is not given the value: it is a file.
+pub(super) fn refuse_a_key_systemd_has_not(rules: &[String]) -> Result<(), Error> {
+    let named: Vec<String> = rules
+        .iter()
+        .filter_map(|raw| {
+            let rule = crate::egress::SecretSpec::parse(raw).ok()?;
+            rule.variable().map(str::to_string)
+        })
+        .collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    let has = kern_isolation::systemd_tool("systemctl")
+        .args(["--user", "show-environment"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    match a_variable_not_in(&named, &has) {
+        Some(name) => Err(Error::Cli(format!(
+            "--restart always with --egress-secret env={name}: the key would be missing at every restart. Put it in \
+             a file only you can read (chmod 600) and write file=/path/of/the/file in place of env={name}"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The first of `named` with no `NAME=` line in `environment`, what `systemctl show-environment` prints. PURE.
+pub(super) fn a_variable_not_in<'a>(named: &'a [String], environment: &[u8]) -> Option<&'a str> {
+    let set = |name: &str| {
+        environment.split(|b| *b == b'\n').any(|l| {
+            l.strip_prefix(name.as_bytes())
+                .is_some_and(|r| r.starts_with(b"="))
+        })
+    };
+    named.iter().map(String::as_str).find(|n| !set(n))
 }
 
 /// Who the box runs as: `--user` / compose `user:` when the caller gave one, otherwise the image's

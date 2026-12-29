@@ -119,6 +119,14 @@ fn is_token(s: &str) -> bool {
 }
 
 impl SecretSpec {
+    /// The variable the key is read from, for a rule written `env=`.
+    pub fn variable(&self) -> Option<&str> {
+        match &self.source {
+            Source::Env(name) => Some(name),
+            Source::File(_) => None,
+        }
+    }
+
     /// `host=H,header=N,env=VAR|file=PATH[,scheme=S]`. Every key once; nothing else.
     pub fn parse(spec: &str) -> Result<Self, String> {
         let bad = |why: &str| format!("--egress-secret '{spec}': {why} ({USAGE})");

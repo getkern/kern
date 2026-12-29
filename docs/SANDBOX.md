@@ -161,6 +161,9 @@ The box calls `http://` with no key; the proxy adds the header and sends the req
 the key, the box sees `[kern-secret]` in its place, unless the site sends it back in pieces or changed. `file=/path` reads
 the key from a file. One rule per exact host; chunked uploads and WebSockets to that host are refused.
 
+With `--restart always` use `file=`: such a box comes back after a reboot, when your shell's variables are gone, and kern
+refuses `env=` unless your systemd has the variable. Make the file readable by you alone: `chmod 600 /path`.
+
 ## Kern Browser
 
 A browser in a box, for you and for the AI you choose. Two ways to use it:

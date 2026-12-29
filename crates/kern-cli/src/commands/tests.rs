@@ -9622,3 +9622,31 @@ fn a_process_in_a_box_unit_reads_as_inside_it() {
     ));
     assert!(!crate::commands::cgroup_text_names_unit("", unit));
 }
+
+/// A box systemd starts reads its key from the environment of the user's systemd: a name that is only the
+/// beginning, or the value, of another variable is not that variable.
+#[test]
+fn a_key_systemd_does_not_have_is_named() {
+    let named = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let env = b"HOME=/h\nAPI_KEY_OLD=1\nX=API_KEY=2\nTOKEN=\n";
+    assert_eq!(
+        super::start::a_variable_not_in(&named(&["TOKEN", "HOME"]), env),
+        None
+    );
+    assert_eq!(
+        super::start::a_variable_not_in(&named(&["HOME", "API_KEY"]), env),
+        Some("API_KEY")
+    );
+    assert_eq!(
+        super::start::a_variable_not_in(&named(&["API_KEY"]), b""),
+        Some("API_KEY")
+    );
+    assert!(super::start::refuse_a_key_systemd_has_not(&named(&[
+        "host=example.com,header=X-Key,file=/k"
+    ]))
+    .is_ok());
+    let why = super::start::refuse_a_key_systemd_has_not(&named(&[
+        "host=example.com,header=X-Key,env=KERN_NO_SUCH_KEY",
+    ]));
+    assert!(why.is_err_and(|e| e.to_string().contains("env=KERN_NO_SUCH_KEY")));
+}
