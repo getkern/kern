@@ -3,7 +3,8 @@
 kern **0.63.8** and Docker **29.1.3** on the same machine, 2026-12-28. Run them on yours:
 
 ```sh
-./bench.sh --against docker
+./bench.sh --quick --against docker    # start, exec and a published port, about a minute
+./bench.sh --against docker            # everything, about 15 minutes
 ```
 
 Every number is a median, in bold where one is clearly better; the script also prints the 99% and the worst round. kern and Docker take turns, with the
@@ -75,9 +76,9 @@ out: 153 against 126 Gbit/s), and kern with one going out (103 against 86).
 
 ## Where Docker does better
 
-- **Memory of idle containers**: 50 of them take 538 MB with kern and 278 MB with Docker, its daemon not counted. Each
-  kern box has a process that looks after it and one for its network. With nothing running, kern
-  holds about 30 MB for the two networks it keeps ready, from the first container on, and Docker 128 MB.
+- **Memory of idle containers**: 50 of them took 540 to 620 MB with kern and 280 to 440 MB with Docker in three runs, its
+  daemon not counted. Each kern box has a process that looks after it and one for its network. With nothing running, kern holds
+  about 30 MB for the two networks it keeps ready, from the first container on, and Docker 128 MB.
 - **Many connections out of a container, and short messages at the machine's own address**: Docker, as root, has the
   kernel pass the data on. kern needs no root, so a small process of its own does it.
 
@@ -85,16 +86,17 @@ out: 153 against 126 Gbit/s), and kern with one going out (103 against 86).
 
 |  | 0.63.7 | 0.63.8 | unit |
 |---|---:|---:|---|
-| published port, in | 29.2 | **69.5** | Gbit/s |
-| published port, out | 25.4 | **67.9** | Gbit/s |
-| published port, in, 10 containers running, 4 slow cores | 14.9 | **58.0** | Gbit/s |
-| published port, out, 10 containers running, 4 slow cores | 15.6 | **57.6** | Gbit/s |
+| published port, in | 27.3 | **101** | Gbit/s |
+| published port, out | 26.5 | **101** | Gbit/s |
+| published port, in, 10 containers running | 27.1 | **100** | Gbit/s |
+| published port, out, 10 containers running | 26.4 | **102** | Gbit/s |
 | 8 uploads at once, host with BBR, 4 fast cores | 37.4 | **56.6** | Gbit/s |
 | one 200 MB upload, host with BBR, 2 busy cores, longest | 107 | **2.5** | s |
 | the same upload, the typical one | **0.08** | 0.48 | s |
 
-One connection where not said. The two versions ran in the same session, without choosing the cores where not said, so
-compare inside a row and not with the tables above. With 10 containers and the cores not chosen, 0.63.8 is about 2.5 times faster.
+The port rows are `./bench.sh --only port --kern PATH`, one connection at `127.0.0.1`, two runs of each version on the same
+four fast cores. The cores decide much of the number: on this machine's slow ones, kern, Docker and no container at all
+move 56 to 60 Gbit/s. The upload rows come from a test of their own.
 
 ## Other runtimes
 

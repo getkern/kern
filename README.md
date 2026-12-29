@@ -302,7 +302,7 @@ What maps, what does not, and where the differences bite: [docs/DOCKER-COMPAT.md
 | Memory, nothing running | **30 MB** | 128 MB | two networks kept ready |
 | Root to run containers | **no** | yes, unless set up rootless | |
 
-Measure it on your machine: `./bench.sh --against docker`
+Measure it on your machine: `./bench.sh --quick --against docker`, about a minute. Without `--quick` it measures everything.
 
 <sub>kern 0.63.8 and Docker 29.1.3 on the same machine (i7-14700KF, Ubuntu 24.04, 2026-12-28): medians, ratios rounded
 down, Docker with `docker run --rm`, the image already local. When the image is not in memory and no network is ready, a start takes about 12 ms; a
