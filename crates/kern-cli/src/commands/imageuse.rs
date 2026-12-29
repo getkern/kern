@@ -20,6 +20,8 @@ pub(crate) struct InUse {
     /// Starts and builds on their way.
     starting: bool,
     building: bool,
+    /// One of those starts did not say its image, as an older kern's does not.
+    nameless_start: bool,
     /// The cache's directories (an image's, or `L/<key>`) under a live overlay mount.
     mounted: HashSet<String>,
     /// Those of them a container this registry does not list has mounted.
@@ -98,6 +100,7 @@ impl InUse {
         let mut used = InUse {
             starting: on_the_way.iter().any(|(n, _)| !is_build(n)),
             building: on_the_way.iter().any(|(n, _)| is_build(n)),
+            nameless_start: on_the_way.iter().any(|(n, i)| !is_build(n) && i.is_empty()),
             mounted,
             mounted_elsewhere,
             unseen,
@@ -107,7 +110,12 @@ impl InUse {
         for b in &boxes {
             used.needs(cache, &b.image, &Holder::Running(b.name.clone()));
         }
+        // Not the build or pull that asks: it has mounted what it had to.
+        let mine = std::process::id().to_string();
         for (n, images) in &on_the_way {
+            if is_build(n) && n.trim_start_matches(|c: char| !c.is_ascii_digit()) == mine {
+                continue;
+            }
             let who = if is_build(n) {
                 Holder::Building
             } else {
@@ -186,9 +194,13 @@ impl InUse {
         !self.starting && !self.building && !self.unseen
     }
 
-    /// [`InUse::nothing_moves`] but for builds: they mount an image by the name it has at each step.
-    pub(crate) fn only_builds_move(&self) -> bool {
-        !self.starting && !self.unseen
+    /// Whether a container has, or a start or a build is about to mount, what was the directory `name`
+    /// (`<stem>` or `<stem>.diff`) before it was replaced. Only those that name that image count: with any
+    /// start counted, a computer where containers start all the time kept every replaced image.
+    pub(crate) fn may_have(&self, name: &str) -> bool {
+        let stem = name.strip_suffix(".diff").unwrap_or(name);
+        let named = self.names.get(stem);
+        self.nameless_start || self.has_mounted(name) || named.is_some_and(|h| !h.can_be_forced())
     }
 
     /// Whether the directory `name` of the cache (`<stem>`, `<stem>.diff` or a layer key) is mounted.
@@ -396,6 +408,14 @@ mod tests {
         assert!(matches!(used.holder(cache, "db:1"), Some(h) if h.can_be_forced()));
         assert!(used.holder(cache, "free:1").is_none());
         assert!(!used.nothing_moves() && !used.nobody());
+        // What an image was before it was replaced waits for those that name it, not for every start.
+        let entry = |r| super::super::imagecache::cache_entry_for(cache, r);
+        assert!(
+            used.may_have(&entry("app:1")) && used.may_have(&format!("{}.diff", entry("app:1")))
+        );
+        assert!(!used.may_have(&entry("free:1")) && !used.may_have(&entry("db:1")));
+        used.nameless_start = true;
+        assert!(used.may_have(&entry("free:1")));
         assert!(InUse::default().nobody());
     }
 }

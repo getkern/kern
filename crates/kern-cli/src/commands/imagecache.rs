@@ -849,9 +849,6 @@ pub(crate) fn resolve_user(spec: &str, accounts: &Accounts) -> Option<(u32, u32)
 /// A retired copy is a container's root for as long as that container has it mounted, whichever
 /// runtime directory it is of, and the kernel is asked (see `imageuse`).
 pub(crate) fn sweep_retired_images(cache: &std::path::Path, used: &InUse) -> usize {
-    if !used.nothing_moves() {
-        return 0; // a start may be about to mount one
-    }
     let mut n = 0usize;
     if let Ok(rd) = std::fs::read_dir(cache) {
         for e in rd.flatten() {
@@ -863,7 +860,7 @@ pub(crate) fn sweep_retired_images(cache: &std::path::Path, used: &InUse) -> usi
             // Skip a leftover whose creator process is still ALIVE: a `.pull-<pid>` may be an in-flight
             // concurrent `--pull always` writing its staging dir. A dead pid falls through to deletion;
             // pid reuse only delays cleanup, it never deletes early.
-            if used.has_mounted(stem) || kern_isolation::signal::alive(pid) {
+            if used.may_have(stem) || kern_isolation::signal::alive(pid) {
                 continue;
             }
             if name.contains(".new-") {
@@ -1562,8 +1559,7 @@ pub(crate) fn delete_aside(at: &std::path::Path, aside: &std::path::Path) {
         return;
     };
     let used = InUse::read(cache);
-    // This process's own build claim is on its way too, and mounts nothing by this name.
-    if used.only_builds_move() && !used.has_mounted(&name.to_string_lossy()) {
+    if !used.may_have(&name.to_string_lossy()) {
         let _ = force_remove_dir_all(aside);
     }
 }
