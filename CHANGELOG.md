@@ -88,6 +88,8 @@ boxes are kept.
   names the settings file in effect, and a container that is not running is looked for with `kern ps -a`.
 - **`kern ps`** says why some running containers are not in its list, `kern build prune` how many builds are left, and
   `kern sandbox stats` no longer shows a time for no runs.
+- **`kern top`**: image, build and volume names are whole when they fit, and end in `…` when they do not; a path keeps its
+  end; the column titles stand over their columns; the Overview counts containers and sandboxes apart.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
 - **Windows: an update that could not finish erased the images, containers and volumes.** One download that failed was

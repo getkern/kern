@@ -5200,7 +5200,7 @@ fn where_lines(p: &Palette) -> Vec<String> {
                 .unwrap_or_default();
             let origin = if set { "set" } else { "default" };
             let name = key.trim_end_matches("_dir");
-            let short: String = path.chars().take(40).collect();
+            let short = trunc_path(&path, 40);
             format!("{c}{name:<8}{z} {short:<40} {d}{free:>12}  {origin} · {what}{z}")
         })
         .collect()
@@ -5223,7 +5223,7 @@ fn where_summary(p: &Palette) -> Vec<String> {
             .and_then(|a| crate::commands::fs_usage(&a.to_string_lossy()))
             .map(|(u, t)| format!(" {d}({} free){z}", human_bytes(t.saturating_sub(u))))
             .unwrap_or_default();
-        format!("{c}{}{z}{free}", trunc(&path, 44))
+        format!("{c}{}{z}{free}", trunc_path(&path, 44))
     };
     let first = format!("data {}", place("data_dir"));
     let mut more = Vec::new();
@@ -5271,7 +5271,7 @@ fn data_pane(p: &Palette, key: &str, choices: &[DataChoice], sel: usize, width: 
     // Cut the TEXT, before colour is added: cutting a coloured line counts the escape codes as
     // columns and drops the newline with them, which glued the next row onto this one.
     let room = width.saturating_sub(8).max(20);
-    let cut = |t: &str| -> String { crate::ui::scrub(t).chars().take(room).collect() };
+    let cut = |t: &str| -> String { trunc(&crate::ui::scrub(t), room) };
     for (i, ch) in choices.iter().enumerate() {
         let (mark, col) = sel_marker(p, i == sel);
         let mut now = if ch.path.is_none() {
@@ -5284,7 +5284,7 @@ fn data_pane(p: &Palette, key: &str, choices: &[DataChoice], sel: usize, width: 
         } else if ch.elsewhere_here.is_some() {
             now.push_str(&format!("  {g}● here{z}"));
         }
-        let shown: String = cut(&ch.shown).chars().take(36).collect();
+        let shown = trunc_path(&crate::ui::scrub(&ch.shown), 36);
         s.push_str(&format!(
             "{mark}{col}{shown:<36}{z} {d}{:<6} {:>7} free of {:<7}{z}{now}\n",
             cut(&ch.fstype),
@@ -5940,8 +5940,9 @@ fn storage_table(
     s.push_str(&format!(
         "\n  {d}named volumes, persistent and shared: {z}{c}kern run -v NAME:/data …{z}\n\n"
     ));
+    let nw = name_width(vols.iter().map(|v| v.name.as_str()), 24, 48);
     s.push_str(&format!(
-        "  {b}{:<24}  {:>10}  {:>10}{z}\n",
+        "    {b}{:<nw$}  {:>10}  {:<10}{z}\n",
         "VOLUME", "SIZE", "QUOTA"
     ));
     if vols.is_empty() {
@@ -5971,11 +5972,11 @@ fn storage_table(
         let at = v
             .device
             .as_ref()
-            .map(|dv| format!("  {d}at {}{z}", trunc(&tilde(dv), 40)))
+            .map(|dv| format!("  {d}at {}{z}", trunc_path(&tilde(dv), 40)))
             .unwrap_or_default();
         s.push_str(&format!(
-            "  {lead}{col}{:<24}{z}  {:>10}  {}{at}\n",
-            trunc(&v.name, 24),
+            "  {lead}{col}{:<nw$}{z}  {:>10}  {}{at}\n",
+            trunc(&v.name, nw),
             v.size.map_or_else(|| "-".to_string(), human_bytes),
             quota_cell
         ));
@@ -6031,7 +6032,7 @@ fn alerts(p: &Palette, host: &HostStats) -> String {
         let c = fill_colour(p, logs);
         out.push_str(&format!(
             "  {c}Logs {logs} % full{z} ({}). To make room: {c}kern prune{z}\n",
-            trunc(dir, 30)
+            trunc_path(dir, 30)
         ));
     }
     if out.is_empty() {
@@ -6297,7 +6298,19 @@ fn overview(p: &Palette, rows: &[Row], host: &HostStats) -> String {
     // A store close to full is said before anything else on the screen that is not the host.
     s.push_str(&alerts(p, host));
     s.push_str(&format!("\n  {b}CONTAINERS{z}\n"));
-    s.push_str(&row("Running", format!("{}", rows.len())));
+    // The header and the tab count containers and sandboxes apart; the sums below are of both.
+    let sandboxes = live_sandboxes(rows).len();
+    let running = rows.len().saturating_sub(sandboxes);
+    s.push_str(&row(
+        "Running",
+        match sandboxes {
+            0 => running.to_string(),
+            n => format!(
+                "{running}   {d}and {n} sandbox{}{z}",
+                if n == 1 { "" } else { "es" }
+            ),
+        },
+    ));
     s.push_str(&row("Memory", human_bytes(total_mem)));
     s.push_str(&row("CPU", format!("{total_cpu:.1} %")));
     s.push_str(&row("Tasks", format!("{total_tasks}")));
@@ -6440,10 +6453,19 @@ fn images_table(
     sel: usize,
 ) -> String {
     let (b, c, d, y, z) = (p.b, p.c, p.d, p.y, p.z);
-    let cut = |s: &str, n: usize| -> String { s.chars().take(n).collect() };
     let mut s = format!("\n  {d}cached images - {z}{c}kern pull <image>{z}{d} · name order{z}\n\n");
+    let split = |name: &str| -> (String, String) {
+        // The ref is untrusted `.ok` content: escapes go before it is measured or drawn.
+        let name = crate::ui::scrub(name);
+        match name.rsplit_once(':') {
+            Some((r, t)) if !t.contains('/') => (r.to_string(), t.to_string()),
+            _ => (name.clone(), "latest".to_string()),
+        }
+    };
+    let repos: Vec<String> = images.iter().map(|i| split(&i.name).0).collect();
+    let nw = name_width(repos.iter().map(String::as_str), 24, 36);
     s.push_str(&format!(
-        "  {b}{:<24} {:<14} {:>9}  PULLED{z}\n",
+        "    {b}{:<nw$} {:<14} {:>9}  PULLED{z}\n",
         "REPOSITORY", "TAG", "SIZE"
     ));
     if images.is_empty() {
@@ -6460,21 +6482,17 @@ fn images_table(
         .map(|(k, v)| (k + wstart, v))
     {
         let (lead, col) = sel_marker(p, i == sel);
-        let (repo, tag) = match img.name.rsplit_once(':') {
-            Some((r, t)) if !t.contains('/') => (r, t),
-            _ => (img.name.as_str(), "latest"),
-        };
-        // A dangling image (layers gone) shows `dangling` in yellow, never a misleading `0 B`. The ref is
-        // untrusted `.ok` content - scrub escapes before the raw alt-screen (as image_detail / the CLI do).
+        let (repo, tag) = split(&img.name);
+        // A dangling image (layers gone) shows `dangling` in yellow, never a misleading `0 B`.
         let size = if img.dangling {
             format!("{y}{:>9}{z}", "dangling")
         } else {
             format!("{:>9}", human_bytes(img.size))
         };
         s.push_str(&format!(
-            "  {lead}{col}{:<24}{z} {d}{:<14}{z} {size}  {d}{}{z}\n",
-            cut(&crate::ui::scrub(repo), 24),
-            cut(&crate::ui::scrub(tag), 14),
+            "  {lead}{col}{:<nw$}{z} {d}{:<14}{z} {size}  {d}{}{z}\n",
+            trunc(&repo, nw),
+            trunc(&tag, 14),
             fmt_uptime(now.saturating_sub(img.pulled)),
         ));
     }
@@ -6498,13 +6516,13 @@ fn builds_table(
     sel: usize,
 ) -> String {
     let (b, c, d, g, y, r, z) = (p.b, p.c, p.d, p.g, p.y, p.r, p.z);
-    let cut = |s: &str, n: usize| -> String { s.chars().take(n).collect() };
+    let nw = name_width(builds.iter().map(|b| b.tag.as_str()), 10, 16);
     let mut s = String::new();
     s.push_str(&format!(
         "\n  {d}build history - {z}{c}kern build -t NAME .{z}{d} · newest first{z}\n\n"
     ));
     s.push_str(&format!(
-        "  {b}{:<18} {:<16} {:<11} {:>8} {:>9}  CREATED{z}\n",
+        "    {b}{:<18} {:<nw$} {:<11} {:>8} {:>9}  CREATED{z}\n",
         "ID", "TAG", "STATUS", "TIME", "SIZE"
     ));
     if builds.is_empty() {
@@ -6533,9 +6551,9 @@ fn builds_table(
             format!("{:.1}s", bd.duration_ms as f64 / 1000.0)
         };
         s.push_str(&format!(
-            "  {lead}{col}{:<18}{z} {:<16} {sc}{:<11}{z} {:>8} {:>9}  {d}{}{z}\n",
-            cut(&bd.id, 18),
-            cut(&bd.tag, 16),
+            "  {lead}{col}{:<18}{z} {:<nw$} {sc}{:<11}{z} {:>8} {:>9}  {d}{}{z}\n",
+            trunc(&bd.id, 18),
+            trunc(&bd.tag, nw),
             label,
             dur,
             human_bytes(bd.size),
@@ -6832,12 +6850,36 @@ fn pct(v: f64) -> f64 {
 }
 
 /// Truncate to `max` chars (char-safe).
+/// `s` in at most `max` columns, with a `…` for its last one when it is cut: a name cut without a
+/// sign reads as another name.
 fn trunc(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {
-        s.chars().take(max).collect()
+        let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
+        t.push('…');
+        t
     }
+}
+
+/// [`trunc`] for a path, which is told apart by its END.
+fn trunc_path(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        s.to_string()
+    } else {
+        let tail: String = s.chars().skip(n - max.saturating_sub(1)).collect();
+        format!("…{tail}")
+    }
+}
+
+/// The width of a name column: the longest of `names`, from `floor` up to `ceil`.
+fn name_width<'a>(names: impl Iterator<Item = &'a str>, floor: usize, ceil: usize) -> usize {
+    names
+        .map(|n| n.chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp(floor, ceil)
 }
 
 #[cfg(test)]
@@ -8204,6 +8246,55 @@ mod tests {
             "the names-only bar must fit 65 columns: {} columns, {bar:?}",
             visible.chars().count()
         );
+    }
+
+    /// A name is whole, or its cut shows; a header stands over its column; and the Overview counts
+    /// containers as the header and the tab do, sandboxes apart.
+    #[test]
+    fn a_name_is_whole_or_marked_and_a_header_is_over_its_column() {
+        let _g = crate::env_guard();
+        let image = |name: &str| crate::commands::ImageEntry {
+            name: name.into(),
+            size: 1,
+            pulled: 0,
+            dangling: false,
+            platform: None,
+            stem: String::new(),
+        };
+        let long = format!("reg.example/{}", "r".repeat(60));
+        let out = images_table(
+            &plain(),
+            &[
+                image("ghcr.io/getkern/kern-sandbox:1"),
+                image(&format!("{long}:1")),
+            ],
+            10,
+            0,
+        );
+        assert!(out.contains("ghcr.io/getkern/kern-sandbox "), "{out}");
+        assert!(out.contains("rrr… ") && !out.contains(&long), "{out}");
+        let at = |out: &str, word: &str| -> usize {
+            out.lines()
+                .find_map(|l| l.find(word).map(|i| l[..i].chars().count()))
+                .unwrap_or_else(|| panic!("no {word}: {out}"))
+        };
+        assert_eq!(at(&out, "REPOSITORY"), at(&out, "ghcr.io"), "{out}");
+        assert_eq!(at(&out, "TAG"), at(&out, "1   "), "{out}");
+        let name = "a-volume-with-a-really-long-name-for-a-customer";
+        let vol = |name: String| crate::volume::VolInfo {
+            raw: name.clone(),
+            name,
+            size: Some(0),
+            quota: None,
+            device: None,
+        };
+        let out = storage_table(&plain(), &[vol(name.into()), vol("v".repeat(70))], 20, 0);
+        assert!(out.contains(&format!("{name} ")), "{out}");
+        assert!(out.contains("vvv… "), "{out}");
+        assert_eq!(at(&out, "VOLUME"), at(&out, name), "{out}");
+        let rows = [row("web", false), row("clisbx-dev", false)];
+        let out = overview(&plain(), &rows, &HostStats::default());
+        assert!(out.contains("1   and 1 sandbox"), "{out}");
     }
 
     #[test]
