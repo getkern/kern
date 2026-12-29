@@ -3194,6 +3194,28 @@ pub(crate) fn write_flat_key(tag: &str, key: &str) {
     );
 }
 
+/// What this computer has now under the name `image`: a `--build-context` by its files, an image by its layers, one that has none
+/// by its directory, which is another each time it is built or pulled. Empty when it is not here yet.
+fn image_now(image: &str) -> String {
+    use super::buildmounts::NamedContext;
+    match super::buildmounts::named_context(image) {
+        Some(NamedContext::Dir(d)) => content_hash(&d, &d, None),
+        Some(NamedContext::Image(i)) => layers_now(&i),
+        None => layers_now(image),
+    }
+}
+
+fn layers_now(image: &str) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let (cache, safe) = (cache_dir(), sanitize_ref(image));
+    if let Ok(layers) = std::fs::read_to_string(cache.join(format!("{safe}.layers"))) {
+        return layers;
+    }
+    std::fs::symlink_metadata(cache.join(&safe)).map_or(String::new(), |m| {
+        format!("{}.{}.{}", m.ino(), m.ctime(), m.ctime_nsec())
+    })
+}
+
 /// A content-addressed key for a FLAT-built image: an opaque `domain` tag (the resolved base lower for
 /// a single-stage flat build, a constant like `"multistage"` for the whole-build multi-stage key -
 /// which domain-separates the two on the same tag) + EVERY instruction (derived `Debug`
@@ -3215,7 +3237,37 @@ pub(crate) fn flat_image_key(
 ) -> String {
     use crate::dockerfile::Instr;
     let mut acc = format!("{domain}\0{instrs:?}");
+    // THE IMAGES IT STARTS FROM OR COPIES FROM, as they are now: a base built again under its name made no difference.
+    let mut stages: Vec<Option<String>> = Vec::new();
     for instr in instrs {
+        let image = |name: &str, at: usize| match crate::dockerfile::resolve_from(name, &stages, at)
+        {
+            None => format!("\0{}", image_now(name)),
+            Some(_) => String::new(),
+        };
+        match instr {
+            Instr::From { image: i, as_name } => {
+                acc.push_str(&image(i, stages.len()));
+                stages.push(as_name.clone());
+            }
+            Instr::Copy {
+                from: Some(crate::dockerfile::CopyFrom::Image(i)),
+                ..
+            } => acc.push_str(&image(i, 0)),
+            Instr::RunMounts(mounts) => {
+                for m in mounts {
+                    match &m.from {
+                        Some(i) => acc.push_str(&image(i, stages.len().saturating_sub(1))),
+                        None if matches!(m.kind, crate::dockerfile::MountKind::Bind) => {
+                            let from = super::rootfs::context_path(ctx, &m.source);
+                            acc.push_str(&content_hash(&from, ctx_root, ig));
+                        }
+                        None => {}
+                    }
+                }
+            }
+            _ => {}
+        }
         // A COPY whose files are on this computer: their BYTES aren't in `Debug`; fold their content
         // hash in so an edit to a copied file busts the key. A stage or an image is told by its own.
         let Instr::Copy {

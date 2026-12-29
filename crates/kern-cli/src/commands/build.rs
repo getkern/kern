@@ -1138,7 +1138,7 @@ fn build_multi_stage(
     // exactly this build, skip it entirely. Content-addressed → any change to any stage / file / FROM
     // rebuilds; never serves a stale image. Only hits when the final image is FLAT (`<safe>` dir); a
     // LAYERED final stage already caches per-layer, and the `is_dir` guard means a stale `.flatkey`
-    // there can't false-hit. (Base-image *tag mutation* isn't detected - same as Docker's own build.)
+    // there can't false-hit. A base that is another image now under the same name is seen (`image_now`).
     let ms_ig = crate::dockerignore::DockerIgnore::load(ctx);
     let ms_ctx_root = std::fs::canonicalize(ctx).unwrap_or_else(|_| ctx.to_path_buf());
     // `2`: under the key without it, what a stage gave could be the context's, another stage's or nothing (`prepare_stage`).

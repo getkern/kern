@@ -155,6 +155,7 @@ pub use real::BOX_ADDR;
 /// Exported so the launcher and the box agree on one symbol instead of two literals.
 pub use real::READY_PREPARED;
 pub use real::{abandon_id_mapped_userns_early, prepare_id_mapped_userns_early};
+pub use real::{as_box_root, is_box_root};
 /// Run a program as uid 0 of a user namespace with kern's subordinate id range (`kern unshare`).
 pub use real::{exec_in_id_mapped_userns, MappedExit};
 pub use real::{hot_attach_bridge, hot_detach_bridge};

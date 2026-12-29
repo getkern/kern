@@ -5633,7 +5633,8 @@ fn copy_root_from_stage_chain(chain: &[String], target: &std::path::Path) -> Res
         .ok_or_else(|| Error::Build("COPY --from: the source has no layer".into()))?;
     let root = std::fs::canonicalize(first)
         .map_err(|e| Error::Build(format!("COPY --from source rootfs '{first}': {e}")))?;
-    if !rootfs::take_from_layer(&root.join("."), target) {
+    let copy = || rootfs::take_from_layer(&root.join("."), target);
+    if !copy() && !matches!(kern_isolation::as_box_root(|| i32::from(!copy())), Ok(0)) {
         return Err(Error::Build("COPY --from could not copy '/'".into()));
     }
     Ok(())
@@ -5694,7 +5695,25 @@ fn take_from_stage_chain(
     }
     // Exactly one layer: it IS its own merged rootfs (no cross-layer opaque to honour). Copy directly
     // through the shared single-rootfs confine helper (canonicalize + `starts_with`, `cp -a` no-follow).
-    copy_from_stage_rootfs(std::path::Path::new(&chain[0]), src_rel, dest).map_err(named)
+    let copy = || copy_from_stage_rootfs(std::path::Path::new(&chain[0]), src_rel, dest);
+    let first = match copy() {
+        Err(Error::Build(m)) if m != rootfs::COPY_FROM_MISSING => Error::Build(m),
+        done => return done.map_err(named),
+    };
+    // A directory there is private to another user of the image: again as root of the subordinate ids, from nothing.
+    if let Some(name) = std::path::Path::new(src_rel).file_name() {
+        let part = dest.join(name);
+        let _ = std::fs::remove_dir_all(&part).or_else(|_| std::fs::remove_file(&part));
+    }
+    match kern_isolation::as_box_root(|| match copy() {
+        Ok(()) => 0,
+        Err(Error::Build(m)) if m == rootfs::COPY_FROM_MISSING => 2,
+        Err(_) => 1,
+    }) {
+        Ok(0) => Ok(()),
+        Ok(2) => Err(missing()),
+        _ => Err(first),
+    }
 }
 
 /// Copy `src_rel` OUT of a single source rootfs `src_rootfs` into `dest`, confined to it (canonicalize +

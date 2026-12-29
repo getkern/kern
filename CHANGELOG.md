@@ -57,6 +57,8 @@ Three things to know:
   folder of a stage. Before, kern said `cached` and kept the old files. A date alone still changes nothing.
 - **`COPY --from` keeps the owner of the files**, links give the file they lead to, and a copy into a folder leaves the
   folder's owner and mode as they are. A copy into a private home of another user no longer fails.
+- **Builds without layers** (`KERN_BUILD_FLAT=1`, or a system that has none for a normal user) see that the base image or a
+  file of `RUN --mount` changed.
 - **`COPY <<EOF` replaces variables** and keeps the last newline. Put the word in quotes to keep the text as it is.
 - **A tag built again without layers is whole.** With `KERN_BUILD_FLAT=1`, or on a system that has no layers for a normal
   user, building a tag again failed when its image had a private directory of another user, and the old image lost files.

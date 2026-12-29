@@ -165,7 +165,8 @@ def one(name):
     bad = []
     try:
         again, holds, anew = tried(KERN, name)
-        if again != CASES[name][2]:
+        # Without layers there is only the whole image to take from the cache.
+        if again != CASES[name][2] and not (again and name == "stage-same" and os.environ.get("FLAT")):
             bad.append("the step was made again" if again else "THE STEP WAS TAKEN FROM THE CACHE")
         if holds != anew:
             bad.append(f"the image is not that of a build with no cache:\n{holds}---\n{anew}")

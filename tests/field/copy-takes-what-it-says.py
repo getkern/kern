@@ -70,7 +70,7 @@ CASES |= {
     "name-later": ("", FROM + "COPY src/deep/x /o/\n", None, ["/o/x"], ["/o/y"]),
     "owner-kept": ("", OWNED + FROM + "COPY --from=o /h /o/h\nCOPY --from=o /h/f /h/l /h/s /o/\nCOPY --from=o --chmod=700 /h/in /o/m\nCOPY --from=o --exclude=x /h /o/e\n", None, ["/o/h/in/x", "/o/f"], []),
     "owner-parents": ("", OWNED + FROM + "COPY --from=o --parents /h/in/x /o/\n", None, ["/o/h/in/x"], []),
-    "owner-of-home": ("", FROM + "RUN mkdir -p /o/home && chown 5:6 /o/home && chmod 750 /o/home\nCOPY src /o/home\nCOPY conf /o/home/new/\nCOPY app /o/home/\nCOPY --chown=7:8 x /o/home/two/er/x\nCOPY --chown=7:8 src /o/home/c/d\nCOPY --chown=7:8 conf /o/home\n", None, ["/o/home/a.go"], []),
+    "owner-of-home": ("", FROM + "RUN mkdir -p /o/home && chown 5:6 /o/home && chmod 750 /o/home\nCOPY src /o/home\nCOPY conf /o/home/new/\nCOPY app /o/home/\nCOPY --chown=7:8 x /o/home/two/er/x\nCOPY --chown=7:8 x /o/home/deep/er/z\nCOPY --chown=7:8 src /o/home/c/d\nCOPY --chown=7:8 conf /o/home\n", None, ["/o/home/a.go"], []),
     "owner-private": ("", OWNED + FROM + "COPY --from=o /h/f /h/in /h/s /o/\nCOPY --from=o --chown=7 /h/in /o/c\n", None, ["/o/f", "/o/x", "/o/s"], []),
     "link-named": ("", FROM + "COPY al /o/\nCOPY al /o/as\nCOPY dist/../al x /o/two/\n", None, ["/o/al", "/o/as", "/o/two/al"], []),
     "owner-run-as": ("", OWNED + FROM + "COPY --from=o /h /o\nUSER 5:6\nRUN echo more >>/o/f && touch /o/in/new\n", None, ["/o/in/new"], []),

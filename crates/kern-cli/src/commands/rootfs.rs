@@ -2103,24 +2103,17 @@ pub(crate) struct CopyMeta<'a> {
     pub(crate) owners: Option<&'a crate::dockerfile::Owners>,
 }
 
-/// Copy `src`, of a layer of an image, to `target`: links as links, modes kept, all of it this user's. As root of the
-/// subordinate ids when this user cannot read it all.
+/// Copy `src`, of a layer of an image, to `target`: links as links, modes kept. All of it is this user's, also when done as
+/// root of the subordinate ids.
 pub(crate) fn take_from_layer(src: &std::path::Path, target: &std::path::Path) -> bool {
-    let copy = |quiet: bool| {
-        let mut cp = std::process::Command::new("cp");
-        cp.arg("-a").arg("--reflink=auto").arg("--"); // CoW clone on btrfs/xfs (near-free); plain copy elsewhere
-        if quiet {
-            cp.stderr(std::process::Stdio::null());
-        }
-        cp.arg(src).arg(target).status().is_ok_and(|s| s.success())
-    };
-    copy(true)
-        || matches!(
-            kern_isolation::with_id_mapped_userns(|_| i32::from(
-                !copy(false) || !lchown_tree(target, 0, 0)
-            )),
-            Ok(0)
-        )
+    let mut cp = std::process::Command::new("cp");
+    cp.arg("-a").arg("--reflink=auto").arg("--"); // CoW clone on btrfs/xfs (near-free); plain copy elsewhere
+    if !kern_isolation::is_box_root() {
+        // Said by the second attempt, if that fails too.
+        cp.stderr(std::process::Stdio::null());
+    }
+    cp.arg(src).arg(target).status().is_ok_and(|s| s.success())
+        && (!kern_isolation::is_box_root() || lchown_tree(target, 0, 0))
 }
 
 /// Add to `owners` what the source `s` of the image whose layers are `chain`, top first, has that is not root's. `at` is where
@@ -2451,7 +2444,51 @@ impl Placing<'_> {
     }
 }
 
+/// Copy one source of a COPY or ADD into the layer `rootfs`. Where a directory on the way to `dst` lets only another user of the
+/// image in, all of it is done as root of the subordinate ids: this user would take what is behind for not there.
 pub(crate) fn copy_into_rootfs(
+    ctx: &std::path::Path,
+    src_rel: &str,
+    rootfs: &std::path::Path,
+    dst: &str,
+    workdir: Option<&str>,
+    chain: &[String],
+    meta: CopyMeta<'_>,
+) -> Result<(), Error> {
+    let copy = || copy_into_layer(ctx, src_rel, rootfs, dst, workdir, chain, meta);
+    let at = dst_in_image(rootfs, chain, dst, workdir);
+    let shut = |layer: &std::path::Path| {
+        let here = layer.join(at.trim_matches('/'));
+        std::fs::symlink_metadata(here)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+    };
+    if kern_isolation::is_box_root()
+        || !(shut(rootfs) || chain.iter().any(|l| shut(std::path::Path::new(l))))
+    {
+        return copy();
+    }
+    // The child is a fork: its error comes back through a file.
+    let said = rootfs.with_extension("said");
+    let done = kern_isolation::as_box_root(|| match copy() {
+        Ok(()) => 0,
+        Err(e) => {
+            let _ = std::fs::write(&said, e.to_string());
+            1
+        }
+    });
+    let message = std::fs::read_to_string(&said).ok();
+    let _ = std::fs::remove_file(&said);
+    match (done, message) {
+        (Ok(0), _) => Ok(()),
+        (_, Some(m)) => Err(Error::Build(m)),
+        _ => Err(Error::Build(format!(
+            "COPY '{src_rel}' → '{dst}': a directory there is private to another user of the image, and entering it needs a range \
+             of subordinate ids; `kern doctor` says whether this computer gives one"
+        ))),
+    }
+}
+
+fn copy_into_layer(
     ctx: &std::path::Path,
     src_rel: &str,
     rootfs: &std::path::Path,
@@ -2582,7 +2619,13 @@ pub(crate) fn copy_into_rootfs(
             // that would leak the very secrets the ignore file exists to keep out. Falls back to raw
             // `ctx` only if canonicalize fails (then the walk fails CLOSED on any un-strippable entry).
             let ctx_root = std::fs::canonicalize(ctx).unwrap_or_else(|_| ctx.to_path_buf());
-            if let Err(e) = copy_dir_filtered(&src, &target, &ctx_root, ig) {
+            // As the box's root only the second way, which gives what it copied to that root.
+            let first = if kern_isolation::is_box_root() {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                copy_dir_filtered(&src, &target, &ctx_root, ig)
+            };
+            if let Err(e) = first {
                 if !retried_as_ranged_root(&copied, || {
                     // The destination too: as the builder it could not be made under a directory
                     // a box user owns.
@@ -2633,7 +2676,11 @@ pub(crate) fn copy_into_rootfs(
         }
         Ok::<_, std::io::Error>(out)
     };
-    let out = run();
+    let out = if kern_isolation::is_box_root() {
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    } else {
+        run()
+    };
     // `cp -a` TRIES TO KEEP THE SOURCE'S OWNER, and the builder is not root: a context whose files
     // belong to someone else (every file under WSL's `/mnt/c` shows uid 0) makes BusyBox's `cp` say
     // "can't preserve ownership" for each one. MEASURED on a real build from kern.exe on 2026-11-18,
@@ -2653,9 +2700,7 @@ pub(crate) fn copy_into_rootfs(
     // can. What the first attempt printed is shown only when the second one fails too.
     let ok = first_ok
         || retried_as_ranged_root(&copied, || {
-            if src.is_dir() {
-                materialize_dst_dirs(rootfs, chain, &target_rel);
-            }
+            materialize_dst_dirs(rootfs, chain, dirs);
             run().map(|o| o.status.success()).unwrap_or(false)
         });
     if first_ok || !ok {

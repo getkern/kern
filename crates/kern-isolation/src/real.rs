@@ -7413,7 +7413,28 @@ pub fn id_range_available() -> bool {
     detect_id_range(euid, egid).is_some()
 }
 
+/// Set in the child of [`as_box_root`], and only there.
+static BOX_ROOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this is the work of [`as_box_root`].
+pub fn is_box_root() -> bool {
+    // Written by this very process before any of that work, and by no other: no order to anything else.
+    BOX_ROOT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// [`with_id_mapped_userns`] for work that calls it again itself: from inside there is no second range to map, and none is
+/// needed, so there it runs what it is given at once.
+pub fn as_box_root<F: FnOnce() -> i32>(f: F) -> Result<i32, Error> {
+    with_id_mapped_userns(|ranged| {
+        BOX_ROOT.store(ranged, std::sync::atomic::Ordering::Relaxed);
+        f()
+    })
+}
+
 pub fn with_id_mapped_userns<F: FnOnce(bool) -> i32>(f: F) -> Result<i32, Error> {
+    if is_box_root() {
+        return Ok(f(true));
+    }
     let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
     let range = detect_id_range(euid, egid);
     if !single_threaded() {
