@@ -5,7 +5,7 @@
 [ -n "${BASH_VERSION:-}" ] || exec bash --posix "$0" "$@"; set -o pipefail
 K=${KERN:-kern}; I=${IMAGE:-busybox:1.36}; bad=0; D=$(mktemp -d "$HOME/kern-again.XXXXXX") || exit 1; T=again$$
 "$K" pull "$I" >/dev/null 2>&1; "$K" save "$I" -o "$D/image.tar" >/dev/null 2>&1; mkdir "$D/cache" "$D/c"; export XDG_CACHE_HOME="$D/cache"
-cleanup() { "$K" rmi "$T:1" "$T:none" "$I" >/dev/null 2>&1; chmod -R u+w "${D:?}"; rm -rf "${D:?}"; }; trap cleanup EXIT
+cleanup() { "$K" rmi "$T:1" "$T:none" "$I" >/dev/null 2>&1; unshare --user --map-auto --map-root-user -- rm -rf -- "${D:?}" 2>/dev/null || rm -rf -- "${D:?}"; }; trap cleanup EXIT
 cd "$D" || exit 1; "$K" load -i image.tar >/dev/null 2>&1 || { echo "SKIP: no $I here"; exit 77; }
 n=0
 for way in flat flat layered flat layered layered flat; do
