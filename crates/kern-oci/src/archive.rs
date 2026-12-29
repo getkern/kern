@@ -266,7 +266,24 @@ pub fn load(src: Option<&Path>, work: &Path) -> Result<Vec<Loaded>, OciError> {
         let config_path = under(&unpacked, &config_rel)?;
         let config_json = std::fs::read_to_string(&config_path)
             .map_err(|e| OciError::Extract(format!("load config: {e}")))?;
+        // THE ARCHIVE SAYS ITSELF WHAT IT MUST HOLD: a config is named by its digest, and names each layer's. Read and
+        // not compared, one byte changed in a layer was an image that loaded with nothing said (measured).
+        let named = config_rel.rsplit(['/', ':']).next().unwrap_or_default();
+        let named = named.strip_suffix(".json").unwrap_or(named);
+        if named.len() == 64
+            && named.bytes().all(|b| b.is_ascii_hexdigit())
+            && hex_of(&sha256_bytes(config_json.as_bytes())) != named
+        {
+            return Err(damaged("the image's config"));
+        }
         let config = parse_image_config(&config_json);
+        if !config.diff_ids.is_empty() && config.diff_ids.len() != layers.len() {
+            return Err(OciError::Extract(format!(
+                "the archive is not whole: its config names {} layers, and it has {}",
+                config.diff_ids.len(),
+                layers.len()
+            )));
+        }
 
         // Build the rootfs by merging the layers in order, each through the hardened path.
         let rootfs = work.join(format!("rootfs-{i}"));
@@ -278,7 +295,25 @@ pub fn load(src: Option<&Path>, work: &Path) -> Result<Vec<Loaded>, OciError> {
             // `filter_layer`), so a saved image that ships an inert device node loads identically to how
             // it pulls. A device the strip missed is rejected by the re-vet (fail-closed).
             // `load` fills kern's own cache, so an image's setuid bits stay (see `SetuidBits`).
-            let filtered = filter_layer(&layer, comp, crate::pull::SetuidBits::Keep)?;
+            // Its digest is taken beside, so that it costs no time of its own where there is a second core.
+            let (filtered, digest) = std::thread::scope(|s| {
+                let digest = s.spawn(|| plain_digest(&layer, comp));
+                let filtered = filter_layer(&layer, comp, crate::pull::SetuidBits::Keep);
+                (filtered, digest.join())
+            });
+            let filtered = filtered?;
+            let digest =
+                digest.unwrap_or_else(|_| Err(OciError::Extract("sha256sum failed".into())));
+            let sound = digest.and_then(|got| match config.diff_ids.get(j) {
+                Some(want) if *want != got => {
+                    Err(damaged(&format!("layer {} of {}", j + 1, layers.len())))
+                }
+                _ => Ok(()),
+            });
+            if let Err(e) = sound {
+                let _ = std::fs::remove_file(&filtered);
+                return Err(e);
+            }
             let staging = work.join(format!("stg-{i}-{j}"));
             let rootfs_c = rootfs.clone();
             let filtered_c = filtered.clone();
@@ -298,6 +333,46 @@ pub fn load(src: Option<&Path>, work: &Path) -> Result<Vec<Loaded>, OciError> {
         });
     }
     Ok(out)
+}
+
+fn damaged(what: &str) -> OciError {
+    OciError::Extract(format!(
+        "the archive is damaged: {what} is not what its digest says. Nothing was loaded: copy or save the archive again"
+    ))
+}
+
+/// The digest of what `layer` holds once its compression is off: what an image's config names a layer by.
+fn plain_digest(layer: &Path, comp: Compression) -> Result<String, OciError> {
+    let program = match comp {
+        Compression::Plain => return sha256_file(layer),
+        Compression::Gzip => "gzip",
+        Compression::Zstd => "zstd",
+    };
+    let failed = |e: std::io::Error| OciError::Tool(program, e.to_string());
+    let mut by = Command::new(program)
+        .arg("-dc")
+        .stdin(std::fs::File::open(layer).map_err(failed)?)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(failed)?;
+    let out = by.stdout.take().map(|plain| {
+        Command::new("sha256sum")
+            .stdin(plain)
+            .stderr(std::process::Stdio::null())
+            .output()
+    });
+    // `sha256sum` has read all of it, or is gone and the pipe with it: either way the program ends.
+    let _ = by.wait();
+    let out = match out {
+        Some(Ok(out)) if out.status.success() => out,
+        _ => return Err(OciError::Extract("sha256sum failed".into())),
+    };
+    let said = String::from_utf8_lossy(&out.stdout);
+    Ok(format!(
+        "sha256:{}",
+        said.split_whitespace().next().unwrap_or_default()
+    ))
 }
 
 /// What `ADD` opens, by the first bytes of the file: the program that takes the compression off, or none for a plain tar.
@@ -350,6 +425,38 @@ impl Opened {
         };
         Ok(Opened { from, by: Some(by) })
     }
+
+    /// Read what is left, up to `cap`, and ask the program how it ended: ONLY THERE does it say that the file is
+    /// damaged. MEASURED: one byte changed in the middle of a `.tar.gz` gave an image with that byte in it and a build
+    /// that said nothing, because a tar ends before the checksum of its gzip does. (2 is gzip's warning: something
+    /// follows the compressed data, which is whole.)
+    fn sound(mut self, cap: u64) -> Result<(), OciError> {
+        let rest = std::io::copy(
+            &mut std::io::Read::take(&mut self.from, cap),
+            &mut std::io::sink(),
+        );
+        self.from = Box::new(std::io::empty());
+        let Some(mut by) = self.by.take() else {
+            return Ok(());
+        };
+        let ended = by.wait();
+        match (rest, ended) {
+            (Ok(_), Ok(s)) if matches!(s.code(), Some(0 | 2)) => Ok(()),
+            _ => Err(OciError::Extract(
+                "the file is damaged: its compressed data does not match its checksum".into(),
+            )),
+        }
+    }
+}
+
+/// `file`, a tar, compressed or not, as a vetted plain one at `tar`.
+fn plain_of(file: &Path, tar: PathBuf, cap: u64) -> Result<PathBuf, OciError> {
+    let mut opened = Opened::of(file)?;
+    let tar = crate::pull::filter_stream_to(&mut opened.from, cap, tar)?;
+    opened.sound(cap).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tar);
+    })?;
+    Ok(tar)
 }
 
 impl Drop for Opened {
@@ -381,7 +488,7 @@ pub fn unpack_added(
     let cannot = |e: std::io::Error| OciError::Extract(e.to_string());
     let cap = crate::pull::layer_byte_cap(std::fs::metadata(file).map_err(cannot)?.len());
     let (tar, open) = (work.join("added.tar"), work.join("added"));
-    let tar = crate::pull::filter_stream_to(&mut Opened::of(file)?.from, cap, tar)?;
+    let tar = plain_of(file, tar, cap)?;
     let said = std::fs::File::open(&tar)
         .map_err(cannot)
         .and_then(|f| crate::pull::directories_said(&mut std::io::BufReader::new(f)));
@@ -536,6 +643,95 @@ fn str_field(json: &str, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A compressed archive with one byte changed is refused, and leaves nothing behind; whole, it is read, also with
+    /// something after its end.
+    #[test]
+    fn a_damaged_archive_is_not_taken_for_a_whole_one() {
+        let dir = std::env::temp_dir().join(format!("kern-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        // Bytes gzip cannot make smaller are kept as they are: the changed one comes out changed, in its place.
+        let mut x = 1u64;
+        let noise: Vec<u8> = (0..200_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 32) as u8
+            })
+            .collect();
+        std::fs::write(dir.join("noise"), noise).expect("noise");
+        let sh = |line: &str| {
+            let done = Command::new("sh")
+                .args(["-c", line])
+                .current_dir(&dir)
+                .status();
+            assert!(done.is_ok_and(|s| s.success()), "{line}");
+        };
+        sh("tar -cf a.tar noise && gzip -c a.tar >a.gz && { cat a.gz; echo more; } >longer.gz");
+        let mut bytes = std::fs::read(dir.join("a.gz")).expect("a.gz");
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0xff;
+        std::fs::write(dir.join("bad.gz"), bytes).expect("bad.gz");
+        let read = |name: &str| plain_of(&dir.join(name), dir.join("out"), 1 << 20);
+        for whole in ["a.tar", "a.gz", "longer.gz"] {
+            assert!(read(whole).is_ok(), "{whole}");
+        }
+        let _ = std::fs::remove_file(dir.join("out"));
+        let bad = read("bad.gz");
+        assert!(
+            matches!(&bad, Err(OciError::Extract(why)) if why.contains("damaged")),
+            "{bad:?}"
+        );
+        assert!(!dir.join("out").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `load` compares each layer, and the config, with the digest the archive itself gives: one byte changed in either
+    /// was an image that loaded. Refused before anything is unpacked.
+    #[test]
+    fn a_loaded_layer_that_is_not_its_digest_is_refused() {
+        let dir = std::env::temp_dir().join(format!("kern-load-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("in/l")).expect("dir");
+        let sh = |line: &str| {
+            let done = Command::new("sh")
+                .args(["-c", line])
+                .current_dir(&dir)
+                .status();
+            assert!(done.is_ok_and(|s| s.success()), "{line}");
+        };
+        let config = |layer: &str| {
+            let json =
+                format!(r#"{{"config":{{}},"rootfs":{{"type":"layers","diff_ids":["{layer}"]}}}}"#);
+            let name = format!("{}.json", hex_of(&sha256_bytes(json.as_bytes())));
+            (name, json)
+        };
+        let refused = |name: &str, json: &str| {
+            let manifest =
+                format!(r#"[{{"Config":"{name}","RepoTags":["x:1"],"Layers":["l/layer.tar"]}}]"#);
+            std::fs::write(dir.join("in").join(name), json).expect("config");
+            std::fs::write(dir.join("in/manifest.json"), manifest).expect("manifest");
+            sh("tar -cf a.tar -C in .");
+            let got = load(Some(&dir.join("a.tar")), &dir.join("work"));
+            matches!(got, Err(OciError::Extract(why)) if why.contains("the archive is damaged"))
+        };
+        sh("echo what the image was saved with >f && tar -cf in/l/layer.tar f");
+        let digest = sha256_file(&dir.join("in/l/layer.tar")).expect("digest");
+        let (name, json) = config(&digest);
+        assert!(refused(&name, &json.replace("config", "konfig")), "config");
+        for press in ["cat", "gzip -c"] {
+            sh(&format!(
+                "echo what the image was sAved with >f && tar -cf p f && {press} p >in/l/layer.tar"
+            ));
+            assert!(refused(&name, &json), "layer, {press}");
+        }
+        // Compressed or not, the digest is of the plain layer.
+        sh("tar -cf p f && gzip -c p >p.gz");
+        let of = |file: &str, comp| plain_digest(&dir.join(file), comp).ok();
+        let plain = of("p", Compression::Plain);
+        assert!(plain.is_some() && plain == of("p.gz", Compression::Gzip));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn under_rejects_traversal_and_absolute() {

@@ -36,7 +36,10 @@ boxes are kept.
 
 - **`ADD` opens an archive.** `ADD app.tar.gz /app/` copied the closed file, and the build did not say so. It now unpacks a
   tar of the build context, plain or compressed with gzip, bzip2, xz or zstd, as Docker does. If a build of yours unpacks
-  the file itself in a later `RUN`, use `COPY`, or `ADD --unpack=false`.
+  the file itself in a later `RUN`, use `COPY`, or `ADD --unpack=false`. An archive that is cut, damaged, or writes outside
+  the image stops the build.
+- **`kern load` took a damaged image for a good one**: a byte changed in a layer or in the settings of a saved image was
+  loaded with nothing said. Each part is now compared with the digest the archive gives for it, as a pull always did.
 - **A tag built again without layers is whole.** With `KERN_BUILD_FLAT=1`, or on a system that has no layers for a normal
   user, building a tag again failed when its image had a private directory of another user, and the old image lost files.
 - **`kern stop` ends the program in two cases where it kept running**: a `--restart` box started as root, and a program
