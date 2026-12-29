@@ -1143,6 +1143,21 @@ pub fn config_list_json() -> Result<(), Error> {
     Ok(())
 }
 
+/// The `key = value` lines of the `[kern]` table of `text`, as written.
+fn kern_keys_in(text: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            let table = line.split('#').next().unwrap_or("").trim();
+            inside = table == "[kern]";
+        } else if inside && !line.starts_with('#') && line.contains('=') {
+            out.push(crate::ui::scrub(line));
+        }
+    }
+    out
+}
+
 pub fn config_list() -> Result<(), Error> {
     let p = crate::ui::Palette::detect();
     let Some(path) = crate::config::active_path().filter(|p| p.exists()) else {
@@ -1155,6 +1170,18 @@ pub fn config_list() -> Result<(), Error> {
     };
     let cfg = crate::config::load(None).map_err(Error::Config)?;
     println!("{d}{}{z}", path.display(), d = p.d, z = p.z);
+    // THE SETTINGS TOO: with only a `[kern]` key in the file this said "no profiles" and nothing of
+    // the key that was set.
+    let set = kern_keys_in(&std::fs::read_to_string(&path).unwrap_or_default());
+    for line in &set {
+        println!(
+            "  {b}{c}kern{z}  {d}{line}{z}",
+            b = p.b,
+            c = p.c,
+            d = p.d,
+            z = p.z
+        );
+    }
     // A listed profile that cannot be attached is the trap this guards: `kern validate` reports it
     // (naming file, profile and fix) while the listing used to show it as healthy, so two read verbs
     // over the same file gave two verdicts because one of them never asked. Same rule, one call.

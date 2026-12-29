@@ -4030,6 +4030,7 @@ fn an_error_names_what_is_wrong_and_what_to_do() {
         )
     };
     let own_config = dir.join("config/kern/kern.toml").display().to_string();
+    std::fs::write(dir.join("work/L"), "FROM scratch\nLABEL a=b\n").expect("write");
     // (command, what it must say, what it said and must not)
     let cases: &[(&[&str], &str, &str)] = &[
         (&["validate"], "kern uses its defaults", "os error"),
@@ -4075,6 +4076,13 @@ fn an_error_names_what_is_wrong_and_what_to_do() {
             "kern build ",
         ),
         (&["logs", "nope"], "`kern ps -a`", "running boxes"),
+        (&["build", "-t", "x", "."], "`-f PATH`", "os error"),
+        (&["build", "--check", "-f", "L", "."], "a=b", "cannot read"),
+        (
+            &["push", "localhost:1/x:1"],
+            "exit 7: curl: (7)",
+            "exit Some",
+        ),
     ];
     let wrong: Vec<String> = cases
         .iter()
@@ -4083,7 +4091,21 @@ fn an_error_names_what_is_wrong_and_what_to_do() {
             (!out.contains(want) || out.contains(not)).then(|| format!("kern {args:?}: {out}"))
         })
         .collect();
+    // `kern config` with one setting and no profile names the setting.
+    std::fs::create_dir_all(dir.join("config/kern")).expect("dir");
+    std::fs::write(
+        &own_config,
+        "[other]\nx = 1\n[kern] # mine\n# log_max_size = \"2m\"\nlog_max_size = \"1m\"\n",
+    )
+    .expect("write");
+    let config = said(&["config"]);
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        config.contains("log_max_size = \"1m\"")
+            && !config.contains("2m")
+            && !config.contains("x = 1"),
+        "{config}"
+    );
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 

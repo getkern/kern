@@ -118,6 +118,10 @@ Three things to know:
   position. It now stays on its container, image, build or volume; when that one is gone, the next action key does nothing.
 - **`kern stats NAME`** of a container that is not running is an error, as with Docker: it answered 0.
 - **`kern history -n x`** is refused: it printed the default number of rows.
+- **`kern build`** says how to name a Dockerfile it does not find, and shows a LABEL with its value. **`kern push`** and
+  `pull` show curl's own error with a hint about it. **`kern config`** lists the `[kern]` settings of the file.
+- **`kern search`** and **`kern sandbox history`** keep their rows in the terminal, and `kern sandbox run` says when the image
+  does not have the language.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
 - **Windows: an update that could not finish erased the images, containers and volumes.** One download that failed was

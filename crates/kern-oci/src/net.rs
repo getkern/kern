@@ -5,6 +5,11 @@
 use crate::OciError;
 use std::process::Command;
 
+/// `exit 7`, or that a signal ended it: `{:?}` of the code reached the reader as `exit Some(7)`.
+pub(crate) fn exit_words(code: Option<i32>) -> String {
+    code.map_or_else(|| "ended by a signal".to_string(), |c| format!("exit {c}"))
+}
+
 /// Run `curl <args>` and return stdout, or an `OciError::Tool` on a non-zero exit.
 pub(crate) fn curl(args: &[&str]) -> Result<Vec<u8>, OciError> {
     let out = Command::new("curl")
@@ -15,9 +20,9 @@ pub(crate) fn curl(args: &[&str]) -> Result<Vec<u8>, OciError> {
         return Err(OciError::Tool(
             "curl",
             format!(
-                "exit {:?}: {}",
-                out.status.code(),
-                String::from_utf8_lossy(&out.stderr)
+                "{}: {}",
+                exit_words(out.status.code()),
+                String::from_utf8_lossy(&out.stderr).trim()
             ),
         ));
     }
@@ -53,9 +58,9 @@ pub(crate) fn curl_with_config(args: &[&str], config: &str) -> Result<Vec<u8>, O
         return Err(OciError::Tool(
             "curl",
             format!(
-                "exit {:?}: {}",
-                out.status.code(),
-                String::from_utf8_lossy(&out.stderr)
+                "{}: {}",
+                exit_words(out.status.code()),
+                String::from_utf8_lossy(&out.stderr).trim()
             ),
         ));
     }

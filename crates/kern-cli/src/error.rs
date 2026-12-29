@@ -313,6 +313,9 @@ fn oci_hint(msg: &str) -> String {
     } else if msg.starts_with("load ") && !msg.contains("decompression bomb") {
         // A file on this disk: no name to check and no registry to log in to.
         "`kern load` reads an archive made by `kern save` or `docker save`, plain or gzip".into()
+    } else if msg.contains("curl: (") {
+        // curl ran and says what went wrong: nothing is missing on PATH.
+        "check the registry's address in the image name, and this machine's network".into()
     } else if msg.contains("curl failed")
         || msg.contains("tar failed")
         || msg.contains("sha256sum")
@@ -773,6 +776,8 @@ mod tests {
     fn oci_hint_points_at_the_actual_cause() {
         // A tool failure → the tooling hint.
         assert!(oci_hint("curl failed: exit 6").contains("curl"));
+        let refused = oci_hint("curl failed: exit 7: curl: (7) Failed to connect to x port 1");
+        assert!(refused.contains("address") && !refused.contains("PATH"));
         assert!(oci_hint("tar failed: bad header").contains("tar"));
         // A zstd-compressed image without the `zstd` tool → the tooling hint names zstd.
         assert!(oci_hint(

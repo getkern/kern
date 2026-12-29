@@ -423,6 +423,9 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
             let (rc, stdout, stderr) = kern_captured(&argv)?;
             // kern's OOM note speaks of a box and of `vcpu:` profiles; this verb says it in its own
             // words below, from the history's verdict.
+            let start_failed = stderr
+                .split(|b| *b == b'\n')
+                .any(|l| l.starts_with(b"kern: cannot start '"));
             let own_cap = stderr
                 .split(|b| *b == b'\n')
                 .any(|l| l.starts_with(OOM_NOTE));
@@ -433,6 +436,14 @@ pub fn run(verb: &Verb) -> Result<i32, Error> {
                 .copied()
                 .collect();
             let rc = finish(&name, *lang, code, (rc, stdout, stderr));
+            // THE LANGUAGE IS THE IMAGE'S TO HAVE: the hint for a missing command spoke of full paths,
+            // to somebody who typed no command.
+            if rc == 127 && start_failed {
+                eprintln!(
+                    "kern: sandbox: {image} has no {}: use an image that has it, or `-l sh`",
+                    lang.argv("").first().map_or("interpreter", String::as_str)
+                );
+            }
             // A 137 SAYS NOTHING BY ITSELF, and for a timeout nothing else did: the box printed
             // nothing (an OOM has kern's own line already). The verdict is the one kern wrote to the
             // history for this box.

@@ -312,8 +312,17 @@ fn resolve_build_inputs(args: &BuildArgs) -> Result<(PathBuf, PathBuf), Error> {
     // form (commands, not values). Guard it against the registry (a `key=value` record parses far enough
     // to carry a line) the same inverted way `-v`/`--secret`/`--env-file`/context do, and read the
     // canonical path so a symlink can't redirect it after the check.
-    let dfcanon = std::fs::canonicalize(&dfpath)
-        .map_err(|e| Error::Build(format!("cannot read {}: {e}", dfpath.display())))?;
+    let dfcanon = std::fs::canonicalize(&dfpath).map_err(|e| {
+        Error::Build(if e.kind() == std::io::ErrorKind::NotFound {
+            format!(
+                "there is no {}: name the Dockerfile with `-f PATH`, or give the folder that \
+                     has it as the last word",
+                dfpath.display()
+            )
+        } else {
+            format!("cannot read {}: {e}", dfpath.display())
+        })
+    })?;
     if crate::registry::path_overlaps_trusted_state(&dfcanon) {
         return Err(Error::Build(format!(
             "Dockerfile '{}' resolves onto the kern registry - refusing (its lines run as build steps)",
@@ -1885,9 +1894,9 @@ fn build_run(
             // CONFIG-ONLY, like EXPOSE above: a label changes what the image DECLARES and touches no
             // file, so it costs no box and no layer. It used to be dropped at the parser, which is
             // why `images --filter label=` could answer for a pulled image and not for a built one.
-            Instr::Label(k, _) => {
+            Instr::Label(k, v) => {
                 apply_declaration(&mut config, &instrs[i]);
-                announce(step, format!("LABEL {k}"));
+                announce(step, truncate(&format!("LABEL {k}={v}"), 68));
                 i += 1;
             }
             // SAID OUT LOUD. An instruction kern parses and does not act on is a difference between
@@ -2423,9 +2432,9 @@ fn build_layered_cached(
             // CONFIG-ONLY, like EXPOSE above: a label changes what the image DECLARES and touches no
             // file, so it costs no box and no layer. It used to be dropped at the parser, which is
             // why `images --filter label=` could answer for a pulled image and not for a built one.
-            Instr::Label(k, _) => {
+            Instr::Label(k, v) => {
                 apply_declaration(&mut config, &instrs[i]);
-                announce(step, format!("LABEL {k}"));
+                announce(step, truncate(&format!("LABEL {k}={v}"), 68));
                 i += 1;
             }
             // SAID OUT LOUD. An instruction kern parses and does not act on is a difference between
@@ -2616,7 +2625,9 @@ pub fn build_check(args: BuildArgs) -> Result<(), Error> {
             }
             crate::dockerfile::Instr::Expose(p) => ("EXPOSE".to_string(), p.clone()),
             crate::dockerfile::Instr::Volume(p) => ("VOLUME".to_string(), p.clone()),
-            crate::dockerfile::Instr::Label(k, _) => ("LABEL".to_string(), k.clone()),
+            crate::dockerfile::Instr::Label(k, v) => {
+                ("LABEL".to_string(), truncate(&format!("{k}={v}"), 68))
+            }
             crate::dockerfile::Instr::StopSignal(s) => ("STOPSIGNAL".to_string(), s.clone()),
             crate::dockerfile::Instr::Healthcheck { test, .. } => {
                 ("HEALTHCHECK".to_string(), truncate(&test.join(" "), 68))

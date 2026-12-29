@@ -984,21 +984,21 @@ pub fn sandbox_cmd(cmd: &SandboxCmd) -> Result<(), crate::error::Error> {
                 where_line();
                 return Ok(());
             }
-            println!(
-                "{:<19} {:<24} {:<17} {:<26} {:>8}  {:<12} GPU",
-                "ENDED", "NAME", "FROM", "IMAGE", "RAN", "OUTCOME"
-            );
+            let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
+            let width = tty.then(|| crate::ui::term_width(libc::STDOUT_FILENO));
+            let head = ["ENDED", "NAME", "FROM", "IMAGE", "RAN", "OUTCOME", "GPU"];
+            println!("{}", history_row(head.map(String::from), width));
             for e in rows {
-                println!(
-                    "{:<19} {:<24} {:<17} {:<26} {:>8}  {:<12} {}",
+                let cells = [
                     local_datetime(e.ended_ms),
-                    cut(shown_name(&e.name), 24),
-                    cut(&origin_with(&e.name, &e.via), 17),
-                    cut(&e.image, 26),
+                    shown_name(&e.name).to_string(),
+                    origin_with(&e.name, &e.via),
+                    e.image.clone(),
                     dur(e.ran_ms),
                     e.outcome.word(),
-                    e.gpu
-                );
+                    e.gpu.to_string(),
+                ];
+                println!("{}", history_row(cells, width));
             }
             where_line();
             Ok(())
@@ -1055,6 +1055,23 @@ fn where_line() {
         keep_line(),
         next.join(" | ")
     );
+}
+
+/// One line of `kern sandbox history`: ENDED, NAME, FROM, IMAGE, RAN, OUTCOME, GPU. On a terminal
+/// too narrow for all of them IMAGE gives way, then FROM: what ran, how long and how it ended stay
+/// on one line. `--json` and a pipe have every column.
+fn history_row(cells: [String; 7], width: Option<usize>) -> String {
+    let room = width.unwrap_or(usize::MAX);
+    let [ended, name, from, image, ran, outcome, gpu] = cells;
+    let mut s = format!("{ended:<19} {:<24} ", cut(&name, 24));
+    if room >= 90 {
+        s.push_str(&format!("{:<17} ", cut(&from, 17)));
+    }
+    if room >= 116 {
+        s.push_str(&format!("{:<26} ", cut(&image, 26)));
+    }
+    s.push_str(&format!("{ran:>8}  {outcome:<12} {gpu}"));
+    s
 }
 
 fn cut(s: &str, n: usize) -> String {
@@ -1614,6 +1631,40 @@ mod tests {
     /// An empty or relative XDG variable is unset, as the spec says and as both SDKs read it: the
     /// data root falls back to `$HOME/.local/share/kern` instead of a path relative to wherever kern
     /// was started.
+    #[test]
+    fn a_history_row_keeps_what_ran_and_how_it_ended_on_a_narrow_terminal() {
+        let cells = || {
+            [
+                "2026-12-29 14:00:00",
+                "a-sandbox-with-a-name-of-more-than-24",
+                "python sdk",
+                "python:3.12-slim",
+                "1.2 s",
+                "timeout",
+                "-",
+            ]
+            .map(String::from)
+        };
+        let (at80, at100, piped) = (
+            history_row(cells(), Some(80)),
+            history_row(cells(), Some(100)),
+            history_row(cells(), None),
+        );
+        assert!(
+            at80.chars().count() <= 80 && at80.contains("timeout"),
+            "{at80}"
+        );
+        assert!(!at80.contains("sdk"), "{at80}");
+        assert!(
+            at100.chars().count() <= 100 && at100.contains("sdk"),
+            "{at100}"
+        );
+        assert!(
+            piped.contains("python:3.12-slim") && piped.contains("sdk"),
+            "{piped}"
+        );
+    }
+
     #[test]
     fn an_empty_or_relative_xdg_variable_is_unset() {
         let _g = crate::env_guard();

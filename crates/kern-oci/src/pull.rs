@@ -1516,9 +1516,12 @@ impl CurlFail {
         OciError::Tool(
             "curl",
             if said.is_empty() {
-                format!("download failed (exit {:?})", self.exit)
+                format!("download failed ({})", crate::net::exit_words(self.exit))
             } else {
-                format!("download failed (exit {:?}): {said}", self.exit)
+                format!(
+                    "download failed ({}): {said}",
+                    crate::net::exit_words(self.exit)
+                )
             },
         )
     }

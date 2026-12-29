@@ -777,6 +777,14 @@ pub fn search(query: &str, json: bool) -> Result<(), Error> {
     } else {
         let p = crate::ui::Palette::detect();
         let gl = crate::ui::Glyphs::detect();
+        // The description takes what the terminal leaves it, so a row stays one line.
+        let room = if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+            crate::ui::term_width(libc::STDOUT_FILENO)
+                .saturating_sub(49)
+                .clamp(8, 46)
+        } else {
+            46
+        };
         println!(
             "{d}{:<32} {:>6} {:<8} DESCRIPTION{z}",
             "NAME",
@@ -794,7 +802,7 @@ pub fn search(query: &str, json: bool) -> Result<(), Error> {
             } else {
                 format!("{:<8}", "")
             };
-            let desc = format!("{}{}{}", p.d, truncate(&r.description, 46), p.z);
+            let desc = format!("{}{}{}", p.d, truncate(&r.description, room), p.z);
             println!("{name} {:>6} {official} {desc}", r.stars);
         }
         println!("\npull one with:  kern pull <NAME>");
