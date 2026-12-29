@@ -3002,6 +3002,24 @@ fn report_exec_failure(spec: &SandboxSpec, e: &Error) {
     }
 }
 
+/// What `kern exec` says when the program did not start: its name and the kernel's reason, then a
+/// driver tool's own hint, or for a program not found where it was looked for.
+fn exec_failure_line(cmd: &str, err: &Error) -> String {
+    let Error::Syscall(_, io) = err else {
+        return format!("kern: cannot start '{cmd}' in the container: {err}");
+    };
+    let hint = if io.kind() == std::io::ErrorKind::NotFound {
+        driver_tool_hint(cmd).unwrap_or_else(|| {
+            "hint: the program must be in the container's image; a full path like /bin/sh skips the \
+             search in PATH"
+                .to_string()
+        })
+    } else {
+        return format!("kern: cannot start '{cmd}' in the container: {io}");
+    };
+    format!("kern: cannot start '{cmd}' in the container: {io}\n{hint}")
+}
+
 /// `--user`: drop to `uid`/`gid` for the workload. Order matters - `setgroups` (clear supplementary
 /// groups) then `setgid` then `setuid`, because once the uid is non-root you can no longer change
 /// gid. Only ids mapped into the box's user namespace succeed (see `--uid-range`).
@@ -12222,16 +12240,8 @@ pub fn exec_in_box(
         // granting a card: measured 2026-11-12 on a box holding two granted cards, exit 127 and
         // nothing about why, while `report_exec_failure` had three paragraphs for the same errno on
         // the other path. The text is `driver_tool_hint`'s, not a copy, so the two cannot drift.
-        let hint = match &err {
-            Error::Syscall(_, io) if io.kind() == std::io::ErrorKind::NotFound => command
-                .first()
-                .map(String::as_str)
-                .and_then(driver_tool_hint)
-                .map(|h| format!("\n{h}"))
-                .unwrap_or_default(),
-            _ => String::new(),
-        };
-        eprintln!("kern: exec failed: {err}{hint}");
+        let cmd = command.first().map_or("", String::as_str);
+        eprintln!("{}", exec_failure_line(cmd, &err));
         unsafe { libc::_exit(if eacces { 126 } else { 127 }) };
     }
     // Read on every return below, after the child is reaped: see `RefusalWatch`.
@@ -14209,6 +14219,23 @@ mod driver_tool_hint_tests {
         // The set is NVIDIA's `utility` injection list, and the test names its size so a silent
         // addition has to be deliberate.
         assert_eq!(DRIVER_TOOLS.len(), 5);
+    }
+
+    /// `kern exec` names the program that did not start, and says no function name of kern's.
+    #[test]
+    fn an_exec_that_fails_names_the_program() {
+        let of = |errno| super::Error::Syscall("execvp", std::io::Error::from_raw_os_error(errno));
+        let gone = super::exec_failure_line("nosuch", &of(libc::ENOENT));
+        assert!(gone.starts_with("kern: cannot start 'nosuch' in the container: No such file"));
+        assert!(
+            gone.contains("\nhint: ") && !gone.contains("execvp"),
+            "{gone}"
+        );
+        let denied = super::exec_failure_line("/etc/passwd", &of(libc::EACCES));
+        assert!(
+            denied.contains("'/etc/passwd'") && !denied.contains("hint"),
+            "{denied}"
+        );
     }
 
     /// ⛔ THE HINT IS ONE FUNCTION BECAUSE IT WAS ONCE ONE PATH'S PRIVATE PROPERTY.

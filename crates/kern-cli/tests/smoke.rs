@@ -10472,3 +10472,21 @@ fn inspect_shows_a_kept_container_that_exited() {
     );
     assert!(json.status.success() && !json.stdout.is_empty());
 }
+
+/// `kern exec` of a program that is not there names it, with a way on, and keeps Docker's 127.
+#[test]
+fn exec_names_the_program_that_is_not_there() {
+    let name = format!("execgone-{}", std::process::id());
+    if !started(&name, &["--rm"], &["sleep", "30"]) {
+        return;
+    }
+    let out = kern()
+        .args(["exec", &name, "nosuch"])
+        .output()
+        .expect("run kern");
+    let _ = kern().args(["stop", "--timeout", "0", &name]).output();
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(127), "{err}");
+    assert!(err.contains("cannot start 'nosuch'"), "{err}");
+    assert!(err.contains("hint: ") && !err.contains("execvp"), "{err}");
+}

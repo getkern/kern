@@ -58,6 +58,7 @@ boxes are kept.
 - **`kern inspect` showed wrong limits**: no process cap where 512 was in force, and a memory cap that looked ignored
   because the swap beside it was counted. The text now says "with swap". `--json` is unchanged.
 - **`kern inspect` works on a container that exited and is kept**, with its exit code. For the first hour it refused.
+- `kern exec` names the program it could not start, and says where it must be.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
 - **An update with the install script** wrote over the `kern` in use: a full disk or a download cut short left none that
