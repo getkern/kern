@@ -978,7 +978,7 @@ pub fn sandbox_cmd(cmd: &SandboxCmd) -> Result<(), crate::error::Error> {
                     );
                 } else {
                     println!(
-                        "no finished sandbox recorded yet (kern records one line per box that ends)"
+                        "no finished sandbox recorded yet (kern records one line for each one that ends)"
                     );
                 }
                 where_line();

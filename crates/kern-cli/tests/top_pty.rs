@@ -58,6 +58,11 @@ struct Top {
 
 impl Top {
     fn start(w: &World, rows: u16, cols: u16) -> Top {
+        Top::start_verb(w, &["top"], rows, cols)
+    }
+
+    /// Any command of kern on the same terminal.
+    fn start_verb(w: &World, args: &[&str], rows: u16, cols: u16) -> Top {
         let (mut m, mut s) = (0, 0);
         let ws = libc::winsize {
             ws_row: rows,
@@ -72,7 +77,7 @@ impl Top {
         // SAFETY: fresh descriptors from openpty, each owned once.
         let (master, slave) = unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
         let mut cmd = w.kern();
-        cmd.arg("top")
+        cmd.args(args)
             .env("TERM", "xterm-256color")
             .stdin(Stdio::from(slave.try_clone().expect("dup")))
             .stdout(Stdio::from(slave.try_clone().expect("dup")))
@@ -393,6 +398,60 @@ fn top_of_a_box_lists_its_isolated_session_and_not_another_box() {
         !listing.contains("sleep 58"),
         "another box's process:\n{listing}"
     );
+}
+
+/// `kern ps` on a terminal of 80 columns keeps every row in it, and says how many ports it leaves out.
+/// Four ports of one container made every row 156 columns wide, so all of them wrapped.
+#[test]
+fn ps_rows_fit_the_terminal_however_many_ports_there_are() {
+    if no_tty_device() {
+        eprintln!("skip: no /dev/ptmx");
+        return;
+    }
+    let w = World::new("psports");
+    let mut args = vec!["run", "-d", "--rm", "--name", "topps-many"];
+    for p in [
+        "127.0.0.1::80",
+        "127.0.0.1::81",
+        "127.0.0.1::82",
+        "127.0.0.1::83",
+    ] {
+        args.extend(["-p", p]);
+    }
+    args.extend(["alpine:latest", "sleep", "60"]);
+    let (ok, why) = w.out(&args);
+    if !ok {
+        eprintln!("skip: no box here: {why}");
+        return;
+    }
+    let ps = Top::start_verb(&w, &["ps"], 24, 80);
+    let shown = ps.drawn();
+    let _ = ps.quit();
+    let (_, piped) = w.out(&["ps"]);
+    let _ = w.out(&["stop", "-t", "0", "topps-many"]);
+    let mut plain = String::new();
+    let mut chars = shown.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for e in chars.by_ref() {
+                if e.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    let row = plain
+        .lines()
+        .find(|l| l.contains("topps-many"))
+        .unwrap_or_else(|| panic!("no row: {plain}"));
+    assert!(row.contains("->80 +3 "), "{row}");
+    // The note about the containers of other tests is a sentence, not a row.
+    for l in plain.lines().filter(|l| !l.starts_with("kern: note")) {
+        assert!(l.trim_end().chars().count() <= 80, "{l}");
+    }
+    assert!(piped.contains("->83"), "a pipe has them all: {piped}");
 }
 
 /// `kern top --json` says which running box is a sandbox, as the screen does by listing it in the

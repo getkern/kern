@@ -88,7 +88,7 @@ pub fn banner() -> Result<(), Error> {
     {b}pip install kern-sandbox{z}                  {d}the Python SDK (npm install kern-sandbox: Node){z}
     {b}kern-mcp{z}                                  {d}kern MCP: how to add it to your MCP client{z}
   {c}This host{z}
-    {b}kern top{z}                                  {d}live: host, GPUs, boxes, sandboxes, logs{z}
+    {b}kern top{z}                                  {d}live: host, GPUs, containers, sandboxes, logs{z}
     {b}kern doctor{z}                               {d}what works here, and the fix for what does not{z}
 
   {b}kern --help{z} {d}all commands ·{z} {c}https://getkern.dev{z} {d}·{z} {c}https://github.com/getkern/kern{z}",

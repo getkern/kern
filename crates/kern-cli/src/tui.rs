@@ -6583,7 +6583,7 @@ const GIVING_WAY: [(&str, usize); 6] = [
 
 /// The ports of one row in `room` columns: whole, or as many WHOLE ones as fit and how many more there
 /// are. A cut port number reads as another port.
-fn ports_cell(ports: &str, room: usize) -> String {
+pub(crate) fn ports_cell(ports: &str, room: usize) -> String {
     if ports.chars().count() <= room {
         return ports.to_string();
     }

@@ -946,7 +946,7 @@ pub fn ps(
         // Build rows first so the PORTS column can size to its widest value (a published mapping
         // like `127.0.0.1:8080->80` is wider than the "PORTS" header) - keeps COMMAND aligned.
         let now = registry::now_unix();
-        let rows: Vec<(&registry::Instance, u64, String, String)> = boxes
+        let mut rows: Vec<(&registry::Instance, u64, String, String)> = boxes
             .iter()
             .map(|b| {
                 // Up since the CURRENT run (a `--restart` box is run again in place).
@@ -967,12 +967,6 @@ pub fn ps(
                 (b, up, health, ports)
             })
             .collect();
-        let pw = rows
-            .iter()
-            .map(|(_, _, _, p)| p.chars().count())
-            .chain(std::iter::once(5)) // len("PORTS")
-            .max()
-            .unwrap_or(5);
         // HEALTH is measured too, with its old 9 as the floor: `restarting (137)` is wider, and a
         // fixed cell pushed PORTS and COMMAND out of line on exactly the row a reader is watching.
         let hw = rows
@@ -1010,12 +1004,27 @@ pub fn ps(
                 .chain(exited.iter().map(|e| e.name.as_str()))
                 .chain(kept.iter().map(|k| k.name.as_str())),
             16,
-            20 + hw + pw,
+            20 + hw + 5,
         );
         // On a TTY, truncate COMMAND to the remaining width so a long command never wraps (like
         // `docker ps`); piped/non-TTY prints it whole so scripts get the full line.
         let tty = std::io::stdout().is_terminal();
         let width = crate::ui::term_width(libc::STDOUT_FILENO);
+        // PORTS GIVES WAY TOO, on a terminal: four ports of one container made every row of the table
+        // wider than the window. Whole ports and how many more, as `kern top` shows them; 8 columns
+        // stay for the command. A pipe and `--no-trunc` get all of them.
+        if tty && !view.no_trunc {
+            let room = width.saturating_sub(nw + 20 + hw + 8).max(5);
+            for (_, _, _, ports) in &mut rows {
+                *ports = crate::tui::ports_cell(ports, room);
+            }
+        }
+        let pw = rows
+            .iter()
+            .map(|(_, _, _, p)| p.chars().count())
+            .chain(std::iter::once(5)) // len("PORTS")
+            .max()
+            .unwrap_or(5);
         let p = crate::ui::Palette::detect();
         // The visible width before COMMAND is fixed (16+1+7+1+7+2+9+1+pw+1 = 45+pw), so the budget
         // is computed arithmetically - colour codes never enter the count.
@@ -1107,10 +1116,10 @@ pub fn ps(
             pods.entry(row.0.pod.as_str()).or_default().push(row);
         }
         for (pod, members) in &pods {
-            // Pod header: bold accent name + a dim "(N boxes)" tag. `kern stop <pod>` acts on the whole
+            // Pod header: bold accent name + a dim "(N containers)" tag. `kern stop <pod>` acts on the whole
             // group - the header is the "root" the user stops or removes.
             let n = members.len();
-            let plural = if n == 1 { "box" } else { "boxes" };
+            let plural = if n == 1 { "container" } else { "containers" };
             // A HOLDER THAT IS GONE IS SAID ON THE HEADER: its members still run and their health
             // checks still pass inside them, while nothing reaches them (see `pod::holder_lost`).
             let lost = if crate::pod::holder_lost(pod) {
@@ -1137,7 +1146,7 @@ pub fn ps(
         // kept - there is no pod tree here to supply the context.
         if !exited.is_empty() {
             let n = exited.len();
-            let plural = if n == 1 { "box" } else { "boxes" };
+            let plural = if n == 1 { "container" } else { "containers" };
             println!("{d}exited{z} {d}({n} {plural}){z}", d = p.d, z = p.z);
             for e in &exited {
                 let hc = if e.code == 0 { p.g } else { p.r };
@@ -1165,7 +1174,7 @@ pub fn ps(
         // and health are - so one box is never two rows of one `ps -a`.
         if !kept.is_empty() {
             let n = kept.len();
-            let plural = if n == 1 { "box" } else { "boxes" };
+            let plural = if n == 1 { "container" } else { "containers" };
             println!(
                 "{d}kept{z} {d}({n} {plural}, `kern start <name>` runs one again){z}",
                 d = p.d,
@@ -2826,7 +2835,7 @@ pub fn history(count: usize) -> Result<(), Error> {
     rows.truncate(count);
     let p = crate::ui::Palette::detect();
     if rows.is_empty() {
-        println!("{}no box history yet{}", p.d, p.z);
+        println!("{}no container history yet{}", p.d, p.z);
         return Ok(());
     }
     let now = registry::now_unix();
