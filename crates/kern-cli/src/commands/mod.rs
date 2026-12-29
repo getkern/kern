@@ -11797,7 +11797,13 @@ fn run_terminal_verb(
                 let mut gone = 0usize;
                 let mut absent: Vec<&str> = Vec::new();
                 for r in &refs {
-                    match imagecache::remove_image(&cache, r) {
+                    let hold = registry::hold_builds(&cache);
+                    let mut used = imageuse::InUse::read(&cache);
+                    if let Some(h) = used.holder(&cache, r) {
+                        println!("compose down: kept {r}: {} uses it", h.who_and_cure().0);
+                        continue;
+                    }
+                    match imagecache::remove_images(&cache, &[r], false, &mut used, hold) {
                         Some(_) => gone += 1,
                         None => absent.push(r),
                     }
@@ -13276,6 +13282,7 @@ pub use build::*;
 
 mod committed;
 mod images;
+pub(crate) mod imageuse;
 pub use images::*;
 
 mod config;

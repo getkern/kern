@@ -5,6 +5,7 @@
 //! verbs feed, so any helper BOTH sides call stays there and this module reaches it through
 //! `use super::*` - the dependency runs child to parent, never back.
 
+use super::imageuse::InUse;
 use super::*;
 
 /// Render one cached image through an `images --format` template.
@@ -592,7 +593,7 @@ pub fn image_rm(refs: &[String]) -> Result<(), Error> {
 }
 
 /// The reference as a box records it: a name without a tag or digest is `:latest`, as `pull` reads it.
-fn normalised_ref(r: &str) -> String {
+pub(super) fn normalised_ref(r: &str) -> String {
     let last = r.rsplit('/').next().unwrap_or(r);
     if last.contains(':') || r.contains('@') {
         r.to_string()
@@ -608,7 +609,7 @@ pub(crate) fn built_on(cache: &std::path::Path, stem: &str) -> Option<String> {
 }
 
 /// The reference `image` is built on, from its `.layers` or the older `.base`; `None` for a pulled one.
-fn base_of(cache: &std::path::Path, image: &str) -> Option<String> {
+pub(super) fn base_of(cache: &std::path::Path, image: &str) -> Option<String> {
     base_of_entry(cache, &super::imagecache::cache_entry_for(cache, image))
 }
 
@@ -623,67 +624,28 @@ fn base_of_entry(cache: &std::path::Path, stem: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Who needs the image `r`: the container's name, and whether it runs, a running one first. One made
-/// from an image BUILT ON `r` needs it as much: its files are in `r`'s entry.
-fn box_using_image(cache: &std::path::Path, r: &str) -> Option<(String, bool)> {
-    let want = normalised_ref(r);
-    let needs = |img: &str| {
-        let mut next = (!img.is_empty()).then(|| img.to_string());
-        // A chain of bases ends; the bound is for a hand-written one that does not.
-        for _ in 0..128 {
-            let Some(at) = next.take() else { break };
-            // `rmi` takes an entry's own name in the cache too.
-            if normalised_ref(&at) == want || super::imagecache::cache_entry_for(cache, &at) == r {
-                return true;
-            }
-            next = base_of(cache, &at);
-        }
-        false
-    };
-    if let Some(i) = crate::registry::list()
-        .into_iter()
-        .find(|i| needs(&i.image))
-    {
-        return Some((i.name, true));
-    }
-    crate::keepbox::list_matching(|_| true)
-        .into_iter()
-        .find(|k| needs(&k.meta.image))
-        .map(|k| (k.name, false))
-}
-
 /// `kern gc --images` while containers have images: remove every image none of them needs, by the
-/// question `kern rmi` asks and with its removal, and say which stay and what frees them. `None` when
-/// no container has an image: the caller clears the whole cache, leftovers included.
+/// question `kern rmi` asks and with its removal, and say which stay and what frees them.
 ///
 /// THE WHOLE CACHE WENT, whoever used it. MEASURED: `kern gc --images` beside a running `alpine`
 /// answered 0, and every `kern exec` in it then failed with "No such file or directory": the cache IS
 /// a container's lower layer.
-/// A container of another runtime directory is not in this registry, so it is not seen here.
-pub(super) fn remove_unused(cache: &std::path::Path) -> Option<u64> {
-    let runs = crate::registry::list().iter().any(|i| !i.image.is_empty());
-    if !runs && crate::keepbox::list_matching(|_| true).is_empty() {
-        return None;
-    }
+pub(super) fn remove_unused(
+    cache: &std::path::Path,
+    used: &mut InUse,
+    hold: Option<std::fs::File>,
+) -> u64 {
     let entries = super::image_entries_in(cache, crate::listing::Detail::Read)
         .0
         .records;
-    // ASKED FOR ALL BEFORE ANY GOES: the answer reads the manifests of the images it is about.
-    let held: Vec<_> = entries
-        .iter()
-        .map(|e| box_using_image(cache, &e.name))
-        .collect();
-    let mut freed = 0;
-    for (e, held) in entries.iter().zip(&held) {
-        match held {
-            Some((name, _)) => println!(
-                "kept {}: container '{name}' uses it (`kern rm {name}` frees it)",
-                crate::ui::scrub(&e.name)
-            ),
-            None => freed += remove_image(cache, &e.name).unwrap_or(0),
+    let mut free = Vec::new();
+    for e in &entries {
+        match used.holder(cache, &e.name) {
+            Some(h) => println!("kept {}: {}", crate::ui::scrub(&e.name), h.why_it_stays()),
+            None => free.push(e.name.as_str()),
         }
     }
-    Some(freed)
+    super::imagecache::remove_images(cache, &free, false, used, hold).unwrap_or(0)
 }
 
 /// `kern rmi [-f] <image>...`.
@@ -707,29 +669,37 @@ pub fn image_rm_with(refs: &[String], force: bool) -> Result<(), Error> {
         super::imagecache::refuse_pin_name(r, "rmi")?;
     }
     let cache = cache_dir();
-    for r in refs {
-        match box_using_image(&cache, r) {
-            Some((name, true)) => {
-                return Err(Error::Oci(format!(
-                    "conflict: unable to remove repository reference \"{r}\" (cannot be forced) - \
-                     running container {name} is using its referenced image. `kern stop {name}` \
-                     first"
-                )));
-            }
-            Some((name, false)) if !force => {
-                return Err(Error::Oci(format!(
-                    "conflict: unable to remove repository reference \"{r}\" (must force) - \
-                     container {name} is using its referenced image. `kern rm {name}` first, or \
-                     `kern rmi -f`"
-                )));
-            }
-            _ => {}
+    let conflict = |used: &InUse, r: &str| -> Result<(), Error> {
+        let Some(h) = used.holder(&cache, r) else {
+            return Ok(());
+        };
+        if force && h.can_be_forced() {
+            return Ok(());
         }
-    }
+        let (who, cure) = h.who_and_cure();
+        let (forced, or) = if h.can_be_forced() {
+            ("must force", ", or `kern rmi -f`")
+        } else {
+            ("cannot be forced", "")
+        };
+        Err(Error::Oci(format!(
+            "conflict: unable to remove repository reference \"{r}\" ({forced}) - {who} is using \
+             its referenced image. {cure} first{or}"
+        )))
+    };
+    // All of them before any goes; each again on its turn, for a container that began in between.
+    let used = InUse::read(&cache);
+    refs.iter().try_for_each(|r| conflict(&used, r))?;
     let p = crate::ui::Palette::detect();
     let mut missing: Vec<&str> = Vec::new();
     for r in refs {
-        match remove_image(&cache, r) {
+        let hold = crate::registry::hold_builds(&cache);
+        let mut used = InUse::read(&cache);
+        conflict(&used, r)?;
+        let freed = super::imagecache::remove_images(&cache, &[r], force, &mut used, hold);
+        // One that began since: its image stayed.
+        conflict(&used, r)?;
+        match freed {
             Some(freed) => {
                 println!(
                     "{}removed{} image '{r}', freed {}",

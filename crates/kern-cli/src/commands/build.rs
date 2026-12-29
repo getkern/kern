@@ -920,6 +920,7 @@ fn build_one(args: BuildArgs) -> Result<(), Error> {
 
     let cache = cache_dir();
     own_only_dir(&cache).map_err(|e| Error::Oci(format!("cache dir: {e}")))?;
+    let _images = crate::registry::claim_images(&cache, "", &images_of_build(&args, tag, &instrs));
     // A private, mutable build tree, cleaned up on every exit (a stale one from a crashed build is
     // cleared first). Keyed by pid so concurrent builds don't collide.
     let work = cache.join(format!(".build-{}", std::process::id()));
@@ -1247,16 +1248,50 @@ fn build_multi_stage(
     Ok(())
 }
 
+/// Every image a build reads or writes: its tags, what its stages start from and copy from, and the
+/// stages' own.
+fn images_of_build(
+    args: &BuildArgs,
+    tag: &str,
+    instrs: &[crate::dockerfile::Instr],
+) -> Vec<String> {
+    use crate::dockerfile::{CopyFrom, Instr};
+    let mut images = vec![tag.to_string()];
+    images.extend(args.extra_tags.iter().cloned());
+    let mut stages = 0;
+    for i in instrs {
+        match i {
+            Instr::From { image, .. } => {
+                images.push(image.clone());
+                images.push(format!("{STAGE_TAG_PREFIX}{}-{stages}", std::process::id()));
+                stages += 1;
+            }
+            Instr::Copy {
+                from: Some(CopyFrom::Image(image)),
+                ..
+            } => images.push(image.clone()),
+            Instr::RunMounts(m) => images.extend(m.iter().filter_map(|m| m.from.clone())),
+            _ => {}
+        }
+    }
+    images
+}
+
 /// Put the image made at `new` where the tag's is, `at`, and then take the old one away.
 ///
 /// THE OLD ONE IS MOVED FIRST AND REMOVED LAST. It was removed first, with what the builder may remove: an image with a
 /// directory of another user in it (`RUN chown -R 1000 /x && chmod 700 /x`) lost its other files, the new one found its place
 /// taken, and the tag was left half an image. `.old-<pid>` is the name [`super::imagecache::sweep_retired_images`] looks for.
+///
+/// The two change places in one step, so a container that starts meanwhile finds the one or the other; and the old one stays
+/// while a container has it as its root (see [`super::imagecache::set_aside`]).
 fn put_in_place(new: &std::path::Path, at: &std::path::Path) -> std::io::Result<()> {
-    let mut aside = at.as_os_str().to_owned();
-    aside.push(format!(".old-{}", std::process::id()));
-    let aside = std::path::PathBuf::from(aside);
-    let _ = force_remove_dir_all(&aside);
+    let aside = super::imagecache::aside_of(at);
+    if super::imagecache::exchange(new, at).unwrap_or(false) {
+        let _ = std::fs::rename(new, &aside);
+        super::imagecache::delete_aside(at, &aside);
+        return Ok(());
+    }
     let had = match std::fs::rename(at, &aside) {
         Ok(()) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
@@ -1268,7 +1303,9 @@ fn put_in_place(new: &std::path::Path, at: &std::path::Path) -> std::io::Result<
         }
         return Err(e);
     }
-    let _ = force_remove_dir_all(&aside);
+    if had {
+        super::imagecache::delete_aside(at, &aside);
+    }
     Ok(())
 }
 
@@ -1354,7 +1391,7 @@ fn materialize_final_image(tag: &str) -> Result<(), Error> {
         let _ = std::fs::remove_dir_all(&tmp);
         Error::Sandbox(format!("materialize '{tag}': finalize: {e}"))
     })?;
-    let _ = force_remove_dir_all(&cache.join(format!("{safe}.diff")));
+    super::imagecache::set_aside(&cache.join(format!("{safe}.diff")));
     let _ = std::fs::remove_file(cache.join(format!("{safe}.base")));
     let _ = std::fs::remove_file(cache.join(format!("{safe}.layers")));
     write_image_config(&cache.join(format!("{safe}.image")), &config)
@@ -1950,7 +1987,7 @@ fn build_run(
     put_in_place(&write_dir, &flat)
         .map_err(|e| Error::Sandbox(format!("finalize image '{tag}': {e}")))?;
     // Drop any stale LAYERED form of this tag (single-diff or multi-layer).
-    let _ = force_remove_dir_all(&cache.join(format!("{safe}.diff")));
+    super::imagecache::set_aside(&cache.join(format!("{safe}.diff")));
     let _ = std::fs::remove_file(cache.join(format!("{safe}.base")));
     let _ = std::fs::remove_file(cache.join(format!("{safe}.layers")));
     write_image_config(&cache.join(format!("{safe}.image")), &config)
@@ -2494,11 +2531,11 @@ fn build_layered_cached(
         manifest.push_str(k);
         manifest.push('\n');
     }
-    let _ = force_remove_dir_all(&cache.join(&safe));
-    let _ = force_remove_dir_all(&cache.join(format!("{safe}.diff")));
-    let _ = std::fs::remove_file(cache.join(format!("{safe}.base")));
     super::imagecache::write_whole(&cache.join(format!("{safe}.layers")), manifest.as_bytes())
         .map_err(|e| Error::Sandbox(format!("finalize image '{tag}': {e}")))?;
+    super::imagecache::set_aside(&cache.join(&safe));
+    super::imagecache::set_aside(&cache.join(format!("{safe}.diff")));
+    let _ = std::fs::remove_file(cache.join(format!("{safe}.base")));
     write_image_config(&cache.join(format!("{safe}.image")), &config)
         .map_err(|e| Error::Sandbox(format!("image config for '{tag}': {e}")))?;
     // Sealed like every other way into the cache: see `imagecache::seal_entry`.

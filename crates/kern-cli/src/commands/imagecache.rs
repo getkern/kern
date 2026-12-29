@@ -9,6 +9,7 @@
 //! build layer, the flat-image fast path, the sweepers for orphaned layers and retired images, and
 //! the OCI config accessors (`Config.User`, `Cmd`/`Entrypoint`).
 
+use super::imageuse::InUse;
 use super::*;
 
 /// Does kern turn the subordinate uid range on for this box BY DEFAULT, because it is an OCI image
@@ -844,30 +845,30 @@ pub(crate) fn resolve_user(spec: &str, accounts: &Accounts) -> Option<(u32, u32)
 /// never aborts the sweep. Known residual: an interactive `-it` box is not registered, so a concurrent
 /// `--pull always` and `gc` racing the exact image it holds could still yank a lower it opens lazily;
 /// tracked separately (interactive-box registration).
-pub(crate) fn sweep_retired_images() -> usize {
-    if !registry::list().is_empty() {
-        return 0; // a live (registered) box might still reference a retired image dir
+///
+/// A retired copy is a container's root for as long as that container has it mounted, whichever
+/// runtime directory it is of, and the kernel is asked (see `imageuse`).
+pub(crate) fn sweep_retired_images(cache: &std::path::Path, used: &InUse) -> usize {
+    if !used.nothing_moves() {
+        return 0; // a start may be about to mount one
     }
-    let cache = cache_dir();
     let mut n = 0usize;
-    if let Ok(rd) = std::fs::read_dir(&cache) {
+    if let Ok(rd) = std::fs::read_dir(cache) {
         for e in rd.flatten() {
             let name = e.file_name();
             let name = name.to_string_lossy();
-            // Only `<ref>.old-<pid>` / `<ref>.pull-<pid>` swap leftovers (take the LAST marker).
-            let Some((_, pid_str)) = name
-                .rsplit_once(".old-")
-                .or_else(|| name.rsplit_once(".pull-"))
-            else {
+            let Some((stem, pid)) = leftover(&name) else {
                 continue;
             };
             // Skip a leftover whose creator process is still ALIVE: a `.pull-<pid>` may be an in-flight
-            // concurrent `--pull always` writing its staging dir. A parse failure or a dead pid falls
-            // through to deletion; pid reuse only delays cleanup, it never deletes early.
-            if let Ok(pid) = pid_str.parse::<i32>() {
-                if pid > 0 && kern_isolation::signal::alive(pid) {
-                    continue;
-                }
+            // concurrent `--pull always` writing its staging dir. A dead pid falls through to deletion;
+            // pid reuse only delays cleanup, it never deletes early.
+            if used.has_mounted(stem) || kern_isolation::signal::alive(pid) {
+                continue;
+            }
+            if name.contains(".new-") {
+                let _ = std::fs::remove_file(e.path());
+                continue;
             }
             // `force_remove_dir_all`, not `remove_dir_all`: a retired image keeps its own ownership,
             // and on a host with a subordinate range a Debian base carries `drwx------ _apt`, which
@@ -879,6 +880,34 @@ pub(crate) fn sweep_retired_images() -> usize {
         }
     }
     n
+}
+
+/// What a process that was killed, or a replaced image, left in the cache: `(entry, pid)` of
+/// `<entry>.old-<pid>[.<n>]`, `<entry>.pull-<pid>`, a build's `.build-<pid>` and `<file>.new-<pid>` ([`write_whole`]).
+fn leftover(name: &str) -> Option<(&str, i32)> {
+    let (entry, pid) = name
+        .rsplit_once(".old-")
+        .or_else(|| name.rsplit_once(".pull-"))
+        .or_else(|| name.rsplit_once(".new-"))
+        .or_else(|| name.strip_prefix(".build-").map(|pid| ("", pid)))?;
+    let pid = pid.split('.').next()?.parse().ok()?;
+    (pid > 0).then_some((entry, pid))
+}
+
+/// A free `<at>.old-<pid>` for what is at `at`: one this pid made before may still be a container's root.
+pub(crate) fn aside_of(at: &std::path::Path) -> std::path::PathBuf {
+    let named = |n: u32| {
+        let mut aside = at.as_os_str().to_owned();
+        aside.push(format!(".old-{}", std::process::id()));
+        if n > 0 {
+            aside.push(format!(".{n}"));
+        }
+        std::path::PathBuf::from(aside)
+    };
+    (0..)
+        .map(named)
+        .find(|p| p.symlink_metadata().is_err())
+        .unwrap_or_else(|| named(0))
 }
 
 /// Image cache entries no ref can reach any more, and the bytes they hold.
@@ -896,8 +925,8 @@ pub(crate) fn sweep_retired_images() -> usize {
 ///
 /// SKIPPED ENTIRELY WHILE A BOX IS REGISTERED, for the reason `sweep_retired_images` documents: a
 /// live box holds its lower dir's inodes through an overlay mount and opens files from it lazily.
-pub(crate) fn sweep_unreachable_images(cache: &std::path::Path) -> (usize, u64) {
-    if !registry::list().is_empty() {
+pub(crate) fn sweep_unreachable_images(cache: &std::path::Path, used: &InUse) -> (usize, u64) {
+    if !used.nothing_moves() {
         return (0, 0);
     }
     let (mut n, mut freed) = (0usize, 0u64);
@@ -923,6 +952,9 @@ pub(crate) fn sweep_unreachable_images(cache: &std::path::Path) -> (usize, u64) 
         let reference = reference.trim();
         if reference.is_empty() || sanitize_ref(reference) == stem {
             continue; // reachable: this is the key kern computes for that ref today
+        }
+        if used.has_mounted(stem) {
+            continue;
         }
         let dir = cache.join(stem);
         let bytes = dir_size(&dir);
@@ -1011,7 +1043,18 @@ impl LayerSweep {
 /// Delete build-layer dirs in `L/` not referenced by any `<tag>.layers` manifest. Only touches
 /// `L/<32hex>` entries, never a pulled/built image itself.
 pub(crate) fn sweep_orphan_layers(cache: &std::path::Path) -> LayerSweep {
-    sweep_orphan_layers_charged(cache, None)
+    let hold = registry::hold_builds(cache);
+    let mut used = InUse::read(cache);
+    drop(used.last_look(cache));
+    sweep_layers(cache, None, &used, hold)
+}
+
+#[cfg(test)]
+pub(crate) fn sweep_orphan_layers_charged(
+    cache: &std::path::Path,
+    charge: Option<&std::collections::HashSet<String>>,
+) -> LayerSweep {
+    sweep_layers(cache, charge, &InUse::default(), None)
 }
 
 /// [`sweep_orphan_layers`], with a say over WHICH of the layers it reclaims are charged to the
@@ -1029,10 +1072,21 @@ pub(crate) fn sweep_orphan_layers(cache: &std::path::Path) -> LayerSweep {
 /// sweep's job is the cache's health, not the caller's arithmetic - and the returned count is the
 /// total reclaimed, so `gc` keeps reporting the whole cleanup. `None` charges everything, which is
 /// what `gc` means by the same number.
-pub(crate) fn sweep_orphan_layers_charged(
+///
+/// NO MANIFEST NAMES IT IS NOT THE SAME AS NOBODY HAS IT. MEASURED: a tag rebuilt under a running
+/// container left the container's layers in no manifest, and the next `kern gc` emptied its `/d`. A
+/// mounted layer stays; and while a start or a build is on its way none goes, since each has read keys
+/// it has not mounted or written down yet. One that begins after the caller's last look reads the
+/// manifests as they are, and `hold` lets no build change them until the orphans are renamed.
+pub(crate) fn sweep_layers(
     cache: &std::path::Path,
     charge: Option<&std::collections::HashSet<String>>,
+    used: &InUse,
+    hold: Option<std::fs::File>,
 ) -> LayerSweep {
+    if !used.nothing_moves() {
+        return LayerSweep::default();
+    }
     // The cache is a PARAMETER, not `cache_dir()`. `remove_image` already takes one so it can be
     // driven against a temp tree by a test, and this call ignored it and swept the real user cache -
     // so a unit test deleting from a fabricated cache reached into the developer's layer store.
@@ -1071,17 +1125,29 @@ pub(crate) fn sweep_orphan_layers_charged(
     let mut keys: std::collections::HashSet<String> = std::collections::HashSet::new();
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        // Only reap `<32hex>` layer dirs and their `.ok`; anything else in `L/` is not ours to judge.
+        // Only reap `<32hex>` layer dirs and their `.ok`; anything else in `L/` is not ours to judge,
+        // but one a sweep renamed and was killed before deleting.
+        if let Some((key, pid)) = name.split_once(".old-") {
+            let gone = pid
+                .parse::<i32>()
+                .is_ok_and(|p| p > 0 && !kern_isolation::signal::alive(p));
+            if gone && key.len() == 32 && !used.has_mounted(key) {
+                let _ = force_remove_dir_all(&lc.join(&name));
+            }
+            continue;
+        }
         let key = name.strip_suffix(".ok").unwrap_or(&name);
         if key.len() != 32
             || !key.bytes().all(|b| b.is_ascii_hexdigit())
             || referenced.contains(key)
+            || used.has_mounted(key)
         {
             continue;
         }
         keys.insert(key.to_string());
     }
     let mut swept = LayerSweep::default();
+    let mut aside = Vec::new();
     for key in keys {
         // ⛔ THE SENTINEL GOES FIRST, AND THE ORDER IS THE WHOLE FIX. `layer_cached` reads `<key>.ok`
         // plus `<key>/` being a directory, so a layer is a build-cache HIT while both exist. Removing
@@ -1109,16 +1175,27 @@ pub(crate) fn sweep_orphan_layers_charged(
             let _ = std::fs::remove_file(&dir);
             continue;
         }
+        let away = lc.join(format!("{key}.old-{}", std::process::id()));
+        let at = if std::fs::rename(&dir, &away).is_ok() {
+            away
+        } else {
+            dir.clone()
+        };
+        aside.push((key, dir, at));
+    }
+    // The keys are out of reach: builds may go on while the files are deleted.
+    drop(hold);
+    for (key, dir, at) in aside {
         // Sized BEFORE the attempt and charged only when the attempt succeeded: a directory that
         // could not be removed is still on disk, and counting it is how a "freed" number comes to
         // describe bytes that are still there.
-        let sz = dir_size(&dir);
+        let sz = dir_size(&at);
         // `force_remove_dir_all`, NOT `std::fs::remove_dir_all`, and for the reason that function's
         // own doc comment records: a layer is unpacked with the image's own ownership, so it holds
         // directories this process does not own and cannot chmod, and unlinking inside one needs
         // write permission ON IT. Six other removers in this tree already take that path; this one
         // did not, which is why a layer the image path would have reclaimed was left behind here.
-        match force_remove_dir_all(&dir) {
+        match force_remove_dir_all(&at) {
             Ok(()) => {
                 swept.removed += 1;
                 if charge.is_none_or(|keys| keys.contains(key.as_str())) {
@@ -1128,11 +1205,15 @@ pub(crate) fn sweep_orphan_layers_charged(
             // REPORTED, NOT DISCARDED. The previous shape was `if remove(..).is_ok() { count += 1 }`
             // with no other arm, so an unremovable layer was invisible: not freed, not counted, not
             // named, and still on disk. The caller decides what to say; it can no longer fail to know.
-            Err(why) => swept.stuck.push(StuckLayer {
-                key,
-                bytes: sz,
-                why,
-            }),
+            Err(why) => {
+                // Back under its key, where the note says it is; without a sentinel it is no layer.
+                let _ = std::fs::rename(&at, &dir);
+                swept.stuck.push(StuckLayer {
+                    key,
+                    bytes: sz,
+                    why,
+                });
+            }
         }
     }
     swept
@@ -1282,15 +1363,14 @@ pub(crate) fn force_remove_dir_all(path: &std::path::Path) -> std::io::Result<()
     remove_tree_mapped(path)
 }
 
-/// Delete one cached image, resolved by its ref (as shown in `kern images`) OR its sanitized stem, then
-/// sweep any `L/` layers left referenced by no remaining image (shared layers survive). Returns bytes
-/// freed, or `None` if nothing matched. Resolution scans the `.ok` sentinels and prefers an exact REF
-/// (sentinel content) match over a stem match, so an image whose ref happens to equal another's stem
-/// can't be deleted by accident. Entries with an unsafe stem or an unreadable sentinel are skipped - a
-/// crafted name never steers the delete, and an empty `want` matches nothing.
-pub(crate) fn remove_image(cache: &std::path::Path, want: &str) -> Option<u64> {
+/// The cache entries `want` names: its ref (as shown in `kern images`) or its sanitized stem. Resolution
+/// scans the `.ok` sentinels and prefers an exact REF (sentinel content) match over a stem match, so an
+/// image whose ref happens to equal another's stem can't be deleted by accident. Entries with an unsafe
+/// stem or an unreadable sentinel are skipped - a crafted name never steers the delete, and an empty
+/// `want` matches nothing.
+fn stems_named(cache: &std::path::Path, want: &str) -> Vec<String> {
     if want.is_empty() {
-        return None;
+        return Vec::new();
     }
     let want_norm = kern_oci::normalize_ref(want);
     // ALL ref matches, not the first. One reference can map to more than one cache entry: an image
@@ -1329,56 +1409,158 @@ pub(crate) fn remove_image(cache: &std::path::Path, want: &str) -> Option<u64> {
     }
     // A ref match still wins over a stem match, so an image whose ref equals another's stem cannot be
     // deleted by accident.
-    let stems: Vec<String> = if by_ref.is_empty() {
-        vec![by_stem?]
+    if by_ref.is_empty() {
+        by_stem.into_iter().collect()
     } else {
         by_ref
-    };
-    // Each image's OWN on-disk payload (flat + single-diff), measured before removal. A multi-layer
-    // image owns no dir here - its bytes live in the shared `L/` cache, accounted by the orphan sweep
-    // below.
-    let mut freed = 0u64;
-    // THE LAYER KEYS THESE STEMS NAME, read BEFORE their manifests are removed, so the sweep below
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn remove_image(cache: &std::path::Path, want: &str) -> Option<u64> {
+    let mut nobody = InUse::default();
+    let stems = stems_named(cache, want);
+    (!stems.is_empty()).then(|| remove_entries(cache, &stems, &mut nobody, None, None))
+}
+
+/// Delete the cached images `wants`, then sweep any `L/` layers left referenced by no remaining image
+/// (shared layers survive). Returns bytes freed, or `None` if nothing matched. The caller has asked
+/// `used` who needs them, with `hold` held; the starts since then are asked for here, and an image one
+/// of them names stays (as any named one does, but with `force`, a stopped container's).
+pub(crate) fn remove_images(
+    cache: &std::path::Path,
+    wants: &[&str],
+    force: bool,
+    used: &mut InUse,
+    hold: Option<std::fs::File>,
+) -> Option<u64> {
+    let named: Vec<(&str, Vec<String>)> =
+        wants.iter().map(|w| (*w, stems_named(cache, w))).collect();
+    let starts = used.last_look(cache);
+    let mut stems: Vec<String> = named
+        .into_iter()
+        .filter(|(w, _)| !used.is_named(w) || (force && used.only_stopped_have(w)))
+        .flat_map(|(_, stems)| stems)
+        .collect();
+    stems.sort_unstable();
+    stems.dedup();
+    if stems.is_empty() {
+        return None;
+    }
+    Some(remove_entries(cache, &stems, used, hold, starts))
+}
+
+/// Take the entries `stems` away: their names while `starts` keeps new containers out, the rest after.
+fn remove_entries(
+    cache: &std::path::Path,
+    stems: &[String],
+    used: &mut InUse,
+    hold: Option<std::fs::File>,
+    starts: Option<std::fs::File>,
+) -> u64 {
+    // THE LAYER KEYS THESE STEMS NAME, read as their manifests are removed, so the sweep below
     // can charge this removal for its OWN layers and no others. A manifest that cannot be read
     // contributes nothing to the set: an unreadable one means this removal cannot claim those bytes,
     // which is the conservative direction for a number a person reads as "space I got back".
     let mut mine: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for stem in &stems {
-        if let Ok(body) = std::fs::read_to_string(cache.join(format!("{stem}.layers"))) {
+    let mut dirs = Vec::new();
+    for stem in stems {
+        dirs.extend(unname_image(cache, stem));
+        let layers = cache.join(format!("{stem}.layers"));
+        if let Ok(body) = std::fs::read_to_string(&layers) {
             mine.extend(body.lines().skip(1).map(|l| l.trim().to_string()));
+            let _ = std::fs::remove_file(&layers);
         }
     }
-    for stem in &stems {
-        let flat = cache.join(stem);
-        let diff = cache.join(format!("{stem}.diff"));
-        if flat.is_dir() {
-            freed += dir_size(&flat);
-        }
-        if diff.is_dir() {
-            freed += dir_size(&diff);
-        }
-        // THE MEASURED SIZE IS ONLY FREED IF THE REMOVAL FINISHED. This function's caller prints
-        // "freed N", and the size was measured BEFORE the delete: counting it after a partial removal
-        // is how `rmi` came to say "freed 1.1G" over 85 surviving entries. Re-measure what is left
-        // and subtract it, so the number is the difference that actually happened.
-        if !drop_image_artifacts(cache, stem) {
-            for d in [&flat, &diff] {
-                if d.is_dir() {
-                    freed = freed.saturating_sub(dir_size(d));
-                }
-            }
+    drop(starts);
+    for stem in stems {
+        for suffix in CACHE_SIDECARS {
+            let _ = std::fs::remove_file(cache.join(format!("{stem}{suffix}")));
         }
     }
-    // Reclaim layers this image was the last to reference (the sweep fails closed, so a shared layer is
-    // never dropped while another image's manifest still names it). The sweep still takes every
-    // orphan it finds; only the ones THIS image named are charged to the number the caller prints.
+    // Reclaim layers these images were the last to reference (the sweep fails closed, so a shared layer
+    // is never dropped while another image's manifest still names it). The sweep still takes every
+    // orphan it finds; only the ones THESE images named are charged to the number the caller prints.
     // THE STUCK LAYERS ARE NOT REPORTED HERE, deliberately. `rmi`'s sentence is about the image the
     // caller named; debris the sweep could not reclaim belongs to the cache's health, which is what
     // `gc` and `image_prune` report and what the paragraph above already says about the arithmetic.
-    // It is ignored by NAME rather than by a `_`, so the next reader sees a decision and not an
-    // oversight.
-    let swept = sweep_orphan_layers_charged(cache, Some(&mine));
-    Some(freed + swept.freed)
+    let mut freed = sweep_layers(cache, Some(&mine), used, hold).freed;
+    for d in &dirs {
+        // THE MEASURED SIZE IS ONLY FREED IF THE REMOVAL FINISHED: what a partial one leaves is
+        // measured again and subtracted, so the number is the difference that actually happened.
+        // `rmi` once said "freed 1.1G" over 85 surviving entries.
+        freed += dir_size(d);
+        if let Err(e) = force_remove_dir_all(d) {
+            eprintln!("kern: warning: {e}");
+            freed = freed.saturating_sub(dir_size(d));
+        }
+    }
+    freed
+}
+
+/// Take the entry `stem` out of the cache's names, its sentinel first, and return its directories,
+/// renamed aside for the caller to delete, as it does the other sidecars: an entry without its sentinel
+/// is no image. A name `gc` takes back
+/// ([`sweep_retired_images`]) if this process is killed before it has.
+fn unname_image(cache: &std::path::Path, stem: &str) -> Vec<std::path::PathBuf> {
+    let _ = std::fs::remove_file(cache.join(format!("{stem}.ok")));
+    [stem.to_string(), format!("{stem}.diff")]
+        .into_iter()
+        .filter_map(|name| {
+            let at = cache.join(&name);
+            let aside = aside_of(&at);
+            match std::fs::rename(&at, &aside) {
+                Ok(()) => Some(aside),
+                Err(_) => at.is_dir().then_some(at),
+            }
+        })
+        .collect()
+}
+
+/// Exchange two paths in one syscall. `false` where the filesystem cannot (or one is not there).
+pub(crate) fn exchange(a: &std::path::Path, b: &std::path::Path) -> Result<bool, Error> {
+    let (a, b) = (
+        cstring(&a.to_string_lossy())?,
+        cstring(&b.to_string_lossy())?,
+    );
+    // Invoke `renameat2` via the raw syscall, NOT `libc::renameat2`: the wrapper is absent from
+    // the musl `libc` bindings (the aarch64/x86_64-musl RELEASE build fails to link it), while
+    // `SYS_renameat2` + `RENAME_EXCHANGE` are defined for every Linux target. Same ABI, portable.
+    // SAFETY: two NUL-terminated strings that outlive the call; the kernel only reads them.
+    Ok(unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    } == 0)
+}
+
+/// Take away the directory `at` that the image `at` names no longer is: moved aside, and deleted when
+/// no container has it as its root; else it waits for [`sweep_retired_images`].
+///
+/// MEASURED: `kern build` of a tag deleted the previous image under the containers running it, and
+/// every directory they had not listed yet read empty.
+pub(crate) fn set_aside(at: &std::path::Path) {
+    let aside = aside_of(at);
+    if std::fs::rename(at, &aside).is_ok() {
+        delete_aside(at, &aside);
+    }
+}
+
+/// Delete `aside`, what was at `at`, unless a container may have it.
+pub(crate) fn delete_aside(at: &std::path::Path, aside: &std::path::Path) {
+    let (Some(cache), Some(name)) = (at.parent(), at.file_name()) else {
+        return;
+    };
+    let used = InUse::read(cache);
+    // This process's own build claim is on its way too, and mounts nothing by this name.
+    if used.only_builds_move() && !used.has_mounted(&name.to_string_lossy()) {
+        let _ = force_remove_dir_all(aside);
+    }
 }
 
 /// On-disk size of cached image `<stem>` - the size half of [`image_stat`]. Used by the build-history
@@ -2183,6 +2365,8 @@ pub(crate) fn pull_to_cache(
     // sentinel (another process may have completed the pull while we waited). Different images
     // use different lock files, so they still pull in parallel.
     // Named, not `_`: held until this function returns (it drops at the end).
+    // Claimed too: a `gc --images` beside a first pull otherwise takes the cache away under it.
+    let _claim = registry::claim_images(&cache, "pull-", &[image.to_string()]);
     let _lock = entry_lock(&cache, &safe)?;
     if policy == PullPolicy::Always {
         // THE SAME IMAGE IS NOT DOWNLOADED AGAIN, as docker does not: the manifest is read, and when
@@ -2233,27 +2417,12 @@ pub(crate) fn pull_to_cache(
             }
         };
         if dir.exists() {
-            let retired = cache.join(format!("{safe}.old-{pid}"));
-            let _ = force_remove_dir_all(&retired);
+            let retired = aside_of(&dir);
             // Atomic swap: exchange `dir` <-> `staging` in ONE syscall so `dir` is NEVER momentarily
             // absent for a concurrent reader. A two-step rename leaves a window in which a fast-path
             // box (which resolves `dir` WITHOUT the pull lock) could mount an absent `dir` -> ENOENT.
             // After the exchange, `staging` holds the retired image.
-            let cd = cstring(&dir.to_string_lossy())?;
-            let cs = cstring(&staging.to_string_lossy())?;
-            // Invoke `renameat2` via the raw syscall, NOT `libc::renameat2`: the wrapper is absent from
-            // the musl `libc` bindings (the aarch64/x86_64-musl RELEASE build fails to link it), while
-            // `SYS_renameat2` + `RENAME_EXCHANGE` are defined for every Linux target. Same ABI, portable.
-            let exchanged = unsafe {
-                libc::syscall(
-                    libc::SYS_renameat2,
-                    libc::AT_FDCWD,
-                    cd.as_ptr(),
-                    libc::AT_FDCWD,
-                    cs.as_ptr(),
-                    libc::RENAME_EXCHANGE,
-                )
-            } == 0;
+            let exchanged = exchange(&dir, &staging)?;
             if exchanged {
                 let _ = std::fs::rename(&staging, &retired); // old content aside for `kern gc`
             } else {

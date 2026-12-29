@@ -10939,6 +10939,72 @@ fn own_kern_with_alpine(tag: &str) -> (std::path::PathBuf, OwnKern) {
     (root, Box::new(run))
 }
 
+/// A running container keeps its files when its tag is rebuilt and `kern gc` runs, layered or flat, and
+/// when the `gc --images` is of another runtime directory. The build emptied the flat image's
+/// directories, `gc` the replaced layers', and the other directory's containers were in no list.
+#[test]
+fn a_running_container_keeps_its_files_when_its_tag_is_rebuilt() {
+    if let Some(why) = no_box_here() {
+        eprintln!("SKIP: no box can start here: {why:.300}");
+        return;
+    }
+    let (root, run) = own_kern_with_alpine("gcrebuilt");
+    let ctx = root.join("ctx").display().to_string();
+    let build = |flat: bool, tag: &str, version: &str| {
+        std::fs::write(
+            root.join("ctx/Dockerfile"),
+            format!("FROM alpine:latest\nRUN mkdir /d && touch /d/{version}\n"),
+        )
+        .expect("file");
+        let (ok, said) = run("r", flat, &["build", "-t", tag, &ctx]);
+        assert!(ok, "{said}");
+    };
+    let me = std::process::id();
+    let boxes: Vec<_> = [(false, "r"), (true, "r"), (false, "r2"), (true, "r2")]
+        .into_iter()
+        .map(|(flat, rt)| {
+            let tag = format!("app{}{rt}:1", u8::from(flat));
+            build(flat, &tag, "one");
+            let name = format!("gcre{}{rt}-{me}", u8::from(flat));
+            let up = run(
+                rt,
+                false,
+                &["box", &name, "-d", "--image", &tag, "--", "sleep", "60"],
+            );
+            // Rebuilt, in this runtime directory; in the other, only this one's `gc` is at work.
+            if rt == "r" {
+                build(flat, &tag, "two");
+            }
+            (name, rt, up)
+        })
+        .collect();
+    let said = [
+        run("r", false, &["gc"]).1,
+        run("r", false, &["gc", "--images"]).1,
+    ];
+    let seen: Vec<_> = boxes
+        .iter()
+        .map(|(name, rt, _)| run(rt, false, &["exec", name, "ls", "/d"]))
+        .collect();
+    for (name, rt, _) in &boxes {
+        let _ = run(rt, false, &["stop", "-t", "0", name]);
+    }
+    let _ = run("r", false, &["gc", "--images"]);
+    let left = root.join("c/kern/images").exists();
+    let _ = std::fs::remove_dir_all(&root);
+    for ((name, _, up), (ok, files)) in boxes.iter().zip(&seen) {
+        assert!(up.0, "{name}: {}", up.1);
+        assert!(
+            *ok && files.trim() == "one",
+            "{name}: {files}\ngc said: {said:?}"
+        );
+    }
+    assert!(
+        !left,
+        "with no container left, gc --images leaves the cache"
+    );
+}
+
 /// Kept containers of many images on ONE base, started together, all keep that base: each made the
 /// base's copy (its pin) while another was at it, cleared the half made one, and a later `kern start`
 /// asked a registry for `kern-pin/<id>`.
@@ -11016,6 +11082,97 @@ fn containers_started_together_all_keep_their_common_base() {
     }
     for (ok, said) in &again {
         assert!(ok, "{said}");
+    }
+}
+
+/// Removing another image does not take the layers of a build that is running: no manifest names them
+/// yet, and the build died with "/lock: No such file or directory" (measured, 6 of 6).
+#[test]
+fn rmi_beside_a_build_leaves_the_layers_it_has_made() {
+    if let Some(why) = no_box_here() {
+        eprintln!("SKIP: no box can start here: {why:.300}");
+        return;
+    }
+    let (root, run) = own_kern_with_alpine("rmibuild");
+    let ctx = root.join("ctx").display().to_string();
+    std::fs::write(root.join("ctx/x"), "x").expect("file");
+    std::fs::write(
+        root.join("ctx/Dockerfile"),
+        "FROM alpine:latest\nCOPY x /lock\nRUN sleep 2; echo q > /q\nRUN cat /lock\n",
+    )
+    .expect("file");
+    assert!(run("r", false, &["tag", "alpine:latest", "other:1"]).0);
+    let layers = root.join("c/kern/images/L");
+    let (built, removed) = std::thread::scope(|s| {
+        let build = s.spawn(|| run("r", false, &["build", "--no-cache", "-t", "app:1", &ctx]));
+        // Until the COPY's layer is there (its sentinel), or the build ended.
+        let made = || {
+            std::fs::read_dir(&layers).is_ok_and(|d| {
+                d.flatten()
+                    .any(|e| e.file_name().to_string_lossy().ends_with(".ok"))
+            })
+        };
+        while !made() && !build.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // Of another runtime directory, which must see the build as well.
+        let removed = run("r2", false, &["rmi", "other:1"]);
+        (build.join().expect("build"), removed)
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(removed.0, "{}", removed.1);
+    assert!(built.0, "{}", built.1);
+}
+
+/// An image that a start, or a build, has asked for and not mounted yet is in use: neither `gc
+/// --images` nor `rmi -f` takes it, no layer is swept meanwhile, and all of it goes once they ended.
+#[test]
+fn gc_leaves_what_a_start_or_a_build_on_its_way_needs() {
+    if let Some(why) = no_box_here() {
+        eprintln!("SKIP: no box can start here: {why:.300}");
+        return;
+    }
+    let (root, run) = own_kern_with_alpine("gcway");
+    let images = root.join("c/kern/images");
+    // A claim as a live process writes it: its pid and start time, then the images.
+    let me = std::process::id();
+    let stat = std::fs::read_to_string("/proc/self/stat").expect("stat");
+    let began = stat[stat.rfind(')').expect("comm") + 2..]
+        .split(' ')
+        .nth(19)
+        .expect("starttime");
+    let layer = images.join("L/0123456789abcdef0123456789abcdef");
+    let _ = run("r", false, &["ps"]);
+    let claims = root.join("r/kern/claims");
+    std::fs::create_dir_all(&claims).expect("dir");
+    let mut seen = Vec::new();
+    for claim in [claims.join("web"), images.join(format!(".claim-{me}"))] {
+        assert!(run("r", false, &["tag", "alpine:latest", "wanted:1"]).0);
+        std::fs::create_dir_all(&layer).expect("dir");
+        std::fs::write(&claim, format!("{me} {began} wanted:1\n")).expect("claim");
+        let forced = run("r", false, &["rmi", "-f", "wanted:1"]);
+        let said = run("r", false, &["gc", "--images"]).1;
+        let left = run("r", false, &["images"]).1;
+        let kept_layer = layer.exists();
+        if claim.exists() {
+            std::fs::remove_file(&claim).expect("claim");
+        }
+        let swept = run("r", false, &["gc"]).1;
+        seen.push((forced, said, left, kept_layer, layer.exists(), swept));
+        let tar = root.join("a.tar").display().to_string();
+        let _ = run("r", false, &["load", "-i", &tar]);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    for (forced, said, left, kept_layer, stays, swept) in seen {
+        assert!(
+            !forced.0 && forced.1.contains("cannot be forced"),
+            "{}",
+            forced.1
+        );
+        assert!(left.contains("wanted:1"), "gone: {left}\ngc said: {said}");
+        assert!(!left.contains("alpine:latest"), "unused, stayed: {left}");
+        assert!(kept_layer, "a layer went under a start or a build: {said}");
+        assert!(!stays, "nobody's layer stayed: {swept}");
     }
 }
 

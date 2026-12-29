@@ -79,6 +79,9 @@ Three things to know:
   file.
 - **`kern gc --images` broke running containers**: it deleted the image under them, and every `kern exec` then failed. It
   now removes only the images no container uses, running or stopped, and names those it keeps and what frees them.
+- **No removal takes files a container or a build still needs**: `kern gc`, `kern gc --images`, `kern rmi` and `kern compose
+  down --rmi` see the containers that are starting, the builds and pulls at work, and the running containers of another
+  `XDG_RUNTIME_DIR`. A tag built again leaves the old files to the containers that run on them, until `kern gc`.
 - **`kern rmi -f` no longer takes the image of a running container**, nor one it is built on: "cannot be forced", as with
   Docker, and it says what to stop. A stopped container's image still goes with `-f`.
 - **Two kerns of the same user with different runtime directories** no longer end each other's boxes.

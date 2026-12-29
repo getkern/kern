@@ -4,6 +4,7 @@
 //! What maintains the installation rather than running a workload. Split out of `commands/mod.rs`
 //! for size; the parent keeps the box lifecycle these read, reached through `use super::*`.
 
+use super::imageuse::InUse;
 use super::*;
 
 pub fn version() -> Result<(), Error> {
@@ -715,12 +716,28 @@ pub fn prune() -> Result<(), Error> {
     Ok(())
 }
 
+/// Delete the whole cache: renamed first and `starts` let go, so a container that starts meanwhile finds
+/// an empty cache and does not wait. In place, still held, where the cache is a link or a mount.
+fn clear_cache(cache: &std::path::Path, starts: Option<std::fs::File>) -> std::io::Result<()> {
+    let aside = super::imagecache::aside_of(cache);
+    if cache.is_symlink() || std::fs::rename(cache, &aside).is_err() {
+        return crate::commands::remove_tree_mapped(cache);
+    }
+    drop(starts);
+    crate::commands::remove_tree_mapped(&aside)
+}
+
 pub fn gc(images: bool) -> Result<(), Error> {
     prune()?;
     // Sweep orphaned build layers: a `kern build` that changes a RUN/COPY leaves its old layer dirs
     // in `L/`, referenced by no image. Delete any `L/<key>` (+ `.ok`) not named in a `<tag>.layers`
     // manifest - bounds the layer cache without nuking the shared, still-referenced layers.
-    let swept = sweep_orphan_layers(&cache_dir());
+    // One look for all that `gc` takes from the cache: 100 containers' mounts are read once.
+    let cache = cache_dir();
+    let hold = registry::hold_builds(&cache);
+    let mut used = InUse::read(&cache);
+    drop(used.last_look(&cache));
+    let swept = super::imagecache::sweep_layers(&cache, None, &used, hold);
     if swept.removed > 0 {
         let p = crate::ui::Palette::detect();
         println!(
@@ -764,7 +781,7 @@ pub fn gc(images: bool) -> Result<(), Error> {
     // Entries no ref can reach: a key written by an older `sanitize_ref` is a directory nothing
     // resolves, nothing refreshes and no other sweep collects. Found by a later pass with
     // `alpine` under two keys, listed as two `alpine:latest`.
-    let (unreach, ufreed) = crate::commands::imagecache::sweep_unreachable_images(&cache_dir());
+    let (unreach, ufreed) = crate::commands::imagecache::sweep_unreachable_images(&cache, &used);
     if unreach > 0 {
         let p = crate::ui::Palette::detect();
         println!(
@@ -775,7 +792,7 @@ pub fn gc(images: bool) -> Result<(), Error> {
             human_bytes(ufreed)
         );
     }
-    let retired = sweep_retired_images();
+    let retired = sweep_retired_images(&cache, &used);
     if retired > 0 {
         let p = crate::ui::Palette::detect();
         println!(
@@ -847,7 +864,23 @@ pub fn gc(images: bool) -> Result<(), Error> {
         let p = crate::ui::Palette::detect();
         let cache = cache_dir();
         let freed = dir_size(&cache);
-        if let Some(freed) = super::images::remove_unused(&cache) {
+        // A clearing that was killed left the cache under this name.
+        if let Ok(rd) = std::fs::read_dir(cache.parent().unwrap_or(&cache)) {
+            for e in rd.flatten() {
+                let name = e.file_name();
+                let pid = name.to_str().and_then(|n| n.strip_prefix("images.old-"));
+                let pid = pid.and_then(|p| p.split('.').next()?.parse::<i32>().ok());
+                if pid.is_some_and(|p| p > 0 && !kern_isolation::signal::alive(p)) {
+                    let _ = crate::commands::remove_tree_mapped(&e.path());
+                }
+            }
+        }
+        let hold = registry::hold_builds(&cache);
+        let mut used = InUse::read(&cache);
+        let starts = used.last_look(&cache);
+        if !used.nobody() {
+            drop(starts);
+            let freed = super::images::remove_unused(&cache, &mut used, hold);
             println!(
                 "{}removed{} the images no container uses, freed {}",
                 p.g,
@@ -861,7 +894,7 @@ pub fn gc(images: bool) -> Result<(), Error> {
         // chmod. MEASURED before this line changed: `kern gc --images` failed with "Permission
         // denied ... is owned by uid 100041, not you" and cleared nothing. `rmi` and `volume rm` take
         // the same path, for the same reason.
-        } else if let Err(e) = crate::commands::remove_tree_mapped(&cache) {
+        } else if let Err(e) = clear_cache(&cache, starts) {
             // A FAILURE, not a note. This printed to stderr and returned Ok, so `kern gc --images &&
             // echo cleaned` printed "cleaned" over an untouched cache: the caller had no way to tell.
             return Err(Error::Sandbox(format!(

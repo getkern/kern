@@ -2444,21 +2444,22 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
             n = name.as_str()
         )));
     }
-    let name_claim = match registry::claim_name_capped(name.as_str(), fleet_max()) {
-        Ok(registry::StartOutcome::Claimed(c)) => Some(c),
-        Ok(registry::StartOutcome::NameBusy) => {
-            return Err(Error::AlreadyRunning(format!(
-                "a box named '{}' is already starting or running",
-                name.as_str()
-            )))
-        }
-        Ok(registry::StartOutcome::FleetFull { live, max }) => {
-            return Err(fleet_limit_error(live, max))
-        }
-        // No usable runtime dir → the registry is equally unavailable; proceed unclaimed
-        // (fail-open, exactly like `name_taken`).
-        Err(_) => None,
-    };
+    let name_claim =
+        match registry::claim_name_capped(name.as_str(), fleet_max(), args.image.unwrap_or("")) {
+            Ok(registry::StartOutcome::Claimed(c)) => Some(c),
+            Ok(registry::StartOutcome::NameBusy) => {
+                return Err(Error::AlreadyRunning(format!(
+                    "a box named '{}' is already starting or running",
+                    name.as_str()
+                )))
+            }
+            Ok(registry::StartOutcome::FleetFull { live, max }) => {
+                return Err(fleet_limit_error(live, max))
+            }
+            // No usable runtime dir → the registry is equally unavailable; proceed unclaimed
+            // (fail-open, exactly like `name_taken`).
+            Err(_) => None,
+        };
     pt.mark("parent:claim");
 
     // `--keep`: THE COMMAND LINE IS RECORDED HERE, AFTER THE NAME IS CLAIMED and before the box

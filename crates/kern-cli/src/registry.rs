@@ -3376,7 +3376,7 @@ impl Drop for NameClaim {
 /// so this is `#[cfg(test)]` rather than a second live entry point that could drift from it.
 #[cfg(test)]
 pub fn claim_name(name: &str) -> io::Result<Option<NameClaim>> {
-    match claim_name_capped(name, None)? {
+    match claim_name_capped(name, None, "")? {
         StartOutcome::Claimed(c) => Ok(Some(c)),
         StartOutcome::NameBusy | StartOutcome::FleetFull { .. } => Ok(None),
     }
@@ -3399,7 +3399,9 @@ pub enum StartOutcome {
 /// the next starter, serialized on the lock, sees this one's claim and is refused in turn. `max = None`
 /// is exactly `claim_name` (no counting, no extra `readdir`). Cooperative, not a security boundary: a
 /// caller can unset the env; `KERN_FLEET_*` remains the kernel-enforced hard bound.
-pub fn claim_name_capped(name: &str, max: Option<usize>) -> io::Result<StartOutcome> {
+///
+/// The claim also names the `image` the box is about to run, for [`on_the_way`].
+pub fn claim_name_capped(name: &str, max: Option<usize>, image: &str) -> io::Result<StartOutcome> {
     let d = claims_dir()?;
     let _lock = lock_claims(&d)?;
     // Ceiling FIRST, still under the lock: this box has not claimed yet, so it is not in the count.
@@ -3422,8 +3424,84 @@ pub fn claim_name_capped(name: &str, max: Option<usize>) -> io::Result<StartOutc
         return Ok(StartOutcome::NameBusy);
     }
     let pid = std::process::id();
-    fs::write(&path, format!("{pid} {}\n", proc_starttime(pid as i32)))?;
+    fs::write(&path, claim_body(pid, image))?;
     Ok(StartOutcome::Claimed(NameClaim { path, owner: pid }))
+}
+
+fn claim_body(pid: u32, images: &str) -> String {
+    format!("{pid} {} {images}\n", proc_starttime(pid as i32))
+}
+
+/// How the claim of a build (`<this><pid>`) or a pull (`<this>pull-<pid>`) is named: no box can have
+/// the name.
+pub(crate) const BUILD_CLAIM: &str = ".claim-";
+
+/// The lock of an image cache, beside it: held while a build claims, and by [`hold_builds`].
+fn lock_cache(cache: &Path) -> Option<fs::File> {
+    use std::os::fd::AsRawFd;
+    let f = fs::File::create(cache.with_extension("lock")).ok()?;
+    // SAFETY: `flock` on a descriptor this function owns.
+    while unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return None;
+        }
+    }
+    Some(f)
+}
+
+/// Say which images a build, or a pull (`kind` tells the two of one process apart), reads and writes, for as long as the returned claim lives: between two of
+/// its steps no container holds them. IN THE CACHE and not with the boxes' claims, so a removal from
+/// another runtime directory sees it. `None` when it cannot be written: the build goes on.
+pub(crate) fn claim_images(cache: &Path, kind: &str, images: &[String]) -> Option<NameClaim> {
+    let _lock = lock_cache(cache)?;
+    let owner = std::process::id();
+    let path = cache.join(format!("{BUILD_CLAIM}{kind}{owner}"));
+    fs::write(&path, claim_body(owner, &images.join(" "))).ok()?;
+    Some(NameClaim { path, owner })
+}
+
+/// Keep new builds and pulls out while this lives: a removal looks, and takes names away, with it held.
+/// STARTS DO NOT WAIT FOR IT. MEASURED when they did, with 100 containers: 150 ms at every `gc`.
+pub(crate) fn hold_builds(cache: &Path) -> Option<fs::File> {
+    lock_cache(cache)
+}
+
+/// Keep new starts of this runtime directory out: only for as long as a last look and a rename take.
+pub(crate) fn hold_starts() -> Option<fs::File> {
+    lock_claims(&claims_dir().ok()?).ok()
+}
+
+/// `(name, images)` of every start and build that has claimed and not yet let go.
+pub(crate) fn on_the_way(cache: &Path) -> Vec<(String, Vec<String>)> {
+    let mut found = Vec::new();
+    for (dir, builds) in [
+        (claims_dir().ok(), false),
+        (Some(cache.to_path_buf()), true),
+    ] {
+        for e in dir
+            .and_then(|d| fs::read_dir(d).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let Ok(name) = e.file_name().into_string() else {
+                continue;
+            };
+            if name.starts_with(BUILD_CLAIM) != builds || name == ".lock" {
+                continue;
+            }
+            let Ok(body) = fs::read_to_string(e.path()) else {
+                continue;
+            };
+            if live_claim(&body) {
+                let images = body.split_whitespace().skip(2).map(str::to_string);
+                found.push((name, images.collect()));
+            } else if builds {
+                let _ = fs::remove_file(e.path()); // a build that was killed
+            }
+        }
+    }
+    found
 }
 
 /// Count the boxes in flight for the fleet ceiling, run UNDER the caller's claim-dir lock: LIVE
@@ -6410,7 +6488,7 @@ mod tests {
         // A binder that asserts the outcome is a live claim and hands back the guard (kept alive so its
         // claim keeps counting). Panicking here is a TEST assertion, not production code.
         let claim_ok = |name: &str, max: Option<usize>| -> NameClaim {
-            match claim_name_capped(name, max).expect("runtime dir is writable") {
+            match claim_name_capped(name, max, "").expect("runtime dir is writable") {
                 StartOutcome::Claimed(c) => c,
                 StartOutcome::NameBusy => panic!("'{name}' unexpectedly busy"),
                 StartOutcome::FleetFull { live, max } => {
@@ -6423,7 +6501,7 @@ mod tests {
         // atomic with the count (the third could not have slipped in before the second's claim landed).
         let c1 = claim_ok("a", Some(2));
         let c2 = claim_ok("b", Some(2));
-        match claim_name_capped("c", Some(2)).unwrap() {
+        match claim_name_capped("c", Some(2), "").unwrap() {
             StartOutcome::FleetFull { live, max } => {
                 assert_eq!((live, max), (2, 2), "third claim must see the full fleet");
             }
