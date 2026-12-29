@@ -2778,11 +2778,13 @@ fn may_end(whose: Whose, asked: bool) -> bool {
 ///
 /// ANOTHER KERN'S BOX IS NOT ENDED, whatever became of its supervisor: see [`WHOSE`] and [`may_end`].
 fn sweep_orphan_boxes(slice: &std::path::Path, limit: usize) {
-    sweep_orphan_boxes_of(slice, limit, &our_runtime_dir());
+    sweep_orphan_boxes_of(slice, limit, our_runtime_dir);
 }
 
-/// [`sweep_orphan_boxes`], by the kern whose runtime directory is `ours`.
-fn sweep_orphan_boxes_of(slice: &std::path::Path, limit: usize, ours: &Path) {
+/// [`sweep_orphan_boxes`], by the kern whose runtime directory is `ours`: asked only for a box whose
+/// supervisor is dead. Held through the loop, that one small string left musl's allocator no free slot of
+/// its size, and each entry read then cost an `mmap` and a `munmap`: 37 pairs, 0.1 ms of every start.
+fn sweep_orphan_boxes_of(slice: &std::path::Path, limit: usize, ours: impl Fn() -> PathBuf) {
     let Ok(rd) = fs::read_dir(slice) else { return };
     for (seen, e) in rd.flatten().enumerate() {
         if limit != 0 && seen >= limit {
@@ -2830,7 +2832,7 @@ fn sweep_orphan_boxes_of(slice: &std::path::Path, limit: usize, ours: &Path) {
             // alone: `remove_dir` no-ops on it, and the sweep that runs after the last survivor exits
             // removes it then.
             let path = e.path();
-            if may_kill && may_end(whose(&path, ours), limit == 0) {
+            if may_kill && may_end(whose(&path, &ours()), limit == 0) {
                 let _ = kill_cgroup(&path);
             }
             remove_box_tree(&path);
@@ -6813,7 +6815,7 @@ mod tests {
                 eprintln!("skip: {} takes no user attribute", base.display());
                 return None;
             }
-            sweep_orphan_boxes_of(&slice, limit, &ours);
+            sweep_orphan_boxes_of(&slice, limit, || ours.clone());
             Some(
                 ["own", "by-link", "other", "unsaid"]
                     .into_iter()
