@@ -14817,6 +14817,75 @@ fn history_tells_two_boxes_apart_when_their_names_share_a_long_prefix() {
     );
 }
 
+/// `kern network connect` of a network that `kern network ls` shows does not say "not found", and a
+/// running stack's own network is not offered to be created again.
+#[test]
+fn a_network_that_exists_is_never_called_missing() {
+    let Some(bb) = static_busybox() else {
+        eprintln!("skip: no static busybox");
+        return;
+    };
+    let rootfs = build_rootfs(&bb, "netsaid");
+    let xdg = std::env::temp_dir().join(format!("kern-it-netsaid-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&xdg);
+    fs::create_dir_all(&xdg).expect("temp runtime dir");
+    let k = |args: &[&str]| {
+        kern()
+            .env("XDG_RUNTIME_DIR", &xdg)
+            .args(args)
+            .output()
+            .expect("run kern")
+    };
+    let rootfs_s = rootfs.to_string_lossy().to_string();
+    let first = said(&k(&[
+        "box",
+        "ns-one",
+        "--rootfs",
+        &rootfs_s,
+        "-d",
+        "--",
+        "/bin/busybox",
+        "sleep",
+        "30",
+    ]));
+    if host_cannot_build_a_box(&first) {
+        eprintln!("skip: this host cannot build a box: {first}");
+        let _ = fs::remove_dir_all(&xdg);
+        let _ = fs::remove_dir_all(&rootfs);
+        return;
+    }
+    let made = said(&k(&["network", "create", "ns-shared"]));
+    let connect = said(&k(&["network", "connect", "ns-shared", "ns-one"]));
+    let typo = said(&k(&["network", "connect", "ns-typo", "ns-one"]));
+    let pod = said(&k(&["pod", "create", "nstack", "--no-outbound"]));
+    let nets = xdg.join("kern/pods/nstack/networks");
+    fs::create_dir_all(&nets).expect("the stack's networks");
+    fs::write(nets.join("front"), "bridge 0 24\n").expect("a network record");
+    let inspect = said(&k(&["network", "inspect", "nstack_front"]));
+    let other = said(&k(&["network", "inspect", "nstack_other"]));
+    let _ = k(&["pod", "rm", "nstack"]);
+    let _ = k(&["stop", "-t", "0", "ns-one"]);
+    let _ = fs::remove_dir_all(&xdg);
+    let _ = fs::remove_dir_all(&rootfs);
+    assert!(
+        connect.contains("belongs to no running stack")
+            && connect.contains("`--network ns-shared`")
+            && !connect.contains("not found")
+            && !connect.contains("kern --help"),
+        "created: {made}; connect said: {connect}"
+    );
+    assert!(typo.contains("ns-typo not found"), "a typo is one: {typo}");
+    assert!(
+        inspect.contains("belongs to the running stack 'nstack'")
+            && !inspect.contains("network create nstack_front"),
+        "pod: {pod}; inspect said: {inspect}"
+    );
+    assert!(
+        other.contains("no network 'nstack_other'"),
+        "the stack has no such network: {other}"
+    );
+}
+
 /// `kern history` WHEN is the start of a running container and the end of one that exited.
 ///
 /// It was the age of the log's last line: a container that writes all the time read "0s ago" beside

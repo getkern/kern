@@ -285,6 +285,8 @@ impl Error {
             // `kern proxy` speaks about this machine (a tool to install, a store it could not write),
             // never about how the command was typed: its own sentence says what to do.
             Error::Cli(msg) if msg.starts_with("proxy ") => None,
+            // The same for a network that is not there or cannot be joined.
+            Error::Cli(msg) if msg.starts_with("network ") => None,
             Error::Cli(_) | Error::Usage(_) => Some("run `kern --help` for full usage".into()),
             Error::SelfUpdate(_) => None,
         }

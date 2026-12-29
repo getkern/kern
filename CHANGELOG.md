@@ -75,6 +75,8 @@ boxes are kept.
   the age of its last log line.
 - **`kern wait`** of an unknown name: it no longer says that kern keeps no stopped containers, and
   says how long an exit code is kept.
+- **`kern network connect` and `inspect`**: a network that exists is no longer called missing. The
+  message says which networks a running container can join, and how to join the others at start.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
 - **Windows: an update that could not finish erased the images, containers and volumes.** One download that failed was

@@ -860,6 +860,15 @@ fn subnet(name: &str) -> Option<String> {
 /// `Gateway` key Docker puts beside it is left out rather than filled, for the reason above.
 pub fn print_inspect(name: &str, json: bool, format: Option<&str>) -> Result<(), Error> {
     if !exists(name) {
+        // THE NETWORK OF A RUNNING STACK is there for `connect` and `disconnect`: "no network" was
+        // false, and `kern network create` would have made another one of the same name.
+        if let Some(stack) = running_stack_with(name) {
+            return Err(Error::Cli(format!(
+                "network {} belongs to the running stack '{stack}': only networks made with `kern \
+                 network create` can be inspected. `kern ps` lists the containers of a stack",
+                crate::ui::scrub(name)
+            )));
+        }
         // NAMED AND REFUSED, not reported as an empty network. `docker network inspect bridge` is a
         // reflex a script carries across, and kern has no `bridge`: its networks are created by
         // name and nothing exists until someone does. Answering with an empty document would let a
@@ -1029,6 +1038,7 @@ pub fn print_list(json: bool) -> Result<(), Error> {
             "no networks. `kern network create <name>` makes one, which is what a compose file"
         );
         println!("naming `external: true` needs before it will run.");
+        println!("The networks of a running stack are not listed here.");
         return Ok(());
     }
     // SCRUBBED BEFORE IT IS MEASURED, let alone printed, and this was the ONLY table in the CLI that
@@ -1384,6 +1394,34 @@ struct Joined {
     attached: Vec<kern_isolation::BridgeAttach>,
 }
 
+/// `net_ref` is no network of a running stack. One made with `kern network create` EXISTS, and
+/// "not found" for a name `kern network ls` shows sent the reader looking for a typo.
+fn no_stack_network(net_ref: &str, container: &str) -> Error {
+    let shown = crate::ui::scrub(net_ref);
+    Error::Cli(if exists(net_ref) {
+        format!(
+            "network {shown} belongs to no running stack: a running container can join only the \
+             networks of its own stack. To be on {shown}, '{container}' must start with \
+             `--network {shown}`"
+        )
+    } else {
+        format!(
+            "network {shown} not found: a running container can join the networks of its own stack, \
+             named `<stack>_<network>`"
+        )
+    })
+}
+
+/// The running stack `name` is a network of, as `<stack>_<network>` or as the stack's own default.
+fn running_stack_with(name: &str) -> Option<String> {
+    let (stack, network) = crate::commands::stack_of_network(name)?;
+    let network = network.as_deref().unwrap_or("default");
+    crate::pod::bridge_networks(&stack)
+        .iter()
+        .any(|n| n.network == network)
+        .then_some(stack)
+}
+
 fn joined(net_ref: &str, box_ref: &str) -> Result<Joined, Error> {
     let inst = crate::registry::find_ref(box_ref)
         .ok_or_else(|| Error::NotRunning(format!("no running box named '{box_ref}'")))?;
@@ -1391,11 +1429,11 @@ fn joined(net_ref: &str, box_ref: &str) -> Result<Joined, Error> {
         .live_pid1()
         .ok_or_else(|| Error::NotRunning(format!("box '{}' is not running", inst.name)))?;
     let (stack, network) = crate::commands::stack_of_network(net_ref)
-        .ok_or_else(|| Error::Cli(format!("network {net_ref} not found")))?;
+        .ok_or_else(|| no_stack_network(net_ref, &inst.name))?;
     if inst.pod != stack {
         return Err(Error::Cli(format!(
-            "box '{}' is not in pod '{stack}': a kern box is in one pod, and it joins the networks \
-             of another only when it starts there (`--network {net_ref}`)",
+            "network {net_ref}: container '{}' is not in pod '{stack}'. A container is in one pod, \
+             and joins the networks of another only when it starts (`--network {net_ref}`)",
             inst.name
         )));
     }
@@ -1455,7 +1493,7 @@ fn joined(net_ref: &str, box_ref: &str) -> Result<Joined, Error> {
         Some(n) => nets.into_iter().find(|x| &x.network == n),
         None => nets.into_iter().find(|x| x.network == "default"),
     }
-    .ok_or_else(|| Error::Cli(format!("network {net_ref} not found")))?;
+    .ok_or_else(|| no_stack_network(net_ref, &inst.name))?;
     Ok(Joined {
         inst,
         pid1,
@@ -1486,7 +1524,8 @@ pub fn connect(net_ref: &str, box_ref: &str, aliases: &[String]) -> Result<(), E
     let name = j.inst.name.clone();
     if j.attached.iter().any(|a| a.bridge == j.net.bridge) {
         return Err(Error::Cli(format!(
-            "endpoint with name {name} already exists in network {net_ref}"
+            "network connect: endpoint with name {name} already exists in network {net_ref} (networks \
+             whose containers can all reach each other share one bridge)"
         )));
     }
     // A NAME ANOTHER MEMBER ANSWERS TO is not taken from it: the record and every `/etc/hosts` hold
@@ -1568,7 +1607,7 @@ pub fn disconnect(net_ref: &str, box_ref: &str) -> Result<(), Error> {
         .copied()
     else {
         return Err(Error::Cli(format!(
-            "container {name} is not connected to network {net_ref}"
+            "network disconnect: container {name} is not connected to network {net_ref}"
         )));
     };
     if !kern_isolation::hot_detach_bridge(j.holder, j.pid1, at.ip)
