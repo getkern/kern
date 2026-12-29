@@ -67,6 +67,7 @@ Three things to know:
 - **`COPY <<EOF` replaces variables** and keeps the last newline. Put the word in quotes to keep the text as it is.
 - **Patterns in `COPY`**: `COPY package.json yarn.lock* ./` works without a `yarn.lock`, and `COPY --from=build /out/*.txt /x/`
   copies what matches. A `COPY` that finds nothing at all still stops the build.
+- **`RUN --mount=type=bind` does not show files that `.dockerignore` leaves out**, such as a `.env`.
 - **An `ARG` is in the environment of the programs a `RUN` starts**: a script that read it found it empty. `RUN cat <<EOF`
   replaces variables, and `'$NAME'` in single quotes stays as written. The later of an `ARG` and an `ENV` of one name wins.
   A file of `ADD <url>` has mode 600 unless `--chmod` says another, as Docker does.

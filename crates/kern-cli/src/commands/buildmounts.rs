@@ -863,6 +863,7 @@ fn bind_mount(
             m.source
         )));
     }
+    let host = without_ignored(m, host, ctx_root, work)?;
     let host = if m.rw {
         let scratch = work.join(format!("rw-mount-{step}-{n}"));
         let _ = std::fs::remove_dir_all(&scratch);
@@ -891,6 +892,60 @@ fn bind_mount(
         target.to_string(),
         !m.rw,
     ))
+}
+
+/// What the mount `m` of `host`, a path of the context, shows: itself, or a copy without what the context's ignore file
+/// leaves out, made once per build. A command that saw them could put a `.env` in the image.
+fn without_ignored(
+    m: &RunMount,
+    host: PathBuf,
+    ctx_root: &Path,
+    work: &Path,
+) -> Result<PathBuf, Error> {
+    let Some(ig) = crate::dockerignore::DockerIgnore::load(ctx_root) else {
+        return Ok(host);
+    };
+    let failed = |e: std::io::Error| Error::Build(format!("RUN --mount source={}: {e}", m.source));
+    let rel = host.strip_prefix(ctx_root).unwrap_or(&host);
+    let rel = rel.to_string_lossy().into_owned();
+    let is_dir = host.is_dir();
+    if !rel.is_empty() && (ig.can_prune_dir(&rel) || !is_dir && ig.excluded(&rel)) {
+        return Err(Error::Build(format!(
+            "RUN --mount source={}: the .dockerignore of the build context leaves it out",
+            m.source
+        )));
+    }
+    if !is_dir || !leaves_out(&ig, &host, &rel).map_err(failed)? {
+        return Ok(host);
+    }
+    let copy = work.join(format!("context-{}", super::layer_key("", &rel)));
+    if !copy.is_dir() {
+        std::fs::create_dir_all(&copy).map_err(failed)?;
+        super::rootfs::copy_dir_filtered(&host, &copy, ctx_root, &ig).map_err(failed)?;
+        let mode = std::fs::metadata(&host).map_err(failed)?.permissions();
+        std::fs::set_permissions(&copy, mode).map_err(failed)?;
+    }
+    Ok(copy)
+}
+
+/// Whether `ig` leaves out anything under `dir`, which is `rel` in the context.
+fn leaves_out(
+    ig: &crate::dockerignore::DockerIgnore,
+    dir: &Path,
+    rel: &str,
+) -> std::io::Result<bool> {
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        let at = match rel {
+            "" => name,
+            _ => format!("{rel}/{name}"),
+        };
+        if ig.excluded(&at) || e.file_type()?.is_dir() && leaves_out(ig, &e.path(), &at)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// What a mount contributes to its layer's cache key. A bind contributes its CONTENT (a changed

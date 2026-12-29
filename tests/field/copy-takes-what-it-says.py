@@ -47,6 +47,11 @@ CASES |= {
     "from-a-stage": ("dist", MADE + "FROM made\nCOPY app /o/ctx\nCOPY --from=made /w/dist /o/dist\n", None, ["/o/dist/f"], []),
     "mount-from": ("dist\nx", MADE + FROM + "COPY app /o/ctx\nRUN --mount=type=bind,from=made,source=/w,target=/m cp -r /m/dist /m/x /o/\n", None, ["/o/dist/f", "/o/x"], []),
     "mount-context": ("", MADE + FROM + "COPY --from=made /w/app /o/app\nRUN --mount=type=bind,source=src,target=/m cp /m/a.go /o/\n", None, ["/o/a.go"], []),
+    "mount-ignored": (".env\ndist\n**/*.log\nsrc/secret", FROM + "RUN --mount=type=bind,target=/m cp -r /m/. /o\nRUN --mount=type=bind,source=src,target=/m,rw touch /m/new && cp -r /m /o/two\n"
+                      "RUN --mount=target=/m ls /m >/o/l; ls -ld /m/src/deep | cut -c1-10 >>/o/l\n", None, ["/o/src/a.go", "/o/two/new"], ["/o/.env", "/o/dist/local", "/o/src/a.log", "/o/two/secret/key"]),
+    "mount-ignored-not": ("src\n!src/deep/er", FROM + "RUN --mount=type=bind,target=/m cp -r /m/. /o\n", None, ["/o/src/deep/er/c.go"], ["/o/src/a.go"]),
+    "mount-ignored-file": (".env", FROM + "RUN --mount=type=bind,source=.env,target=/m cp /m /o\n", ".env", [], []),
+    "mount-ignored-dir": ("dist", FROM + "RUN --mount=type=bind,source=dist,target=/m cp -r /m /o\n", "dist", [], []),
     "context-dir": ("dist\n**/*.log\nsrc/secret", FROM + "COPY . /o/\n", None, ["/o/src/a.go"], ["/o/dist/local", "/o/src/a.log", "/o/src/secret/key"]),
     "context-glob": (".env\nmain.js\nnode_modules", FROM + "COPY * /o/\n", None, ["/o/keep.js"], ["/o/.env", "/o/main.js", "/o/m"]),
     "context-glob-js": ("*.js\n!keep.js", FROM + "COPY *.js /o/\n", None, ["/o/keep.js"], ["/o/main.js"]),
