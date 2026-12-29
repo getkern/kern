@@ -77,6 +77,7 @@ boxes are kept.
   says how long an exit code is kept.
 - **`kern network connect` and `inspect`**: a network that exists is no longer called missing. The
   message says which networks a running container can join, and how to join the others at start.
+- **`kern sandbox`** with an unknown verb: the list it prints starts with `run`, `create`, `exec` and `rm`.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
 - **Windows: an update that could not finish erased the images, containers and volumes.** One download that failed was

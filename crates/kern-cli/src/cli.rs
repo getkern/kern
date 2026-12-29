@@ -2235,7 +2235,7 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
                 }
                 _ => {
                     return Err(Error::Usage(
-                        "sandbox ls [--json] | sandbox history [-n N] [--failed] [--all] [--json] | sandbox stats [--all] [--json] | sandbox show [<box>] [-n N] [--json] | sandbox keep [memory|disk|off] | sandbox clear",
+                        "sandbox run [-l python|node|sh] <code | -> | sandbox create <name> | sandbox exec <name> <code | -> | sandbox rm <name> | sandbox ls [--json] | sandbox history [-n N] [--failed] [--all] [--json] | sandbox stats [--all] [--json] | sandbox show [<box>] [-n N] [--json] | sandbox keep [memory|disk|off] | sandbox clear",
                     ))
                 }
             }

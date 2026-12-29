@@ -199,6 +199,11 @@ fn lifecycle_verbs_reject_bad_input() {
     // "no such running box" resolution errors.
     let ghost = "kern-smoke-no-such-box-zzz";
     fails(&["rename", ghost, "newname"]);
+    // The four verbs a new user needs were in `kern --help` and not in this list.
+    fails_naming(&["sandbox", "bogus"], "sandbox run ");
+    fails_naming(&["sandbox", "bogus"], "sandbox create <name>");
+    fails_naming(&["sandbox", "bogus"], "sandbox exec <name>");
+    fails_naming(&["sandbox", "bogus"], "sandbox rm <name>");
     // It used to say "kern keeps no stopped boxes", which `ps -a` contradicts.
     fails_naming(&["wait", ghost], "running or ended");
     fails(&["diff", ghost]);
