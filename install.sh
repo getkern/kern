@@ -465,6 +465,30 @@ kern_macos() {
       systemctl --user restart kern-launcher.service' ||
     note "the launcher did not start inside the VM: kern runs, and \`kern exec\` from the Mac takes about 15 ms more"
 
+  # A CHANGE ON THE MAC, TOLD WITHOUT CHANGING THE FILE. Lima's agent makes the event a watcher in a box
+  # waits for by writing the file's date again, and one set meanwhile was lost: MEASURED, 33 of 2512.
+  # `kern __lima-notices` runs that agent and makes the same event with nothing changed. By a systemd
+  # GENERATOR, because Lima writes its unit again at each start: whatever command it has then is the one
+  # run. Where the unit is not one known here, or kern cannot, nothing is put before it.
+  # shellcheck disable=SC2016
+  limactl shell "$vm" sudo sh -c '
+    g=/etc/systemd/system-generators/kern-lima-notices
+    mkdir -p "${g%/*}" && cat > "$g.new" && chmod 755 "$g.new" && mv "$g.new" "$g" &&
+      systemctl daemon-reload || exit 1
+    systemctl cat lima-guestagent.service 2>/dev/null | grep -q "kern __lima-notices" || exit 0
+    systemctl restart lima-guestagent.service' <<'NOTICES' ||
+#!/bin/sh
+# Written by kern (install.sh): Lima's agent run by `kern __lima-notices`, which tells the watchers of
+# changed files without writing the files. Remove this file and restart the VM to go back.
+k=/usr/local/bin/kern
+c=$(sed -n 's,^ExecStart=\(/[^ ]*/lima-guestagent .*\)$,\1,p' /etc/systemd/system/lima-guestagent.service 2>/dev/null)
+[ -n "$c" ] && [ "$(printf '%s\n' "$c" | wc -l)" -eq 1 ] || exit 0
+"$k" __lima-notices /bin/true >/dev/null 2>&1 || exit 0
+mkdir -p "$1/lima-guestagent.service.d" &&
+  printf '[Service]\nExecStart=\nExecStart=%s __lima-notices %s\n' "$k" "$c" > "$1/lima-guestagent.service.d/kern.conf"
+NOTICES
+    note "Lima's notices of changed files are left as they are: a date set right after a file is written may be lost"
+
   # The `kern` command on the Mac: in KERN_INSTALL_DIR when one is given (Homebrew's `kern` runs it
   # from ~/.kern/brew and is itself what PATH finds), else in ~/.local/bin.
   shimdir="${KERN_INSTALL_DIR:-$HOME/.local/bin}"

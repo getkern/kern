@@ -569,6 +569,10 @@ pub enum Command {
     },
     /// Hidden: attach pasta to a throwaway namespace and exit with what happened (installer).
     PastaProbe,
+    /// `kern __lima-notices`: see [`crate::limanotices`].
+    LimaNotices {
+        args: Vec<String>,
+    },
     /// Hidden: check a release file's signature with this binary's keys (`install.ps1` updates).
     VerifyRelease {
         args: Vec<String>,
@@ -1507,6 +1511,9 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
             args: rest.iter().skip(1).map(|s| (*s).to_string()).collect(),
         },
         Some("__pasta-probe") => Command::PastaProbe,
+        Some("__lima-notices") => Command::LimaNotices {
+            args: rest.iter().skip(1).map(|s| (*s).to_string()).collect(),
+        },
         Some("__verify-release") => Command::VerifyRelease {
             args: rest.iter().skip(1).map(|s| s.to_string()).collect(),
         },
@@ -8126,6 +8133,7 @@ pub fn run(args: &[String]) -> Result<(), Error> {
         Command::EgressSet { args } => std::process::exit(crate::egress::set_live_verb(&args)),
         // A hidden verb whose exit status IS its answer, and which has already cleaned up after itself.
         Command::PastaProbe => std::process::exit(crate::pod::pasta_probe_verb()),
+        Command::LimaNotices { args } => std::process::exit(crate::limanotices::run(&args)),
         Command::VerifyRelease { args } => {
             std::process::exit(crate::selfupdate::verify_release_verb(&args))
         }

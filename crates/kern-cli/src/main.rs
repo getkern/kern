@@ -356,6 +356,7 @@ mod history;
 mod httpspool;
 mod keepbox;
 mod launch;
+mod limanotices;
 mod listing;
 mod localmodel;
 mod localrouter;

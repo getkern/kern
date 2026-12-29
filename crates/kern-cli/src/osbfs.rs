@@ -427,9 +427,9 @@ fn unreachable_empty() -> &'static HashMap<u32, String> {
 // ---------------------------------------------------------------------------------------------
 // Stat and FileInfo.
 
-struct St {
-    mode: u32,
-    uid: u32,
+pub(crate) struct St {
+    pub(crate) mode: u32,
+    pub(crate) uid: u32,
     gid: u32,
     size: u64,
     mtime: (i64, u32),
@@ -486,7 +486,11 @@ fn statx_at(dir: RawFd, name: &str, follow: bool) -> std::io::Result<St> {
 }
 
 /// The `statx(2)` system call itself, for both C libraries.
-fn raw_statx(dir: RawFd, path: &std::ffi::CStr, flags: libc::c_int) -> std::io::Result<St> {
+pub(crate) fn raw_statx(
+    dir: RawFd,
+    path: &std::ffi::CStr,
+    flags: libc::c_int,
+) -> std::io::Result<St> {
     // SAFETY: all-zero bytes are a valid `Statx` (plain integers) for the kernel to overwrite.
     let mut sx: Statx = unsafe { std::mem::zeroed() };
     // SAFETY: `path` is NUL-terminated, `sx` is a valid out-pointer to 256 bytes laid out as the
