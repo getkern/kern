@@ -33,6 +33,8 @@ boxes are kept.
   with an AppArmor profile on the computer, such as MySQL on Ubuntu 24.04. `--timeout` and Ctrl-C had the same problem
   with those profiles. A box that does not end stays in `kern ps`, and kern says so.
 - **Two kerns of the same user with different runtime directories** no longer end each other's boxes.
+- **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
+  or the box ran without its network.
 - When a `--restart` box does not come up, kern removes what it left, or names it with the command that ends it.
 - Mac: a date set on a file right after it is written stays.
 - Mac: updating with the Lima VM stopped no longer asks to start it. After `brew upgrade`, `kern --version` says that
