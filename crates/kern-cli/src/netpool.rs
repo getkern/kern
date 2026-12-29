@@ -578,6 +578,19 @@ fn build_together(root: &Path, kind: Kind, n: usize) -> Result<(), String> {
     result
 }
 
+/// Is the process that began the slot in `dir` still at it. Its name begins with that process's number, for
+/// the moments it has no `builder` yet, or no longer: the filler of the other kind has another lock, and
+/// took such a slot for a dead one's.
+fn being_built(dir: &Path) -> bool {
+    match read(dir, BUILDER).filter(|b| !b.is_empty()) {
+        Some(b) => alive(&b).is_some(),
+        None => dir
+            .file_name()
+            .and_then(|n| n.to_str()?.split('-').next()?.parse::<u32>().ok())
+            .is_some_and(|pid| Path::new("/proc").join(pid.to_string()).exists()),
+    }
+}
+
 /// Remove what nobody will use: a slot whose holder is gone, a claimed slot whose claimer is gone,
 /// and a slot whose builder died half way.
 fn sweep(root: &Path) {
@@ -596,7 +609,9 @@ fn sweep(root: &Path) {
         let gone = if dir.join(READY).exists() {
             read(&dir, HOLDER).and_then(|h| alive(&h)).is_none()
         } else {
-            read(&dir, BUILDER).and_then(|b| alive(&b)).is_none()
+            // THEN THE TWO MARKS AGAIN, in this order: it may have been finished, and taken, since the first
+            // look, and whoever takes a slot writes `claimed` before `ready` goes.
+            !being_built(&dir) && !dir.join(READY).exists() && !dir.join(CLAIMED).exists()
         };
         if gone {
             let _ = std::fs::remove_dir_all(&dir);
@@ -640,6 +655,7 @@ pub(crate) fn discard_ready_beyond(keep: usize) {
     let Ok(rd) = std::fs::read_dir(&root) else {
         return;
     };
+    let me = identity(std::process::id() as i32);
     let mut kept: Vec<(Option<Kind>, usize)> = Vec::new();
     for e in rd.flatten() {
         let dir = e.path();
@@ -659,18 +675,8 @@ pub(crate) fn discard_ready_beyond(keep: usize) {
             }
             None => {}
         }
-        let holder = read(&dir, HOLDER).and_then(|h| alive(&h));
-        let netns: Option<u64> = read(&dir, NETNS).and_then(|n| n.trim().parse().ok());
-        let _ = std::fs::remove_dir_all(&dir);
-        if let (Some(holder), Some(netns)) = (holder, netns) {
-            if crate::pod::ns_inode(holder, "net") == Some(netns)
-                && !netns_has_others(holder, netns)
-            {
-                if let Some(pin) = crate::pidfd::PidFd::open(holder) {
-                    pin.send_signal(libc::SIGKILL);
-                }
-            }
-        }
+        // TAKEN FIRST, as a box takes one: one that a box is taking at this moment stays its own.
+        drop(take(dir, &me));
     }
 }
 
@@ -709,8 +715,8 @@ fn netns_has_others(holder: i32, netns: u64) -> bool {
     })
 }
 
-/// Make one slot of `kind`: the holder, its NAT, then the `ready` mark. `Err` with the reason.
-fn build(root: &Path, kind: Kind) -> Result<(), String> {
+/// The directory of a slot this process begins to build.
+fn new_slot(root: &Path) -> Result<PathBuf, String> {
     let id = format!(
         "{}-{}",
         std::process::id(),
@@ -724,6 +730,20 @@ fn build(root: &Path, kind: Kind) -> Result<(), String> {
         .create(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     let _ = std::fs::write(dir.join(BUILDER), identity(std::process::id() as i32));
+    Ok(dir)
+}
+
+/// LAST, and atomically: a claimer sees a slot only once everything else is in place.
+fn mark_ready(dir: &Path) -> std::io::Result<()> {
+    let tmp = dir.join(".ready");
+    std::fs::write(&tmp, b"").and_then(|()| std::fs::rename(&tmp, dir.join(READY)))?;
+    let _ = std::fs::remove_file(dir.join(BUILDER));
+    Ok(())
+}
+
+/// Make one slot of `kind`: the holder, its NAT, then the `ready` mark. `Err` with the reason.
+fn build(root: &Path, kind: Kind) -> Result<(), String> {
+    let dir = new_slot(root)?;
     let fail = |why: String, holder: Option<i32>| -> String {
         let _ = std::fs::remove_dir_all(&dir);
         if let Some(h) = holder {
@@ -770,12 +790,7 @@ fn build(root: &Path, kind: Kind) -> Result<(), String> {
     // Not optional: a slot without it is ended by the next filler, which would make it again for ever.
     std::fs::write(dir.join(NO_PIPES), b"")
         .map_err(|e| fail(format!("{NO_PIPES} mark: {e}"), Some(holder)))?;
-    let _ = std::fs::remove_file(dir.join(BUILDER));
-    // LAST, and atomically: a claimer sees a slot only once everything above is in place.
-    let tmp = dir.join(".ready");
-    std::fs::write(&tmp, b"")
-        .and_then(|()| std::fs::rename(&tmp, dir.join(READY)))
-        .map_err(|e| fail(format!("ready mark: {e}"), Some(holder)))?;
+    mark_ready(&dir).map_err(|e| fail(format!("ready mark: {e}"), Some(holder)))?;
     // The holder is detached (its own process group); this process does not wait for it.
     Ok(())
 }
@@ -929,6 +944,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         assert_eq!(orphaned, 0, "times the slot read as nobody's");
         assert_eq!(left, 1, "only the claim is left");
+    }
+
+    /// How many of the rounds `one` found its slot gone, with four others tidying the pool all the while.
+    fn lost_under_sweeps(name: &str, one: impl Fn(&Path, u32) -> bool) -> u32 {
+        let root = std::env::temp_dir().join(format!("kern-netpool-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("dir");
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let lost = std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    // Relaxed: it only ends the loop, nothing is read through it.
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        sweep(&root);
+                    }
+                });
+            }
+            let lost = (0..10_000).filter(|i| one(&root, *i)).count();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            lost
+        });
+        let _ = std::fs::remove_dir_all(&root);
+        u32::try_from(lost).expect("at most the rounds")
+    }
+
+    /// A ready slot that a start takes while another kern tidies the pool is still there for the box.
+    #[test]
+    fn a_slot_taken_while_the_pool_is_swept_stays() {
+        let pid = std::process::id() as i32;
+        let (me, netns) = (
+            identity(pid),
+            crate::pod::ns_inode(pid, "net").expect("netns"),
+        );
+        let lost = lost_under_sweeps("taken", |root, i| {
+            let (hidden, dir) = (root.join(".new"), root.join(format!("{}-{i}", u32::MAX)));
+            std::fs::create_dir(&hidden).expect("slot");
+            std::fs::write(hidden.join(HOLDER), &me).expect("holder");
+            std::fs::write(hidden.join(NETNS), netns.to_string()).expect("netns");
+            std::fs::write(hidden.join(READY), b"").expect("ready");
+            std::fs::rename(&hidden, &dir).expect("in place");
+            let mut slot = take(dir.clone(), &me);
+            if let Some(slot) = &mut slot {
+                slot.armed = false;
+            }
+            let gone = !dir.join(CLAIMED).exists();
+            let _ = std::fs::remove_dir_all(&dir);
+            gone
+        });
+        assert_eq!(lost, 0, "slots removed under the box that had taken them");
+    }
+
+    /// A slot being built is not taken for one whose builder died by the filler of the other kind, whose lock is
+    /// another: from its first moment to its last.
+    #[test]
+    fn a_slot_being_built_while_the_pool_is_swept_stays() {
+        let me = identity(std::process::id() as i32);
+        let lost = lost_under_sweeps("built", |root, _| {
+            let dir = new_slot(root).expect("a slot");
+            let made = std::fs::write(dir.join(HOLDER), &me).and_then(|()| mark_ready(&dir));
+            let gone = made.is_err() || !dir.join(READY).exists();
+            let _ = std::fs::remove_dir_all(&dir);
+            gone
+        });
+        assert_eq!(lost, 0, "slots removed under the kern that was making them");
     }
 
     #[test]
