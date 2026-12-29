@@ -1620,7 +1620,7 @@ fn op_kill(fs: &BoxFs, req: &Value, out: &mut impl Write) -> R<()> {
             };
             if env.split(|b| *b == 0).any(|kv| kv == want.as_bytes()) {
                 // SAFETY: kill with a pid read from /proc and a signal number.
-                if unsafe { libc::kill(pid, sig) } == 0 {
+                if unsafe { kern_isolation::signal::deliver(-1, pid, sig) } {
                     killed += 1;
                 }
             }

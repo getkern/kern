@@ -1145,7 +1145,7 @@ pub(crate) fn kill_box_graceful(
                 }
             }
         }
-        unsafe { signal_box(fd, pid1, libc::SIGKILL) };
+        unsafe { kern_isolation::signal::end_box(fd, pid1) };
         pin
     } else {
         // No pidfd: the group is the only handle. The same rule applies - a caller that already
@@ -1199,7 +1199,7 @@ pub(crate) fn kill_box_graceful(
         // signal still went out via `signal_box`/the group sweep; we just can't confirm as precisely.
         let probe = if pid1 > 0 { pid1 } else { pid };
         for _ in 0..(KILL_CONFIRM_MS + KILL_RECONFIRM_MS) / 10 {
-            if unsafe { libc::kill(probe, 0) } != 0 {
+            if !kern_isolation::signal::alive(probe) {
                 return Teardown::Gone(already); // ESRCH - the target is gone
             }
             unsafe { libc::usleep(10_000) };

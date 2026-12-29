@@ -865,7 +865,7 @@ pub(crate) fn sweep_retired_images() -> usize {
             // concurrent `--pull always` writing its staging dir. A parse failure or a dead pid falls
             // through to deletion; pid reuse only delays cleanup, it never deletes early.
             if let Ok(pid) = pid_str.parse::<i32>() {
-                if pid > 0 && unsafe { libc::kill(pid, 0) } == 0 {
+                if pid > 0 && kern_isolation::signal::alive(pid) {
                     continue;
                 }
             }

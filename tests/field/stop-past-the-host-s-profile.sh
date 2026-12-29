@@ -20,7 +20,7 @@ cat >"$OWN_STATE/p.c" <<'C'
 #include <signal.h>
 #include <unistd.h>
 static void term(int s) { (void)s; _exit(7); }
-int main(void) { signal(SIGTERM, term); signal(SIGUSR1, term); for (;;) pause(); }
+int main(int n, char **v) { (void)v; signal(SIGTERM, n > 1 ? SIG_IGN : term); signal(SIGUSR1, term); for (;;) pause(); }
 C
 cc -static -o "$OWN_STATE/prog" "$OWN_STATE/p.c" || { echo "SKIP: cc cannot link statically"; exit 77; }
 now() { date +%s%3N; }
@@ -49,5 +49,11 @@ i=0; until pgrep -x mysqld | while read -r q; do grep -q "$n" "/proc/$q/cgroup" 
 kill -TERM $front; (sleep 5; kill -KILL $front 2>/dev/null) & late=$!
 wait $front; rc=$?; kill $late 2>/dev/null
 if [ $rc = 7 ]; then echo "ok   TERM to a kern in the foreground: exit 7"; else echo "FAIL TERM to a kern in the foreground: exit $rc for 7"; bad=1; fi
+# In the foreground, past its time, and deaf to SIGTERM: only a SIGKILL ends it, or its cgroup.
+n="hp$$-late"; echo "$n" >>"$OWN_STATE/names"; t=$(now)
+timeout -s KILL 20 "$K" run --timeout 1 --name "$n" -v "$OWN_STATE/prog:$P:ro" "$I" "$P" deaf >/dev/null 2>&1; rc=$?; t=$(($(now) - t))
+left=no; for q in $(pgrep -x mysqld); do grep -q "$n" "/proc/$q/cgroup" 2>/dev/null && left=yes; done
+if [ $rc != 0 ] && [ $rc != 137 ] && [ $left = no ] && [ $t -lt 15000 ]; then echo "ok   --timeout 1 of a deaf one: exit $rc, $t ms"
+else echo "FAIL --timeout 1 of a deaf one: exit $rc, $t ms, still running: $left"; bad=1; fi
 [ $bad = 0 ] && echo "ok: stopped past the computer's own profile"
 exit $bad

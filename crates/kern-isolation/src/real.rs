@@ -11355,7 +11355,7 @@ extern "C" fn kill_box_now(_sig: libc::c_int) {
     let pid = BOX_PID.load(std::sync::atomic::Ordering::SeqCst);
     if pid > 0 {
         // SAFETY: async-signal-safe, and takes plain integers.
-        unsafe { crate::signal::deliver(-1, pid, libc::SIGKILL) };
+        unsafe { crate::signal::end_box(-1, pid) };
     }
 }
 

@@ -32,10 +32,11 @@ impl PidFd {
         p.as_ref().map_or(-1, Self::raw)
     }
 
-    /// Send `sig` to the process this pins, never to a pid reused since. `true` when delivered.
+    /// Send `sig` to the process this pins, never to a pid reused since. `true` when delivered, past a
+    /// profile of this computer too: see [`kern_isolation::signal`].
     pub(crate) fn send_signal(&self, sig: i32) -> bool {
-        // SAFETY: `pidfd_send_signal(fd, sig, NULL, 0)` takes a descriptor this owns and integers.
-        unsafe { libc::syscall(libc::SYS_pidfd_send_signal, self.raw(), sig, 0, 0) == 0 }
+        // SAFETY: a pidfd this owns, no pid, and a signal number.
+        unsafe { kern_isolation::signal::deliver(self.raw(), 0, sig) }
     }
 
     /// Block until the process exits or `ms` milliseconds pass. `true` only when it was seen to

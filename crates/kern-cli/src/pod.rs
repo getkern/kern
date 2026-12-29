@@ -188,7 +188,7 @@ pub(crate) fn ns_inode(pid: i32, kind: &str) -> Option<u64> {
 pub fn holder_pid(name: &str) -> Option<i32> {
     let dir = pod_dir(name);
     let pid = read_pid_file(&dir.join("holder"))?;
-    if unsafe { libc::kill(pid, 0) } != 0 {
+    if !kern_isolation::signal::alive(pid) {
         return None; // holder gone
     }
     // Verify the net ns identity matches what we recorded - reject a reused PID.
@@ -422,7 +422,7 @@ fn holder_to_reap(name: &str) -> Option<i32> {
         return None;
     }
     let pid = read_pid_file(&dir.join("holder"))?;
-    if unsafe { libc::kill(pid, 0) } != 0 {
+    if !kern_isolation::signal::alive(pid) {
         return None;
     }
     match recorded_holder_starttime(&dir) {
@@ -705,7 +705,7 @@ fn starter_alive(dir: &std::path::Path) -> bool {
     if pid <= 0 {
         return false;
     }
-    if unsafe { libc::kill(pid, 0) } != 0 {
+    if !kern_isolation::signal::alive(pid) {
         return false; // no such live process
     }
     match want_start.parse::<u64>() {
@@ -1998,7 +1998,7 @@ fn live_recorded_pasta(dir: &std::path::Path) -> Option<i32> {
 fn stop_recorded_pasta(dir: &std::path::Path) {
     if let Some(pid) = live_recorded_pasta(dir) {
         // SAFETY: a pid this directory records and whose identity was just checked.
-        unsafe { libc::kill(pid, libc::SIGTERM) };
+        unsafe { kern_isolation::signal::deliver(-1, pid, libc::SIGTERM) };
         reap_signalled_pastas(&[pid]);
     }
 }
@@ -2006,7 +2006,7 @@ fn stop_recorded_pasta(dir: &std::path::Path) {
 /// Give pastas that were sent SIGTERM [`PASTA_STOP_BUDGET_MS`] to go, then SIGKILL what is left.
 /// ONE WAIT for `down` and for a box taking its NAT directory over.
 fn reap_signalled_pastas(signalled: &[i32]) {
-    let gone = |pid: &i32| unsafe { libc::kill(*pid, 0) } != 0 || proc_is_zombie(*pid);
+    let gone = |pid: &i32| !kern_isolation::signal::alive(*pid) || proc_is_zombie(*pid);
     let (mut waited, mut step) = (0u64, 1u64);
     while waited < PASTA_STOP_BUDGET_MS && !signalled.iter().all(gone) {
         std::thread::sleep(std::time::Duration::from_millis(step));
@@ -2015,10 +2015,8 @@ fn reap_signalled_pastas(signalled: &[i32]) {
     }
     for pid in signalled {
         // SAFETY: probing and signalling pids this function was handed, each still alive.
-        unsafe {
-            if libc::kill(*pid, 0) == 0 {
-                libc::kill(*pid, libc::SIGKILL);
-            }
+        if kern_isolation::signal::alive(*pid) {
+            unsafe { kern_isolation::signal::deliver(-1, *pid, libc::SIGKILL) };
         }
     }
 }
@@ -2065,7 +2063,7 @@ pub fn stop_stack_outbound_nats(stack_dir: &std::path::Path) -> usize {
         };
         // SAFETY: `pid` is positive (`read_pid_file` and `recorded_pasta_identity` both refuse
         // anything else), so this signals one process and never a group or everything.
-        unsafe { libc::kill(pid, libc::SIGTERM) };
+        unsafe { kern_isolation::signal::deliver(-1, pid, libc::SIGTERM) };
         signalled.push(pid);
     }
     if !signalled.is_empty() {
@@ -2189,16 +2187,14 @@ pub fn sweep_orphan_nats() -> usize {
     for pid in &victims {
         // SAFETY: `pid` was parsed from a `/proc` entry and is positive, so this signals exactly one
         // process and never a group (`kill(0, …)`) or everything (`kill(-1, …)`).
-        unsafe { libc::kill(*pid, libc::SIGTERM) };
+        unsafe { kern_isolation::signal::deliver(-1, *pid, libc::SIGTERM) };
     }
     if !victims.is_empty() {
         std::thread::sleep(std::time::Duration::from_millis(PASTA_STOP_BUDGET_MS));
         for pid in &victims {
             // SAFETY: same argument as above; `kill(pid, 0)` only asks whether it is still there.
-            unsafe {
-                if libc::kill(*pid, 0) == 0 {
-                    libc::kill(*pid, libc::SIGKILL);
-                }
+            if kern_isolation::signal::alive(*pid) {
+                unsafe { kern_isolation::signal::deliver(-1, *pid, libc::SIGKILL) };
             }
         }
     }
@@ -2539,7 +2535,8 @@ fn stop_pasta(name: &str, dir: &std::path::Path, pid: i32, escalate: bool) {
     // value captured before the SIGTERM keeps the question "is this still the process I decided to
     // signal", which is the only question the escalation may ask.
     let captured = recorded_pasta_identity(dir);
-    unsafe { libc::kill(pid, libc::SIGTERM) };
+    // SAFETY: a positive pid (`read_pid_file` refuses anything else).
+    unsafe { kern_isolation::signal::deliver(-1, pid, libc::SIGTERM) };
     if !escalate {
         return;
     }
@@ -2548,7 +2545,7 @@ fn stop_pasta(name: &str, dir: &std::path::Path, pid: i32, escalate: bool) {
     // this is eight times its observed exit and not a deadline it can miss by being slow.
     let (mut waited, mut step) = (0u64, 1u64);
     while waited < PASTA_STOP_BUDGET_MS {
-        if unsafe { libc::kill(pid, 0) } != 0 {
+        if !kern_isolation::signal::alive(pid) {
             return; // gone
         }
         // `kill(pid, 0)` SUCCEEDS on a zombie, so the probe above cannot end this loop for a pasta
@@ -2582,7 +2579,8 @@ fn stop_pasta(name: &str, dir: &std::path::Path, pid: i32, escalate: bool) {
         }
     };
     if still_ours {
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+        // SAFETY: a positive pid whose identity was just checked again.
+        unsafe { kern_isolation::signal::deliver(-1, pid, libc::SIGKILL) };
     }
 }
 
@@ -2632,7 +2630,7 @@ pub fn teardown(name: &str) -> (bool, usize) {
         // pasta keeps running and nothing explains why. A pod created on a host that could not read
         // `boot_id` cannot have its pids attributed across a possible reboot, so kern declines to
         // signal them and names what it left behind instead of leaving it to be discovered.
-        if matches!(pod_boot(&dir), PodBoot::Unattributable) && unsafe { libc::kill(pp, 0) } == 0 {
+        if matches!(pod_boot(&dir), PodBoot::Unattributable) && kern_isolation::signal::alive(pp) {
             eprintln!(
                 "kern: note: pod '{name}' recorded no boot id when it was created, so its pasta \
                  (pid {pp}) cannot be attributed across a possible reboot and was left running. \
@@ -2918,7 +2916,7 @@ pub fn lease_bridge_addr(pod: &str, bridge: u8, ip: std::net::Ipv4Addr) -> bool 
         .and_then(|t| t.trim().parse::<i32>().ok());
     match holder {
         Some(pid) if pid as u32 == me => true,
-        Some(pid) if pid > 0 && unsafe { libc::kill(pid, 0) } == 0 => false,
+        Some(pid) if pid > 0 && kern_isolation::signal::alive(pid) => false,
         // Absent, unreadable, or its process gone: written whole, then put in place.
         _ => {
             let tmp = dir.join(format!(".{bridge}-{ip}.{me}"));

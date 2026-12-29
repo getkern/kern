@@ -3480,7 +3480,7 @@ pub(crate) fn is_alive(pid: i32, starttime: u64) -> bool {
     if pid <= 0 {
         return false;
     }
-    if unsafe { libc::kill(pid, 0) } != 0 {
+    if !kern_isolation::signal::alive(pid) {
         return false;
     }
     let live = proc_starttime(pid);

@@ -2749,7 +2749,7 @@ pub fn history(count: usize) -> Result<(), Error> {
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs());
-            let alive = unsafe { libc::kill(pid, 0) } == 0;
+            let alive = kern_isolation::signal::alive(pid);
             rows.push((name.to_string(), Some(pid), mtime, alive));
         }
     }

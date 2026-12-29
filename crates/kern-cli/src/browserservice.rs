@@ -494,7 +494,7 @@ pub fn stop() -> Result<i32, Error> {
         let boxed = crate::registry::find(browserchat::CHAT_BROWSER).is_some();
         // SAFETY: kill(2) takes a pid and a signal, no pointer; signal 0 sends nothing and only
         // asks whether the pid exists. A pid reused meanwhile is told apart by `is_supervisor`.
-        let sup_alive = sup.is_some_and(|p| unsafe { libc::kill(p, 0) } == 0 && is_supervisor(p));
+        let sup_alive = sup.is_some_and(|p| kern_isolation::signal::alive(p) && is_supervisor(p));
         if !page && !boxed && !sup_alive {
             println!("Kern Browser stopped.");
             return Ok(0);

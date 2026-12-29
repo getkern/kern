@@ -1304,7 +1304,7 @@ pub(crate) fn holder_pid(dir: &Path) -> Option<i32> {
         .parse::<i32>()
         .ok()?;
     // SAFETY: signal 0 probes for existence without delivering anything.
-    (pid > 0 && unsafe { libc::kill(pid, 0) } == 0).then_some(pid)
+    (pid > 0 && kern_isolation::signal::alive(pid)).then_some(pid)
 }
 
 /// Kill the holder this stack recorded, if it is still the process that was recorded.
@@ -1338,7 +1338,7 @@ pub(crate) fn kill_holder(dir: &Path) {
         // SAFETY: signal 0 probes without delivering; a live pid is then killed. The pid came from a
         // file this process wrote, and the guard above is the same "never a non-positive pid" rule
         // the rest of this tree applies.
-        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        let alive = kern_isolation::signal::alive(pid);
         if alive {
             unsafe { libc::kill(pid, libc::SIGKILL) };
             // AND WAIT FOR IT TO ACTUALLY BE GONE, which is not the same as having signalled it.
@@ -1359,7 +1359,7 @@ pub(crate) fn kill_holder(dir: &Path) {
             // hanging here forever.
             for _ in 0..HOLDER_REAP_TRIES {
                 // SAFETY: signal 0 probes without delivering. `pid` is guarded positive above.
-                if unsafe { libc::kill(pid, 0) } != 0 {
+                if !kern_isolation::signal::alive(pid) {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(HOLDER_REAP_POLL_MS));

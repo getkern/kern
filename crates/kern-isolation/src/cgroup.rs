@@ -4138,7 +4138,7 @@ pub enum Leaf<'a> {
 }
 
 /// The `kern-box-` prefix: a box's capped leaf, and the proof that kern named the cgroup itself.
-const BOX_LEAF_PREFIX: &str = "kern-box-";
+pub(crate) const BOX_LEAF_PREFIX: &str = "kern-box-";
 
 /// The `kern-run-` prefix. See [`Leaf`] for why `kern run` does not just use a tag under the box one.
 const RUN_LEAF_PREFIX: &str = "kern-run-";

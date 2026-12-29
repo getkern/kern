@@ -673,7 +673,7 @@ pub(crate) fn deliver_egress(
         }
         Err(e) => {
             // SAFETY: kill with a pid this callback was handed for the box it just started.
-            unsafe { libc::kill(pid1, libc::SIGKILL) };
+            unsafe { kern_isolation::signal::end_box(-1, pid1) };
             Some(e)
         }
     }

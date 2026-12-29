@@ -1216,7 +1216,7 @@ fn is_pid_name(n: &str) -> bool {
 fn pid_alive(pid: i32) -> bool {
     // SAFETY: kill with signal 0 only checks that the process exists.
     pid > 0
-        && (unsafe { libc::kill(pid, 0) } == 0
+        && (kern_isolation::signal::alive(pid)
             || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
 }
 
