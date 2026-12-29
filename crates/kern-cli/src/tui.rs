@@ -4494,6 +4494,7 @@ fn render(
                     &crate::history::sandboxes_newest_first(),
                     body_rows,
                     sel,
+                    width,
                 )),
                 TAB_LOGS => s.push_str(&logs.render(p, width, body_rows)),
                 _ => s.push_str(&overview(p, rows, host)),
@@ -5826,9 +5827,22 @@ fn sandboxes_table(
     done: &[crate::history::Entry],
     max_rows: usize,
     sel: usize,
+    width: usize,
 ) -> String {
-    sandboxes_table_at(p, rows, done, max_rows, sel, crate::history::now_ms())
+    sandboxes_table_at(
+        p,
+        rows,
+        done,
+        max_rows,
+        sel,
+        width,
+        crate::history::now_ms(),
+    )
 }
+
+/// The width that shows every column of FINISHED. In less, FROM gives way: at 80 columns the line
+/// ended before OUTCOME, which is the one asked for.
+const FINISHED_WIDTH: usize = 100;
 
 /// [`sandboxes_table`] at a given time, so a test can hold "just now".
 fn sandboxes_table_at(
@@ -5837,6 +5851,7 @@ fn sandboxes_table_at(
     done: &[crate::history::Entry],
     max_rows: usize,
     sel: usize,
+    width: usize,
     now: u64,
 ) -> String {
     const LIVE_ROWS: usize = SBX_LIVE_ROWS;
@@ -5869,7 +5884,7 @@ fn sandboxes_table_at(
         let last = slot + 1 == LIVE_ROWS;
         match live.get(slot) {
             Some(_) if last && live.len() > LIVE_ROWS => s.push_str(&format!(
-                "    {d}… {} more running, all of them in the Containers tab{z}\n",
+                "    {d}… {} more running: kern sandbox ls lists them all{z}\n",
                 live.len() - slot
             )),
             Some(row) => s.push_str(&format!(
@@ -5894,10 +5909,22 @@ fn sandboxes_table_at(
         "\n  {b}FINISHED{z}  {d}{}{z}\n",
         crate::history::last_hour_line(done)
     ));
+    let from_cell = |from: &str| -> String {
+        if width < FINISHED_WIDTH {
+            String::new()
+        } else {
+            format!("{:<17} ", trunc(from, 17))
+        }
+    };
     s.push_str(&format!(
         // Four columns in, where a row's time starts: the selection marker and the fresh dot.
-        "  {b}    {:<19} {:<26} {:<17} {:>8}  {:<12} {:<5}{z}\n",
-        "ENDED", "NAME", "FROM", "RAN", "OUTCOME", "GPU"
+        "  {b}    {:<19} {:<26} {}{:>8}  {:<12} {:<5}{z}\n",
+        "ENDED",
+        "NAME",
+        from_cell("FROM"),
+        "RAN",
+        "OUTCOME",
+        "GPU"
     ));
     if done.is_empty() {
         s.push_str(&format!(
@@ -5933,9 +5960,9 @@ fn sandboxes_table_at(
             " ".to_string()
         };
         s.push_str(&format!(
-            "  {lead}{fresh} {col}{ended:<19}{z} {col}{:<26}{z} {d}{:<17}{z} {ran:>8}  {oc}{word:<12}{z} {d}{}{z}\n",
+            "  {lead}{fresh} {col}{ended:<19}{z} {col}{:<26}{z} {d}{}{z}{ran:>8}  {oc}{word:<12}{z} {d}{}{z}\n",
             trunc(crate::history::shown_name(&e.name), 26),
-            trunc(&crate::history::origin_with(&e.name, &e.via), 17),
+            from_cell(&crate::history::origin_with(&e.name, &e.via)),
             e.gpu
         ));
     }
@@ -7718,7 +7745,7 @@ mod tests {
         let first_done = sbx_live_selectable(live.len());
         assert_eq!(first_done, 2);
         for (max_rows, d) in [(20usize, 0usize), (20, 299), (8, 150)] {
-            let out = sandboxes_table(&plain(), &live, &done, max_rows, d + first_done);
+            let out = sandboxes_table(&plain(), &live, &done, max_rows, d + first_done, 140);
             let n = out.lines().count();
             assert!(n <= max_rows + 5, "{n} lines for {max_rows} rows:\n{out}");
             assert!(
@@ -7727,13 +7754,13 @@ mod tests {
                 "the selected row is shown, marked:\n{out}"
             );
             assert!(
-                out.contains("3 more running, all of them in the Containers tab"),
+                out.contains("3 more running: kern sandbox ls lists them all"),
                 "{out}"
             );
             assert!(out.contains("5 running"), "{out}");
         }
         // A live row takes the selection, and then no finished row is marked.
-        let out = sandboxes_table(&plain(), &live, &done, 20, 1);
+        let out = sandboxes_table(&plain(), &live, &done, 20, 1, 140);
         assert!(
             out.lines()
                 .any(|l| l.contains("kern-sbx-k1") && l.contains('›')),
@@ -7743,13 +7770,23 @@ mod tests {
             !out.lines().any(|l| l.contains("pysbx-") && l.contains('›')),
             "{out}"
         );
-        let out = sandboxes_table(&plain(), &live, &done, 20, 299 + first_done);
+        let out = sandboxes_table(&plain(), &live, &done, 20, 299 + first_done, 140);
         assert!(
             out.lines()
                 .any(|l| l.contains("pysbx-000000000299") && l.contains("oom")),
             "{out}"
         );
-        let empty = sandboxes_table(&plain(), &[], &[], 20, 0);
+        // At 80 columns how a run ended is on the line, and who started it gives way.
+        let narrow = sandboxes_table(&plain(), &[], &done, 20, 0, 80);
+        let rows_at_80 = narrow.lines().filter(|l| l.contains("pysbx-"));
+        assert!(
+            rows_at_80
+                .clone()
+                .all(|l| l.contains(" ok ") && l.trim_end().chars().count() <= 80),
+            "{narrow}"
+        );
+        assert!(rows_at_80.count() > 5, "{narrow}");
+        let empty = sandboxes_table(&plain(), &[], &[], 20, 0, 140);
         assert!(
             empty.contains("Nothing yet. Try: kern sandbox run ") && empty.contains("0 running"),
             "{empty}"
@@ -7766,7 +7803,7 @@ mod tests {
         );
         // THE LIVE SECTION HAS ONE HEIGHT, whatever runs: the list under it must not jump.
         let h = |live: &[Row]| {
-            sandboxes_table(&plain(), live, &done, 20, 0)
+            sandboxes_table(&plain(), live, &done, 20, 0, 140)
                 .lines()
                 .count()
         };
@@ -7777,7 +7814,7 @@ mod tests {
         let mut newest: Vec<crate::history::Entry> = done.clone();
         newest.reverse();
         let now = newest[0].ended_ms + 500;
-        let fresh = sandboxes_table_at(&plain(), &[], &newest, 20, 0, now);
+        let fresh = sandboxes_table_at(&plain(), &[], &newest, 20, 0, 140, now);
         let line = |name: &str| {
             fresh
                 .lines()
@@ -7786,7 +7823,7 @@ mod tests {
                 .to_string()
         };
         assert!(line("pysbx-000000000299").contains('●'), "{fresh}");
-        let old_one = sandboxes_table_at(&plain(), &[], &newest, 20, 0, now + 10_000);
+        let old_one = sandboxes_table_at(&plain(), &[], &newest, 20, 0, 140, now + 10_000);
         // The finished rows only: the HISTORY line marks the current choice with the same dot.
         assert!(
             !old_one

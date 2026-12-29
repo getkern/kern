@@ -122,6 +122,8 @@ Three things to know:
   `pull` show curl's own error with a hint about it. **`kern config`** lists the `[kern]` settings of the file.
 - **`kern search`** and **`kern sandbox history`** keep their rows in the terminal, and `kern sandbox run` says when the image
   does not have the language.
+- **`kern top`, Sandboxes**: at 80 columns the outcome of the finished ones is on the line. When more run than the list
+  shows it names `kern sandbox ls`, not a tab that does not have them.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
 - **Windows: an update that could not finish erased the images, containers and volumes.** One download that failed was
