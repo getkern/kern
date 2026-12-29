@@ -47,6 +47,9 @@ jobs:
       - name: the WSL decisions hold, WSL simulated
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-ps1-wsl.ps1
+      - name: kern.exe is replaced only by one that is whole and answers
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-ps1-swap.ps1
       - name: a stamped install.ps1 parses and carries its digests
         shell: powershell
         run: |

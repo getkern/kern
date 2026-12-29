@@ -55,6 +55,10 @@ boxes are kept.
 - **`kern top` cut port numbers**: `127.0.0.1:18095->80` was shown as `127.0.0.1:1809`.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
+- **An update with the install script** wrote over the `kern` in use: a full disk or a download cut short left none that
+  worked, and a command given meanwhile failed. The new one now takes its place only once it is whole and runs, on
+  Linux, Mac and Windows.
+- Mac: a command that was running during an update, such as `kern compose up`, could run again when it ended.
 - When a `--restart` box does not come up, kern removes what it left, or names it with the command that ends it.
 - Mac: a date set on a file right after it is written stays.
 - Mac: updating with the Lima VM stopped no longer asks to start it. After `brew upgrade`, `kern --version` says that

@@ -598,7 +598,7 @@ function Update-DistroBinary($want) {
         # ("C:\a\b" -> "C:ab"), so a backslashed path returns empty and would wrongly force a re-import.
         $src = (wsl.exe -d $DistroName -- wslpath -u "$($winBin -replace '\\','/')" 2>$null | Out-String).Trim()
         if (-not $src) { return $false }
-        wsl.exe -d $DistroName -u root -- sh -c "cp '$src' '$dest.new' && chmod 0755 '$dest.new' && mv -f '$dest.new' '$dest'" *> $null
+        wsl.exe -d $DistroName -u root -- sh -c "cp '$src' '$dest.new' && chmod 0755 '$dest.new' && KERN_WSL_AS_ROOT=1 '$dest.new' --version && mv -f '$dest.new' '$dest' || { rm -f '$dest.new'; exit 1; }" *> $null
         if ($LASTEXITCODE -ne 0) { return $false }
         # Verify the swap actually took (else fall back to a clean re-import).
         $now = ([regex]'\d+\.\d+\.\d+').Match(((wsl.exe -d $DistroName --exec kern --version 2>$null) | Out-String)).Value
@@ -907,6 +907,34 @@ function Get-WingetKern {
     return $null
 }
 
+# Does this kern.exe answer `--version`? Its own words go to files: under `Stop`, PowerShell 5.1 turns a
+# line on stderr into an error (see Verify-Install).
+function Test-ExeRuns($exe) {
+    $o = Join-Path $env:TEMP 'kern-new-out.txt'; $e = Join-Path $env:TEMP 'kern-new-err.txt'
+    try {
+        $pr = Start-Process -FilePath $exe -ArgumentList '--version' -NoNewWindow -Wait -PassThru -RedirectStandardOutput $o -RedirectStandardError $e -ErrorAction Stop
+        return ($pr.ExitCode -eq 0 -and ((Get-Content $o -Raw) + '') -match '\d+\.\d+\.\d+')
+    } catch { return $false }
+    finally { Remove-Item $o, $e -Force -ErrorAction SilentlyContinue }
+}
+
+# The checked download takes the name `kern.exe` in one step; the one it replaces is kern.exe.previous, as
+# after `kern self-update`. Windows renames a kern.exe that is running, and would not overwrite it.
+function Set-NewExe($new, $exe) {
+    # The first one has nothing to lose: Verify-Install says why when it does not run.
+    if (-not (Test-Path $exe)) { Move-Item $new $exe -Force; return }
+    if (-not (Test-ExeRuns $new)) {
+        Warn "the new kern.exe does not run here, so the one that was there stays. Run this installer again; if it repeats, look at the antivirus."
+        return
+    }
+    $old = "$exe.previous"
+    try { [IO.File]::Replace($new, $exe, $old) }
+    catch {
+        if (-not (Test-Path $exe) -and (Test-Path $old)) { Move-Item $old $exe -Force }
+        Die "kern.exe could not be replaced ($($_.Exception.Message)); the one that was there is unchanged. Close the programs that use it, then run this installer again."
+    }
+}
+
 function Install-Shim {
     $wg = Get-WingetKern
     if ($wg -and -not $env:KERN_INSTALL_DIR) {
@@ -920,7 +948,13 @@ function Install-Shim {
         return
     }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    Fetch $ExeUrl $ExePath 'KERN_EXE_LOCAL' @('kern-windows-x86_64.exe', 'kern.exe') 'the kern.exe bridge' 'x86_64-pc-windows-gnu'
+    # BESIDE THE ONE IN USE, never onto it: a download cut short, or one whose checksum was then refused,
+    # was already under the name `kern.exe`, and the kern that worked was gone.
+    $newExe = Join-Path $InstallDir 'kern.new.exe'
+    try {
+        Fetch $ExeUrl $newExe 'KERN_EXE_LOCAL' @('kern-windows-x86_64.exe', 'kern.exe') 'the kern.exe bridge' 'x86_64-pc-windows-gnu'
+        Set-NewExe $newExe $ExePath
+    } finally { Remove-Item $newExe -Force -ErrorAction SilentlyContinue }
     Add-UserPath $InstallDir
     # The registry PATH reaches only NEW processes, so the shell that ran the installer still could not
     # see `kern` - while the next line invited the reader to type exactly that. `iex` runs this script

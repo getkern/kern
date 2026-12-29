@@ -586,6 +586,11 @@ NOTICES
   # from ~/.kern/brew and is itself what PATH finds), else in ~/.local/bin.
   shimdir="${KERN_INSTALL_DIR:-$HOME/.local/bin}"
   mkdir -p "$shimdir"
+  # WRITTEN BESIDE, THEN GIVEN ITS NAME: a `kern` that is running is a shell still reading this file, and written over
+  # it went on from the middle of the new one (MEASURED: a `compose up` ran a second time when it ended).
+  for f in "$shimdir"/.kern-new.*; do
+    if [ -f "$f" ] && ! kill -0 "${f##*.}" 2>/dev/null; then rm -f "$f"; fi
+  done
   # The shim's own `$` must reach the file unexpanded: single quotes on purpose.
   # shellcheck disable=SC2016
   {
@@ -1013,8 +1018,8 @@ fi
 rm -f "$bf"
 exit $rc
 SHIM
-  } > "${shimdir}/kern"
-  chmod 755 "${shimdir}/kern"
+  } > "${shimdir}/.kern-new.$$" && chmod 755 "${shimdir}/.kern-new.$$" && sh -n "${shimdir}/.kern-new.$$" && mv -f "${shimdir}/.kern-new.$$" "${shimdir}/kern" ||
+    { rm -f "${shimdir}/.kern-new.$$"; mac_why "the kern command could not be written in ${shimdir}."; }
   mark
   kver="$("${shimdir}/kern" --version 2>>"$klog")" || mac_why "kern was installed and does not answer."
   # WHERE THE NEXT COMMAND CAN BE TYPED AS IT IS. Homebrew's `kern` runs this and then the command it was
@@ -1127,7 +1132,10 @@ else
 fi
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT INT TERM
+new="${bindir}/.kern-new.$$"
+trap 'rm -rf "$tmp"; rm -f "$new"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 info "downloading ${asset} (${ver})"
 dl "${base}/${asset}" "${tmp}/${asset}" || err "download failed - is ${ver} published for ${arch}?"
@@ -1233,9 +1241,21 @@ else
 fi
 
 info "installing to ${bindir}"
-mkdir -p "$bindir"
 tar -C "$tmp" -xzf "${tmp}/${asset}"
-install -m755 "${tmp}/kern" "${bindir}/kern"
+# THE NEW FILE TAKES THE OLD ONE'S NAME IN ONE STEP, once it is whole and answers. `install` straight onto `kern`
+# removes the old one first and writes the new one under its name: on a full disk that left half a file and no kern,
+# and a command given meanwhile failed (MEASURED: 37 in 20 updates).
+# What an install ended by `kill -9` or a power cut left; one whose process is there is still at work.
+for f in "$bindir"/.kern-new.*; do
+  if [ -f "$f" ] && [ ! -d "/proc/${f##*.}" ]; then rm -f "$f"; fi
+done
+if ! { mkdir -p "$bindir" && install -m755 "${tmp}/kern" "$new"; }; then
+  err "kern could not be written in ${bindir} (the line above says why), and what was there is unchanged. Free 20 MB on that disk, or name a folder of yours with KERN_INSTALL_DIR, then run this again."
+fi
+# KERN_WSL_AS_ROOT: in kern's WSL distro the question is answered as it is, without changing user.
+KERN_WSL_AS_ROOT=1 "$new" --version >/dev/null ||
+  err "the new kern does not run on this machine (the line above says why), and what was there is unchanged. If ${bindir} is on a disk mounted noexec, name another folder with KERN_INSTALL_DIR."
+mv -f "$new" "${bindir}/kern" || err "kern could not be put in ${bindir}, and what was there is unchanged."
 
 info "installed $("${bindir}/kern" --version)"
 # Two paths compared as FILES: on Fedora 42+ /usr/local/sbin is a link to /usr/local/bin, so the same
