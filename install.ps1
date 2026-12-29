@@ -665,6 +665,7 @@ function Import-Distro {
             Remove-Item -Recurse -Force $DistroDir -ErrorAction SilentlyContinue
             Die "wsl --import failed. State rolled back -- check 'wsl --status', free disk space, and re-run."
         }
+        $script:Imported = $true
     } finally {
         Remove-Item $tar -ErrorAction SilentlyContinue
     }
@@ -685,6 +686,13 @@ set -u
 U=kern
 ID=1000
 say() { echo "kern: $*"; }
+# WHAT ONLY A RESTART OF THE DISTRO APPLIES: how WSL mounts and runs it, and the user kern gives root up for.
+# `restart` is said when one of them changed here, and only then: a restart ends every container in it.
+WSLCONF="${WSLCONF:-/etc/wsl.conf}"
+MARK="${MARK:-/etc/kern}"
+applied() { cat "$WSLCONF" "$MARK/wsl-user" 2>/dev/null; [ -e "$MARK/wsl-migrated" ] && echo migrated; }
+as_it_was=$(applied)
+finish() { [ "$(applied)" = "$as_it_was" ] || echo "kern-wsl-setup: restart"; echo "kern-wsl-setup: ok"; }
 # AN ACCOUNT ALREADY ON UID 1000 IS THE USER. MEASURED on a distro where someone had run `adduser`:
 # a second name on the same uid split the identity (the system answers uid 1000 with the first
 # name, the uid ranges were written for the second), and every box fell back to a single-uid map.
@@ -794,7 +802,7 @@ user_paths_safe() {
   return 0
 }
 if [ ! -e /etc/kern/wsl-migrated ] && ! user_paths_safe; then
-  echo "kern-wsl-setup: ok"
+  finish
   exit 0
 fi
 if [ ! -e /etc/kern/wsl-migrated ]; then
@@ -865,14 +873,14 @@ if [ ! -e /etc/kern/wsl-migrated ]; then
       case /root/.cache/kern in /root/.cache/kern) rm -rf /root/.cache/kern ;; esac
     else
       say "some images stayed in root's cache: the migration resumes on the next install.ps1 run"
-      echo "kern-wsl-setup: ok"
+      finish
       exit 0
     fi
   fi
   : > /etc/kern/wsl-migrated
   chmod 644 /etc/kern/wsl-migrated
 fi
-echo "kern-wsl-setup: ok"
+finish
 '@
 
 function Set-DistroUser {
@@ -893,8 +901,19 @@ function Set-DistroUser {
             if ($l -like 'kern: *') { Info ($l -replace '^kern: ', '') }
         }
         # A restart, so no process started as root before the change is left behind, and so the
-        # [automount] options apply.
-        wsl.exe --terminate $DistroName *> $null
+        # [automount] options apply: for a distro made by this run, or one whose setup changed. One already
+        # set up is LEFT RUNNING: it was restarted at every update, and every container ended with
+        # nothing said (MEASURED on Windows 10).
+        if ($script:Imported -or $said -match 'kern-wsl-setup: restart') {
+            $on = @((wsl.exe -d $DistroName --exec kern ps --format '{{.Names}}' 2>$null) | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+            if ($on.Count -gt 0) {
+                Warn "the distro '$DistroName' restarts now, to apply its new settings, and these containers stop: $($on -join ', ')"
+                Warn "  to start them again: kern start $($on -join ' ')"
+                # Stopped as `kern stop` does, so their programs end cleanly and `kern start` finds them.
+                wsl.exe -d $DistroName --exec kern stop @on *> $null
+            }
+            wsl.exe --terminate $DistroName *> $null
+        }
         Info "kern runs its boxes as the distro's ordinary user 'kern'."
     } finally {
         Remove-Item $tmp -ErrorAction SilentlyContinue

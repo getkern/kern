@@ -9,7 +9,7 @@ param([string] $path)
 $ErrorActionPreference = 'Stop'
 if (-not $path) { $path = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'install.ps1' }
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path).Path, [ref]$null, [ref]$null)
-$want = @('Import-Distro', 'Test-DistroRegistered', 'Info', 'Warn', 'Die')
+$want = @('Import-Distro', 'Set-DistroUser', 'Test-DistroRegistered', 'Info', 'Warn', 'Die')
 foreach ($d in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $want -contains $n.Name }, $true)) {
     . ([scriptblock]::Create($d.Extent.Text))
 }
@@ -19,7 +19,10 @@ $DistroDir = Join-Path $env:TEMP ('kern-distro-' + [guid]::NewGuid().ToString('N
 # --- the machine, simulated ---
 function wsl.exe {
     $line = $args -join ' '; $script:Calls += $line; $global:LASTEXITCODE = 0
-    if ($line -like '-l*') { if ($script:Listed) { 'kern' } }
+    if ($line -like '*wslpath*') { '/mnt/c/setup.sh' }
+    elseif ($line -match '-u root (-- )?sh ') { $script:SetupSays }
+    elseif ($line -like '*kern ps *') { $script:On }
+    elseif ($line -like '-l*') { if ($script:Listed) { 'kern' } }
     elseif ($line -like '*--exec /bin/true') { $global:LASTEXITCODE = $script:StartExit }
     elseif ($line -like '*kern --version') { "kern $($script:Have)" }
     elseif ($line -like '--import*') { $global:LASTEXITCODE = $script:ImportExit }
@@ -60,6 +63,20 @@ Check 'none there: imported' ($d -eq '' -and ($script:Calls -match '^--import ke
 $d = Run-Import $false $false 0 '' $false 1
 Check 'none there and the import fails: only what this run made is taken back' ($d -match 'import failed' -and ($script:Calls -match '^--unregister kern$'))
 if (Test-Path $DistroDir) { Remove-Item -Recurse -Force $DistroDir }
+
+# --- the restart of the distro, which ends its containers ---
+$KernWslSetup = 'simulated'
+function Run-User($says, $imported, $on) {
+    $script:SetupSays = $says; $script:Imported = $imported; $script:On = $on; $script:Calls = @()
+    return (Set-DistroUser 6>&1 | Out-String)
+}
+$said = Run-User @('kern-wsl-setup: ok') $false @('db', 'web')
+Check 'already set up: the distro is left running' (-not ($script:Calls -match '--terminate'))
+$said = Run-User @('kern-wsl-setup: restart', 'kern-wsl-setup: ok') $false @('db', 'web')
+Check 'its settings changed: the containers are named, with the command that starts them' ($said -match 'db, web' -and $said -match 'kern start db web')
+Check 'its settings changed: they are stopped, then the distro restarts' (($script:Calls -join '|') -match 'kern stop db web\|.*--terminate kern')
+$said = Run-User @('kern-wsl-setup: ok') $true @()
+Check 'just made: restarted, and no container is spoken of' (($script:Calls -match '--terminate') -and $said -notmatch 'kern start')
 if ($fail -gt 0) { Write-Host "$fail check(s) failed"; exit 1 }
 Write-Host 'a distro that was there is never removed'
 exit 0

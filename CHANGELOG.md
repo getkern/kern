@@ -76,6 +76,8 @@ boxes are kept.
 - **Windows: an update that could not finish erased the images, containers and volumes.** One download that failed was
   enough for the installer to make kern's WSL distro again, empty. It never removes a distro that is there any more: the
   kern you had stays, and it says what failed.
+- **Windows: an update ended every running container** and did not say so. They go on running now. When new settings need
+  the distro to restart, the installer names the containers first, with the command that starts them again.
 - **An update with the install script** wrote over the `kern` in use: a full disk or a download cut short left none that
   worked, and a command given meanwhile failed. The new one now takes its place only once it is whole and runs, on
   Linux, Mac and Windows.
