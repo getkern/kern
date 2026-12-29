@@ -6074,6 +6074,8 @@ fn scale_and_deploy_replicas_run_one_box_per_replica() {
     let (up_rc, up) = c(&["up", "-d", "--scale", "web=3"]);
     std::thread::sleep(std::time::Duration::from_millis(800));
     let (_, web_ids) = c(&["ps", "-q", "web"]);
+    // `kern ps` shows a member by the name the other commands take.
+    let (_, tree) = run(&["ps"]);
     let ports: Vec<String> = (1..=3)
         .map(|i| {
             c(&["port", "--index", &i.to_string(), "web", "80"])
@@ -6160,6 +6162,7 @@ fn scale_and_deploy_replicas_run_one_box_per_replica() {
         eprintln!("SKIP: this host did not run the stack:\n{up}");
         return;
     }
+    assert!(tree.contains("─ scl-web-2 "), "{tree}");
     let count = |ids: &str| ids.lines().count();
     assert_eq!(count(&started_again), 3, "start stopped replicas");
     assert_eq!(

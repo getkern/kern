@@ -438,8 +438,15 @@ fn term_cols(fd: i32) -> usize {
     100
 }
 
+/// `s` in one line of a terminal `cols` wide; what does not fit ends in `…`.
 fn fit(s: &str, cols: usize) -> String {
-    s.chars().take(cols.saturating_sub(1)).collect()
+    let room = cols.saturating_sub(1);
+    if s.chars().count() <= room {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(room.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 fn dur(d: std::time::Duration) -> String {
@@ -476,13 +483,13 @@ fn board_lines(
     // A ROW SAYS THE SERVICE, not the project every row shares: `<project>-` comes off for display
     // (the events keep the box name, which is unique).
     let prefix = format!("{project}-");
+    // Its state is always in sight, so a name longer than half the line is cut, with its `…`.
     let shown = |n: &str| -> String {
-        n.strip_prefix(prefix.as_str())
+        let name = n
+            .strip_prefix(prefix.as_str())
             .filter(|rest| !project.is_empty() && !rest.is_empty())
-            .unwrap_or(n)
-            .chars()
-            .take(32)
-            .collect()
+            .unwrap_or(n);
+        fit(name, (cols / 2).max(32) + 1)
     };
     let w = rows
         .iter()
@@ -656,6 +663,37 @@ mod tests {
 
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| (*x).to_string()).collect()
+    }
+
+    /// A name the window has room for is whole, and what is cut says so.
+    #[test]
+    fn the_card_cuts_nothing_in_silence() {
+        let name = "cache-with-a-rather-long-service-name-1";
+        let row = || Row {
+            name: format!("shop-{name}"),
+            state: "exited".into(),
+            detail: "within the bring-up: `kern compose logs` says why".into(),
+            since: std::time::Instant::now(),
+        };
+        let card = |cols| {
+            board_lines(
+                "kern compose up",
+                "shop",
+                &[row()],
+                std::time::Instant::now(),
+                0,
+                cols,
+            )
+            .remove(1)
+        };
+        assert!(card(80).contains(name), "{}", card(80));
+        assert!(
+            card(80).ends_with('…') && card(80).chars().count() == 79,
+            "{}",
+            card(80)
+        );
+        assert!(card(160).ends_with("says why"), "{}", card(160));
+        assert!(card(50).contains("… exited"), "{}", card(50));
     }
 
     #[test]

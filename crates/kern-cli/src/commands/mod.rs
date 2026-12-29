@@ -12017,8 +12017,12 @@ fn run_terminal_verb(
                 return Ok(true);
             }
             let p = crate::ui::Palette::detect();
+            let widths = rows
+                .iter()
+                .map(|r| (r.0.chars().count(), r.1.chars().count()));
+            let (sw, iw) = widths.fold((24, 44), |m, w| (m.0.max(w.0), m.1.max(w.1)));
             println!(
-                "{d}{:<24} {:<44} {:>10}{z}",
+                "{d}{:<sw$} {:<iw$} {:>10}{z}",
                 "SERVICE",
                 "IMAGE",
                 "SIZE",
@@ -12032,7 +12036,7 @@ fn run_terminal_verb(
                     "cached" => (crate::ui::scrub(img), human_bytes(*bytes)),
                     _ => (crate::ui::scrub(img), "not cached".to_string()),
                 };
-                println!("{svc:<24} {image:<44} {size:>10}");
+                println!("{svc:<sw$} {image:<iw$} {size:>10}");
             }
             return Ok(true);
         }

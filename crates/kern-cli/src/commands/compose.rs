@@ -3188,6 +3188,10 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
             }
             stale_to_stop = stale.clone();
         }
+        // What this `up` leaves as it is, is up: its row said `pulled`, and stayed "in progress" to the end.
+        for n in &kept_boxes {
+            crate::progress::service(n, "running", "");
+        }
         if kept > 0 && levels.iter().all(|l| l.is_empty()) {
             // A SCALE-DOWN STARTS NOTHING, so the plan below is never reached: the replicas it
             // stopped are taken out of the running boxes' hosts files here.

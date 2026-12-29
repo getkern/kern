@@ -989,16 +989,24 @@ pub fn ps(
         // it. The rule, and the reason for the floor and the ceiling, now lives in one place:
         // `ui::name_col_width`, which four other tables had each got wrong in their own way.
         //
-        // The LIVE rows measure their DISPLAYED name (a pod member drops the project prefix) and the
-        // exited section its full one, because that is what each prints. THE KEPT SECTION TOO: it
+        // The LIVE rows measure their name with the tree glyph a stack's member has before it, because
+        // that is what they print. THE KEPT SECTION TOO: it
         // was left out, so a kept name longer than every live and exited one overflowed its cell and
         // pushed every column after it out of line - in a pipe, where there is no ceiling and the
         // alignment is supposed to be exact. Measured with a 71-character kept name, which is a
         // length `kern box` accepts. This is the defect `name_col_width` exists to end, and the
         // sixth table was passing five of its six row kinds in.
+        let in_tree: Vec<String> = rows
+            .iter()
+            .map(|(b, ..)| {
+                let glyph = if b.pod.is_empty() { "" } else { "├─ " };
+                format!("{glyph}{}", b.name)
+            })
+            .collect();
         let nw = crate::ui::name_col_width(
-            rows.iter()
-                .map(|(b, _, _, _)| crate::ui::display_box_name(&b.name, &b.pod))
+            in_tree
+                .iter()
+                .map(String::as_str)
                 .chain(exited.iter().map(|e| e.name.as_str()))
                 .chain(kept.iter().map(|k| k.name.as_str())),
             16,
@@ -1055,15 +1063,13 @@ pub fn ps(
         let print_row =
             |b: &registry::Instance, up: u64, health: &str, ports: &str, connector: &str| {
                 let cw = connector.chars().count();
-                // Inside a pod's tree the `<pod>-` prefix is redundant - the pod is the line above -
-                // so the member shows the SERVICE name the compose file uses. The registry keeps the
-                // full, project-scoped name; this is display only, and a standalone box (no pod) is
-                // printed whole.
-                let shown = crate::ui::display_box_name(&b.name, &b.pod);
+                // THE WHOLE NAME, in a stack's tree too: it is what `kern stop`, `logs` and `exec` take.
+                // MEASURED: the row said `web-1`, and `kern stop web-1` answered that no box has that
+                // name and to look at `kern ps`.
                 // dim connector, then reset, then the standard bold-cyan NAME padded to fill the cell.
                 let name = format!(
                     "{d}{connector}{z}{b}{c}{:<nw$}{z}",
-                    shown,
+                    b.name,
                     d = p.d,
                     z = p.z,
                     b = p.b,

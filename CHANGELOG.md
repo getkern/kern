@@ -44,6 +44,8 @@ boxes are kept.
   ("manifest digest mismatch"). kern says to log in, or to wait.
 - **`kern compose start` brings back every copy of a service.** After `up --scale web=3` and `stop` it started one, and on
   a running stack it stopped the other two. `kern compose ps -a` lists the stopped copies too.
+- `kern ps` shows a stack's containers by their whole name, the one `kern stop`, `logs` and `exec` take. The card of
+  `kern compose up` counts what was already running as ready, and says where it cuts a line.
 - **`kern stop` killed some programs in the middle of their work**: a script with something running under it, as the
   first start of a database is; those that read the stop signal themselves, as `tini` does; and those that give up their
   handler as they begin to close. They now have all their time, as with Docker.
