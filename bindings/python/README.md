@@ -4,8 +4,8 @@
 
 # Kern Sandbox
 
-**Your model writes the code. This runs it where it can't reach your files unless you hand them
-over.**
+**Run code you don't trust, for your AI agents. Each run gets a container of its own, with no network
+and none of your files unless you allow them.**
 
 <sub>**Works with** Claude Code · Cursor · Claude Desktop · LM Studio · LangChain · pi</sub>
 
@@ -32,11 +32,9 @@ python3 -m venv .venv && . .venv/bin/activate
 pip install -U kern-sandbox   # on Linux x86_64 and aarch64, this brings kern with it
 ```
 
-On a Mac, install kern first with the line in
-[docs/INSTALL.md](https://github.com/getkern/kern/blob/main/docs/INSTALL.md#macos) (it sets kern up in a small
-Linux VM); then this package runs on the Mac itself and finds `kern` in `~/.local/bin`, even from an app
-started from the Dock. The Node package installs on Linux only for now: on a Mac, `npm install`
-refuses it.
+It runs on **Linux** (x86_64 and arm64), on **Windows** inside WSL2, and on a **Mac**, where you
+[install kern](https://github.com/getkern/kern/blob/main/docs/INSTALL.md#macos) first: kern sets itself up in
+a small Linux VM, and this package runs on the Mac itself. The Node package is for Linux only for now.
 
 ```python
 import kern_sandbox as kern
@@ -52,7 +50,7 @@ deadline set from outside, and the container was thrown away before the call ret
 - **State when you want it**: a `Sandbox()` you keep open shares `/workspace`; `kernel()` keeps one
   warm interpreter where variables carry too.
 - **Imports compiled once**: the image's standard library is precompiled the first time you use it
-  and mounted READ-ONLY into later boxes, so `import json, re` is about 3x cheaper.
+  and mounted READ-ONLY into later containers, so imports start faster.
   `pyc_cache=False` turns it off.
 - **One install**: the Linux wheels carry the `kern` binary, so the venv has `kern doctor` and
   `kern ps` too.
@@ -109,7 +107,7 @@ with kern.Sandbox(setup="pip install numpy") as sb:
 **Let it reach one host.** No network by default. `egress_allow` opens the hosts you name and
 nothing else; `network=True` opens everything, your own loopback included. A key the code needs and
 must not hold goes in `Sandbox(egress_secrets=[...])`: kern adds it to the requests on the way out,
-and it is never in the box ([SANDBOX.md](https://github.com/getkern/kern/blob/main/docs/SANDBOX.md#network-rules)).
+and it is never in the container ([SANDBOX.md](https://github.com/getkern/kern/blob/main/docs/SANDBOX.md#network-rules)).
 
 ```python
 code = ("import urllib.request as u; "
@@ -171,12 +169,12 @@ correct an outcome reported wrong, and that release's
 **What comes back, and what raises.** A run returns a result whenever there is something to report
 about it, `fault` included. Three things raise instead, each a `SandboxError`, because no code ran:
 
-- a mount refused before any box starts, by this package or by kern (`MountRefused`);
-- a box that kern began and that failed to start (kern's exit 125);
+- a mount refused before any container starts, by this package or by kern (`MountRefused`);
+- a container that kern began and that failed to start (kern's exit 125);
 - an argument the sandbox cannot take (`persist=True` without `name=` and `workspace=`, a bad
   `tmpfs` size, `language="node"` on the default image, which has no node).
 
-kern refusing an image or a GPU before any box exists comes back as `startup_failed` in `fault`,
+kern refusing an image or a GPU before any container exists comes back as `startup_failed` in `fault`,
 with kern's reason in `stderr`.
 
 ## A browser for the agent
@@ -202,7 +200,7 @@ with kern_sandbox.browser(url="https://example.com") as b:
   model. Shell policy:
   [LANGCHAIN-SHELL.md](https://github.com/getkern/kern/blob/main/bindings/python/LANGCHAIN-SHELL.md).
 - **[pi](https://github.com/earendil-works/pi)**: [`kern-pi`](https://www.npmjs.com/package/kern-pi)
-  routes its file and shell tools into a box, your working directory at `/workspace`.
+  routes its file and shell tools into a container, your working directory at `/workspace`.
 - **Python and Node**: the same API, `pip install kern-sandbox` and
   [`npm i kern-sandbox`](https://www.npmjs.com/package/kern-sandbox).
 
@@ -225,7 +223,7 @@ seccomp on and capabilities dropped. The timeout is **mandatory**: no value disa
 relaxation is a named argument.
 
 - **A compromised dependency** is stopped by the filesystem and the network. **A prompt-injected
-  agent** runs the code you asked for, so the defence is that credentials are never in the box.
+  agent** runs the code you asked for, so the defence is that credentials are never in the container.
 - **Mounts over sensitive sources are refused, with no opt-out**: the host's own directories, kern's
   own state, credential directories (`.ssh`, `.aws`, `.kube`, `.gnupg` and the rest) and any parent
   of them. Mount a copy. A refused mount raises `MountRefused`.
@@ -236,15 +234,15 @@ relaxation is a named argument.
 - **No network means no interface, not no channel**: a mounted Unix socket of a process with network
   reaches through. Mount only what the code may use.
 
-`gpus=` hands the box NVIDIA cards: `gpus="all"`, `gpus="2"` (how many), `gpus="device=0,1"` or a
+`gpus=` hands the container NVIDIA cards: `gpus="all"`, `gpus="2"` (how many), `gpus="device=0,1"` or a
 card's UUID. The host's driver libraries come with them, so any image works. A granted card is
-**not** a boundary against the code in the box; a card you did not ask for is not there at all.
+**not** a boundary against the code in the container; a card you did not ask for is not there at all.
 
 ## How fast
 
-Most of a call's cost is CPython starting inside the box, not the box. A
+Most of a call's cost is CPython starting inside the container, not the container. A
 [precompiled image](https://github.com/getkern/kern/tree/main/examples/09-precompiled-image) removes
-the stock image's compile step, and a prewarm pool serves calls from boxes already started. Method
+the stock image's compile step, and a prewarm pool serves calls from containers already started. Method
 and numbers: [BENCHMARKS.md](https://github.com/getkern/kern/blob/main/docs/BENCHMARKS.md).
 
 ## Current limitations
@@ -255,9 +253,9 @@ and numbers: [BENCHMARKS.md](https://github.com/getkern/kern/blob/main/docs/BENC
 - **Caps bind only where your host delegates a cgroup.** `kern doctor` says whether yours does;
   `require_limits=True` refuses to start rather than run uncapped.
 - **The workspace is bounded only if you ask.** It is a host directory, so by default a job can fill
-  your disk; `workspace_max_bytes` stops the box with a `workspace_full` fault.
+  your disk; `workspace_max_bytes` stops the container with a `workspace_full` fault.
 - **A non-root `user=` needs a filesystem with ACLs** and a host range in `/etc/subuid`.
-- **Not inside a container without `--privileged`, and not on Google Colab**: a box needs to mount a
+- **Not inside another container without `--privileged`, and not on Google Colab**: kern needs to mount a
   fresh `/proc`, which a container's masked one does not allow.
 - **The binary ships with the package only on Linux x86_64 and aarch64.** Elsewhere pip picks the
   wheel without it, and the package drives a `kern` on `PATH` or in `$KERN_BIN`, installed with the
@@ -271,6 +269,5 @@ refused mounts, images, prewarm):
 [SANDBOX-NOTES.md](https://github.com/getkern/kern/blob/main/bindings/python/SANDBOX-NOTES.md). Every
 argument of `Sandbox` is documented in its docstring: `help(kern_sandbox.Sandbox)`.
 
-Linux with unprivileged user namespaces and cgroup v2, Python 3.9+. Windows through WSL2; on a Mac,
-after installing kern, the package runs on the Mac itself:
+Needs Python 3.9+ and, on Linux, unprivileged user namespaces and cgroup v2:
 [install notes](https://github.com/getkern/kern/blob/main/docs/INSTALL.md). Apache-2.0.

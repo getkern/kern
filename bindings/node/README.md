@@ -4,10 +4,10 @@
 
 # Kern Sandbox
 
-**Your model writes the code. This runs it where it can't reach your files unless you hand them
-over.**
+**Run code you don't trust, for your AI agents. Each run gets a container of its own, with no network
+and none of your files unless you allow them.**
 
-<sub>**Works with** Claude Code · Cursor · Claude Desktop · LM Studio · LangChain · pi</sub>
+<sub>**Works with** Claude Code · Cursor · Claude Desktop · LM Studio · pi</sub>
 
 [![npm](https://img.shields.io/npm/v/kern-sandbox?label=npm&color=0b7285)](https://www.npmjs.com/package/kern-sandbox)
 [![PyPI](https://img.shields.io/pypi/v/kern-sandbox?label=PyPI&color=0b7285)](https://pypi.org/project/kern-sandbox/)
@@ -35,15 +35,12 @@ dependencies: it drives the `kern` binary. Python has the same API on PyPI as
 npm install kern-sandbox   # on Linux x64 and arm64, this brings kern with it
 ```
 
-Elsewhere the binding drives a `kern` on `PATH` or in `$KERN_BIN`, installed with the
-[install script](https://github.com/getkern/kern/blob/main/docs/INSTALL.md). `$KERN_BIN` always wins
-over the bundled copy. Linux needs unprivileged user namespaces and cgroup v2; Windows runs it under
-WSL2. Node 18+.
+It runs on **Linux** (x64 and arm64) and on **Windows** inside WSL2. On a **Mac**, `npm install` refuses
+it for now: use the [Python package](https://pypi.org/project/kern-sandbox/) there, once
+[kern is installed](https://github.com/getkern/kern/blob/main/docs/INSTALL.md#macos).
 
-On a Mac, install kern first with the line in
-[docs/INSTALL.md](https://github.com/getkern/kern/blob/main/docs/INSTALL.md#macos) (it sets kern up in a small
-Linux VM); then the Python package and `kern-mcp` run on the Mac itself. The Node package installs on
-Linux only for now: on a Mac, `npm install` refuses it (`"os": ["linux"]`).
+Needs Node 18+ and, on Linux, unprivileged user namespaces and cgroup v2. `$KERN_BIN`, when set, wins
+over the bundled `kern`.
 
 ```js
 const kern = require("kern-sandbox");
@@ -60,7 +57,7 @@ needs `@types/node` **and** `{ "compilerOptions": { "types": ["node"] } }` in `t
 
 ## A session: files persist, processes are ephemeral
 
-Each `runCode`/`run` spawns a fresh box on a shared `/workspace`, so files carry between calls and
+Each `runCode`/`run` spawns a fresh container on a shared `/workspace`, so files carry between calls and
 in-memory state does not. `withSandbox` opens the session and cleans it up, even on throw:
 
 ```js
@@ -79,14 +76,14 @@ await kern.withSandbox(
 );
 ```
 
-`setup` runs once, in a separate box, and is the only moment the network is on. It shares your
+`setup` runs once, in a separate container, and is the only moment the network is on. It shares your
 `memoryMb` cap, so a large install needs more than the 512 MiB default.
 
 `kernel()` returns a `Kernel`: one warm interpreter where variables carry between cells, like a
 notebook. A cell that is killed takes the interpreter with it, and the next call throws
 `kernel is dead`; the workspace files are still there.
 
-## Run JavaScript or a shell in the box
+## Run JavaScript or a shell in the container
 
 ```js
 const r = await kern.runCode("console.log([1,2,3].map(x => x * x))", {
@@ -97,7 +94,7 @@ const r = await kern.runCode("console.log([1,2,3].map(x => x * x))", {
 
 `language` is `"python"` (default), `"bash"`, `"sh"` or `"node"`. `bash` runs bash and `sh` runs the
 POSIX shell; alpine has no bash. A language an image you named lacks returns an `exec_failed` fault
-naming it, never a different interpreter; `"node"` on the default image is refused before a box
+naming it, never a different interpreter; `"node"` on the default image is refused before a container
 starts.
 
 ## The result
@@ -122,12 +119,12 @@ stdout, so code that prints a verdict can't fake it.
 
 | `fault.type` | when |
 |---|---|
-| `timeout` | the call exceeded `timeoutS`; the binding killed the box |
-| `oom` | the kernel's OOM killer took the box against its own memory cap |
+| `timeout` | the call exceeded `timeoutS`; the binding killed the container |
+| `oom` | the kernel's OOM killer took the container against its own memory cap |
 | `escape_blocked` | the seccomp filter blocked a syscall |
 | `killed` | SIGKILL with no OOM reported: `kern stop`, a signal, the host out of memory, or a cap that did not bind here (the message says which) |
-| `exec_failed` | the box started and the command did not exist inside it |
-| `startup_failed` | the box never ran; kern's reason is in `stderr`: kern refused (an image it cannot pull, a mount it will not make), or `timeoutS` fired during a cold first image read |
+| `exec_failed` | the container started and the command did not exist inside it |
+| `startup_failed` | the container never ran; kern's reason is in `stderr`: kern refused (an image it cannot pull, a mount it will not make), or `timeoutS` fired during a cold first image read |
 | `workspace_full` | the workspace passed `workspaceMaxBytes` |
 
 ```js
@@ -143,12 +140,12 @@ first.
 **What resolves, and what rejects.** A run resolves to a result whenever there is something to report
 about it, `fault` included. Three things reject instead, each a `SandboxError`, because no code ran:
 
-- a mount refused before any box starts, by this package or by kern (`MountRefused`);
-- a box that kern began and that failed to start (kern's exit 125);
+- a mount refused before any container starts, by this package or by kern (`MountRefused`);
+- a container that kern began and that failed to start (kern's exit 125);
 - an option the sandbox cannot take (`persist: true` without `name` and `workspace`, a bad `tmpfs`
   size, `language: "node"` on the default image, which has no node).
 
-kern refusing an image or a GPU before any box exists resolves with `fault.type` `startup_failed`,
+kern refusing an image or a GPU before any container exists resolves with `fault.type` `startup_failed`,
 with kern's reason in `stderr`. So does `requireLimits: true` on a host where the caps cannot bind:
 check `fault`, not only exceptions.
 
@@ -159,7 +156,7 @@ seccomp on and capabilities dropped. The timeout is **mandatory**. Every relaxat
 
 - **Caps**: `memoryMb` (512, no swap), `pids` (256), optional `cpus`, enforced by cgroup v2 where
   your host delegates a cgroup.
-- **Output bounded**: `maxOutputBytes` (64 MiB per stream), so a flooding box cannot exhaust host RAM.
+- **Output bounded**: `maxOutputBytes` (64 MiB per stream), so a flooding container cannot exhaust host RAM.
 - **Env off argv**: `env` is written to a private `0600` file, never `--env K=V`, so a credential
   does not show in `ps`.
 - **Mounts over sensitive sources are refused, with no opt-out**: the host's own directories and
@@ -175,9 +172,8 @@ seccomp on and capabilities dropped. The timeout is **mandatory**. Every relaxat
 - **No network means no interface, not no channel**: a mounted Unix socket of a process with network
   reaches through. Mount only what the code may use.
 
-These are the sandbox's own defaults. kern 0.61.0 changed the defaults of a plain `kern box` (a NAT,
-an OOM that kills one process, a refused syscall answering `EPERM`, swap equal to memory); the
-sandbox keeps no network, `--oom-group`, `seccomp-deny=kill` and no swap.
+These are the sandbox's own defaults, stricter than a plain `kern run`: no network, no swap, a refused
+syscall ends the run, and running out of memory ends the whole container.
 
 ### Options
 
@@ -187,10 +183,10 @@ new Sandbox({
   setup,             // one-time, network on, e.g. "pip install pandas"
   workspace,         // host dir to persist; omit for a temp dir deleted on close()
   workspaceMaxBytes, // default null; the call that crosses it stops with `workspace_full`
-  persist,           // default false; true = one resident box per name, each call `kern exec`s
+  persist,           // default false; true = one resident container per name, each call `kern exec`s
                      // into it. Needs name + workspace; destroy() stops it
-  name,              // the identity two processes share a persist box by
-  persistTtlS,       // default 3600: the resident box ends by itself after this
+  name,              // the identity two processes share a persist container by
+  persistTtlS,       // default 3600: the resident container ends by itself after this
   memoryMb,          // default 512
   cpus,              // default null (uncapped)
   pids,              // default 256
@@ -198,15 +194,15 @@ new Sandbox({
   network,           // default false (relaxes isolation)
   egressAllow,       // hosts the run phase may reach through kern's proxy, nothing else
   egressDeny,        // destinations refused even when egressAllow covers them (deny wins)
-  egressSecrets,     // credentials kern adds to outgoing requests; never in the box
+  egressSecrets,     // credentials kern adds to outgoing requests; never in the container
   user,              // default null: the image's own USER. A non-root one needs `setfacl`
                      // and a range in /etc/subuid
-  capDrop,           // default ["ALL"]; [] keeps the capabilities held over the box's own userns
-  labels,            // { key: "value" } on every box; Sandbox.list(labels) finds them
+  capDrop,           // default ["ALL"]; [] keeps the capabilities held over the container's own userns
+  labels,            // { key: "value" } on every container; Sandbox.list(labels) finds them
   transcripts,       // default true: code and output kept for `kern sandbox show`
-  ports,             // box ports published on this host's loopback (persist and kernel() boxes);
+  ports,             // container ports published on this host's loopback (persist and kernel() containers);
                      // getHost(port) answers where
-  startCmd,          // persist only: a background command the resident box runs when created
+  startCmd,          // persist only: a background command the resident container runs when created
   readyCmd,          // persist only: run until it exits 0 before any call
   readyTimeoutS,     // default 60: the bound on readyCmd
   mounts,            // { hostSrc: boxTarget } or { src: [target, "ro"] }
@@ -217,12 +213,12 @@ new Sandbox({
   enforceLimits,     // default true; false is best-effort
   requireLimits,     // default false; true refuses to start unless the caps are enforced
   securityProfile,   // "untrusted" = seccomp allowlist + cap-drop ALL + read-only root
-  apparmor,          // a pre-loaded AppArmor profile; the box fails closed if it is not loaded
+  apparmor,          // a pre-loaded AppArmor profile; the container fails closed if it is not loaded
   gpus,              // "all", "2" (how many), "device=0,1" or "device=GPU-<uuid>"
   depsReadonly,      // default true: runCode cannot modify what setup installed
   pycCache,          // default true: the image's stdlib precompiled once, mounted read-only
   trackFiles,        // default true: diff the workspace each call for result.files
-  prewarm,           // default 0: boxes started in advance, see below
+  prewarm,           // default 0: containers started in advance, see below
   onStdout,          // (chunk: Buffer) => void, live output; a slow callback drops chunks
   onStderr,          // (chunk: Buffer) => void
 });
@@ -230,7 +226,7 @@ new Sandbox({
 
 `runCode`/`run` also take `timeoutS`, `onStdout` and `onStderr` per call.
 
-A granted GPU talks to the host's driver, so it is **not** a boundary against the code in the box; a
+A granted GPU talks to the host's driver, so it is **not** a boundary against the code in the container; a
 card you did not ask for is not there at all.
 
 The sharp edges are in [SANDBOX-NOTES.md](https://github.com/getkern/kern/blob/main/bindings/node/SANDBOX-NOTES.md).
@@ -238,30 +234,33 @@ The sharp edges are in [SANDBOX-NOTES.md](https://github.com/getkern/kern/blob/m
 ## Egress: one host, not the whole network
 
 ```js
-await kern.withSandbox({ egressAllow: ["pypi.org", "files.pythonhosted.org"] }, async (sbx) => {
-  /* ... */
+await kern.withSandbox({ egressAllow: ["pypi.org"] }, async (sbx) => {
+  const r = await sbx.runCode(
+    "import urllib.request as u; print(u.urlopen('https://pypi.org').status)",
+  );
+  console.log(r.stdout); // 200
 });
 ```
 
-The box keeps its own network namespace and reaches out only through kern's proxy, which allows the
+The container keeps its own network namespace and reaches out only through kern's proxy, which allows the
 named domains and nothing else. It is route-level: a raw socket to an IP gets `ENETUNREACH`, DNS does
 not resolve, and a domain outside the list gets `403`. A client that cannot speak to an HTTP proxy
 (Postgres, MySQL, Redis) has no path out, so a database still needs `network: true`. Mutually
-exclusive with `network: true`. The `setup` box keeps full network.
+exclusive with `network: true`. The `setup` container keeps full network.
 
 A key the code needs and must not hold goes in `egressSecrets`
 ([SANDBOX.md](https://github.com/getkern/kern/blob/main/docs/SANDBOX.md#network-rules)).
 
 ## Speed: the image and the prewarm pool
 
-Most of a call's cost is the interpreter starting inside the box. `pycCache` (on by default)
+Most of a call's cost is the interpreter starting inside the container. `pycCache` (on by default)
 precompiles the image's standard library once; a
 [precompiled image](https://github.com/getkern/kern/tree/main/examples/09-precompiled-image) does it at
 build time.
 
-`prewarm: N` keeps N boxes started in advance, each with a booted interpreter, and refills in the
-background. It speeds up `runCode`, not `run()`, which starts a fresh box either way. It covers a
-burst, not a rate: past N the cost returns to the default. Each prewarmed box still serves one call
+`prewarm: N` keeps N containers started in advance, each with a booted interpreter, and refills in the
+background. It speeds up `runCode`, not `run()`, which starts a fresh container either way. It covers a
+burst, not a rate: past N the cost returns to the default. Each prewarmed container still serves one call
 and is thrown away, and the pool key includes the image and the caps.
 
 ```js
@@ -299,22 +298,21 @@ await b.close();
 The MCP server, `kern-mcp`, ships in the Python package
 ([SANDBOX.md](https://github.com/getkern/kern/blob/main/docs/SANDBOX.md#mcp-server)).
 [`kern-pi`](https://github.com/getkern/kern/tree/main/bindings/pi), built on this binding, runs
-[pi](https://github.com/earendil-works/pi)'s coding tools in a box.
+[pi](https://github.com/earendil-works/pi)'s coding tools in a container.
 
 ## Current limitations
 
 - **Not a boundary against deliberately hostile code.** The default seccomp filter is a
-  deny-by-default allowlist (moby's default minus kern's 37 escape syscalls), for your own or
+  deny-by-default allowlist (Docker's default list, minus the calls kern treats as escape routes), for your own or
   semi-trusted code. For hostile or someone else's code, use a microVM or gVisor:
   [SECURITY.md](https://github.com/getkern/kern/blob/main/SECURITY.md).
 - **Caps bind only where your host delegates a cgroup.** `kern doctor` says whether yours does;
   `requireLimits: true` refuses to start rather than run uncapped.
-- **The box reads the host's numbers** for what nothing charges it for: `nproc` reports the host's
+- **The container reads the host's numbers** for what nothing charges it for: `nproc` reports the host's
   cores under a `cpus` cap, and `df` on the workspace reports the host's disk.
 - **The workspace is bounded only if you ask**: `workspaceMaxBytes`.
-- **The binary ships with the package only on Linux x64 and arm64.** Elsewhere, or with `$KERN_BIN`
-  set, keep that `kern` current: an older one runs but reports fewer faults. If a verdict looks
-  wrong, check `kern --version` first.
+- **The binary ships with the package only on Linux x64 and arm64.** With `$KERN_BIN` set, keep that `kern` current:
+  an older one runs but reports fewer faults. If a verdict looks wrong, check `kern --version` first.
 
 ## License
 

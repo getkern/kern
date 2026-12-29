@@ -6,6 +6,12 @@ Commands, flags and `--json` fields change incompatibly only in a minor release 
 earlier. New fields can appear at any time. The same care for [kern sandbox](docs/SANDBOX.md#the-result-says-who-stopped-the-run)
 results and [Compose](docs/DOCKER-COMPAT.md#what-is-frozen) keys.
 
+## kern sandbox 0.5.4 - 2026-12-29
+
+[PyPI](https://pypi.org/project/kern-sandbox/0.5.4/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.5.4)
+
+Python and Node. The Linux wheels and the npm package carry kern 0.64.0. No API changes.
+
 ## kern v0.64.0 - 2026-12-29
 
 [Release and downloads](https://github.com/getkern/kern/releases/tag/v0.64.0)

@@ -4,16 +4,17 @@ build-backend = "hatchling.build"
 
 [project]
 name = "kern-sandbox"
-version = "0.5.3"
-description = "Your model writes the code. This runs it where it can't touch your machine: a rootless Linux container, no daemon, no cloud, no account. A kernel boundary, not a microVM: for deliberately hostile code, use one."
+version = "0.5.4"
+description = "Run code you don't trust, for AI agents: each run gets its own rootless Linux container, with no network and none of your files unless you allow them. No daemon, no cloud, no account. Not a microVM: for deliberately hostile code, use one."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "Apache-2.0" }
 authors = [{ name = "getkern" }]
-keywords = ["sandbox", "code-interpreter", "isolation", "namespaces", "seccomp", "agent", "llm", "code-execution", "e2b", "jupyter", "edge", "ci"]
+keywords = ["sandbox", "ai-agents", "agent", "llm", "code-interpreter", "code-execution", "isolation", "container", "rootless", "seccomp", "mcp"]
 classifiers = [
     "License :: OSI Approved :: Apache Software License",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
     "Topic :: Security",
     "Topic :: Software Development :: Testing",
@@ -35,6 +36,9 @@ kern-mcp = "kern_sandbox.mcp:main"
 
 [project.urls]
 Homepage = "https://getkern.dev"
+Documentation = "https://github.com/getkern/kern/blob/main/docs/SANDBOX.md"
+Changelog = "https://github.com/getkern/kern/blob/main/CHANGELOG.md"
+Issues = "https://github.com/getkern/kern/issues"
 Repository = "https://github.com/getkern/kern"
 Source = "https://github.com/getkern/kern/tree/main/bindings/python"
 

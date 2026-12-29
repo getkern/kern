@@ -1,19 +1,19 @@
 {
   "name": "kern-sandbox",
-  "version": "0.5.3",
-  "description": "Your model writes the code. This runs it where it can't touch your machine: a rootless Linux container, no daemon, no cloud, no account. A kernel boundary, not a microVM: for deliberately hostile code, use one.",
+  "version": "0.5.4",
+  "description": "Run code you don't trust, for AI agents: each run gets its own rootless Linux container, with no network and none of your files unless you allow them. No daemon, no cloud, no account. Not a microVM: for deliberately hostile code, use one.",
   "keywords": [
     "sandbox",
-    "kern",
+    "ai-agents",
     "agent",
     "llm",
+    "code-interpreter",
     "code-execution",
     "isolation",
-    "seccomp",
     "container",
-    "code-interpreter",
-    "jupyter",
-    "e2b"
+    "rootless",
+    "seccomp",
+    "mcp"
   ],
   "homepage": "https://getkern.dev",
   "repository": {
