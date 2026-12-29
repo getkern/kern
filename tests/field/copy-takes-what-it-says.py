@@ -77,6 +77,12 @@ CASES |= {
     "link-of-stage": ("", OWNED + FROM + "COPY --from=o /h/l /o/file\nCOPY --from=o /h/dl /o/dir\n", None, ["/o/file", "/o/dir/x"], []),
     "inline": ("", FROM + "ARG V=vv\nENV E=ee\nCOPY <<E /o/a\nv $V ${E} \"$V\" '$V' \\$V ${N:-def} \\\\ \\n $PATH end\n  two\n\nE\nCOPY <<\"E\" /o/b\nv $V \\$V\nE\n"
                "COPY <<-E /o/c\n\t\ttab $V\n\tE\nCOPY <<E /o/e\nE\n", None, ["/o/a", "/o/b", "/o/c", "/o/e"], []),
+    "inline-run": ("", FROM + "ARG V=vv\nENV E=ee\nRUN mkdir /o && cat <<E >/o/a\nv $V $E \\$V $(echo x)\nE\nRUN cat <<'E' >/o/b\nv $V $E \\$V\nE\nRUN <<E\necho \"$V $E\" >/o/c\nE\n",
+                   None, ["/o/a", "/o/b", "/o/c"], []),
+    "arg-in-run": ("", FROM + "ARG V=vv\nARG W\nENV E=ee\nARG E=lost\nRUN mkdir /o && echo \"[$V] $(printenv V) $(sh -c 'echo $V') [$W] $E [$TARGETARCH]\" >/o/a\nRUN echo '$V' \"\\$V\" >/o/b\n"
+                   "ARG V=later\nRUN printenv V >/o/c\nRUN [\"sh\", \"-c\", \"echo $V >/o/d\"]\n" + FROM + "RUN mkdir /o && echo \"[$V]\" >/o/e\n", None, ["/o/e"], []),
+    "arg-in-run-of-one": ("", FROM + "ARG V=vv\nARG W\nENV E=ee\nARG E=lost\nRUN mkdir /o && echo \"[$V] $(printenv V) $(sh -c 'echo $V') [$W] $E [$TARGETARCH]\" >/o/a\nRUN echo '$V' \"\\$V\" >/o/b\n"
+                          "ARG V=later\nRUN printenv V >/o/c\nRUN [\"sh\", \"-c\", \"echo $V >/o/d\"]\n", None, ["/o/a", "/o/b", "/o/c", "/o/d"], []),
     "nothing-named": ("", FROM + "COPY gone /o/\n", "gone", [], []),
     "nothing-glob": ("", FROM + "COPY gone* /o/\n", "gone", [], []),
     "nothing-ignored": (".env", FROM + "COPY .env /o/\n", ".env", [], []),

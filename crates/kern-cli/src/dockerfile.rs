@@ -128,6 +128,9 @@ pub enum Instr {
         as_name: Option<String>,
     },
     Run(Vec<String>),
+    /// The ARGs the RUNs after it have in their environment, all of them each time. The programs a RUN starts read them there;
+    /// one is gone from here when an ENV of its name comes after it, and none is in the image.
+    Args(std::collections::BTreeMap<String, String>),
     /// The `RUN --mount=...` mounts of the `Run` that FOLLOWS this instruction, which alone sees them.
     /// A separate instruction so the many readers of `Run` stay as they are.
     RunMounts(Vec<RunMount>),
@@ -572,7 +575,8 @@ fn heredoc_run_argv(rest: &str, heredocs: &[Heredoc]) -> Result<Vec<String>, Str
         vec!["/bin/sh".to_string(), "-c".to_string(), hd.body.clone()]
     } else {
         let script = format!(
-            "{prefix} <<'{d}'\n{body}\n{d}",
+            "{prefix} <<{q}{d}{q}\n{body}\n{d}",
+            q = if hd.quoted { "'" } else { "" },
             d = hd.delim,
             body = hd.body
         );
@@ -629,6 +633,19 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
     // table for the whole file, so `--build-arg V=secret` with `ARG V` in stage one reached
     // `RUN echo $V` in stage two, which never declared it (Docker gives an empty value there).
     let auto_args = vars.clone();
+    // The ARGs this stage declared so far, and those the last RUN was given.
+    // Docker knows these without an ARG.
+    let proxies: std::collections::BTreeMap<String, String> = build_args
+        .iter()
+        .filter(|(k, _)| {
+            ["http", "https", "ftp", "no", "all"]
+                .iter()
+                .any(|p| k.eq_ignore_ascii_case(&format!("{p}_proxy")))
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut args = proxies.clone();
+    let mut given = std::collections::BTreeMap::new();
     let mut globals: HashMap<String, String> = HashMap::new();
     let mut stage_envs: Vec<HashMap<String, String>> = Vec::new();
     let mut cur_env: HashMap<String, String> = HashMap::new();
@@ -715,6 +732,8 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                     .unwrap_or_default();
                 vars = auto_args.clone();
                 vars.extend(cur_env.clone());
+                args = proxies.clone();
+                given.clear();
                 saw_from = true;
                 stage_names.push(as_name.clone());
                 out.push(Instr::From { image, as_name });
@@ -739,6 +758,7 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                     }
                     // A --build-arg wins; else the default written here; else, for a bare `ARG K` in
                     // a stage, the global ARG's value (how Docker brings one into a stage).
+                    let name = k.clone();
                     let value = build_args
                         .get(&k)
                         .cloned()
@@ -749,6 +769,9 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                             globals.insert(k.clone(), v.clone());
                         }
                         vars.insert(k, v);
+                    }
+                    if let Some(v) = vars.get(name.as_str()).filter(|_| saw_from) {
+                        args.insert(name, v.clone());
                     }
                 }
             }
@@ -772,6 +795,7 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                         vars.insert(k.clone(), v.clone());
                         cur_env.insert(k.clone(), v.clone());
                     }
+                    args.remove(&k);
                     out.push(Instr::Env(k, v));
                 }
             }
@@ -783,11 +807,16 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                 // command.
                 let (rest, mounts) =
                     strip_run_flags(rest).map_err(|m| format!("Dockerfile line {lineno}: {m}"))?;
+                if args != given {
+                    out.push(Instr::Args(args.clone()));
+                    given.clone_from(&args);
+                }
                 if !mounts.is_empty() {
                     out.push(Instr::RunMounts(mounts));
                 }
                 if heredocs.is_empty() {
-                    out.push(Instr::Run(cmd_argv(rest, &vars, &shell)))
+                    // The ARGs and ENVs are in its environment: the shell reads them, and leaves what is in single quotes.
+                    out.push(Instr::Run(cmd_argv(rest, &HashMap::new(), &shell)))
                 } else {
                     out.push(Instr::Run(
                         heredoc_run_argv(rest, &heredocs)
@@ -1703,13 +1732,13 @@ pub(crate) fn inline_file(
     let Some(known) = known else {
         return content.to_string();
     };
-    let mut vars: HashMap<String, String> =
-        known.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    vars.extend(
-        env.iter()
-            .filter_map(|e| e.split_once('='))
-            .map(|(k, v)| (k.to_string(), v.to_string())),
-    );
+    // The later of an ARG and an ENV of one name is the one in `known`.
+    let mut vars: HashMap<String, String> = env
+        .iter()
+        .filter_map(|e| e.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    vars.extend(known.iter().map(|(k, v)| (k.clone(), v.clone())));
     let (mut out, mut rest) = (String::with_capacity(content.len()), content);
     while let Some((before, after)) = rest.split_once('\\') {
         out.push_str(&subst(before, &vars));
@@ -2263,7 +2292,7 @@ mod tests {
             Instr::Run(vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "echo twohello world".into()
+                "echo $B$C".into() // the shell reads them, in the environment
             ])
         );
     }
@@ -2276,9 +2305,21 @@ mod tests {
         // there, --build-arg VER=9 wins over the default and NAME takes its global default.
         let df = "ARG VER=1\nARG NAME=box\nFROM alpine\nARG VER\nARG NAME\nRUN echo $VER-$NAME\n";
         let got = parse(df, &ba).unwrap();
+        let args = |a: &[(&str, &str)]| {
+            Instr::Args(
+                a.iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            )
+        };
+        assert_eq!(got[1], args(&[("NAME", "box"), ("VER", "9")]));
         assert_eq!(
-            got[1],
-            Instr::Run(vec!["/bin/sh".into(), "-c".into(), "echo 9-box".into()])
+            got[2],
+            Instr::Run(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "echo $VER-$NAME".into()
+            ])
         );
         // Not named again: left to the RUN's shell, where Docker has it unset.
         let df = "ARG VER=1\nFROM alpine\nRUN echo $VER\n";
@@ -2299,16 +2340,18 @@ mod tests {
         let runs: Vec<Instr> = parse(df, &ba)
             .unwrap()
             .into_iter()
-            .filter(|i| matches!(i, Instr::Run(_)))
+            .filter(|i| matches!(i, Instr::Run(_) | Instr::Args(_) | Instr::From { .. }))
             .collect();
         let sh = |c: &str| Instr::Run(vec!["/bin/sh".into(), "-c".into(), c.into()]);
-        assert_eq!(runs[0], sh("echo secret one"));
-        assert_eq!(runs[1], sh("echo X${V}Y $E"), "stage two declared neither");
-        assert_eq!(
-            runs[2],
-            sh("echo one $V"),
-            "FROM a inherits its ENV, not its ARG"
-        );
+        let given = [("V".to_string(), "secret".to_string())].into();
+        assert_eq!(runs[1], Instr::Args(given));
+        assert_eq!(runs[2], sh("echo $V $E"));
+        // No `Args` in the other two: a FROM begins with none.
+        assert!(matches!(runs[3], Instr::From { .. }));
+        assert_eq!(runs[4], sh("echo X${V}Y $E"), "stage two declared neither");
+        assert!(matches!(runs[5], Instr::From { .. }));
+        assert_eq!(runs[6], sh("echo $E $V"), "FROM a inherits no ARG");
+        assert_eq!(runs.len(), 7);
         // A FROM uses the global ARGs only.
         let df = "ARG BASE=alpine\nFROM ${BASE}\nARG BASE=other\nFROM ${BASE} AS b\n";
         let froms: Vec<String> = parse(df, &HashMap::new())
@@ -2377,19 +2420,19 @@ mod tests {
     }
 
     #[test]
-    fn run_uses_soft_subst_keeps_shell_syntax() {
-        // RUN/CMD/ENTRYPOINT: known ARG/ENV fill in, but unknown `$VAR`/`$1`/`$$` survive for the
-        // shell (Docker doesn't env-expand these three).
+    fn run_is_left_to_its_shell() {
+        // As Docker: the text of a RUN is its shell's, what is in single quotes too, and the ARG is in the environment.
         let mut v = HashMap::new();
         v.insert("VER".to_string(), "9".to_string());
-        let df = "FROM alpine\nARG VER\nRUN echo $VER $HOME $$ && awk '{print $1}'\n";
+        let df = "FROM alpine\nARG VER\nRUN echo $VER '${VER}' $HOME $$ && awk '{print $1}'\n";
         let got = parse(df, &v).unwrap();
+        assert_eq!(got[1], Instr::Args([("VER".into(), "9".into())].into()));
         assert_eq!(
-            got[1],
+            got[2],
             Instr::Run(vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "echo 9 $HOME $$ && awk '{print $1}'".into()
+                "echo $VER '${VER}' $HOME $$ && awk '{print $1}'".into()
             ])
         );
         // But WORKDIR (hard subst) drops an unknown var to empty, Docker-style.
@@ -2708,12 +2751,18 @@ mod tests {
         // A command before `<<` (here `cat`) gets the body on stdin via a real shell heredoc.
         let df = "FROM alpine\nRUN cat <<EOF\nhello\nworld\nEOF\n";
         let got = parse(df, &ba()).unwrap();
-        assert_eq!(run_script(&got[1]), "cat <<'EOF'\nhello\nworld\nEOF");
+        assert_eq!(run_script(&got[1]), "cat <<EOF\nhello\nworld\nEOF");
         // A body containing single quotes survives (the batcher single-quote-escapes when combining).
         let py = "FROM alpine\nRUN python3 <<EOF\nprint('hi')\nEOF\n";
         assert_eq!(
             run_script(&parse(py, &ba()).unwrap()[1]),
-            "python3 <<'EOF'\nprint('hi')\nEOF"
+            "python3 <<EOF\nprint('hi')\nEOF"
+        );
+        // Quoted, it stays quoted: the shell then replaces nothing in the body.
+        let quoted = "FROM alpine\nRUN cat <<'EOF'\n$X\nEOF\n";
+        assert_eq!(
+            run_script(&parse(quoted, &ba()).unwrap()[1]),
+            "cat <<'EOF'\n$X\nEOF"
         );
     }
 
@@ -2742,13 +2791,13 @@ mod tests {
     #[test]
     fn copy_heredoc_replaces_variables_as_docker_does() {
         // Each answer read from docker 29.1 with BuildKit.
-        let known = [("V", "arg"), ("E", "early")].map(|(k, v)| (k.to_string(), v.to_string()));
+        let known = [("V", "arg"), ("L", "late")].map(|(k, v)| (k.to_string(), v.to_string()));
         let known = known.into_iter().collect();
-        let env = ["E=ee=1".to_string()];
+        let env = ["E=ee=1", "L=x"].map(String::from);
         for (text, want) in [
             ("v $V ${E} \"$V\" '$V'\n", "v arg ee=1 \"arg\" 'arg'\n"),
             ("\\$V ${N:-def} \\\\ \\n end\n\n", "$V def \\ n end\n\n"),
-            ("[$N]\n", "[]\n"),
+            ("[$N $L]\n", "[ late]\n"),
             ("", ""),
         ] {
             assert_eq!(super::inline_file(text, Some(&known), &env), want);
@@ -2936,7 +2985,10 @@ mod tests {
         ba2.insert("A".to_string(), "xx".to_string());
         ba2.insert("B".to_string(), "yy".to_string());
         let df = "FROM alpine\nARG A B\nRUN echo $A-$B\n";
-        assert_eq!(run_script(&parse(df, &ba2).unwrap()[1]), "echo xx-yy");
+        let got = parse(df, &ba2).unwrap();
+        let given = [("A".into(), "xx".into()), ("B".into(), "yy".into())];
+        assert_eq!(got[1], Instr::Args(given.into()));
+        assert_eq!(run_script(&got[2]), "echo $A-$B");
     }
 
     #[test]

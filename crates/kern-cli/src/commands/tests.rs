@@ -2959,6 +2959,7 @@ mod net_resource_tests {
         // Guards the flat-build cache key: content-addressed (a changed Dockerfile / copied file busts
         // it → never a stale image) yet ignore-aware (an ignored file's change does NOT bust it).
         use crate::dockerfile::Instr;
+        let _g = crate::env_guard();
         let d = format!("/tmp/.kern-fk-{}", std::process::id());
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(format!("{d}/node_modules")).unwrap();

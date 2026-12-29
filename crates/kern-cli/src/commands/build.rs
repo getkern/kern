@@ -881,6 +881,19 @@ fn record_build_history(
     super::imagecache::replace_image_config(&cache, &safe, &cfgfile, &cfg);
 }
 
+/// What a RUN runs with: the image's configuration so far, and in its environment the ARGs too. One of the name of an ENV is here
+/// only when it comes after it, and wins.
+fn with_args(
+    config: &kern_oci::ImageConfig,
+    args: &std::collections::BTreeMap<String, String>,
+) -> kern_oci::ImageConfig {
+    let mut with = config.clone();
+    for (k, v) in args {
+        set_config_env(&mut with.env, k, v);
+    }
+    with
+}
+
 /// `--chown` in a layer's key: without it, one added to a COPY already built found the layer that was there, and changed nothing.
 fn key_owner(chown: Option<&str>) -> String {
     chown.map_or(String::new(), |c| format!("+CHOWN={c}"))
@@ -1658,17 +1671,23 @@ fn build_run(
     let announce = |s: usize, what: String| announce_as(s, what, Clock::Timed { together: 1 });
     let mut cmd_from_dockerfile = false;
     let mut run_mounts: Vec<crate::dockerfile::RunMount> = Vec::new();
+    let mut run_args = std::collections::BTreeMap::new();
     let mut i = 1; // instrs[0] is the FROM handled above
     while i < instrs.len() {
         let step = i + 1;
         match &instrs[i] {
             Instr::From { .. } => i += 1, // only one FROM in single-stage (parser+guard enforced)
+            Instr::Args(a) => {
+                run_args = a.clone();
+                i += 1;
+            }
             Instr::RunMounts(m) => {
                 run_mounts = m.clone();
                 i += 1;
             }
             Instr::Run(argv) => {
                 let mounts = std::mem::take(&mut run_mounts);
+                let run_config = with_args(&config, &run_args);
                 // Batch CONSECUTIVE shell-form RUNs into ONE box, so the per-box overhead (fork+exec
                 // + overlay mount) is paid once, not per step. Each original RUN still runs in its own
                 // `/bin/sh -c` subshell, chained with `&&` (fail-fast, and Docker's per-RUN cwd reset).
@@ -1713,7 +1732,7 @@ fn build_run(
                     &base_lower,
                     work,
                     &write_dir,
-                    &config,
+                    &run_config,
                     &run_argv,
                     step,
                     &step_mounts,
@@ -1782,7 +1801,7 @@ fn build_run(
                 announce(step, format!("ADD {url} {dst}"));
                 let dl = work.join(format!("addurl{step}"));
                 let name = fetch_add_url(url, checksum.as_deref(), &dl)?;
-                apply_chmod(&dl.join(&name), chmod.as_deref())?;
+                apply_chmod(&dl.join(&name), chmod.as_deref().or(Some("600")))?;
                 copy_into_rootfs(
                     &dl,
                     &name,
@@ -1811,7 +1830,7 @@ fn build_run(
                 announce(step, format!("COPY (inline heredoc) {dst}"));
                 let dl = work.join(format!("inline{step}"));
                 write_inline_file(&dl, content)?;
-                apply_chmod(&dl.join("f"), chmod.as_deref())?;
+                apply_chmod(&dl.join("f"), chmod.as_deref().or(Some("644")))?;
                 copy_into_rootfs(
                     &dl,
                     "f",
@@ -2006,6 +2025,7 @@ fn build_layered_cached(
     let ctx_root = std::fs::canonicalize(ctx).unwrap_or_else(|_| ctx.to_path_buf());
     let mut i = 1;
     let mut run_mounts: Vec<crate::dockerfile::RunMount> = Vec::new();
+    let mut run_args = std::collections::BTreeMap::new();
     while i < instrs.len() {
         // The overlay `lowerdir=` string (all layers + base) must fit ~one kernel page. Stop with a
         // clear message BEFORE the chain overflows and the mount fails with a cryptic EINVAL.
@@ -2021,12 +2041,17 @@ fn build_layered_cached(
         let step = i + 1;
         match &instrs[i] {
             Instr::From { .. } => i += 1,
+            Instr::Args(a) => {
+                run_args = a.clone();
+                i += 1;
+            }
             Instr::RunMounts(m) => {
                 run_mounts = m.clone();
                 i += 1;
             }
             Instr::Run(argv) => {
                 let mounts = std::mem::take(&mut run_mounts);
+                let run_config = with_args(&config, &run_args);
                 // Batch consecutive shell-form RUNs (one box + one cache unit); an exec-form RUN or a
                 // non-RUN ends the batch.
                 let mut scripts: Vec<&str> = Vec::new();
@@ -2081,7 +2106,7 @@ fn build_layered_cached(
                     &key,
                     &format!(
                         "RUN\u{0}{body}\u{0}ENV\u{0}{}\u{0}WD\u{0}{}\u{0}U\u{0}{}\u{0}M\u{0}{}",
-                        config.env.join("\u{1}"),
+                        run_config.env.join("\u{1}"),
                         config.workdir.as_deref().unwrap_or(""),
                         config.user.as_deref().unwrap_or(""),
                         mount_key.join("\u{1}"),
@@ -2114,7 +2139,7 @@ fn build_layered_cached(
                         &chain_top_first(&chain),
                         &fresh,
                         &fresh,
-                        &config,
+                        &run_config,
                         &run_argv,
                         step,
                         &step_mounts,
@@ -2249,7 +2274,7 @@ fn build_layered_cached(
                 key = layer_key(
                     &key,
                     &format!(
-                        "ADDURL{}{}\u{0}{DST_RESOLUTION}\u{0}{url}\u{0}{}\u{0}{}\u{0}{dst}\u{0}WD\u{0}{}",
+                        "ADDURL2{}{}\u{0}{DST_RESOLUTION}\u{0}{url}\u{0}{}\u{0}{}\u{0}{dst}\u{0}WD\u{0}{}",
                         if *unpack { "+UNPACK" } else { "" },
                         key_owner(chown.as_deref()),
                         checksum.as_deref().unwrap_or(""),
@@ -2269,7 +2294,7 @@ fn build_layered_cached(
                         .map_err(|e| Error::Sandbox(format!("build layer: {e}")))?;
                     let dl = work.join(format!("addurl{unit}"));
                     let name = fetch_add_url(url, checksum.as_deref(), &dl)?;
-                    apply_chmod(&dl.join(&name), chmod.as_deref())?;
+                    apply_chmod(&dl.join(&name), chmod.as_deref().or(Some("600")))?;
                     copy_into_rootfs(
                         &dl,
                         &name,
@@ -2305,7 +2330,7 @@ fn build_layered_cached(
                 key = layer_key(
                     &key,
                     &format!(
-                        "WRITEFILE{}\u{0}{DST_RESOLUTION}\u{0}{dst}\u{0}{}\u{0}WD\u{0}{}\u{0}{content}",
+                        "WRITEFILE2{}\u{0}{DST_RESOLUTION}\u{0}{dst}\u{0}{}\u{0}WD\u{0}{}\u{0}{content}",
                         key_owner(chown.as_deref()),
                         chmod.as_deref().unwrap_or(""),
                         config.workdir.as_deref().unwrap_or(""),
@@ -2323,7 +2348,7 @@ fn build_layered_cached(
                         .map_err(|e| Error::Sandbox(format!("build layer: {e}")))?;
                     let dl = work.join(format!("inline{unit}"));
                     write_inline_file(&dl, content)?;
-                    apply_chmod(&dl.join("f"), chmod.as_deref())?;
+                    apply_chmod(&dl.join("f"), chmod.as_deref().or(Some("644")))?;
                     copy_into_rootfs(
                         &dl,
                         "f",
@@ -2550,6 +2575,10 @@ pub fn build_check(args: BuildArgs) -> Result<(), Error> {
                     },
                 )
             }
+            crate::dockerfile::Instr::Args(a) => (
+                "ARG".to_string(),
+                a.keys().cloned().collect::<Vec<_>>().join(" "),
+            ),
             crate::dockerfile::Instr::RunMounts(m) => (
                 "RUN".to_string(),
                 format!(
