@@ -1692,6 +1692,30 @@ pub fn clear_waitexit_pod(pod: &str, names: &[String]) -> usize {
     n
 }
 
+/// Is this the exit record of a service's second or later copy, `<pod>-<service>-<N>`?
+fn is_replica_record(body: &str) -> bool {
+    let (_, name, pod, _) = parse_waitexit_body(body);
+    !pod.is_empty()
+        && name
+            .strip_prefix(pod)
+            .and_then(|r| r.strip_prefix('-')?.rsplit_once('-'))
+            .is_some_and(|(_, k)| k.parse::<u32>().is_ok_and(|k| k >= 2))
+}
+
+/// The names of the stack `pod`'s copies that have ended and were not removed, whenever that was. `down`, a
+/// lower `--scale` and `gc` remove their records.
+pub fn ended_replicas(pod: &str) -> Vec<String> {
+    let Some(rd) = waitexit_dir().ok().and_then(|d| fs::read_dir(d).ok()) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .filter(|e| waitexit_split(&e.file_name()).is_some())
+        .filter_map(|e| fs::read_to_string(e.path()).ok())
+        .filter(|b| parse_waitexit_body(b).2 == pod && is_replica_record(b))
+        .map(|b| parse_waitexit_body(&b).1.to_string())
+        .collect()
+}
+
 /// Decode a `waitexit` sidecar filename `<pid>-<starttime>` (both numeric) into its key, or `None` if
 /// malformed. The SOLE parser of that grammar, so `sweep_waitexit_dead` (which reaps by it) and
 /// `list_exited` (which lists by it) can never drift on what a valid sidecar name is - the same reason
@@ -1831,7 +1855,11 @@ pub fn list_exited_among(boxes: &[Instance]) -> Vec<ExitedBox> {
             .map_or(now, |dur| dur.as_secs());
         let ago = now.saturating_sub(mtime);
         if ago > WAITEXIT_SHOW_SECS {
-            let _ = fs::remove_file(e.path()); // best-effort read-time reap of history
+            // Best-effort read-time reap of history. A service's further copies are kept to be counted:
+            // nothing else says how many `compose start` has to bring back (see `ended_replicas`).
+            if !fs::read_to_string(e.path()).is_ok_and(|b| is_replica_record(&b)) {
+                let _ = fs::remove_file(e.path());
+            }
             continue;
         }
         let Ok(body) = fs::read_to_string(e.path()) else {

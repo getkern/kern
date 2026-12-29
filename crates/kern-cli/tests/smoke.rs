@@ -6105,9 +6105,22 @@ fn scale_and_deploy_replicas_run_one_box_per_replica() {
     };
     let host_1 = hostname_of("");
     let host_2 = hostname_of("2");
-    // `up` without `--scale` brings web back to the file's one replica, as Docker's does.
+    // `stop` and `start` bring back every replica, and `start` alone never lowers their number.
+    let _ = c(&["start"]);
+    let (_, started_again) = c(&["ps", "-q", "web"]);
+    let _ = c(&["stop", "-t", "0", "web"]);
+    let (_, stopped_rows) = c(&["ps", "-a"]);
+    let (_, while_stopped) = c(&["ps", "-q", "web"]);
+    let _ = c(&["start", "web"]);
+    let (_, back) = c(&["ps", "-q", "web"]);
+    // `up` without `--scale` brings web back to the file's one replica, as Docker's does, and forgets
+    // the ones above it, stopped as they are here.
+    let _ = c(&["stop", "-t", "0", "web"]);
     let _ = c(&["up", "-d"]);
     let (_, scaled_down) = c(&["ps", "-q", "web"]);
+    let _ = c(&["stop", "-t", "0", "web"]);
+    let _ = c(&["start", "web"]);
+    let (_, still_one) = c(&["ps", "-q", "web"]);
     let _ = c(&["down", "-t", "0"]);
     let (_, after) = run(&["ps", "-q"]);
     let (fixed_rc, fixed) = run(&[
@@ -6147,6 +6160,23 @@ fn scale_and_deploy_replicas_run_one_box_per_replica() {
         eprintln!("SKIP: this host did not run the stack:\n{up}");
         return;
     }
+    let count = |ids: &str| ids.lines().count();
+    assert_eq!(count(&started_again), 3, "start stopped replicas");
+    assert_eq!(
+        count(&while_stopped),
+        0,
+        "stop leaves none: {while_stopped}"
+    );
+    for k in 1..=3 {
+        let name = format!("web-{k}");
+        assert!(stopped_rows.contains(&name), "{name} in:\n{stopped_rows}");
+    }
+    assert_eq!(count(&back), 3, "start brings back all three: {back}");
+    assert_eq!(
+        count(&still_one),
+        1,
+        "the count of the last up: {still_one}"
+    );
     assert_eq!(
         web_ids.lines().count(),
         3,

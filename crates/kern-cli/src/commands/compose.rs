@@ -926,7 +926,7 @@ fn expand_replicas(
     boxes: &mut Vec<crate::compose::ComposeBox>,
     scale: &[String],
     pod: &str,
-    starting: bool,
+    sets_count: bool,
 ) -> Result<Vec<String>, Error> {
     let mut wanted: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     for spec in scale {
@@ -945,10 +945,14 @@ fn expand_replicas(
     // a `ps`, `logs` or `down` after it must still see every replica it started, as Docker finds
     // them by project. MEASURED: `down` after `up --scale web=3` stopped `web` alone and left two
     // replicas running with their pod gone.
-    let live: Vec<String> = crate::registry::list()
+    //
+    // AND THE ONES THAT ENDED: MEASURED, `up --scale cache=3`, `stop`, `start` brought back one copy of
+    // three and exited 0, and `ps -a` named no other; Docker starts all three.
+    let mut live: Vec<String> = crate::registry::list()
         .into_iter()
         .map(|i| i.name)
         .collect();
+    live.extend(crate::registry::ended_replicas(pod));
     let running = |svc: &str| -> u32 {
         let prefix = format!("{pod}-{svc}-");
         live.iter()
@@ -963,8 +967,8 @@ fn expand_replicas(
         let desired = wanted.get(&b.name).copied().or(b.replicas).unwrap_or(1);
         let up_to = running(&b.name);
         // `up` brings the service to the count asked for and stops the replicas above it, as
-        // Docker's does; every other verb sees every replica that is running.
-        let n = if starting {
+        // Docker's does; every other verb sees every replica there is.
+        let n = if sets_count {
             for k in (desired + 1).max(2)..=up_to {
                 surplus.push(format!("{pod}-{}-{k}", b.name));
             }
@@ -2053,17 +2057,25 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
     // liveness) keeps working on one consistent set of names without knowing about projects at all.
     // The bare service name is registered as a pod ALIAS below, so peers still reach each other as
     // `db` inside the stack - the name that appears in the compose file is the name that resolves.
-    let starting = matches!(action, ComposeAction::Up | ComposeAction::Start);
-    let surplus = expand_replicas(&mut boxes, scale, &pod, starting)?;
+    // `start` brings back what there was: only an `up` sets a count.
+    let sets_count = action == ComposeAction::Up;
+    let surplus = expand_replicas(&mut boxes, scale, &pod, sets_count)?;
     // Replicas above the count this `up` asks for: stopped as a compose teardown stops a service.
     if !surplus.is_empty() {
-        println!("→ scaling down, stopping: {}", surplus.join(", "));
-        let _ = crate::commands::inspect::stop_with_grace(
-            &surplus,
-            false,
-            None,
-            crate::commands::DeafInit::KillIdle,
-        );
+        let running: Vec<String> = surplus
+            .iter()
+            .filter(|n| is_box_alive(n))
+            .cloned()
+            .collect();
+        if !running.is_empty() {
+            println!("→ scaling down, stopping: {}", running.join(", "));
+            let _ = crate::commands::inspect::stop_with_grace(
+                &running,
+                false,
+                None,
+                crate::commands::DeafInit::KillIdle,
+            );
+        }
         for n in &surplus {
             crate::commands::remove_logs_of(n);
         }
