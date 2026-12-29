@@ -200,6 +200,7 @@ fn userns_plausible() -> bool {
 fn host_cannot_build_a_box(text: &str) -> bool {
     text.contains("could not be BUILT")
         || text.contains("user namespaces are restricted here")
+        || text.contains("unprivileged user namespaces are unavailable")
         || text.contains("could not map the pod user namespace")
         || text.contains("unprivileged user namespaces may be unavailable")
         || text.contains("newuidmap")
@@ -1431,6 +1432,12 @@ fn stop_lets_a_program_that_heard_it_finish_closing() {
         args.push("--");
         args.extend(cmd);
         let up = run(&args);
+        if !up.status.success() && host_cannot_build_a_box(&said(&up)) {
+            let _ = fs::remove_dir_all(&root);
+            let _ = fs::remove_dir_all(&xdg);
+            eprintln!("skip: this host cannot build a box: {}", said(&up));
+            return;
+        }
         assert!(up.status.success(), "{up:?}");
         std::thread::sleep(std::time::Duration::from_millis(400));
         let _ = run(&["stop", name]);
@@ -1493,6 +1500,10 @@ fn stop_lets_the_child_of_a_deaf_script_finish() {
     let _ = run(&["rm", "-f", "child"]);
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&xdg);
+    if !up.status.success() && host_cannot_build_a_box(&said(&up)) {
+        eprintln!("skip: this host cannot build a box: {}", said(&up));
+        return;
+    }
     assert!(up.status.success(), "{up:?}");
     assert_eq!(log.lines().count(), 6, "every line was written: {log}");
     assert_eq!(code.trim(), "7", "the script's own exit code");
@@ -18310,6 +18321,10 @@ fn run_platform_runs_that_platforms_image_and_keeps_the_hosts() {
     let (_, host) = k.run(&["run", "--rm", "-q", "alpine:3.19", "uname", "-m"], &[]);
     let (_, listed) = k.run(&["images"], &[]);
     let _ = fs::remove_dir_all(&base);
+    if !ok && host_cannot_build_a_box(&arm) {
+        eprintln!("skip: this host cannot build a box: {arm}");
+        return;
+    }
     assert!(
         ok && arm.contains("aarch64"),
         "run --platform linux/arm64: {arm}"
@@ -18479,6 +18494,10 @@ fn build_for_another_platform_runs_its_own_binaries_and_keeps_the_hosts() {
     );
     let _ = as_mapped_root(&format!("rm -rf '{}'", base.display()));
     let _ = fs::remove_dir_all(&base);
+    if !one_ok && host_cannot_build_a_box(&one) {
+        eprintln!("skip: this host cannot build a box: {one}");
+        return;
+    }
     assert!(one_ok, "arm64 build:\n{one}");
     assert!(
         arm.contains("aarch64"),

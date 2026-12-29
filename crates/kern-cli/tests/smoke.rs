@@ -798,6 +798,7 @@ fn only_an_ephemeral_upper_is_mounted_volatile() {
 /// exists, and never on the value under test.
 fn host_cannot_build_a_box(stderr: &str) -> bool {
     stderr.contains("unprivileged user namespaces are restricted")
+        || stderr.contains("unprivileged user namespaces are unavailable")
         || stderr.contains("sandbox setup failed")
         || stderr.contains("the box could not be BUILT")
         // kern's own fail-closed `exec` refusal, the same marker `sandbox_run.rs` folds into its
@@ -4184,6 +4185,7 @@ fn the_size_of_a_built_image_says_it_is_what_the_build_added() {
     let both = k(&["images"]);
     let base = k(&["image", "inspect", "sz-base:1"]);
     let app = k(&["image", "inspect", "sz-app:1"]);
+    let builds = k(&["builds", "--json"]);
     let _ = std::fs::remove_dir_all(&dir);
     if first.contains("user namespaces") {
         eprintln!("skip: no user namespaces to build in: {first}");
@@ -4191,6 +4193,15 @@ fn the_size_of_a_built_image_says_it_is_what_the_build_added() {
     }
     let note = "the SIZE of a built image is what it adds to its base";
     assert!(second.contains("built 'sz-app:1'"), "{second}");
+    if builds.contains("\"strategy\":\"flat") {
+        // No layers on this host: the image holds a copy of its base, so its size is the whole size.
+        assert!(
+            !both.contains(note),
+            "nothing is left out of the size: {both}"
+        );
+        assert!(!app.contains("added to"), "{app}");
+        return;
+    }
     assert!(both.contains(note), "{both}");
     assert!(!alone.contains(note), "no image has a base: {alone}");
     assert!(app.contains("added to sz-base:1"), "{app}");
@@ -5203,6 +5214,10 @@ fn a_later_refused_service_leaves_no_pod_behind() {
 /// it; with one, two programs wrote to the same volume.
 #[test]
 fn a_box_whose_runner_is_killed_never_leaves_its_program_running() {
+    if let Some(why) = no_box_here() {
+        eprintln!("skip: this host cannot build a box: {why}");
+        return;
+    }
     // The box's programs: `sleep` with this number, by pid. Kern's own processes carry it too, under
     // another name.
     fn programs(mark: &str) -> Vec<i32> {
