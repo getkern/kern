@@ -75,6 +75,8 @@ Three things to know:
   with those profiles. A box that does not end stays in `kern ps`, and kern says so.
 - **Containers of several images on one base, started together, all start again** after a stop. The copy kern keeps of
   their base could be missing, and `kern start` then asked a registry for `kern-pin/...`.
+- **A container that starts while its image is built again** reads the old settings or the new ones, never a half written
+  file.
 - **`kern gc --images` broke running containers**: it deleted the image under them, and every `kern exec` then failed. It
   now removes only the images no container uses, running or stopped, and names those it keeps and what frees them.
 - **`kern rmi -f` no longer takes the image of a running container**, nor one it is built on: "cannot be forced", as with

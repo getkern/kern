@@ -2497,7 +2497,7 @@ fn build_layered_cached(
     let _ = force_remove_dir_all(&cache.join(&safe));
     let _ = force_remove_dir_all(&cache.join(format!("{safe}.diff")));
     let _ = std::fs::remove_file(cache.join(format!("{safe}.base")));
-    std::fs::write(cache.join(format!("{safe}.layers")), manifest)
+    super::imagecache::write_whole(&cache.join(format!("{safe}.layers")), manifest.as_bytes())
         .map_err(|e| Error::Sandbox(format!("finalize image '{tag}': {e}")))?;
     write_image_config(&cache.join(format!("{safe}.image")), &config)
         .map_err(|e| Error::Sandbox(format!("image config for '{tag}': {e}")))?;

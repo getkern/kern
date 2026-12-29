@@ -363,7 +363,7 @@ pub(crate) fn write_image_config(
             line("hcretries", &r.to_string());
         }
     }
-    std::fs::write(path, s)
+    write_whole(path, s.as_bytes())
 }
 
 /// Read back a [`write_image_config`] sidecar. A missing/garbled file yields the default config.
@@ -1843,7 +1843,7 @@ pub(crate) fn seal_entry(
         Owners::ThisProcess => record_owner_map(cache, safe),
         // A source without a mark gives a tag without one, which reads exactly as the source does.
         Owners::CopyOf(src) => match std::fs::read(cache.join(format!("{src}.owners"))) {
-            Ok(mark) => std::fs::write(cache.join(format!("{safe}.owners")), mark)?,
+            Ok(mark) => write_whole(&cache.join(format!("{safe}.owners")), &mark)?,
             Err(_) => {
                 let _ = std::fs::remove_file(cache.join(format!("{safe}.owners")));
             }
@@ -1852,13 +1852,27 @@ pub(crate) fn seal_entry(
     if setuid_kept {
         record_setuid_kept(cache, safe);
     }
-    std::fs::write(cache.join(format!("{safe}.ok")), reference.as_bytes())
+    write_whole(&cache.join(format!("{safe}.ok")), reference.as_bytes())
+}
+
+/// Write a file of a cache entry so that a reader finds the old one or the new one. MEASURED: written in
+/// place at a rebuild, it was empty for a moment; a start then read an entry "cached by an older kern",
+/// and a `kern gc` that read a manifest so took the layers of an image in use for nobody's.
+pub(crate) fn write_whole(at: &std::path::Path, body: &[u8]) -> std::io::Result<()> {
+    let mut new = at.as_os_str().to_owned();
+    new.push(format!(".new-{}", std::process::id()));
+    let new = std::path::PathBuf::from(new);
+    std::fs::write(&new, body)
+        .and_then(|()| std::fs::rename(&new, at))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&new);
+        })
 }
 
 /// Record the uid map this extraction used, beside the entry's sentinel.
 fn record_owner_map(cache: &std::path::Path, safe: &str) {
-    let _ = std::fs::write(
-        cache.join(format!("{safe}.owners")),
+    let _ = write_whole(
+        &cache.join(format!("{safe}.owners")),
         owner_map_signature().as_bytes(),
     );
 }
@@ -1866,7 +1880,7 @@ fn record_owner_map(cache: &std::path::Path, safe: &str) {
 /// Mark a cache entry as extracted with the image's setuid/setgid bits (see `kern_oci::SetuidBits`).
 /// An entry without the mark was extracted by a kern that cleared them: its `sudo` cannot raise.
 pub(crate) fn record_setuid_kept(cache: &std::path::Path, safe: &str) {
-    let _ = std::fs::write(cache.join(format!("{safe}.setuid")), SETUID_MARK);
+    let _ = write_whole(&cache.join(format!("{safe}.setuid")), SETUID_MARK);
 }
 
 /// What [`record_setuid_kept`] writes. `v2`: an entry marked by the first binaries that kept the bits
@@ -3564,6 +3578,29 @@ mod pin_tests {
     /// A kept box's image is pinned by hard links (the same inodes, no data copied), a built image's
     /// base with it, the pin outlives the tag's entry, no listing shows it, and it goes with the
     /// last box that uses it.
+    #[test]
+    fn a_file_of_an_entry_is_never_seen_half_written() {
+        let at = std::env::temp_dir().join(format!("kern-whole-{}", std::process::id()));
+        assert!(super::write_whole(&at, b"kept").is_ok());
+        let (writing, w) = (std::sync::atomic::AtomicBool::new(true), at.clone());
+        let short = std::thread::scope(|s| {
+            s.spawn(|| {
+                for _ in 0..5000 {
+                    assert!(super::write_whole(&w, b"kept").is_ok());
+                }
+                // Pairs with the reader's load; nothing else is published by it.
+                writing.store(false, std::sync::atomic::Ordering::Release);
+            });
+            let mut short = 0;
+            while writing.load(std::sync::atomic::Ordering::Acquire) {
+                short += usize::from(std::fs::read(&at).ok().as_deref() != Some(&b"kept"[..]));
+            }
+            short
+        });
+        let _ = std::fs::remove_file(&at);
+        assert_eq!(short, 0, "reads that found it missing or half written");
+    }
+
     #[test]
     fn a_pin_shares_the_bytes_survives_the_tag_and_is_released() {
         let _g = crate::env_guard();
