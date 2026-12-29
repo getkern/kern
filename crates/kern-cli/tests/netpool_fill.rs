@@ -95,7 +95,7 @@ fn a_fresh_pool_fills_to_two_slots_that_serve_boxes() {
         return;
     }
     let (_, info) = w.out(&["info"]);
-    if !info.contains("kept ready") {
+    if !info.contains("ready networks") || info.contains("ready networks    off") {
         eprintln!("skip: no network pool on this host: {info}");
         return;
     }
@@ -139,7 +139,7 @@ fn networks_nobody_takes_are_ended_and_one_in_use_is_kept() {
         return;
     }
     let (_, info) = w.out(&["info"]);
-    if !info.contains("kept ready") {
+    if !info.contains("ready networks") || info.contains("ready networks    off") {
         eprintln!("skip: no network pool on this host: {info}");
         return;
     }
@@ -207,7 +207,7 @@ fn networks_an_older_kern_prepared_are_made_again_and_one_in_use_is_kept() {
         return;
     }
     let (_, info) = w.out(&["info"]);
-    if !info.contains("kept ready") {
+    if !info.contains("ready networks") || info.contains("ready networks    off") {
         eprintln!("skip: no network pool on this host: {info}");
         return;
     }

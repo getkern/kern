@@ -8213,6 +8213,29 @@ fn a_detached_box_log_holds_the_workload_and_not_kerns_notices() {
     );
 }
 
+/// `kern info` and `kern doctor` say "container" to their reader, on this host as it is. A command
+/// to type (`kern box`), and a path of this host, are not the sentence.
+#[test]
+fn info_and_doctor_say_container_and_not_box() {
+    for verb in ["info", "doctor"] {
+        let out = kern().arg(verb).output().expect("run kern");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(text.contains("container"), "{verb}: {text}");
+        for line in text.lines() {
+            let said = line
+                .split_whitespace()
+                .filter(|w| !w.contains('/'))
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace("`kern box", "`kern");
+            let word = said
+                .split(|c: char| !c.is_alphanumeric())
+                .find(|w| ["box", "boxes"].contains(&w.to_lowercase().as_str()));
+            assert!(word.is_none(), "{verb} says {word:?}: {line}");
+        }
+    }
+}
+
 /// What `kern doctor` says about resource caps is what a box gets, for every shape of
 /// `XDG_RUNTIME_DIR` a user has: outside `/run/user`, the standard one with a trailing slash, and
 /// WSLg's `/mnt/wslg/runtime-dir` where it exists. MEASURED on WSL2 on 2026-11-18: with the variable

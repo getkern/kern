@@ -80,7 +80,9 @@ fn check_scope_toll() -> R {
     // read-only, which is what this function's doc promises: one `read` of `/proc/self/cgroup`, and
     // never `direct_caps_available()`, which would CREATE the slice as a side effect.
     if kern_isolation::inside_user_manager_tree() {
-        return R::ok("caps go direct into kern.slice: no per-box systemd round trip".into());
+        return R::ok(
+            "caps are set directly: a container does not wait for systemd at start".into(),
+        );
     }
     if !kern_isolation::user_systemd_present() {
         // No user manager means no transient scope to pay for, which on WSL2 is why a box costs 4.2 ms
@@ -93,7 +95,7 @@ fn check_scope_toll() -> R {
         // warning: the cgroup row above already carries the warning, and duplicating it would make a
         // single problem look like two. This row costs no probe, which is what its doc promises.
         return R::ok_note(
-            "no systemd user manager here: no per-box scope is paid",
+            "no systemd user manager here: a container does not wait for one at start",
             "and none is available to delegate a cap through either - whether caps bind is the \
              cgroup row above",
         );
@@ -140,7 +142,7 @@ fn check_scope_toll() -> R {
         return mac_scope_row();
     }
     R::Warn(
-        "this session is outside the systemd user manager, so every box first asks systemd to move it"
+        "this session is outside the systemd user manager: each container first waits for systemd"
             .into(),
         // AND THE TWO CONSEQUENCES THAT ARE NOT ABOUT SPEED, because this row is the only place they
         // are reachable. The same boundary that costs a transient scope per box also stops `kern
@@ -179,13 +181,11 @@ fn check_scope_toll() -> R {
         // describes a refusal the reader will not get is worse than no row: it sends them to
         // `KERN_ALLOW_UNCAPPED` to buy their way out of a problem they do not have, and that
         // variable drops the caps.
-        "every box pays extra startup here, a few ms and up to tens on a machine at rest. Pay it once \
-         instead: \
-         `systemd-run --user --scope bash`, then run kern in that shell. Caps are enforced either \
-         way, and `kern exec` takes a scope itself, one per command, so it works here rather \
-         than refusing - the shell above removes that per-command cost too. KERN_ALLOW_UNCAPPED=1 \
-         runs it uncapped instead, and a `--health-cmd` probe is never refused but runs outside \
-         the box's caps."
+        "every container starts a few ms later here, tens on a machine at rest. To wait only \
+         once: `systemd-run --user --scope bash`, then run kern in that shell. Caps are enforced \
+         either way. `kern exec` works here too, and waits once per command: the shell above \
+         removes that as well. KERN_ALLOW_UNCAPPED=1 runs it without caps instead, and a \
+         `--health-cmd` probe always runs outside the container's caps."
             .to_string()
             + &favordynmods_hint(),
     )
@@ -248,7 +248,7 @@ fn check_linger() -> R {
     // 6.18-microsoft-standard) on 2026-08-01.
     if !kern_isolation::user_systemd_present() {
         return R::ok(
-            "no systemd manager here, so nothing stops a detached box when your session ends"
+            "no systemd manager here, so nothing stops a detached container when you log out"
                 .into(),
         );
     }
@@ -260,7 +260,7 @@ fn check_linger() -> R {
     // running with its port bound 30 s after every session had closed, lingering off throughout.
     if kern_isolation::systemd_scope_mode() == "--system" {
         return R::ok(
-            "running as root: boxes go to the system manager, so a detached box is not tied to a login session".into(),
+            "running as root: a detached container keeps running after you log out".into(),
         );
     }
     let Some(user) = current_username() else {
@@ -274,20 +274,17 @@ fn check_linger() -> R {
         // a migration from Docker does not know it needs: there the daemon starts at boot and
         // restarts the containers itself.
         return R::ok_note(
-            "systemd lingering is on: a detached box outlives the session that started it",
-            "a compose STACK still needs its own unit to return after a reboot: \
-             `kern compose <file> systemd`",
+            "detached containers keep running after you log out (systemd lingering is on)",
+            "to start a compose stack again after a reboot, it needs its own unit: `kern compose \
+             <file> systemd`",
         );
     }
     R::Warn(
-        "systemd lingering is OFF: a DETACHED box dies when your last session ends".into(),
+        "detached containers STOP when you log out: systemd lingering is off".into(),
         format!(
-            "systemd stops `user@<uid>.service` and every box scope under it, and removes the \
-             /run/user/<uid> registry with it (measured on a Raspberry Pi 5: box, port and \
-             `kern logs` all gone 20 s after logout). It is also the first half of surviving a \
-             REBOOT: without it the user manager does not start at boot, so a unit from \
-             `kern compose <file> systemd` never runs. Fix: `sudo loginctl enable-linger {user}`, \
-             one command, once per machine (the same requirement rootless podman documents)"
+            "fix it once per machine: `sudo loginctl enable-linger {user}`. Without it, systemd \
+             ends your containers when your last session closes, and a unit from `kern compose \
+             <file> systemd` does not start after a reboot"
         ),
     )
 }
@@ -397,7 +394,7 @@ pub fn doctor() -> Result<(), Error> {
             tally = tally(ok, warn, fail)
         );
         println!(
-            "  {d}try it:{z} {b}kern run --rm alpine echo 'hello from a box'{z}",
+            "  {d}try it:{z} {b}kern run --rm alpine echo 'hello from a container'{z}",
             d = p.d,
             b = p.b,
             z = p.z
@@ -442,7 +439,7 @@ fn tally(ok: u32, warn: u32, fail: u32) -> String {
 /// mode, userns status, and the runtime/cache/config paths kern uses. Read-only.
 pub fn info() -> Result<(), Error> {
     let p = Palette::detect();
-    let row = |k: &str, v: &str| println!("{d}{k:<16}{z} {v}", d = p.d, z = p.z);
+    let row = |k: &str, v: &str| println!("{d}{k:<17}{z} {v}", d = p.d, z = p.z);
     println!("{b}kern {}{z}", kern_common::VERSION, b = p.b, z = p.z);
     row("arch", std::env::consts::ARCH);
     row(
@@ -480,11 +477,12 @@ pub fn info() -> Result<(), Error> {
     // reaches (or cannot reach) the internet, or is killed at a memory figure. Facts of this host:
     // whether pasta is here decides the network, the RAM is the memory ceiling.
     row(
-        "box network",
+        "container network",
         if which("pasta") {
-            "a NAT of its own (pasta), as Docker's; `--network none` is loopback only"
+            "each has its own, with internet (pasta), as Docker's; `--network none` turns it off"
         } else {
-            "loopback only: pasta (passt) is not installed, which a box's NAT needs"
+            "no internet: pasta is not installed; install the `passt` package (`kern doctor` says \
+             how)"
         },
     );
     // THE NETWORKS PREPARED AHEAD (see `netpool`): a box on the default NAT enters one whose pasta is
@@ -492,15 +490,9 @@ pub fn info() -> Result<(), Error> {
     // knows what they are and how to turn them off.
     if which("pasta") {
         let (single, range, used) = crate::netpool::counts();
-        let keep = crate::netpool::target_setting();
         row(
-            "net pool",
-            &format!(
-                "{} ready, {used} in use, {keep} kept ready: a box's NAT made ahead of it, so it \
-                 starts without waiting for pasta, about 15 MB each, ended after 10 minutes unused (`kern config set net_pool N`, \
-                 0 turns it off)",
-                single + range
-            ),
+            "ready networks",
+            &ready_networks_line(single + range, used, crate::netpool::target_setting()),
         );
     }
     // WHETHER THE TCP RULES FOR PASTA HOLD HERE (see `kern_isolation::nft`): without them, under the
@@ -529,8 +521,9 @@ pub fn info() -> Result<(), Error> {
         ),
     );
     row(
-        "box memory",
-        "the host's RAM and swap unless --memory, as Docker's (SDK sandboxes: 512 MiB, no swap)",
+        "container memory",
+        "all of this computer's RAM and swap unless you set `--memory`, as Docker's (SDK \
+         sandboxes: 512 MiB, no swap)",
     );
     let api = crate::dockershim::socket_status();
     row(
@@ -560,8 +553,8 @@ pub fn info() -> Result<(), Error> {
         // fixed, and "default" on this row would describe a place nothing uses.
         let unread = crate::config::unread_data_place().is_some();
         let why = if unread {
-            "kern.toml cannot be read and may set where data goes: boxes and volumes refuse until \
-             it is fixed, `kern validate`"
+            "kern.toml cannot be read and may set where data goes: containers and volumes are \
+             refused until it is fixed, `kern validate`"
         } else if set_by("data_dir") {
             "[kern] data_dir"
         } else if root {
@@ -617,9 +610,10 @@ pub fn info() -> Result<(), Error> {
     let in_runtime = crate::registry::runtime_subdir_public("logs")
         .is_ok_and(|r| r.display().to_string() == logs_at);
     let ended = match k.and_then(|k| k.log_keep_ended_s) {
-        Some(s) => format!("an ended box's removed after {}", period(s)),
+        Some(s) => format!("removed {} after the container ends", period(s)),
         None => {
-            "an ended box's removed after 7d (default), a kept box's when it is removed".to_string()
+            "removed 7d after the container ends (default), a kept container's when you remove it"
+                .to_string()
         }
     };
     let logs_where = if crate::config::dir_setting("logs_dir").is_some() {
@@ -633,16 +627,16 @@ pub fn info() -> Result<(), Error> {
     row(
         "log driver",
         &match driver {
-            Some(d) => format!("{d} ([kern] log_driver; `--log-driver` on a box wins)"),
+            Some(d) => format!("{d} ([kern] log_driver; `--log-driver` on a container wins)"),
             None => "json-file (default; journald also writes the systemd journal: \
                      `kern config set log_driver journald` or `--log-driver journald`)"
                 .to_string(),
         },
     );
     row(
-        "box logs",
+        "container logs",
         &format!(
-            "{} x {} files per box ({}), {ended}, {logs_where}",
+            "{} x {} files each ({}), {ended}, {logs_where}",
             crate::commands::human_bytes(cap.max_bytes),
             cap.files,
             origin(size_set || files_set)
@@ -673,6 +667,25 @@ pub fn info() -> Result<(), Error> {
             .as_str(),
     );
     Ok(())
+}
+
+/// The `ready networks` line: how many wait for a container now, how many are taken, and the switch.
+/// None ready with the pool on is the state before the first container and after ten idle minutes,
+/// so it says when they come back; a bare 0 would read as a fault.
+fn ready_networks_line(ready: usize, used: usize, keep: usize) -> String {
+    if keep == 0 {
+        return "off (`kern config set net_pool 2` turns it on: containers start faster)"
+            .to_string();
+    }
+    let back = if ready == 0 {
+        format!(", {keep} more with the next container")
+    } else {
+        String::new()
+    };
+    format!(
+        "{ready} ({used} in use{back}): containers start faster; about 15 MB each \
+         (`kern config set net_pool 0` turns it off)"
+    )
 }
 
 /// What GPUs are here, for `kern info`, and NOTHING about whether one can be granted.
@@ -1137,7 +1150,7 @@ fn userns_verdict(probe: Userns) -> R {
     match probe {
         Userns::Works => R::ok("unprivileged user namespaces: enabled".into()),
         Userns::NoNamespace => R::Fail(
-            "unprivileged user namespaces: DISABLED - kern boxes need them".into(),
+            "unprivileged user namespaces: DISABLED - containers need them".into(),
             "enable: sysctl -w kernel.unprivileged_userns_clone=1 (Debian) - see the AppArmor check below on Ubuntu".into(),
         ),
         // A FAILURE, not a warning: no box starts here, so the summary must not end in "ready".
@@ -1153,7 +1166,8 @@ fn userns_verdict(probe: Userns) -> R {
         // The sysctl stays named, because somebody with no root, an immutable image, or a distro
         // whose parser differs cannot install a profile and needs the other answer.
         Userns::NoMap => R::Fail(
-            "unprivileged user namespaces: the namespace is allowed and its uid map is REFUSED - no box can start"
+            "unprivileged user namespaces: allowed, but the uid map is REFUSED - no container can \
+             start"
                 .into(),
             no_map_hint(),
         ),
@@ -1162,7 +1176,7 @@ fn userns_verdict(probe: Userns) -> R {
         // remedy on this host, because there is none to give: the restriction belongs to the
         // container around kern, not to kern's own configuration.
         Userns::NoProcMount => R::Fail(
-            "unprivileged user namespaces: a fresh /proc mount is REFUSED - no box can start".into(),
+            "unprivileged user namespaces: a fresh /proc mount is REFUSED - no container can start".into(),
             "the namespace and its uid map both work here, so the AppArmor profile and the sysctl are not the fix. A container that masks part of its own /proc leaves no unmasked instance, and the kernel grants a fresh procfs only where one exists. Measured on Google Colab: run the outer container with --privileged, or run kern on the host".into(),
         ),
     }
@@ -1344,7 +1358,7 @@ fn browser_check(restrict: Option<i64>, label: Option<&str>) -> R {
             BROWSER_PROFILE_REMEDY.into(),
         )
     } else {
-        R::ok("kern browser: Chromium's own sandbox can run in a box".into())
+        R::ok("kern browser: Chromium's own sandbox works in a container".into())
     }
 }
 
@@ -1356,7 +1370,7 @@ fn browser_verdict(restrict: Option<i64>, label: Option<&str>, pasta: bool) -> S
              root too): {BROWSER_PROFILE_REMEDY}"
         )
     } else {
-        "ready: Chromium's own sandbox can run in a box (`kern browser NAME`)".to_string()
+        "ready: Chromium's own sandbox works in a container (`kern browser NAME`)".to_string()
     };
     if !pasta {
         s.push_str("; no network for it: pasta (passt) is not installed");
@@ -1668,7 +1682,7 @@ fn interop_verdict(conf: &str) -> R {
         R::ok("WSL interop: off in /etc/wsl.conf: Windows refuses this distro's programs".into())
     } else {
         R::Warn(
-            "WSL interop: on, a process that escapes a box can start Windows programs as you"
+            "WSL interop: on, a process that escapes a container can start Windows programs as you"
                 .into(),
             "kern needs none: add `enabled=false` under [interop] in /etc/wsl.conf (install.ps1 \
              does), then `wsl --terminate <distro>`"
@@ -1686,12 +1700,13 @@ fn drive_verdict(tail: &str, uid: u32) -> R {
     let mine = opts.contains(&format!("uid={uid}").as_str());
     if metadata && mine {
         R::ok_note(
-            "C:\\ (/mnt/c): its files are yours, a box's root, and keep chown/chmod (metadata)",
-            "a box sees only the folders bound into it",
+            "C:\\ (/mnt/c): a container's root can use its files, and chown and chmod work",
+            "a container sees only the folders you mount into it",
         )
     } else {
         R::Warn(
-            "C:\\ (/mnt/c): a box's root cannot chown or chmod a folder bound from it".into(),
+            "C:\\ (/mnt/c): a container's root cannot chown or chmod a folder mounted from it"
+                .into(),
             "it is mounted without metadata or as another user, so a database keeping its data \
              there fails: run install.ps1 again (it sets [automount] in /etc/wsl.conf), or keep \
              that data in a named volume"
@@ -1713,26 +1728,29 @@ fn with_suffix(r: R, suffix: &str) -> R {
 fn identity_verdict(uid: u32, in_kern_distro: bool, user: Option<&str>) -> R {
     match (uid, in_kern_distro) {
         (0, true) => R::Warn(
-            "identity: kern runs as ROOT in its WSL distro: a box's root is this distro's root".into(),
+            "identity: kern runs as ROOT in its WSL distro: root in a container is this distro's \
+             root".into(),
             "it becomes the distro's ordinary user on its own unless KERN_WSL_AS_ROOT=1 is set: unset it".into(),
         ),
         (0, false) => R::Ok(
-            "identity: kern runs as root: a box's root is this host's root, as under rootful Docker".into(),
-            "run kern as an ordinary user for rootless boxes, where a box's root is that user".into(),
+            "identity: kern runs as root: root in a container is this host's root, as under \
+             rootful Docker".into(),
+            "run kern as an ordinary user, and root in a container is only that user".into(),
         ),
         (uid, true) => R::Ok(
             format!(
-                "identity: kern runs as {} (uid {uid}): a box's root is uid {uid} of this distro",
+                "identity: kern runs as {} (uid {uid}): root in a container is uid {uid} of this \
+                 distro",
                 user.unwrap_or("its user")
             ),
             format!(
-                "kern started as root here gives root up first; an escape from a box would be uid \
-                 {uid}: no capability, no other distro's disk, but every file of C:\\ this Windows \
-                 user can open (WSL's file server answers uid {uid})"
+                "started as root, kern gives root up first; an escape from a container would be \
+                 uid {uid}: no other distro's disk, but every file of C:\\ this Windows user can \
+                 open (WSL's file server answers uid {uid})"
             ),
         ),
         (uid, false) => R::Ok(
-            format!("identity: rootless, as uid {uid}: a box's root is this user"),
+            format!("identity: rootless, as uid {uid}: root in a container is only this user"),
             String::new(),
         ),
     }
@@ -1902,10 +1920,9 @@ fn delegation_hint() -> String {
     // `memory_max_enforced` is read back from the box's own cgroup, so `null` there agrees with this
     // row and a number contradicts it; and a kill by kern's OWN cap always prints kern's OOM line,
     // which a system OOM kill (also SIGKILL, also exit 137) does not.
-    let common = "boxes still run and the isolation holds; to check this row against a running box, \
-                  read `memory_max_enforced` in `kern inspect --json` (null = nothing in force, and \
-                  an exit 137 without kern's own OOM message on stderr is the SYSTEM's OOM killer, \
-                  not a cap)";
+    let common = "containers still run and stay isolated; to check a running container, read \
+    `memory_max_enforced` in `kern inspect --json` (null = no cap in force, and an exit 137 \
+    without kern's own OOM message on stderr is the SYSTEM's OOM killer, not a cap)";
     match kern_isolation::delegation_blocker() {
         kern_isolation::DelegationBlocker::ControllerNotEnabled => format!(
             "{common}; add `memory` to this tree's `cgroup.subtree_control`, or run kern under a \
@@ -1948,8 +1965,8 @@ fn no_user_manager_verdict(state: kern_isolation::MemoryCapState, sites: &str, w
         // MEASURED on WSL2 on 2026-11-18 before the probe was gated: this row said "caps enforced
         // on a transient scope" while every `--memory 64m` box read `memory.max=max`.
         MemoryCapState::EnforcedOnScope => R::Warn(
-            "cgroup v2: boxes run UNCAPPED here: they take no systemd scope".into(),
-            format!("{why}; `systemd-run` alone reaching a manager does not cap a box"),
+            "cgroup v2: containers run UNCAPPED here: they take no systemd scope".into(),
+            format!("{why}; `systemd-run` alone reaching a manager does not cap a container"),
         ),
         MemoryCapState::PresentNotDelegated => R::Warn(
             "cgroup v2, no systemd --user manager, and `memory` is NOT delegated to a child cgroup"
@@ -1963,16 +1980,15 @@ fn no_user_manager_verdict(state: kern_isolation::MemoryCapState, sites: &str, w
             "cgroup v2, no systemd --user manager, and `memory` is not in this cgroup's tree"
                 .into(),
             format!(
-                "`--memory`/`--pids-limit` will not bind ({sites}); {why}. Boxes still run and the \
-                 isolation holds. Enable `cgroup_enable=memory` (stock Raspberry Pi OS) or use a \
-                 kernel that delegates it (Microsoft's default WSL2 kernel does not)"
+                "`--memory`/`--pids-limit` will not bind ({sites}); {why}. Containers still run \
+                 and stay isolated. Enable `cgroup_enable=memory` (stock Raspberry Pi OS) or use \
+                 a kernel that delegates it (Microsoft's default WSL2 kernel does not)"
             ),
         ),
         MemoryCapState::Unknown => R::Warn(
             "cgroup v2 present, but `/proc/self/cgroup` could not be read to probe a `--memory` cap"
                 .into(),
-            "unusual; boxes still run with namespace + seccomp isolation, only the resource cap is \
-             uncertain"
+            "unusual; containers still run and stay isolated, only the resource cap is uncertain"
                 .into(),
         ),
     }
@@ -1992,12 +2008,12 @@ fn outer_memory_high_verdict(found: Option<&kern_isolation::OuterMemoryHigh>) ->
     let o = found?;
     Some(R::Warn(
         format!(
-            "a `memory.high` above kern's boxes: past {} they are throttled, not OOM-killed",
+            "a `memory.high` above kern's containers: past {} they are throttled, not OOM-killed",
             o.high_human()
         ),
         format!(
-            "{} carries it. A box that should be killed at its cap stalls and times out instead. \
-             kern does not change it; if it is not meant for kern's boxes: {}",
+            "{} carries it. A container that should be killed at its cap stalls and times out \
+             instead. kern does not change it; if it is not meant for kern's containers: {}",
             o.cgroup_path(),
             o.remedy()
         ),
@@ -2014,8 +2030,11 @@ fn check_cgroup() -> R {
     use kern_isolation::MemoryCapState;
     if !std::path::Path::new("/sys/fs/cgroup/cgroup.controllers").exists() {
         return R::Warn(
-            "cgroup v2 not found - memory/pids caps (`--memory`, `--pids-limit`) won't be enforced".into(),
-            "boxes still run (isolation holds); enable the unified cgroup v2 hierarchy for resource caps".into(),
+            "cgroup v2 not found - memory/pids caps (`--memory`, `--pids-limit`) won't be enforced"
+                .into(),
+            "containers still run and stay isolated; enable the unified cgroup v2 hierarchy for \
+             resource caps"
+                .into(),
         );
     }
     // No systemd --user manager does NOT mean no caps, and this row used to say it did. Inside WSL2
@@ -2059,9 +2078,9 @@ fn check_cgroup() -> R {
         // the kernel was enforcing (see `MemoryCapState::EnforcedOnScope`).
         MemoryCapState::Enforced | MemoryCapState::EnforcedOnScope => {
             let how = if cap_state == MemoryCapState::Enforced {
-                "`--memory` write-probed to bind"
+                "tested with `--memory`"
             } else {
-                "`--memory` applied by the user manager on the box's own scope, probed in force"
+                "tested with `--memory`, set by the user manager"
             };
             if cpu_bandwidth_interface_present() {
                 R::ok(format!(
@@ -2091,8 +2110,7 @@ fn check_cgroup() -> R {
                 have.join(" ")
             };
             R::Warn(
-                "systemd --user scope present but a `--memory` write does not bind in the box's \
-                 cap target"
+                "systemd --user scope present, but a `--memory` cap does not bind on a container"
                     .into(),
                 format!(
                     "{}; user manager delegates: {listed}. `--memory` won't be enforced \
@@ -2190,12 +2208,15 @@ fn check_overlay() -> R {
         match overlay_probe() {
             OverlayProbe::Works(ms) if ms >= 5.0 => R::Warn(
                 format!(
-                    "overlayfs works but costs {ms:.0} ms per mount on this kernel, which is most of a box's start time"
+                    "overlayfs works but costs {ms:.0} ms per mount on this kernel, most of a \
+                     container's start time"
                 ),
-                "measured constant here: same cost with an EMPTY lowerdir and with everything on tmpfs, so it is not your disk or your image. `--bind-rootfs` skips it (91.9 -> 11.3 ms per box on an Arduino UNO Q) but binds the source directly: mutable and shared between boxes, where the overlay root is per-box and leaves the source untouched".into(),
+                "it is the kernel, not your disk or your image. `--bind-rootfs` skips it (91.9 -> \
+                 11.3 ms per container on an Arduino UNO Q), but then containers write into the \
+                 image's own files and share them".into(),
             ),
             OverlayProbe::Works(_) => R::ok(
-                "overlayfs: available unprivileged (box rootfs AND layered builds)".into(),
+                "overlayfs: works without root, for containers and for builds".into(),
             ),
             // THE STATE THIS ROW USED TO CALL `available`. The driver is listed and the mount is
             // refused, so every box falls back and every build copies its base.
@@ -2203,7 +2224,9 @@ fn check_overlay() -> R {
                 "overlayfs is listed in /proc/filesystems but an UNPRIVILEGED mount is refused here"
                     .into(),
                 format!(
-                    "that is the mount a rootless box rootfs and a layered build both need, so builds copy the whole base image on every run (`[flat · unprivileged overlay unavailable]`) and boxes fall back to a plain rootfs. Common on WSL2 and on vendor kernels. Nothing here is broken; the cost is the copy{}",
+                    "containers and builds work without it, but a build copies the whole base \
+                     image on every run (`[flat · unprivileged overlay unavailable]`). Common on \
+                     WSL2 and on vendor kernels. Nothing here is broken; the cost is the copy{}",
                     // AND WHAT THE COPY COSTS, which is a property of the filesystem holding the
                     // image cache and not of kern. `copy_tree` passes `--reflink=auto`: a
                     // copy-on-write filesystem clones the base for almost nothing, and everything
@@ -2220,13 +2243,16 @@ fn check_overlay() -> R {
             ),
             OverlayProbe::NoUserns => R::Warn(
                 "overlayfs is listed but the probe could not create a user namespace".into(),
-                "the overlay question cannot be answered without one, and unprivileged user namespaces are what every box needs first - see the `unprivileged user namespaces` row above for the remedy".into(),
+                "every container needs unprivileged user namespaces first: see the `unprivileged \
+                 user namespaces` row above for the remedy".into(),
             ),
             // NOT A VERDICT. The measurement did not complete, and reporting either answer would be
             // inventing a fact from a failed probe.
             OverlayProbe::Unknown => R::Warn(
                 "overlayfs is listed in /proc/filesystems, but the unprivileged-mount probe did not complete".into(),
-                "so this host's real capability is unknown here: `kern build` names what it found on the line it prints, and a box reports its own fallback. Re-run `kern doctor`; a probe that keeps timing out is worth reporting".into(),
+                "so it is not known if overlayfs works here: run `kern doctor` again. `kern \
+                 build` and a container say it themselves when they have to do without; a probe \
+                 that keeps timing out is worth reporting".into(),
             ),
         }
     } else {
@@ -2338,10 +2364,10 @@ fn inherited_groups_note(inherited: &[u32]) -> String {
         return String::new();
     }
     format!(
-        " Every box here also takes that map, so it keeps the {} supplementary group(s) you carry \
-         (gid {}) and reaches anything on the host they open: the kernel refuses the single-uid map \
-         until `setgroups` is denied, and will not allow it again afterwards. `--no-uid-range` asks \
-         for this deliberately; a host without the helpers does not.",
+        " Every container here also keeps the {} supplementary group(s) you carry (gid {}) and \
+         reaches anything on the host they open: the kernel refuses the single-uid map until \
+         `setgroups` is denied, and will not allow it again afterwards. `--no-uid-range` asks for \
+         this deliberately; a host without the helpers does not.",
         inherited.len(),
         join_short(&inherited.iter().map(u32::to_string).collect::<Vec<_>>()),
     )
@@ -2351,11 +2377,11 @@ fn inherited_groups_note(inherited: &[u32]) -> String {
 fn root_uid_range_row(has_row: bool, free_start: u64) -> R {
     if has_row {
         return R::ok(
-            "uid range: as root, a box's ids map onto root's own /etc/subuid range".into(),
+            "uid range: as root, a container's ids map onto root's own /etc/subuid range".into(),
         );
     }
     R::ok_note(
-        "uid range: as root, a box's ids are the host's own, as under rootful Docker",
+        "uid range: as root, a container's ids are the host's own, as under rootful Docker",
         &format!(
             "an image that chowns to uid 101 writes host uid 101; for ids no host user owns: \
              `echo root:{free_start}:65536 | sudo tee -a /etc/subuid /etc/subgid`"
@@ -2738,17 +2764,18 @@ fn check_tools() -> Vec<R> {
             // wget example.com` warned "no outbound - pasta (passt) is not installed" and could not
             // resolve the name; with it, the same box reaches the internet. The row said a plain box
             // was loopback-only whatever pasta does, which was the default before.
-            "outbound networking for boxes and pods (NAT + DNS)",
-            "`--net none` keeps a box on its own loopback; `--net host` gives it the host's stack",
+            "internet for containers and pods",
+            "`--net none` starts a container without a network; `--net host` gives it this \
+             computer's own",
             // WHERE THERE IS NO PACKAGE, THE SOURCE: Ubuntu 22.04 has none, and that is every Jetson on
             // L4T 36 (`apt-cache policy passt`: no candidate, measured on an Orin), so the line ended at
             // an `apt` error. passt builds with `make` alone: 20 s there, and the box then reached the
             // internet. passt.top's static builds are x86_64 only.
-            "install passt (apt install passt / dnf install passt / apk add passt / zypper install passt; \
-             with no package, as on Ubuntu 22.04 and a Jetson: `git clone https://passt.top/passt && \
-             cd passt && make && sudo make install`); without it a box or a pod starts with its own \
-             loopback only (kern warns) - nothing reaches the network (no apk add / pip install). kern \
-             uses pasta if present, it does not ship it",
+            "install passt (apt install passt / dnf install passt / apk add passt / zypper \
+             install passt; with no package, as on Ubuntu 22.04 and a Jetson: `git clone \
+             https://passt.top/passt && cd passt && make && sudo make install`); without it \
+             containers and pods have no internet (no apk add / pip install), and kern warns at \
+             each start",
         ),
         landlock(),
     ]
@@ -2774,9 +2801,9 @@ fn landlock() -> R {
         None => R::Warn(
             "Landlock: absent - --landlock-rw REFUSES to run here, on `box` and on `run` (fail-closed)"
                 .into(),
-            "commands WITHOUT that flag are unaffected: a box still gets namespaces + seccomp + \
-             cgroups. For the path allowlist you need a \
-             kernel with CONFIG_SECURITY_LANDLOCK=y (and `lsm=...,landlock` if your distro gates it)"
+            "commands WITHOUT that flag are unaffected: a container still gets namespaces + \
+             seccomp + cgroups. For the path allowlist you need a kernel with \
+             CONFIG_SECURITY_LANDLOCK=y (and `lsm=...,landlock` if your distro gates it)"
                 .into(),
         ),
     }
@@ -2861,12 +2888,12 @@ fn check_storage() -> Vec<R> {
             // the volumes live (`/root/.local/share` under `sudo`, measured) would be untrue.
             let where_ = if root == dir.as_path() {
                 format!(
-                    "where volumes, builds and kept boxes live: {}",
+                    "volumes, builds and kept containers are in {}",
                     root.display()
                 )
             } else {
                 format!(
-                    "where volumes, builds and kept boxes will live: {} (not created yet)",
+                    "volumes, builds and kept containers will be in {} (not created yet)",
                     root.display()
                 )
             };
@@ -2922,8 +2949,9 @@ fn check_storage() -> Vec<R> {
                 R::Warn(
                     what,
                     format!(
-                        "{}when it is full a box's output is DROPPED, never the box, and its log \
-                         says how much: `kern prune` frees the logs of boxes that ended ({})",
+                        "{}when it is full a container keeps running but its output is DROPPED, \
+                         and its log says how much: `kern prune` frees the logs of containers \
+                         that ended ({})",
                         if pct >= FILL_CRIT_PCT {
                             "NEARLY FULL. "
                         } else {
@@ -2936,7 +2964,8 @@ fn check_storage() -> Vec<R> {
                 R::ok_note(
                     &what,
                     &format!(
-                        "{}{}: detached boxes' output, 32 MiB each by default (`kern logs --all`)",
+                        "{}{}: container output, 32 MiB each by default (`kern logs \
+                         --all`)",
                         dir.display(),
                         if same_disk { ", on the disk above" } else { "" }
                     ),
@@ -3029,11 +3058,10 @@ fn no_card_row(root: &std::path::Path) -> R {
         return R::ok_note(
             "gpu: no DRM card is visible and the driver and its device nodes are",
             &format!(
-                "driver {} and {nodes} device node(s) are here while /sys/class/drm shows no card, \
-                 which is what this binary sees from INSIDE one of its own boxes, and on any host \
-                 whose /sys is restricted. --gpus names cards by their nodes, so it still works \
-                 here: `kern box <name> --image <ref> --plan --gpus device=0` prints what it would \
-                 bind.",
+                "driver {} and {nodes} device node(s) are here while /sys/class/drm shows no \
+                 card: that is how it looks from INSIDE a container, and on any host whose /sys \
+                 is restricted. --gpus names cards by their nodes, so it still works here: `kern \
+                 box <name> --image <ref> --plan --gpus device=0` prints what it would bind.",
                 grant.driver_version
             ),
         );
@@ -3106,7 +3134,8 @@ fn nvmap_pool_row(jetson: bool, enable_page_pools: Option<&str>) -> Option<R> {
         return None;
     }
     Some(R::Warn(
-        "gpu box memory caps do not bound GPU memory: nvmap's page pool is on".to_string(),
+        "gpu: a container's memory cap does not cover GPU memory: nvmap's page pool is on"
+            .to_string(),
         "pages served from the pool are charged to no cgroup; as root, `echo N > \
          /sys/module/nvmap/parameters/enable_page_pools` (until reboot) makes them count"
             .to_string(),
@@ -3233,8 +3262,8 @@ fn gpu_source_row(root: &std::path::Path, libraries: usize) -> (String, String) 
             // operator following it withholds the card they meant to hand over and hands over the
             // other. The per-card rows above have always said `--gpus device=N`; only this line
             // disagreed with them.
-            "--device nvidia.com/gpu=N names the same card as --gpus device=N, from the same \
-             discovery; a BARE --gpus N is a count, not an index"
+            "--device nvidia.com/gpu=N and --gpus device=N name the same card; --gpus N alone is \
+             a count of cards, not which one"
                 .to_string(),
         ),
         // PRESENT AND UNREADABLE IS ITS OWN ANSWER, and the one a reader cannot work out alone:
@@ -3335,7 +3364,7 @@ fn gpu_row(
     nodes.extend(card.nodes.iter().cloned());
     match crate::gpu_grant::group_policy(&nodes, who) {
         crate::gpu_grant::GroupPolicy::NotNeeded => R::ok_note(
-            &format!("gpu {id}: --gpus device={index} hands this card to a box"),
+            &format!("gpu {id}: --gpus device={index} gives this card to a container"),
             &format!(
                 "{} nodes, none needing a group. A granted card is NOT a boundary against \
                  malicious code: the driver is shared",
@@ -3356,11 +3385,11 @@ fn gpu_row(
             // flat sentence turned a card that one box shape can use into a refusal with no way
             // forward. The row names the lever and what it costs, and does not recommend it.
             format!(
-                "those nodes need gid {}: {}. A default box drops the caller's groups, so this is a \
-                 refusal for it; a single-uid box (`--no-uid-range`, or a host with no range in \
-                 /etc/subuid) keeps them and reaches the nodes, at the price of keeping EVERY \
-                 inherited group, which on a typical host also reaches the raw disk and any container runtime's \
-                 socket",
+                "those nodes need gid {}: {}. A default container drops the caller's groups, so \
+                 it is refused; a single-uid container (`--no-uid-range`, or a host with no range \
+                 in /etc/subuid) keeps them and reaches the nodes, at the price of keeping EVERY \
+                 inherited group, which on a typical host also reaches the raw disk and any \
+                 container runtime's socket",
                 join_short(&gids.iter().map(u32::to_string).collect::<Vec<_>>()),
                 join_paths(&gated)
             ),
@@ -3405,7 +3434,7 @@ fn join_paths(paths: &[std::path::PathBuf]) -> String {
 fn mac_gpu_row() -> R {
     R::ok_note(
         "gpu: the Mac's GPU stays with macOS, outside kern's VM",
-        "run the model on macOS (MLX, Ollama) and reach it from a box at host.kern.internal",
+        "run the model on macOS (MLX, Ollama) and reach it from a container at host.kern.internal",
     )
 }
 
@@ -3667,7 +3696,7 @@ mod tests {
         // The third denial is still built inline, in the branch this host cannot reach either, so it
         // keeps the source check until that arm is a pure function as well.
         let src = include_str!("doctor.rs");
-        let d = "does not bind in the box's cap target";
+        let d = "does not bind on a container";
         let at = src
             .find(d)
             .unwrap_or_else(|| panic!("no memory-cap row says {d:?} any more - update this test"));
@@ -3943,7 +3972,7 @@ mod tests {
         )
         .text();
         assert!(other.contains("no grant path"), "{other}");
-        assert!(!other.contains("hands this card"), "{other}");
+        assert!(!other.contains("gives this card"), "{other}");
 
         // And a card with no PCI identity at all cannot pair with anything.
         let board = gpu_row(&fake("card0", None), Some(&grant), &nobody()).text();
@@ -4002,7 +4031,7 @@ mod tests {
         // (measured 2026-11-11). A flat claim turned a card that one box shape can use into a
         // refusal with no way forward, which on a headless host is the common case.
         assert!(
-            row.contains("A default box drops the caller's groups"),
+            row.contains("A default container drops the caller's groups"),
             "the row does not say which box the refusal is about: {row}"
         );
         assert!(
@@ -4298,6 +4327,34 @@ mod tests {
     const ROW_MAX: usize = 100;
     const NOTE_MAX: usize = 140;
 
+    /// The user's word is "container". `kern box`, a command to type, is the one place "box" stays.
+    fn assert_says_container(text: &str) {
+        let said = text.replace("`kern box", "`kern");
+        let word = said
+            .split(|c: char| !c.is_alphanumeric())
+            .find(|w| ["box", "boxes"].contains(&w.to_lowercase().as_str()));
+        assert!(word.is_none(), "says {word:?}, not container: {text}");
+    }
+
+    /// The rows no host here can produce say "container" too: every identity, and the sheet's
+    /// networks line in its three states.
+    #[test]
+    fn the_rows_of_other_hosts_say_container_and_the_networks_line_is_short() {
+        for (uid, distro) in [(0, true), (0, false), (1000, true), (1000, false)] {
+            assert_says_container(&identity_verdict(uid, distro, Some("me")).text());
+        }
+        for usable in [Some(0), Some(1)] {
+            assert_says_container(&browser_verdict(usable, None, true));
+        }
+        assert_eq!(
+            ready_networks_line(2, 0, 2),
+            "2 (0 in use): containers start faster; about 15 MB each \
+             (`kern config set net_pool 0` turns it off)"
+        );
+        assert!(ready_networks_line(0, 1, 2).starts_with("0 (1 in use, 2 more with the next"));
+        assert!(ready_networks_line(0, 0, 0).starts_with("off (`kern config set net_pool 2`"));
+    }
+
     /// THE GATE OVER THE WHOLE LIST, which is the only place this defect is visible.
     ///
     /// Each row was written and read alone, and alone each one looked reasonable; read together on a
@@ -4379,8 +4436,9 @@ mod tests {
         ));
         all.push(tool_opt(
             "definitely-not-here",
-            "outbound networking for boxes and pods (NAT + DNS)",
-            "`--net none` keeps a box on its own loopback; `--net host` gives it the host's stack",
+            "internet for containers and pods",
+            "`--net none` starts a container without a network; `--net host` gives it this \
+             computer's own",
             "install passt",
         ));
         for r in &all {
@@ -4389,6 +4447,7 @@ mod tests {
                 R::Warn(m, h) | R::Fail(m, h) => (m, h, false),
             };
             assert_eq!(msg.lines().count(), 1, "a verdict spans lines: {msg}");
+            assert_says_container(&format!("{msg}\n{note}"));
             assert!(
                 msg.len() <= ROW_MAX,
                 "{} chars of verdict, move the tail to the note line: {msg}",
@@ -4814,7 +4873,7 @@ mod tests {
         let host_root = identity_verdict(0, false, None);
         assert!(matches!(host_root, R::Ok(..)) && msg(&host_root).contains("this host's root"));
         let wsl_user = identity_verdict(1000, true, Some("kern"));
-        assert!(msg(&wsl_user).contains("kern runs as kern (uid 1000): a box"));
+        assert!(msg(&wsl_user).contains("kern runs as kern (uid 1000): root in a container"));
         assert!(msg(&identity_verdict(1000, false, None)).contains("rootless"));
     }
 

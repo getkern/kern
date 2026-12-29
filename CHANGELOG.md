@@ -27,6 +27,8 @@ boxes are kept.
   home folder, and that kern is ready. When something fails, one line says why and one what to do. Every step is in
   `~/.kern/install.log`.
 - `kern top`, `kern doctor` and `kern info` also list a graphics card reserved for virtual machines.
+- **`kern info` and `kern doctor` say "container", in shorter sentences.** In `kern info`, "net pool" is now "ready
+  networks". `--json` is unchanged.
 - `kern doctor` says when the build history is past 1,000 records, and the command that limits it.
 - `bench.sh` shows its progress, has a `--quick` mode of about a minute, and ends with kern and Docker side by side.
 
