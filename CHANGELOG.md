@@ -55,6 +55,8 @@ boxes are kept.
   first start of a database is; those that read the stop signal themselves, as `tini` does; and those that give up their
   handler as they begin to close. They now have all their time, as with Docker.
 - **`kern top` cut port numbers**: `127.0.0.1:18095->80` was shown as `127.0.0.1:1809`.
+- **`kern inspect` showed wrong limits**: no process cap where 512 was in force, and a memory cap that looked ignored
+  because the swap beside it was counted. The text now says "with swap". `--json` is unchanged.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
 - **An update with the install script** wrote over the `kern` in use: a full disk or a download cut short left none that

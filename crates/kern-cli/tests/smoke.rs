@@ -10394,3 +10394,56 @@ fn build_reads_the_dockerfile_or_the_context_from_stdin() {
     assert_eq!(left, 0, "the stdin copies must be removed after the build");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A container somebody can start, inspected on this host, or `None` with the reason printed.
+fn started(name: &str, more: &[&str], cmd: &[&str]) -> bool {
+    if let Some(why) = no_box_here() {
+        eprintln!("SKIP: no box can start here: {why:.300}");
+        return false;
+    }
+    let out = kern()
+        .args(["run", "-d", "--name", name])
+        .args(more)
+        .arg("alpine:latest")
+        .args(cmd)
+        .output()
+        .expect("run kern");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    true
+}
+
+/// `kern inspect` shows the process cap a container holds when nobody asked for one: `-` said it
+/// had none, while its cgroup held 512.
+#[test]
+fn inspect_shows_the_process_cap_nobody_asked_for() {
+    let name = format!("capseen-{}", std::process::id());
+    if !started(&name, &["--rm"], &["sleep", "30"]) {
+        return;
+    }
+    let said = |args: &[&str]| {
+        let out = kern().args(args).output().expect("run kern");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let stats = said(&["stats", "--json", &name]);
+    let sheet = said(&["inspect", &name]);
+    let _ = kern().args(["stop", "--timeout", "0", &name]).output();
+    let held = stats
+        .split("\"pids_limit\":")
+        .nth(1)
+        .and_then(|r| r.split(&[',', '}'][..]).next())
+        .expect("pids_limit in stats")
+        .to_string();
+    if held == "null" {
+        eprintln!("SKIP: no process cap is held on this host");
+        return;
+    }
+    let row = sheet
+        .lines()
+        .find(|l| l.starts_with("pids-cap"))
+        .expect("a pids-cap row");
+    assert!(row.ends_with(&format!(" {held}")), "{row}, held {held}");
+}

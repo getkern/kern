@@ -1538,6 +1538,15 @@ pub(crate) fn gpu_nodes_in(dev: &std::path::Path, host_dev: &std::path::Path) ->
     names.join(" ")
 }
 
+/// The human `pids-cap` row: what the box's cgroup holds, beside what was asked for when the two
+/// differ. A box nobody gave a limit still has kern's default, and `-` said it had none.
+fn pids_cap_row(asked: Option<u64>, held: Option<u64>) -> String {
+    match (asked, held) {
+        (Some(a), Some(h)) if a != h => format!("{a} (in force: {h})"),
+        (a, h) => h.or(a).map_or("-".into(), |v| v.to_string()),
+    }
+}
+
 /// The human `mem-cap` row: what was ASKED FOR, and whether that is what the kernel holds.
 ///
 /// A free function rather than a `match` inside `inspect` because its most important branch is the
@@ -1556,6 +1565,9 @@ pub(crate) fn gpu_nodes_in(dev: &std::path::Path, host_dev: &std::path::Path) ->
 /// - asked and NOT held: say so in the row. Silence here is what let a box report `mem-cap 64M`
 ///   on a host holding no such limit, which is the defect this whole field exists to close.
 ///
+/// `swap_open` says that the box's own `memory.max` IS the request and the larger number is the swap
+/// beside it: the RAM cap holds, so the row says "with swap" where "in force" read as a cap ignored.
+///
 /// AND A `memory.high` ABOVE THE BOX, appended whatever the arm, because it is the one limit the
 /// arms above cannot express: the cap can be asked, held and equal, and the box still stalls before
 /// reaching it. MEASURED on a Jetson Orin, 2026-10-03: `mem-cap 512M` over a box that `kern.slice`'s
@@ -1563,11 +1575,15 @@ pub(crate) fn gpu_nodes_in(dev: &std::path::Path, host_dev: &std::path::Path) ->
 fn mem_cap_row(
     asked: Option<u64>,
     enforced: Option<u64>,
+    swap_open: bool,
     throttle: Option<&kern_isolation::OuterMemoryHigh>,
 ) -> String {
     let base = match (asked, enforced) {
         (None, _) => "-".into(),
         (Some(asked), Some(live)) if live == asked => human_bytes(asked),
+        (Some(asked), Some(live)) if swap_open && live > asked => {
+            format!("{} ({} with swap)", human_bytes(asked), human_bytes(live))
+        }
         (Some(asked), Some(live)) => {
             format!("{} (in force: {})", human_bytes(asked), human_bytes(live))
         }
@@ -2402,14 +2418,17 @@ pub fn inspect(name: &str, json: bool) -> Result<(), Error> {
         }
         // Configured caps (the REQUESTED limits, distinct from the live usage above, which reads `-`
         // when the box has no dedicated cgroup) and the 0.6.7 isolation policies, shown when set.
+        let own = |file: &str| registry::cgroup_value(b.cgroup_pid(), file, None);
         row(
             "mem-cap",
-            &mem_cap_row(b.memory_max, enforced_mem, outer_mem_high.as_ref()),
+            &mem_cap_row(
+                b.memory_max,
+                enforced_mem,
+                b.memory_max.is_some() && own("memory.max") == b.memory_max,
+                outer_mem_high.as_ref(),
+            ),
         );
-        row(
-            "pids-cap",
-            &b.pids_max.map_or("-".into(), |v| v.to_string()),
-        );
+        row("pids-cap", &pids_cap_row(b.pids_max, own("pids.max")));
         if !b.pod.is_empty() {
             row("pod", &b.pod);
         }
@@ -5022,6 +5041,33 @@ mod tests {
     }
     use super::mem_cap_row;
 
+    /// A RAM cap that holds is not shown as one that does not: the larger number is named for what
+    /// it is, the swap beside it. MEASURED: `--memory 100m` read `100M (in force: 200M)`.
+    #[test]
+    fn a_memory_cap_beside_open_swap_says_swap() {
+        let mb = |n: u64| Some(n * 1024 * 1024);
+        assert_eq!(
+            mem_cap_row(mb(100), mb(200), true, None),
+            "100M (200M with swap)"
+        );
+        // A tighter limit above the box is still named as the one in force.
+        assert_eq!(
+            mem_cap_row(mb(100), mb(50), true, None),
+            "100M (in force: 50M)"
+        );
+    }
+
+    /// The process cap in force is shown whether or not somebody asked for it.
+    #[test]
+    fn the_pids_row_says_what_the_cgroup_holds() {
+        use super::pids_cap_row;
+        assert_eq!(pids_cap_row(None, Some(512)), "512");
+        assert_eq!(pids_cap_row(Some(64), Some(64)), "64");
+        assert_eq!(pids_cap_row(Some(64), Some(32)), "64 (in force: 32)");
+        assert_eq!(pids_cap_row(Some(64), None), "64");
+        assert_eq!(pids_cap_row(None, None), "-");
+    }
+
     /// THE BRANCH THIS HOST CANNOT PRODUCE, which is the only reason the row exists.
     ///
     /// `enforced == None` means `box_cgroup_dir` found no kern leaf for the box's PID 1 - a host with
@@ -5032,7 +5078,7 @@ mod tests {
     #[test]
     fn an_asked_for_cap_that_nothing_enforces_says_so_in_the_row() {
         assert_eq!(
-            mem_cap_row(Some(64 * 1024 * 1024), None, None),
+            mem_cap_row(Some(64 * 1024 * 1024), None, false, None),
             "64M (requested, NOT enforced here)"
         );
     }
@@ -5042,7 +5088,7 @@ mod tests {
     /// warning above would stop standing out - which is the only thing that makes it useful.
     #[test]
     fn a_cap_held_exactly_as_asked_prints_the_number_alone() {
-        let row = mem_cap_row(Some(64 * 1024 * 1024), Some(64 * 1024 * 1024), None);
+        let row = mem_cap_row(Some(64 * 1024 * 1024), Some(64 * 1024 * 1024), false, None);
         assert_eq!(row, "64M");
         assert!(
             !row.contains("force") && !row.contains("NOT"),
@@ -5057,7 +5103,7 @@ mod tests {
     #[test]
     fn a_ceiling_that_differs_from_the_request_names_both() {
         assert_eq!(
-            mem_cap_row(Some(64 * 1024 * 1024), Some(32 * 1024 * 1024), None),
+            mem_cap_row(Some(64 * 1024 * 1024), Some(32 * 1024 * 1024), false, None),
             "64M (in force: 32M)"
         );
     }
@@ -5067,8 +5113,8 @@ mod tests {
     /// has one would otherwise report a limit the operator never asked for as though it were theirs.
     #[test]
     fn no_requested_cap_is_a_dash_whatever_the_kernel_holds() {
-        assert_eq!(mem_cap_row(None, None, None), "-");
-        assert_eq!(mem_cap_row(None, Some(64 * 1024 * 1024), None), "-");
+        assert_eq!(mem_cap_row(None, None, false, None), "-");
+        assert_eq!(mem_cap_row(None, Some(64 * 1024 * 1024), false, None), "-");
     }
 
     /// A `memory.high` above the box is appended to EVERY arm, and the plain arms are unchanged
@@ -5092,8 +5138,8 @@ mod tests {
             (Some(512 * mib), None),
             (None, None),
         ] {
-            let plain = mem_cap_row(asked, enforced, None);
-            let with = mem_cap_row(asked, enforced, Some(&jetson));
+            let plain = mem_cap_row(asked, enforced, false, None);
+            let with = mem_cap_row(asked, enforced, false, Some(&jetson));
             assert_eq!(with, format!("{plain}{tail}"), "arm {asked:?}/{enforced:?}");
             assert!(
                 !plain.contains("throttled"),
