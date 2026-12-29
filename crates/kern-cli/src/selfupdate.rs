@@ -587,6 +587,25 @@ fn fetch_as(url: &str, out: &Path, cap: u64, max_seconds: &str) -> Result<(), Fe
 /// The start of a work directory's name; the process id, `-` and a number follow.
 const WORK_PREFIX: &str = ".kern-self-update-";
 
+/// Remove the work directories of updates that a power cut or a `kill -9` ended, up to 12 MB each.
+/// Called with the directory's lock held, so none of them is in use. One that cannot be removed is
+/// left: it is no reason to refuse the update.
+fn remove_leftovers(dir: &Path) {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(WORK_PREFIX))
+            .and_then(|n| n.split_once('-'))
+            .is_some_and(|(pid, nanos)| digits(pid) && digits(nanos));
+        // `file_type` does not follow a link, and `remove_dir_all` does not either.
+        if ours && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// A private directory next to the binary, removed on every way out.
 struct WorkDir(PathBuf);
 
@@ -768,6 +787,7 @@ fn install(to: Option<Version>, check: Option<bool>) -> Result<(), Error> {
         };
     let keys = trusted_keys()?;
     let _lock = lock_dir(&place.dir)?;
+    remove_leftovers(&place.dir);
     let work = WorkDir::create(&place.dir)?;
     let tarball = work.0.join(&file);
     let sigfile = work.0.join(format!("{file}.minisig"));

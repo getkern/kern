@@ -481,3 +481,24 @@ fn a_full_disk_is_called_a_full_disk() {
         w.assert_bin_holds_only(false);
     }
 }
+
+/// An update ended by a power cut or a `kill -9` leaves its work directory, up to 12 MB. The next one
+/// removes it, and nothing else whose name only looks like it.
+#[test]
+fn the_next_update_removes_what_a_killed_one_left() {
+    let w = World::new("leftover");
+    let key = Signer::new(7);
+    let tarball = w.publish("kern 99.0.0");
+    w.put_signature(&key.sign(&tarball, &statement("99.0.0")));
+    let left = w.root.join("bin/.kern-self-update-4242-95677938");
+    std::fs::create_dir_all(left.join("unpacked")).expect("leftover");
+    std::fs::write(left.join("unpacked/kern"), "half").expect("leftover file");
+    let mine = w.root.join("bin/.kern-self-update-notes");
+    std::fs::create_dir(&mine).expect("a folder of the user's");
+    let out = w.self_update(&key, &[]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(!left.exists(), "the leftover is still there");
+    assert!(mine.is_dir(), "a folder that is not self-update's is gone");
+    std::fs::remove_dir(&mine).expect("remove the user's folder");
+    w.assert_bin_holds_only(true);
+}
