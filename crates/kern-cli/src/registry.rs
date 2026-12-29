@@ -3424,6 +3424,8 @@ pub fn claim_name_capped(name: &str, max: Option<usize>, image: &str) -> io::Res
         return Ok(StartOutcome::NameBusy);
     }
     let pid = std::process::id();
+    // `-`: it runs no image (`--rootfs`). An older kern's claim says nothing, and may run any.
+    let image = if image.is_empty() { "-" } else { image };
     fs::write(&path, claim_body(pid, image))?;
     Ok(StartOutcome::Claimed(NameClaim { path, owner: pid }))
 }
@@ -6193,6 +6195,10 @@ mod tests {
         let name = format!("clm-{}", std::process::id());
         let c1 = claim_name(&name).unwrap();
         assert!(c1.is_some(), "first claim must win");
+        // It runs no image and says so: a claim that says nothing is an older kern's, of any image.
+        let said = on_the_way(Path::new("/nonexistent"));
+        let mine = said.iter().find(|(n, _)| *n == name).unwrap();
+        assert_eq!(mine.1, ["-"]);
         // While held, a second start of the same name is refused.
         assert!(claim_name(&name).unwrap().is_none());
         drop(c1);
