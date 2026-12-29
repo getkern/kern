@@ -15,6 +15,8 @@ printf '#!/bin/sh\ncase "${1:-}" in -m) echo x86_64 ;; *) echo Linux ;; esac\n' 
 printf '#!/bin/sh\necho kern 0.51.0\n' > "$top/rel/kern"; chmod 755 "$top/rel/kern"
 tar -C "$top/rel" -czf "$top/rel/kern-x86_64-unknown-linux-musl.tar.gz" kern
 ( cd "$top/rel" && { sha256sum kern-*.gz 2>/dev/null || shasum -a 256 kern-*.gz; } > kern-x86_64-unknown-linux-musl.tar.gz.sha256 )
+mkdir "$top/other"; tar -C "$top/rel" --owner=1234 --group=1234 -czf "$top/other/kern-x86_64-unknown-linux-musl.tar.gz" kern 2>/dev/null &&
+  ( cd "$top/other" && sha256sum kern-*.gz > kern-x86_64-unknown-linux-musl.tar.gz.sha256 ) # GNU tar's words; only Linux reads it
 # A full disk, as coreutils' `install` meets it: the old name is removed, half of the new file is written.
 cat > "$top/full/install" <<'STUB'
 #!/bin/sh
@@ -48,6 +50,13 @@ if [ "$(id -u)" != 0 ]; then
   old; chmod 555 "$top/dir"; linux "" && red "a folder not writable: the install says it worked"; chmod 755 "$top/dir"
   [ "$("$top/dir/kern")" = "kern old" ] || red "a folder not writable: the old kern does not work any more"; only "a folder not writable"
   grep -q "^error: .*KERN_INSTALL_DIR" "$top/said" || { red "a folder not writable: no word on what to do"; tail -2 "$top/said"; }
+fi
+
+# Root in a container that knows no other user: the owner written in the release's archive does not exist there.
+if unshare -r true 2>/dev/null && [ "$(id -u)" != 0 ]; then
+  old; PATH="$top/linux:/usr/bin:/bin" KERN_VERSION=v0.51.0 KERN_RELEASE_URL="file://$top/other" KERN_INSTALL_DIR="$top/dir" \
+    unshare -r sh "$here/install.sh" > "$top/said" 2>&1 </dev/null || { red "root in a container: the install failed"; tail -3 "$top/said"; }
+  [ "$("$top/dir/kern")" = "kern 0.51.0" ] || red "root in a container: not updated"
 fi
 
 # --- a Mac: `kern compose up` is on in one terminal while kern is updated in another ---

@@ -1213,7 +1213,7 @@ if dl "${base}/${asset}.minisig" "${tmp}/${asset}.minisig" 2>/dev/null; then
     # binary reports.
     signed_ver="$(printf '%s\n' "$comment" | tr ' ' '\n' | sed -n 's/^version=//p')"
     if [ "$ver" = latest ]; then
-      tar -C "$tmp" -xzf "${tmp}/${asset}" kern
+      tar -C "$tmp" -xzof "${tmp}/${asset}" kern
       want_ver="$("${tmp}/kern" --version 2>/dev/null | awk '{print $2}')"
       want_ver="${want_ver#v}"
     else
@@ -1241,7 +1241,7 @@ else
 fi
 
 info "installing to ${bindir}"
-tar -C "$tmp" -xzf "${tmp}/${asset}"
+tar -C "$tmp" -xzof "${tmp}/${asset}"
 # THE NEW FILE TAKES THE OLD ONE'S NAME IN ONE STEP, once it is whole and answers. `install` straight onto `kern`
 # removes the old one first and writes the new one under its name: on a full disk that left half a file and no kern,
 # and a command given meanwhile failed (MEASURED: 37 in 20 updates).
