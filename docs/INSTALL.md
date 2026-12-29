@@ -69,6 +69,10 @@ kern runs in a small Linux VM, made the first time: about 200 MB to download, an
 minutes on Apple silicon. After that, `kern` works as on Linux:
 
 - **Files**: the VM sees your home folder, so `-v "$PWD:/w"` works. A folder outside it (`/tmp`, `/Volumes/...`) is refused.
+- **Logs and files that are replaced while open**: keep them in a volume, `-v logs:/dir`. In a folder of your Mac
+  (`-v ./dir:/dir`), when a file is replaced by another of the same name while a program has it open, and that program
+  then empties the file it holds (`: > /dev/stdout`), macOS's folder sharing empties the new file, and the program gets
+  "No such file or directory".
 - **The Mac from a container**: `host.kern.internal`.
 - **If the setup fails**, it says why and what to do; every step is in `~/.kern/install.log`.
 - **Kern Sandbox for Python** runs on the Mac itself and finds this `kern`. The Node package is for Linux only for now.
