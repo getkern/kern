@@ -71,6 +71,8 @@ boxes are kept.
   line of `kern compose up` counts the services that already exited.
 - **The help of `kern top` (`?`) opens at its first line and can be read to the end** with the arrows; only its last lines
   were shown. On some terminals the last character of a full line was missing.
+- **`kern history`**: WHEN is the start of a running container and the end of one that exited, not
+  the age of its last log line.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
 - **Windows: an update that could not finish erased the images, containers and volumes.** One download that failed was

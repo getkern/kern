@@ -14817,6 +14817,72 @@ fn history_tells_two_boxes_apart_when_their_names_share_a_long_prefix() {
     );
 }
 
+/// `kern history` WHEN is the start of a running container and the end of one that exited.
+///
+/// It was the age of the log's last line: a container that writes all the time read "0s ago" beside
+/// one started in the same second, and one that ended after a quiet minute read "1m ago" at once.
+#[test]
+fn history_tells_when_a_container_started_or_ended_and_not_when_it_last_wrote() {
+    let Some(bb) = static_busybox() else {
+        eprintln!("skip: no static busybox");
+        return;
+    };
+    let rootfs = build_rootfs(&bb, "histwhen");
+    let xdg = std::env::temp_dir().join(format!("kern-it-histwhen-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&xdg);
+    fs::create_dir_all(&xdg).expect("temp runtime dir");
+    let k = |args: &[&str]| {
+        kern()
+            .env("XDG_RUNTIME_DIR", &xdg)
+            .env("XDG_DATA_HOME", xdg.join("data"))
+            .args(args)
+            .output()
+            .expect("run kern")
+    };
+    let rootfs_s = rootfs.to_string_lossy().to_string();
+    let up = |name: &str, sh: &str| {
+        said(&k(&[
+            "box",
+            name,
+            "--rootfs",
+            &rootfs_s,
+            "-d",
+            "--",
+            "/bin/busybox",
+            "sh",
+            "-c",
+            sh,
+        ]))
+    };
+    let first = up(
+        "hw-writes",
+        "while :; do echo x; /bin/busybox sleep 0.2; done",
+    );
+    if host_cannot_build_a_box(&first) {
+        eprintln!("skip: this host cannot build a box: {first}");
+        let _ = fs::remove_dir_all(&xdg);
+        let _ = fs::remove_dir_all(&rootfs);
+        return;
+    }
+    up("hw-quiet", "echo x; /bin/busybox sleep 5");
+    let code = k(&["wait", "hw-quiet"]);
+    let text = String::from_utf8_lossy(&k(&["history", "-n", "10"]).stdout).to_string();
+    let _ = k(&["stop", "-t", "0", "hw-writes"]);
+    let _ = fs::remove_dir_all(&xdg);
+    let _ = fs::remove_dir_all(&rootfs);
+    assert!(code.status.success(), "the wait failed: {}", said(&code));
+    let age = |name: &str| -> u64 {
+        text.lines()
+            .find(|l| l.contains(name))
+            .and_then(|l| l.split_whitespace().nth(2))
+            .and_then(|w| w.strip_suffix('s'))
+            .and_then(|w| w.parse().ok())
+            .unwrap_or_else(|| panic!("no age in seconds for {name}: {text}"))
+    };
+    assert!(age("hw-writes") >= 4, "started 5 s ago: {text}");
+    assert!(age("hw-quiet") <= 3, "it has just ended: {text}");
+}
+
 /// `kern diff` on a box that wrote nothing must print nothing.
 ///
 /// THE UNIT TESTS BESIDE `strip_scaffolding` PIN A LIST, and a list drifts: the day someone adds a

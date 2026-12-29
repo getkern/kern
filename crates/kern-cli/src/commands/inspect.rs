@@ -2748,11 +2748,17 @@ pub fn diff(name: &str, json: bool) -> Result<(), Error> {
 }
 
 /// `kern history [-n N]` - the most recent boxes, reconstructed from their captured log files
-/// (`<name>-<pid>.log`): name, pid, when it last ran, and whether it's still running. A lightweight
+/// (`<name>-<pid>.log`): name, pid, when it started (running) or ended, and which of the two. A lightweight
 /// audit trail without a separate history store (prune/gc remove these, so it's "recent", not "all").
 pub fn history(count: usize) -> Result<(), Error> {
     registry::logs_dir().map_err(|e| Error::Sandbox(format!("logs dir: {e}")))?;
-    let mut rows: Vec<(String, Option<i32>, u64, bool)> = Vec::new(); // name, pid, mtime, alive
+    let mut rows: Vec<(String, Option<i32>, u64, bool)> = Vec::new(); // name, pid, when, alive
+                                                                      // A RUNNING box's time is its START, from the registry: its log's mtime is the age of its last
+                                                                      // line, so a box that writes every 2 s read "1s ago" beside one started in the same second.
+    let started: std::collections::HashMap<i32, u64> = registry::list()
+        .into_iter()
+        .map(|i| (i.pid, i.started))
+        .collect();
     for dir in registry::log_dirs() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -2777,7 +2783,12 @@ pub fn history(count: usize) -> Result<(), Error> {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs());
             let alive = kern_isolation::signal::alive(pid);
-            rows.push((name.to_string(), Some(pid), mtime, alive));
+            let when = started
+                .get(&pid)
+                .copied()
+                .filter(|_| alive)
+                .unwrap_or(mtime);
+            rows.push((name.to_string(), Some(pid), when, alive));
         }
     }
     // THE BOX HISTORY STORE TOO, because the logs are not a history: `run --rm` and `compose down`
@@ -2799,7 +2810,11 @@ pub fn history(count: usize) -> Result<(), Error> {
             !matched[i] && !alive && *n == e.name && *t <= ended + 5
         });
         match twin {
-            Some(i) => matched[i] = true,
+            Some(i) => {
+                matched[i] = true;
+                // The end, not the last line it wrote.
+                rows[i].2 = ended;
+            }
             None => rows.push((e.name, None, ended, false)),
         }
     }
@@ -2824,7 +2839,7 @@ pub fn history(count: usize) -> Result<(), Error> {
         d = p.d,
         z = p.z
     );
-    for (name, pid, mtime, alive) in &rows {
+    for (name, pid, when, alive) in &rows {
         let status = if *alive {
             format!("{}running{}", p.g, p.z)
         } else {
@@ -2834,7 +2849,7 @@ pub fn history(count: usize) -> Result<(), Error> {
             "{b}{c}{:<nw$}{z} {:>8} {:>12}  {status}",
             truncate(name, nw),
             pid.map_or_else(|| "-".to_string(), |p| p.to_string()),
-            fmt_age(now.saturating_sub(*mtime)),
+            fmt_age(now.saturating_sub(*when)),
             b = p.b,
             c = p.c,
             z = p.z
