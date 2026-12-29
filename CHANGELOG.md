@@ -37,6 +37,8 @@ boxes are kept.
 - **`ADD` opens an archive.** `ADD app.tar.gz /app/` copied the closed file, and the build did not say so. It now unpacks a
   tar of the build context, plain or compressed with gzip, bzip2, xz or zstd, as Docker does. If a build of yours unpacks
   the file itself in a later `RUN`, use `COPY`, or `ADD --unpack=false`.
+- **A tag built again without layers is whole.** With `KERN_BUILD_FLAT=1`, or on a system that has no layers for a normal
+  user, building a tag again failed when its image had a private directory of another user, and the old image lost files.
 - **`kern stop` ends the program in two cases where it kept running**: a `--restart` box started as root, and a program
   with an AppArmor profile on the computer, such as MySQL on Ubuntu 24.04. `--timeout` and Ctrl-C had the same problem
   with those profiles. A box that does not end stays in `kern ps`, and kern says so.

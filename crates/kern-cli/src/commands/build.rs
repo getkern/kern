@@ -1233,6 +1233,31 @@ fn build_multi_stage(
     Ok(())
 }
 
+/// Put the image made at `new` where the tag's is, `at`, and then take the old one away.
+///
+/// THE OLD ONE IS MOVED FIRST AND REMOVED LAST. It was removed first, with what the builder may remove: an image with a
+/// directory of another user in it (`RUN chown -R 1000 /x && chmod 700 /x`) lost its other files, the new one found its place
+/// taken, and the tag was left half an image. `.old-<pid>` is the name [`super::imagecache::sweep_retired_images`] looks for.
+fn put_in_place(new: &std::path::Path, at: &std::path::Path) -> std::io::Result<()> {
+    let mut aside = at.as_os_str().to_owned();
+    aside.push(format!(".old-{}", std::process::id()));
+    let aside = std::path::PathBuf::from(aside);
+    let _ = force_remove_dir_all(&aside);
+    let had = match std::fs::rename(at, &aside) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    if let Err(e) = std::fs::rename(new, at) {
+        if had {
+            let _ = std::fs::rename(&aside, at);
+        }
+        return Err(e);
+    }
+    let _ = force_remove_dir_all(&aside);
+    Ok(())
+}
+
 /// Squash `tag`'s overlay chain into a flat rootfs that the tag OWNS, so nothing it references can be
 /// deleted out from under it.
 ///
@@ -1311,12 +1336,11 @@ fn materialize_final_image(tag: &str) -> Result<(), Error> {
     // Commit in the SAME order the flat build finalises in: put the new form in place first, then
     // drop the layered form, so a failed rename never leaves the tag with neither.
     let flat = cache.join(&safe);
-    let _ = std::fs::remove_dir_all(&flat);
-    std::fs::rename(&tmp, &flat).map_err(|e| {
+    put_in_place(&tmp, &flat).map_err(|e| {
         let _ = std::fs::remove_dir_all(&tmp);
         Error::Sandbox(format!("materialize '{tag}': finalize: {e}"))
     })?;
-    let _ = std::fs::remove_dir_all(cache.join(format!("{safe}.diff")));
+    let _ = force_remove_dir_all(&cache.join(format!("{safe}.diff")));
     let _ = std::fs::remove_file(cache.join(format!("{safe}.base")));
     let _ = std::fs::remove_file(cache.join(format!("{safe}.layers")));
     write_image_config(&cache.join(format!("{safe}.image")), &config)
@@ -1887,11 +1911,10 @@ fn build_run(
     let safe = sanitize_ref(tag);
     // Flat fallback (build_run is only reached when NOT layered - layered returns early above).
     let flat = cache.join(&safe);
-    let _ = std::fs::remove_dir_all(&flat);
-    std::fs::rename(&write_dir, &flat)
+    put_in_place(&write_dir, &flat)
         .map_err(|e| Error::Sandbox(format!("finalize image '{tag}': {e}")))?;
     // Drop any stale LAYERED form of this tag (single-diff or multi-layer).
-    let _ = std::fs::remove_dir_all(cache.join(format!("{safe}.diff")));
+    let _ = force_remove_dir_all(&cache.join(format!("{safe}.diff")));
     let _ = std::fs::remove_file(cache.join(format!("{safe}.base")));
     let _ = std::fs::remove_file(cache.join(format!("{safe}.layers")));
     write_image_config(&cache.join(format!("{safe}.image")), &config)
@@ -2390,8 +2413,8 @@ fn build_layered_cached(
         manifest.push_str(k);
         manifest.push('\n');
     }
-    let _ = std::fs::remove_dir_all(cache.join(&safe));
-    let _ = std::fs::remove_dir_all(cache.join(format!("{safe}.diff")));
+    let _ = force_remove_dir_all(&cache.join(&safe));
+    let _ = force_remove_dir_all(&cache.join(format!("{safe}.diff")));
     let _ = std::fs::remove_file(cache.join(format!("{safe}.base")));
     std::fs::write(cache.join(format!("{safe}.layers")), manifest)
         .map_err(|e| Error::Sandbox(format!("finalize image '{tag}': {e}")))?;
