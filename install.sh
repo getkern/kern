@@ -625,8 +625,10 @@ if [ "${1:-}" = self-update ] && [ "${2:-}" != --check ]; then
     esac
   done
   if [ "$shimdir" = "$HOME/.kern/brew" ]; then
-    [ -z "$to" ] || { echo "kern: Homebrew installs the tap's release: brew upgrade getkern/tap/kern" >&2; exit 2; }
+    [ -z "$to" ] || { echo "kern: Homebrew installs the tap's release: brew update && brew upgrade getkern/tap/kern" >&2; exit 2; }
     PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+    # The tap's new formula is read at `brew update`, which `upgrade` alone skips when one ran a few minutes ago.
+    brew update || true
     brew upgrade getkern/tap/kern || exit $?
     exec "$(brew --prefix)/bin/kern" version
   fi

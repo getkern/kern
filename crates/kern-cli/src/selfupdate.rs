@@ -261,7 +261,9 @@ fn owned_elsewhere(owner: &Owner, exe: &Path) -> Option<String> {
         Owner::Pip => "pip installed it: run `pip install -U kern-sandbox`",
         Owner::Npm => "npm installed it: run `npm install kern-sandbox@latest`",
         Owner::Cargo => "cargo installed it: run `cargo install getkern --force`",
-        Owner::Homebrew => "Homebrew installed it: run `brew upgrade kern`",
+        Owner::Homebrew => {
+            "Homebrew installed it: run `brew update && brew upgrade getkern/tap/kern`"
+        }
         Owner::Nix => "it is in the Nix store: update it through Nix",
         Owner::System => {
             "it is in a directory a package manager owns (the kern .deb or .rpm installs there): \
@@ -1023,6 +1025,19 @@ mod tests {
             }
         }
         Some(out)
+    }
+
+    /// The command a Homebrew user is told must be one that works. MEASURED: `brew upgrade kern` answers
+    /// "Treating kern as a cask" (homebrew/cask has a synthesiser of that name) and upgrades nothing; and
+    /// the tap's new formula is not seen before `brew update`.
+    #[test]
+    fn a_homebrew_kern_names_the_tap_and_updates_it_first() {
+        let exe = Path::new("/home/linuxbrew/.linuxbrew/Cellar/kern/0.64.0/bin/kern");
+        let said = owned_elsewhere(&owner_of(exe), exe).unwrap_or_default();
+        assert!(
+            said.contains("`brew update && brew upgrade getkern/tap/kern`"),
+            "{said}"
+        );
     }
 
     #[test]

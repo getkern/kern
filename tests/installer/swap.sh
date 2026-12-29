@@ -87,5 +87,16 @@ mac "$top/next.sh"; grep -q "another release" "$k" || red "the Mac's kern is not
 rm -f "$GO"; wait "$up"; rc=$?
 { [ "$rc" = 7 ] && [ "$(cat "$top/up")" = up-ended ]; } || { red "the command that was on: exit $rc, not 7, and it says:"; head -5 "$top/up"; }
 [ "$(ls -A "$HOME/.local/bin")" = kern ] || red "left beside the Mac's kern: $(ls -A "$HOME/.local/bin" | tr '\n' ' ')"
+
+# `kern self-update` of Homebrew's kern on a Mac asks for the tap's new formula first. (A real brew would answer for the
+# stand-in, so only where there is none.)
+if [ ! -e /opt/homebrew/bin/brew ] && [ ! -e /usr/local/bin/brew ]; then
+  printf '#!/bin/sh\necho "$*" >> "%s/brewed"\n[ "$1" = --prefix ] && echo "%s/prefix"\n[ "$1" != update ]\n' "$top" "$top" > "$top/mac/brew"
+  mkdir -p "$top/prefix/bin"; printf '#!/bin/sh\necho "kern $1"\n' > "$top/prefix/bin/kern"; chmod 755 "$top/mac/brew" "$top/prefix/bin/kern"
+  export KERN_INSTALL_DIR="$HOME/.kern/brew"; mac "$here/install.sh"; unset KERN_INSTALL_DIR
+  # Its `brew update` fails, as one does for somebody else's tap that is gone: the upgrade is tried all the same.
+  PATH="$top/mac:/usr/bin:/bin" sh "$HOME/.kern/brew/kern" self-update > "$top/said" 2>&1 </dev/null || red "Homebrew's kern: self-update failed"
+  [ "$(tr '\n' ';' < "$top/brewed")" = "update;upgrade getkern/tap/kern;--prefix;" ] || red "Homebrew's kern: it asked brew for: $(tr '\n' ';' < "$top/brewed")"
+fi
 [ "$bad" = 0 ] && echo "ok"
 echo "removing $top"; rm -rf "${top:?}"; exit "$bad"

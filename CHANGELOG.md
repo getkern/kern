@@ -95,6 +95,8 @@ boxes are kept.
   Linux, Mac and Windows.
 - `kern self-update` on a full disk says so, instead of blaming the network, and removes what an update cut short by a
   power failure left behind.
+- **`kern self-update` of a `kern` that Homebrew installed** named `brew upgrade kern`, which upgrades nothing: Homebrew has
+  another program of that name. It names `brew update && brew upgrade getkern/tap/kern`.
 - Mac: a command that was running during an update, such as `kern compose up`, could run again when it ended.
 - When a `--restart` box does not come up, kern removes what it left, or names it with the command that ends it.
 - Mac: a date set on a file right after it is written stays.
