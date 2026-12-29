@@ -540,54 +540,53 @@ Fix that, then re-run this installer.
 # The version resolved once at the top (see $script:TargetVersion), never asked again.
 function Get-TargetVersion { return $script:TargetVersion }
 
-# Upgrade the kern binary INSIDE the existing distro WITHOUT re-importing it - so the image cache and
-# boxes (which live in the distro's own filesystem) survive an update. The pre-baked distro is Alpine
-# x86_64, so the standalone static-musl binary runs in it verbatim. Returns $true only when the swap is
-# done AND verified; on ANY failure it returns $false and the caller falls back to a full re-import.
+# Upgrade the kern binary INSIDE the existing distro, which keeps its images, containers and volumes: they
+# live in the distro's own filesystem. The distro is Alpine x86_64, so the standalone static-musl binary runs
+# in it verbatim. Returns $true only when the swap is done AND verified; else $false, the old kern still in
+# place and the reason in $script:SwapWhy.
 function Update-DistroBinary($want) {
     $tgz    = Join-Path $env:TEMP 'kern-bin.tar.gz'
     $binDir = Join-Path $env:TEMP 'kern-bin'
+    $script:SwapWhy = 'the new one could not be put in place'
     try {
-        # NON-FATAL download + sha256 verify (mirrors Fetch, but returns $false instead of Die-ing - a
-        # failed in-place update must FALL BACK to a full re-import, never kill the installer).
+        # The checks of Fetch, with the reason given back: Import-Distro says it with what was kept.
         $local = Resolve-Local 'KERN_BIN_LOCAL' 'kern-x86_64-unknown-linux-musl.tar.gz'
         if ($local) {
             Copy-Item $local $tgz -Force
             Note-Check 'the kern in the distro' 'NOT verified (local file)'
         } else {
-            try { Invoke-WebRequest -Uri $BinUrl -OutFile $tgz -UseBasicParsing } catch { return $false }
+            try { Invoke-WebRequest -Uri $BinUrl -OutFile $tgz -UseBasicParsing } catch { $script:SwapWhy = "the download did not finish ($($_.Exception.Message))"; return $false }
             if ($env:KERN_SKIP_VERIFY -ne '1') {
                 $want256 = Get-EmbeddedSha $BinUrl
                 $embedded = [bool]$want256
                 if (-not $want256) {
-                    try { Invoke-WebRequest -Uri "$BinUrl.sha256" -OutFile "$tgz.sha256" -UseBasicParsing } catch { return $false }
+                    try { Invoke-WebRequest -Uri "$BinUrl.sha256" -OutFile "$tgz.sha256" -UseBasicParsing } catch { $script:SwapWhy = "the download of its checksum did not finish ($($_.Exception.Message))"; return $false }
                     $want256 = ((Get-Content "$tgz.sha256" -Raw) -split '\s+')[0].ToLower()
                     Remove-Item "$tgz.sha256" -ErrorAction SilentlyContinue
                 }
                 $got256  = (Get-FileHash $tgz -Algorithm SHA256).Hash.ToLower()
-                if ($want256 -ne $got256) { return $false }
+                if ($want256 -ne $got256) { $script:SwapWhy = "the download is not the published file (checksum MISMATCH: expected $want256, got $got256)"; return $false }
                 # The signature, by the one check every download uses: any doubt (missing in a release that
-                # signs, refused, unchecked from a mirror) falls back to the full re-import, which checks
-                # the rootfs and stops there if it must.
+                # signs, refused, unchecked from a mirror) and the kern that is there stays.
                 $r = Get-ReleaseSignature $tgz $BinUrl 'x86_64-unknown-linux-musl'
                 switch ($r.State) {
                     'verified' { Note-Check 'the kern in the distro' "sha256 ok; signature verified by $($r.By) ($($r.Version))" }
                     'none' {
-                        if ($script:SignedEra) { return $false }
+                        if ($script:SignedEra) { $script:SwapWhy = 'its signature could not be downloaded, and every release is signed'; return $false }
                         Note-Check 'the kern in the distro' 'sha256 ok; signature: none (this release predates them)'
                     }
                     'unchecked' {
-                        if ($env:KERN_RELEASE_URL -and -not $embedded) { return $false }
+                        if ($env:KERN_RELEASE_URL -and -not $embedded) { $script:SwapWhy = "it came from the mirror $RelBase and its signature could not be checked ($($r.Why))"; return $false }
                         Note-Check 'the kern in the distro' "sha256 ok; signature NOT verified ($($r.Why)): trusting HTTPS from github.com"
                     }
-                    default { return $false }
+                    default { $script:SwapWhy = "$($r.Why)"; return $false }
                 }
             }
         }
         Remove-Item -Recurse -Force $binDir -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force -Path $binDir | Out-Null
         tar.exe -xzf $tgz -C $binDir
-        if ($LASTEXITCODE -ne 0) { return $false }
+        if ($LASTEXITCODE -ne 0) { $script:SwapWhy = "the download could not be unpacked in $binDir (is the disk full?)"; return $false }
         $winBin = Join-Path $binDir 'kern'
         if (-not (Test-Path $winBin)) { return $false }
         # Where does kern live inside the distro? (fall back to the conventional path if PATH lookup fails)
@@ -595,65 +594,73 @@ function Update-DistroBinary($want) {
         if (-not $dest) { $dest = '/usr/local/bin/kern' }
         # The distro's view of the downloaded Windows file, then an atomic in-place swap (keeps the cache).
         # NB: pass the path with FORWARD slashes - `wsl -- wslpath` eats backslashes in a Windows path
-        # ("C:\a\b" -> "C:ab"), so a backslashed path returns empty and would wrongly force a re-import.
+        # ("C:\a\b" -> "C:ab"), so a backslashed path returns empty.
         $src = (wsl.exe -d $DistroName -- wslpath -u "$($winBin -replace '\\','/')" 2>$null | Out-String).Trim()
-        if (-not $src) { return $false }
-        wsl.exe -d $DistroName -u root -- sh -c "cp '$src' '$dest.new' && chmod 0755 '$dest.new' && KERN_WSL_AS_ROOT=1 '$dest.new' --version && mv -f '$dest.new' '$dest' || { rm -f '$dest.new'; exit 1; }" *> $null
-        if ($LASTEXITCODE -ne 0) { return $false }
-        # Verify the swap actually took (else fall back to a clean re-import).
+        if (-not $src) { $script:SwapWhy = "the '$DistroName' distro did not answer"; return $false }
+        # `exec 2>&1` in the distro: cp's words come back as they are, and not as PowerShell's error record.
+        $said = (wsl.exe -d $DistroName -u root -- sh -c "exec 2>&1; cp '$src' '$dest.new' && chmod 0755 '$dest.new' && KERN_WSL_AS_ROOT=1 '$dest.new' --version >/dev/null && mv -f '$dest.new' '$dest' || { rm -f '$dest.new'; exit 1; }" 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) { $script:SwapWhy = "the new one could not be written in the distro, or does not run there ($said)"; return $false }
+        # Verify the swap actually took.
         $now = ([regex]'\d+\.\d+\.\d+').Match(((wsl.exe -d $DistroName --exec kern --version 2>$null) | Out-String)).Value
+        if ($now -ne $want) { $script:SwapWhy = "it was put in $dest and the distro's kern answers '$now'" }
         return ($now -eq $want)
-    } catch { return $false }
+    } catch { $script:SwapWhy = $_.Exception.Message; return $false }
     finally {
         Remove-Item -Recurse -Force $binDir -ErrorAction SilentlyContinue
         Remove-Item -Force $tgz -ErrorAction SilentlyContinue
     }
 }
 
+# Is there a distro of this name? Asked of wsl.exe AND of the registry, where WSL keeps its list: a wsl.exe
+# that did not answer read as "there is none", and an import that then failed took the user's away.
+function Test-DistroRegistered {
+    $names = ((wsl.exe -l -q 2>$null) -replace "`0", '') -split "`r?`n" | ForEach-Object { $_.Trim() }
+    if ($names -contains $DistroName) { return $true }
+    $reg = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.GetValue('DistributionName') }
+    return (@($reg) -contains $DistroName)
+}
+
+# A DISTRO THAT EXISTS IS NEVER UNREGISTERED HERE, whatever fails: it holds the images, containers and volumes.
+# One download that did not finish used to be enough to import it again, empty (MEASURED on Windows 10).
 function Import-Distro {
-    $existing = ((wsl.exe -l -q) -replace "`0","") -split "`r?`n" | ForEach-Object { $_.Trim() }
-    if ($existing -contains $DistroName) {
+    $erase = "wsl --unregister $DistroName"
+    if (Test-DistroRegistered) {
         # Present -- but is it HEALTHY? A previous half-import can register a distro that won't run;
         # skipping silently would end in 'done' + every kern command failing.
         wsl.exe -d $DistroName --exec /bin/true *> $null
         if ($LASTEXITCODE -ne 0) {
-            Die "distro '$DistroName' exists but won't start (a previous import may have failed). Run 'wsl --unregister $DistroName', then re-run this installer."
+            Die "the distro '$DistroName' is there and does not start. Nothing was changed. Restart Windows, then run this installer again. If it still does not start, '$erase' removes it, and ERASES the images, containers and volumes in it; the installer then makes a new one."
         }
         # Healthy -- but is it CURRENT? Re-running the installer must UPGRADE, not silently keep an old
-        # kern. Compare the distro's kern version to the target; re-import only when they differ.
+        # kern; a kern that does not answer is replaced too.
         $have = ([regex]'\d+\.\d+\.\d+').Match(((wsl.exe -d $DistroName --exec kern --version 2>$null) | Out-String)).Value
         $want = Get-TargetVersion
-        if (-not ($have -and $want -and $have -ne $want)) {
+        if (-not $want -or $have -eq $want) {
             Info "distro '$DistroName' already present and up to date$(if ($have) { " (kern $have)" }) -- skipping import."
             return
         }
-        Info "kern distro is $have -> upgrading to $want..."
-        # Preferred: swap ONLY the binary in place, so the image cache and boxes (which live inside the
-        # distro's filesystem) survive the update. Full re-import - which WIPES them - is the fallback.
+        $was = if ($have) { "kern $have" } else { 'the kern that was there' }
+        Info "kern distro is $(if ($have) { $have } else { 'without a kern that answers' }) -> upgrading to $want..."
         if (Update-DistroBinary $want) {
             Info "kern updated to $want in place -- image cache and boxes preserved."
             return
         }
-        Warn "in-place update unavailable -- re-importing the distro. Cached images and boxes will be RESET (re-pulled on next use). To keep them, cancel now and run 'wsl --export kern <file.tar>' first."
-        # FETCHED AND CHECKED WHILE THE OLD DISTRO IS STILL THERE: its kern is the one that checks the
-        # new rootfs, and after the unregister there is nothing left to run it in.
-        $tar = Join-Path $env:TEMP 'kern-wsl-rootfs.tar.gz'
-        Fetch $RootfsUrl $tar 'KERN_ROOTFS_LOCAL' 'kern-wsl-rootfs.tar.gz' 'the kern WSL distro' 'x86_64-wsl-rootfs'
-        $script:RootfsFetched = $true
-        wsl.exe --unregister $DistroName *> $null
-        Remove-Item -Recurse -Force $DistroDir -ErrorAction SilentlyContinue
+        Die "kern $want was not installed: $($script:SwapWhy). Nothing was lost: $was, your images, containers and volumes are as they were. Run the same command again."
+    }
+    # A disk with no distro of this name to it may still be somebody's data: not this run's to delete.
+    if (Test-Path (Join-Path $DistroDir 'ext4.vhdx')) {
+        Die "$DistroDir holds the disk of a WSL distro that is not registered. Nothing was changed. Move that folder elsewhere to keep it, or delete it, which ERASES the images, containers and volumes in it; then run this installer again."
     }
     $tar = Join-Path $env:TEMP 'kern-wsl-rootfs.tar.gz'
     try {
-        if (-not $script:RootfsFetched) {
-            Fetch $RootfsUrl $tar 'KERN_ROOTFS_LOCAL' 'kern-wsl-rootfs.tar.gz' 'the kern WSL distro' 'x86_64-wsl-rootfs'
-        }
+        Fetch $RootfsUrl $tar 'KERN_ROOTFS_LOCAL' 'kern-wsl-rootfs.tar.gz' 'the kern WSL distro' 'x86_64-wsl-rootfs'
         New-Item -ItemType Directory -Force -Path $DistroDir | Out-Null
         Info "importing the kern distro (wsl --import $DistroName)..."
         wsl.exe --import $DistroName $DistroDir $tar --version 2
         if ($LASTEXITCODE -ne 0) {
-            # Never leave PARTIAL state: a half-registered distro / stray vhdx makes every re-run
-            # skip-and-break or fail differently. Roll back to zero so re-running just works.
+            # THIS RUN'S OWN HALF IMPORT, and nothing else (none was there, checked above): a half-registered
+            # distro or a stray disk makes every later run skip-and-break or fail differently.
             wsl.exe --unregister $DistroName *> $null
             Remove-Item -Recurse -Force $DistroDir -ErrorAction SilentlyContinue
             Die "wsl --import failed. State rolled back -- check 'wsl --status', free disk space, and re-run."

@@ -50,6 +50,9 @@ jobs:
       - name: kern.exe is replaced only by one that is whole and answers
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-ps1-swap.ps1
+      - name: a WSL distro that was there is never removed, whatever fails
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-ps1-distro.ps1
       - name: a stamped install.ps1 parses and carries its digests
         shell: powershell
         run: |
