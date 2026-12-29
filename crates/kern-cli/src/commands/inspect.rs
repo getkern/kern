@@ -1251,8 +1251,10 @@ fn kept_matches(k: &crate::keepbox::KeptBox, filters: &[(String, String)]) -> bo
 /// `kern stats [--json]` - current memory + cumulative CPU time per running box (from cgroup).
 pub fn stats(json: bool, names: &[String]) -> Result<(), Error> {
     let mut boxes = registry::list();
-    // `stats <name>...` filters to the named boxes; a requested name that isn't running is reported
-    // (not silently dropped - that would look like a box with no stats).
+    // `stats <name>...` filters to the named boxes; a requested name that isn't running fails the
+    // command, as in Docker, after the rows of the others: a script read 0 for a container that was
+    // not there.
+    let mut missing: Vec<&str> = Vec::new();
     if !names.is_empty() {
         // name-or-PID (NAME wins globally - an all-digit box name is never shadowed by a coincidental pid).
         let live: Vec<String> = boxes.iter().map(|b| b.name.clone()).collect();
@@ -1261,10 +1263,21 @@ pub fn stats(json: bool, names: &[String]) -> Result<(), Error> {
         };
         for want in names {
             if !boxes.iter().any(|b| hit(b, want)) {
-                eprintln!("kern: no running box '{want}'");
+                missing.push(want);
             }
         }
         boxes.retain(|b| names.iter().any(|n| hit(b, n)));
+    }
+    let answer = if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::NotRunning(format!(
+            "no running container named '{}'",
+            missing.join("', '")
+        )))
+    };
+    if boxes.is_empty() && !json && answer.is_err() {
+        return answer;
     }
     if json {
         // `null` (not 0) when the box has no dedicated cgroup to read - "unknown", not "zero".
@@ -1323,7 +1336,7 @@ pub fn stats(json: bool, names: &[String]) -> Result<(), Error> {
             println!("{name} {:>8} {:>9} {:>9}", b.pid, mem, cpu);
         }
     }
-    Ok(())
+    answer
 }
 
 /// `kern inspect <name> [--json]` - full detail for one running box: its identity (pid, pid1,

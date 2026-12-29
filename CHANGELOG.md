@@ -116,6 +116,7 @@ Three things to know:
   `--no-trunc` get them all. Its section titles, and the empty `kern history`, say "container".
 - **`kern top`: a key could act on another container** than the selected one, when one started or ended: the cursor was a
   position. It now stays on its container, image, build or volume; when that one is gone, the next action key does nothing.
+- **`kern stats NAME`** of a container that is not running is an error, as with Docker: it answered 0.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
 - **Windows: an update that could not finish erased the images, containers and volumes.** One download that failed was

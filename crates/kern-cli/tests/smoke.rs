@@ -199,6 +199,9 @@ fn lifecycle_verbs_reject_bad_input() {
     // "no such running box" resolution errors.
     let ghost = "kern-smoke-no-such-box-zzz";
     fails(&["rename", ghost, "newname"]);
+    // It said the name was not running and answered 0; `[]` stays on stdout for a JSON reader.
+    fails_naming(&["stats", ghost], "no running container named");
+    fails_naming(&["stats", "--json", ghost], "no running container named");
     // The four verbs a new user needs were in `kern --help` and not in this list.
     fails_naming(&["sandbox", "bogus"], "sandbox run ");
     fails_naming(&["sandbox", "bogus"], "sandbox create <name>");
