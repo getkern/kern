@@ -10,8 +10,16 @@ results and [Compose](docs/DOCKER-COMPAT.md#what-is-frozen) keys.
 
 [Release and downloads](https://github.com/getkern/kern/releases/tag/v0.64.0)
 
-Idle memory given back, a stop that always ends the program, and NVIDIA's new device files. Your volumes, images and
-boxes are kept.
+**This release includes security and data-safety fixes. Please update.** Your volumes, images and containers are kept.
+
+Three things to know:
+
+- **`kern stop` waits as Docker does.** A program that does not hear the stop gets its 10 seconds before it is ended:
+  `tail -f /dev/null`, or a script in a loop. To wait less: `kern stop -t 1`.
+- **`ADD` opens archives**, as Docker does. To keep one closed, use `COPY`, or `ADD --unpack=false`.
+- **Build again the images you made with a `.dockerignore` or with more than one stage.** Files could be missing, or be in
+  the image though `.dockerignore` leaves them out. Check that none holds a `.env`: `kern run --rm IMAGE find / -name .env`.
+  If one does and you gave the image to others, change the passwords and keys in it.
 
 ### Better
 
