@@ -83,6 +83,13 @@ CASES |= {
                    "ARG V=later\nRUN printenv V >/o/c\nRUN [\"sh\", \"-c\", \"echo $V >/o/d\"]\n" + FROM + "RUN mkdir /o && echo \"[$V]\" >/o/e\n", None, ["/o/e"], []),
     "arg-in-run-of-one": ("", FROM + "ARG V=vv\nARG W\nENV E=ee\nARG E=lost\nRUN mkdir /o && echo \"[$V] $(printenv V) $(sh -c 'echo $V') [$W] $E [$TARGETARCH]\" >/o/a\nRUN echo '$V' \"\\$V\" >/o/b\n"
                           "ARG V=later\nRUN printenv V >/o/c\nRUN [\"sh\", \"-c\", \"echo $V >/o/d\"]\n", None, ["/o/a", "/o/b", "/o/c", "/o/d"], []),
+    "pattern-of-nothing": ("*.md", FROM + "COPY app yarn.lock* conf/*.md /o/\nCOPY gone* x /o/two/\n", None, ["/o/app", "/o/two/x"], []),
+    "pattern-of-stage": ("", OWNED + FROM + "COPY --from=o /h/[f-s] /o/a/\nCOPY --from=o /h/i* /o/b/\nCOPY --from=o /h/gone* /h/?? /h/f /o/c/\nCOPY --from=o --parents /h/*/x /o/d/\n"
+                         f"COPY --from={I} /etc/pass* /etc/gr?up /o/e/\n", None, ["/o/a/f", "/o/b/x", "/o/c/f", "/o/d/h/in/x", "/o/e/passwd"], []),
+    "pattern-of-layers": ("", f"FROM {I} AS o\nRUN mkdir -p /h/d && touch /h/a.t /h/b.t /h/d/c.t && ln -s /etc /h/e\nRUN rm /h/b.t && rm -r /h/d && mkdir /h/d && touch /h/d/n.t\n" + FROM
+                          + "COPY --from=o /h/*.t /o/\nCOPY --from=o /h/d/* /o/d/\nCOPY --from=o /h/e/pass* /o/e/\nCOPY --from=o /h/e/group /o/g\n", None, ["/o/a.t", "/o/d/n.t", "/o/g"], ["/o/b.t", "/o/d/c.t"]),
+    "same-name-of-stage": ("", OWNED + FROM + "RUN mkdir /o\nCOPY --from=o /h/f /h/in/x /h/in /o/\n", None, ["/o/f", "/o/x"], []),
+    "nothing-stage-glob": ("", MADE + FROM + "COPY --from=made /w/gone* /o/\n", "gone", [], []),
     "nothing-named": ("", FROM + "COPY gone /o/\n", "gone", [], []),
     "nothing-glob": ("", FROM + "COPY gone* /o/\n", "gone", [], []),
     "nothing-ignored": (".env", FROM + "COPY .env /o/\n", ".env", [], []),
@@ -92,7 +99,7 @@ CASES |= {
     "nothing-add": ("", FROM + "ADD gone.tar /o/\n", "gone", [], []),
 }
 # Where docker does another thing, and why kern does not follow. Printed, not hidden.
-UNLIKE = {n: "docker makes the image without the files; kern stops, and names the pattern" for n in ("nothing-glob", "nothing-ignored-glob")}
+UNLIKE = {n: "docker makes the image without the files; kern stops, and names the pattern" for n in ("nothing-glob", "nothing-ignored-glob", "nothing-stage-glob")}
 LOOK = "cd /o && find . | sort | while read -r f; do if [ -L \"$f\" ]; then echo \"/o${f#.} link $(readlink \"$f\") $(stat -c %u:%g \"$f\")\"; elif [ -d \"$f\" ]; then " \
        "echo \"/o${f#.} dir $(stat -c '%a %u:%g' \"$f\")\"; else echo \"/o${f#.} file $(stat -c '%a %u:%g' \"$f\") $(md5sum <\"$f\" | cut -c1-32)\"; fi; done"
 

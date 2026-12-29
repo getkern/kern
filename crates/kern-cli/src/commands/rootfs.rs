@@ -404,6 +404,8 @@ pub(crate) enum Extract<'a> {
     /// The CONTENTS of one directory, without the directory: seeding a named volume mounted at that
     /// path, where the volume IS the directory.
     Contents(&'a str),
+    /// No file: the names that match a pattern, `**` any depth if the second is true. See [`names_in_image`].
+    Names(&'a str, bool),
 }
 
 impl<'a> Extract<'a> {
@@ -411,7 +413,7 @@ impl<'a> Extract<'a> {
     fn path(self) -> Option<&'a str> {
         match self {
             Extract::Whole => None,
-            Extract::Entry(p) | Extract::Contents(p) => Some(p),
+            Extract::Entry(p) | Extract::Contents(p) | Extract::Names(p, _) => Some(p),
         }
     }
 }
@@ -764,6 +766,7 @@ pub(crate) fn merged_view_child(
                 own_like_source_dir(root_fd, rel, out_fd);
                 code
             }
+            Extract::Names(p, deep) => names_confined(root_fd, p, deep, out_fd),
         };
         libc::_exit(code);
     }
@@ -1808,45 +1811,63 @@ pub(crate) fn glob_match_component(pat: &[u8], name: &[u8]) -> bool {
 /// is taken literally. Sorted; empty if nothing matched.
 /// `deep`, for `--parents`: `**` is any number of directories, none included.
 pub(crate) fn glob_expand_ctx(ctx: &std::path::Path, pattern: &str, deep: bool) -> Vec<String> {
-    let comps: Vec<&str> = pattern
-        .trim_start_matches("./")
-        .split('/')
-        .filter(|c| !c.is_empty())
-        .collect();
+    let meta = |p: &str| ctx.join(p).symlink_metadata();
+    glob_expand(
+        pattern,
+        deep,
+        &mut |base| {
+            std::fs::read_dir(ctx.join(base))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        },
+        &|p| meta(p).is_ok(),
+        &|p| meta(p).is_ok_and(|m| m.is_dir()),
+    )
+}
+
+/// The paths `pattern` matches in the tree that `list` (the names in a directory), `there` and `is_dir` (no link followed)
+/// tell of, sorted. `deep`: a `**` is any number of directories.
+fn glob_expand(
+    pattern: &str,
+    deep: bool,
+    list: &mut dyn FnMut(&str) -> Vec<String>,
+    there: &dyn Fn(&str) -> bool,
+    is_dir: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    let under = |base: &str, name: &str| match base {
+        "" => name.to_string(),
+        _ => format!("{base}/{name}"),
+    };
     let mut cur = vec![String::new()];
-    for comp in comps {
+    let mut matched = false;
+    for comp in pattern.split('/').filter(|c| !c.is_empty() && *c != ".") {
         let mut next = Vec::new();
+        // A link the pattern names is gone through; one it only matched is not, as docker does.
+        if matched {
+            cur.retain(|p| is_dir(p));
+        }
+        matched |= has_glob_meta(comp);
         for base in &cur {
-            let base_dir = if base.is_empty() {
-                ctx.to_path_buf()
-            } else {
-                ctx.join(base)
-            };
             if deep && comp == "**" {
-                directories_under(ctx, base.clone(), &mut next);
+                // `base` and every directory under it.
+                let mut left = vec![base.clone()];
+                while let Some(d) = left.pop() {
+                    let inside = list(&d).into_iter().map(|n| under(&d, &n));
+                    left.extend(inside.filter(|p| is_dir(p)));
+                    next.push(d);
+                }
             } else if has_glob_meta(comp) {
-                if let Ok(rd) = std::fs::read_dir(&base_dir) {
-                    for e in rd.flatten() {
-                        let nm = e.file_name();
-                        let nm = nm.to_string_lossy();
-                        if glob_match_component(comp.as_bytes(), nm.as_bytes()) {
-                            next.push(if base.is_empty() {
-                                nm.into_owned()
-                            } else {
-                                format!("{base}/{nm}")
-                            });
-                        }
-                    }
-                }
+                let found = list(base).into_iter();
+                next.extend(
+                    found
+                        .filter(|n| glob_match_component(comp.as_bytes(), n.as_bytes()))
+                        .map(|n| under(base, &n)),
+                );
             } else {
-                let cand = if base.is_empty() {
-                    comp.to_string()
-                } else {
-                    format!("{base}/{comp}")
-                };
-                if ctx.join(&cand).symlink_metadata().is_ok() {
-                    next.push(cand);
-                }
+                next.extend(Some(under(base, comp)).filter(|p| there(p)));
             }
         }
         cur = next;
@@ -1857,24 +1878,101 @@ pub(crate) fn glob_expand_ctx(ctx: &std::path::Path, pattern: &str, deep: bool) 
     cur
 }
 
-/// `base`, a directory of `ctx`, and every directory under it, no link gone through.
-fn directories_under(ctx: &std::path::Path, base: String, out: &mut Vec<String>) {
-    for e in std::fs::read_dir(ctx.join(&base))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let inside = if base.is_empty() {
-                name
-            } else {
-                format!("{base}/{name}")
-            };
-            directories_under(ctx, inside, out);
-        }
+/// The paths `pattern` matches in the image whose layers are `chain`, top first, as its files are seen: what a layer deleted
+/// is not there, and a link leads nowhere outside the image. `scratch` is a new directory's name.
+pub(crate) fn names_in_image(
+    chain: &[String],
+    pattern: &str,
+    deep: bool,
+    scratch: &std::path::Path,
+) -> Result<Vec<String>, Error> {
+    let failed = |e: std::io::Error| Error::Build(format!("COPY --from '{pattern}': {e}"));
+    let (none, out) = (scratch.join("none"), scratch.join("out"));
+    std::fs::create_dir_all(&none).map_err(failed)?;
+    std::fs::create_dir_all(&out).map_err(failed)?;
+    let mut chain = chain.to_vec();
+    if chain.len() == 1 {
+        chain.push(none.to_string_lossy().into_owned()); // an overlay to read is of two at least
     }
-    out.push(base);
+    merged_view_extract_for(&chain, Extract::Names(pattern, deep), &out, false)?;
+    let names = std::fs::read(out.join(NAMES)).map_err(failed)?;
+    std::fs::remove_dir_all(scratch).map_err(failed)?;
+    Ok(names
+        .split(|b| *b == 0)
+        .filter(|n| !n.is_empty())
+        .map(|n| String::from_utf8_lossy(n).into_owned())
+        .collect())
+}
+
+/// The file [`names_in_image`] gets its answer in.
+const NAMES: &str = "names";
+
+/// Write to `out_fd`, in [`NAMES`], what `pattern` matches under `root_fd`. Returns 0 or the stage that failed, as the copier.
+unsafe fn names_confined(
+    root_fd: libc::c_int,
+    pattern: &str,
+    deep: bool,
+    out_fd: libc::c_int,
+) -> i32 {
+    let failed = std::cell::Cell::new(0);
+    // A path that is not there, a file or a link to nothing has no names in it; one that may not be looked at is a failure.
+    let open = |p: &str, flags: libc::c_int| {
+        let fd = openat2_in_root(root_fd, if p.is_empty() { "." } else { p }, flags);
+        match -fd {
+            libc::ENOSYS => failed.set(107),
+            libc::EACCES | libc::EPERM => failed.set(114),
+            _ => {}
+        }
+        (fd >= 0).then_some(fd)
+    };
+    let opens = |p: &str, flags| open(p, flags).is_some_and(|fd| libc::close(fd) == 0);
+    let found = glob_expand(
+        pattern,
+        deep,
+        &mut |base| {
+            let mut names = Vec::new();
+            let Some(fd) = open(base, libc::O_RDONLY | libc::O_DIRECTORY) else {
+                return names;
+            };
+            let dir = libc::fdopendir(fd);
+            if dir.is_null() {
+                libc::close(fd);
+                failed.set(115);
+                return names;
+            }
+            loop {
+                let e = libc::readdir(dir);
+                if e.is_null() {
+                    break;
+                }
+                let name = std::ffi::CStr::from_ptr((*e).d_name.as_ptr()).to_string_lossy();
+                if name != "." && name != ".." {
+                    names.push(name.into_owned());
+                }
+            }
+            libc::closedir(dir);
+            names
+        },
+        &|p| opens(p, libc::O_PATH | libc::O_NOFOLLOW),
+        &|p| opens(p, libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY),
+    );
+    if failed.get() != 0 {
+        return failed.get();
+    }
+    let Ok(name) = std::ffi::CString::new(NAMES) else {
+        return 111;
+    };
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC;
+    let fd = libc::openat(out_fd, name.as_ptr(), flags, 0o600);
+    if fd < 0 {
+        return 113;
+    }
+    use std::os::unix::io::FromRawFd;
+    let mut f = std::fs::File::from_raw_fd(fd);
+    match std::io::Write::write_all(&mut f, found.join("\0").as_bytes()) {
+        Ok(()) => 0,
+        Err(_) => 113,
+    }
 }
 
 /// The sources of one COPY as they are in `ctx`: patterns expanded, and without what the ignore file `ig` or `--exclude` leaves
@@ -1910,16 +2008,31 @@ pub(crate) fn copy_sources(
         out(&written) || real.is_some_and(|r| out(&r))
     };
     let mut all = Vec::new();
+    let mut nothing = None;
     for s in srcs {
-        let mut found = expand_copy_srcs(ctx, std::slice::from_ref(s), pick.parents)?;
+        let pattern = has_glob_meta(s);
+        let mut found = if pattern {
+            glob_expand_ctx(ctx, s, pick.parents)
+        } else {
+            vec![s.clone()]
+        };
         let n = found.len();
         found.retain(|f| !ignored(f));
-        if found.is_empty() && n > 0 {
-            return Err(Error::Build(format!(
-                "COPY '{s}': the .dockerignore of the build context leaves it out"
-            )));
+        if found.is_empty() {
+            let why = Error::Build(match n {
+                0 => format!("COPY: no source files match '{s}'"),
+                _ => format!("COPY '{s}': the .dockerignore of the build context leaves it out"),
+            });
+            if !pattern {
+                return Err(why);
+            }
+            nothing.get_or_insert(why);
         }
         all.extend(found);
+    }
+    // `COPY package.json yarn.lock* ./` is right without a yarn.lock. A COPY that finds nothing at all is not.
+    if let Some(why) = nothing.filter(|_| all.is_empty()) {
+        return Err(why);
     }
     if !pick.exclude.is_empty() {
         all.retain(|f| {
@@ -2027,28 +2140,6 @@ fn keep_parents(
     }
     own_created_dirs(rootfs, &items);
     Ok(())
-}
-
-/// Expand any glob sources in a context COPY/ADD `srcs` list against `ctx`; literal sources pass
-/// through unchanged. Errors if a glob matches nothing (Docker: "no source files were specified").
-pub(crate) fn expand_copy_srcs(
-    ctx: &std::path::Path,
-    srcs: &[String],
-    deep: bool,
-) -> Result<Vec<String>, Error> {
-    let mut out = Vec::new();
-    for s in srcs {
-        if has_glob_meta(s) {
-            let m = glob_expand_ctx(ctx, s, deep);
-            if m.is_empty() {
-                return Err(Error::Sandbox(format!("COPY: no source files match '{s}'")));
-            }
-            out.extend(m);
-        } else {
-            out.push(s.clone());
-        }
-    }
-    Ok(out)
 }
 
 /// Copy `src_rel` (relative to the build context) into the build `rootfs` at `dst`, refusing to
@@ -2747,6 +2838,10 @@ fn copy_into_layer(
     // build context would leak the host file into the image. Verified live: it does not, today.
     // THE DESTINATION KEEPS ITS OWN MODE AND OWNER, as docker leaves it: `cp -a dir/.` gives it the source's, so `COPY . /` of a
     // folder that is 0775 made the image's root 0775.
+    // Its mode is read before the first attempt: a `cp` that fails halfway has given it the source's already.
+    let mode = std::fs::symlink_metadata(&target)
+        .ok()
+        .map(|m| m.permissions());
     let run = || {
         use std::os::unix::fs::MetadataExt;
         let was = std::fs::symlink_metadata(&target).ok();
@@ -2763,8 +2858,9 @@ fn copy_into_layer(
             if (is.uid(), is.gid()) != (was.uid(), was.gid()) {
                 std::os::unix::fs::lchown(&target, Some(was.uid()), Some(was.gid()))?;
             }
-            if is.mode() != was.mode() {
-                std::fs::set_permissions(&target, was.permissions())?;
+            let mode = mode.clone().unwrap_or(was.permissions());
+            if is.permissions() != mode {
+                std::fs::set_permissions(&target, mode)?;
             }
         }
         Ok::<_, std::io::Error>(out)

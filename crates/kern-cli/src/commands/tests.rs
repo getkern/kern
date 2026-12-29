@@ -3754,7 +3754,8 @@ mod scratch_tests {
 
 #[cfg(test)]
 mod glob_tests {
-    use crate::commands::{expand_copy_srcs, glob_expand_ctx, glob_match_component, has_glob_meta};
+    use crate::commands::rootfs::copy_sources;
+    use crate::commands::{glob_expand_ctx, glob_match_component, has_glob_meta};
 
     fn m(p: &str, n: &str) -> bool {
         glob_match_component(p.as_bytes(), n.as_bytes())
@@ -3789,12 +3790,16 @@ mod glob_tests {
             glob_expand_ctx(&dir, "d/*.txt", false),
             vec!["d/a.txt".to_string()]
         );
-        // A literal source passes through expand_copy_srcs; an unmatched glob is an error.
-        assert_eq!(
-            expand_copy_srcs(&dir, &["f.txt".to_string()], false).unwrap(),
-            vec!["f.txt".to_string()]
-        );
-        assert!(expand_copy_srcs(&dir, &["*.zzz".to_string()], false).is_err());
+        // A plain name is taken as it is. A pattern of nothing is an error only when the COPY has nothing else.
+        let of = |srcs: &[&str]| {
+            let srcs: Vec<String> = srcs.iter().map(|s| s.to_string()).collect();
+            copy_sources(&dir, &srcs, &Default::default(), None)
+        };
+        assert_eq!(of(&["f.txt"]).unwrap(), ["f.txt"]);
+        assert_eq!(of(&["f.txt", "*.zzz"]).unwrap(), ["f.txt"]);
+        assert_eq!(of(&["*.zzz", "h.*"]).unwrap(), ["h.md"]);
+        assert!(of(&["*.zzz"]).is_err());
+        assert_eq!(glob_expand_ctx(&dir, "**/*.txt", true).len(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

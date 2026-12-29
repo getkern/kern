@@ -97,6 +97,11 @@ refused with the right name. Only `x-*` fields and the keys Docker itself ignore
 
 ## Differences that matter
 
+**Build**
+
+- **A `COPY` that finds nothing stops the build**, also with a pattern: Docker makes the image without the files. If the files
+  may be missing, name one that is always there in the same line: `COPY package.json yarn.lock* ./`.
+
 **Network**
 
 - **Ports below 1024 move**, as root too: 80 becomes 8080 and 443 becomes 8443, and kern says so. To keep them, allow low

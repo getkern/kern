@@ -5477,7 +5477,27 @@ fn prepare_stage(
                         None => rootfs::owners_in_image(&chain, s, &own, at, owners),
                         Some(_) => Ok(()),
                     };
+                    let mut found = Vec::with_capacity(srcs.len());
+                    let mut nothing = None;
                     for s in srcs {
+                        if !has_glob_meta(s) {
+                            found.push(s.clone());
+                            continue;
+                        }
+                        let look = subctx.join(format!("{taken}-names"));
+                        let names = rootfs::names_in_image(&chain, s, pick.parents, &look)?;
+                        if names.is_empty() {
+                            nothing = Some(s);
+                        }
+                        found.extend(names);
+                    }
+                    if let Some(s) = nothing.filter(|_| found.is_empty()) {
+                        return Err(Error::Build(format!(
+                            "{}no file of {label} matches '{s}'",
+                            rootfs::COPY_FROM_PREFIX
+                        )));
+                    }
+                    for s in &found {
                         if is_root_source(s) {
                             let name = fresh_entry(&own, "kern-from-root");
                             copy_root_from_stage_chain(&chain, &own.join(&name))?;
@@ -5500,11 +5520,20 @@ fn prepare_stage(
                             owners_of(at.trim_start_matches('/'), s, &mut owners)?;
                             names.push(s.trim_end_matches('/').to_string());
                         } else {
-                            copy_from_stage_chain(&chain, s, &own, &label)?;
-                            let name = std::path::Path::new(s.trim_end_matches('/'))
+                            let mut name = std::path::Path::new(s.trim_end_matches('/'))
                                 .file_name()
                                 .map(|b| b.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| s.clone());
+                            let mut to = own.clone();
+                            // `/a/x /b/x` are two, though of one name.
+                            if own.join(&name).symlink_metadata().is_ok() {
+                                let apart = fresh_entry(&own, "kern-from-same");
+                                to = own.join(&apart);
+                                std::fs::create_dir(&to)
+                                    .map_err(|e| Error::Build(format!("COPY --from: {e}")))?;
+                                name = format!("{apart}/{name}");
+                            }
+                            copy_from_stage_chain(&chain, s, &to, &label)?;
                             owners_of(&name, s, &mut owners)?;
                             names.push(name);
                         }
@@ -5739,7 +5768,10 @@ fn copy_from_stage_rootfs(
     })?;
     // A PATH THAT IS NOT THERE is said as one, by kind and not by the text of the error; every other
     // failure keeps its own words.
-    let src = std::fs::canonicalize(root.join(clean)).map_err(|e| {
+    // A link of the image leads where the image would have it: `/opt/app -> /srv/app` is in there, not on this computer.
+    let within = [root.to_string_lossy().into_owned()];
+    let src = std::fs::canonicalize(root.join(imagecache::chain_resolve(&within, clean)));
+    let src = src.map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             Error::Build(rootfs::COPY_FROM_MISSING.into())
         } else {

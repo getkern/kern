@@ -65,6 +65,8 @@ Three things to know:
 - **Builds without layers** (`KERN_BUILD_FLAT=1`, or a system that has none for a normal user) see that the base image or a
   file of `RUN --mount` changed.
 - **`COPY <<EOF` replaces variables** and keeps the last newline. Put the word in quotes to keep the text as it is.
+- **Patterns in `COPY`**: `COPY package.json yarn.lock* ./` works without a `yarn.lock`, and `COPY --from=build /out/*.txt /x/`
+  copies what matches. A `COPY` that finds nothing at all still stops the build.
 - **An `ARG` is in the environment of the programs a `RUN` starts**: a script that read it found it empty. `RUN cat <<EOF`
   replaces variables, and `'$NAME'` in single quotes stays as written. The later of an `ARG` and an `ENV` of one name wins.
   A file of `ADD <url>` has mode 600 unless `--chmod` says another, as Docker does.
