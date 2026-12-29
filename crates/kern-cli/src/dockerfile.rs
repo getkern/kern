@@ -131,6 +131,8 @@ pub enum Instr {
     /// The ARGs the RUNs after it have in their environment, all of them each time. The programs a RUN starts read them there;
     /// one is gone from here when an ENV of its name comes after it, and none is in the image.
     Args(std::collections::BTreeMap<String, String>),
+    /// One more pair of the `ENV` line before it: its value is what the line found, not what the line sets.
+    EnvToo(String, String),
     /// The `RUN --mount=...` mounts of the `Run` that FOLLOWS this instruction, which alone sees them.
     /// A separate instruction so the many readers of `Run` stay as they are.
     RunMounts(Vec<RunMount>),
@@ -776,9 +778,9 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                 }
             }
             "ENV" => {
-                for (k, v) in
-                    parse_env(rest, &vars).map_err(|m| format!("Dockerfile line {lineno}: {m}"))?
-                {
+                let pairs =
+                    parse_env(rest, &vars).map_err(|m| format!("Dockerfile line {lineno}: {m}"))?;
+                for (n, (k, v)) in pairs.into_iter().enumerate() {
                     // A value that still carries a reference is NOT resolved yet (see `subst_env`):
                     // the build loop finishes it against the base image's env. Publishing the
                     // half-done string to `vars` would let it reach the instructions that substitute
@@ -796,7 +798,11 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                         cur_env.insert(k.clone(), v.clone());
                     }
                     args.remove(&k);
-                    out.push(Instr::Env(k, v));
+                    out.push(if n == 0 {
+                        Instr::Env(k, v)
+                    } else {
+                        Instr::EnvToo(k, v)
+                    });
                 }
             }
             "RUN" => {
@@ -2284,7 +2290,7 @@ mod tests {
             "FROM alpine\nENV A=1 B=two\nENV C hello world\nWORKDIR /app/${A}\nRUN echo $B$C\n";
         let got = parse(df, &ba()).unwrap();
         assert_eq!(got[1], Instr::Env("A".into(), "1".into()));
-        assert_eq!(got[2], Instr::Env("B".into(), "two".into()));
+        assert_eq!(got[2], Instr::EnvToo("B".into(), "two".into()));
         assert_eq!(got[3], Instr::Env("C".into(), "hello world".into()));
         assert_eq!(got[4], Instr::Workdir("/app/1".into()));
         assert_eq!(

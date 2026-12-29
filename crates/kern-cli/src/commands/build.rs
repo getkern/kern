@@ -1709,6 +1709,8 @@ fn build_run(
     let mut cmd_from_dockerfile = false;
     let mut run_mounts: Vec<crate::dockerfile::RunMount> = Vec::new();
     let mut run_args = std::collections::BTreeMap::new();
+    // The environment as an `ENV` line found it.
+    let mut line_env = Vec::new();
     let mut i = 1; // instrs[0] is the FROM handled above
     while i < instrs.len() {
         let step = i + 1;
@@ -1885,10 +1887,13 @@ fn build_run(
                 )?;
                 i += 1;
             }
-            Instr::Env(k, v) => {
+            Instr::Env(k, v) | Instr::EnvToo(k, v) => {
+                if matches!(instrs[i], Instr::Env(..)) {
+                    line_env.clone_from(&config.env);
+                }
                 // Finish the value HERE: the parser deliberately left references it could not know
                 // (the base image's own env) verbatim. See `dockerfile::subst_env`.
-                let v = crate::dockerfile::expand_env_value(v, &config.env);
+                let v = crate::dockerfile::expand_env_value(v, &line_env);
                 set_config_env(&mut config.env, k, &v);
                 i += 1;
             }
@@ -2063,6 +2068,8 @@ fn build_layered_cached(
     let mut i = 1;
     let mut run_mounts: Vec<crate::dockerfile::RunMount> = Vec::new();
     let mut run_args = std::collections::BTreeMap::new();
+    // The environment as an `ENV` line found it.
+    let mut line_env = Vec::new();
     while i < instrs.len() {
         // The overlay `lowerdir=` string (all layers + base) must fit ~one kernel page. Stop with a
         // clear message BEFORE the chain overflows and the mount fails with a cryptic EINVAL.
@@ -2449,10 +2456,13 @@ fn build_layered_cached(
                 config.workdir = Some(wd);
                 i += 1;
             }
-            Instr::Env(k, v) => {
+            Instr::Env(k, v) | Instr::EnvToo(k, v) => {
+                if matches!(instrs[i], Instr::Env(..)) {
+                    line_env.clone_from(&config.env);
+                }
                 // Same deferred expansion as the flat loop. The EXPANDED value goes into the layer
                 // key: two bases with different `PATH` must not share a cached layer.
-                let v = crate::dockerfile::expand_env_value(v, &config.env);
+                let v = crate::dockerfile::expand_env_value(v, &line_env);
                 set_config_env(&mut config.env, k, &v);
                 key = layer_key(&key, &format!("ENV\u{0}{k}={v}"));
                 i += 1;
@@ -2682,7 +2692,9 @@ pub fn build_check(args: BuildArgs) -> Result<(), Error> {
                 "ADD <url>".to_string(),
                 format!("{} -> {dst}", truncate(url, 46)),
             ),
-            crate::dockerfile::Instr::Env(k, _) => ("ENV".to_string(), k.clone()),
+            crate::dockerfile::Instr::Env(k, _) | crate::dockerfile::Instr::EnvToo(k, _) => {
+                ("ENV".to_string(), k.clone())
+            }
             crate::dockerfile::Instr::Workdir(d) => ("WORKDIR".to_string(), d.clone()),
             crate::dockerfile::Instr::User(u) => ("USER".to_string(), u.clone()),
             crate::dockerfile::Instr::Cmd(a) => ("CMD".to_string(), truncate(&a.join(" "), 68)),

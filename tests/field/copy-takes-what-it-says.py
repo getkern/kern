@@ -97,6 +97,7 @@ CASES |= {
                           + "COPY --from=o /h/*.t /o/\nCOPY --from=o /h/d/* /o/d/\nCOPY --from=o /h/e/pass* /o/e/\nCOPY --from=o /h/e/group /o/g\n", None, ["/o/a.t", "/o/d/n.t", "/o/g"], ["/o/b.t", "/o/d/c.t"]),
     "same-name-of-stage": ("", OWNED + FROM + "RUN mkdir /o\nCOPY --from=o /h/f /h/in/x /h/in /o/\n", None, ["/o/f", "/o/x"], []),
     "nothing-stage-glob": ("", MADE + FROM + "COPY --from=made /w/gone* /o/\n", "gone", [], []),
+    "env-line": ("", FROM + "ENV A=1 C=${A}x\nENV A=2 D=${A}y P=/p:$PATH Q=$PATH\nENV E=$D F=${E}z\nRUN mkdir /o && echo \"$A $C $D $E $F $P $Q\" >/o/f\n", None, ["/o/f"], []),
     "nothing-named": ("", FROM + "COPY gone /o/\n", "gone", [], []),
     "nothing-glob": ("", FROM + "COPY gone* /o/\n", "gone", [], []),
     "nothing-ignored": (".env", FROM + "COPY .env /o/\n", ".env", [], []),
