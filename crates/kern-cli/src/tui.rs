@@ -5993,7 +5993,7 @@ fn alerts(p: &Palette, host: &HostStats) -> String {
     if disk >= crate::logview::FILL_WARN_PCT {
         let c = fill_colour(p, disk);
         out.push_str(&format!(
-            "  {c}Disk {disk} % full{z}. {c}kern gc{z} frees leftovers; {c}kern gc --images{z} deletes all images\n"
+            "  {c}Disk {disk} % full{z}. {c}kern gc{z} frees leftovers; {c}kern gc --images{z} deletes unused images\n"
         ));
     }
     let logs = host.logs_fill;

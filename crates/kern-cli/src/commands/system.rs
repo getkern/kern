@@ -242,7 +242,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
                                                                      takes it out and deletes it
     {c}events{z}                                                         Stream box start/die/rename events (Ctrl-C; best-effort)
     {c}prune{z}                                                          Remove the leftovers of every ended box: logs, health, environment, recorded exit codes (one box: rm <name>)
-    {c}gc{z} [--images]                                                  Cleanup: prune + scratch + build layers. --images DELETES every cached image
+    {c}gc{z} [--images]                                                  Cleanup: prune + scratch + build layers. --images DELETES every image no container uses
     {c}recover{z}                                                        Reclaim orphaned scratch of dead boxes (also done by gc)
     {c}history{z} [-n N]                                                 Recently-run boxes
 
@@ -847,7 +847,14 @@ pub fn gc(images: bool) -> Result<(), Error> {
         let p = crate::ui::Palette::detect();
         let cache = cache_dir();
         let freed = dir_size(&cache);
-        if freed == 0 {
+        if let Some(freed) = super::images::remove_unused(&cache) {
+            println!(
+                "{}removed{} the images no container uses, freed {}",
+                p.g,
+                p.z,
+                human_bytes(freed)
+            );
+        } else if freed == 0 {
             println!("{}no cached images{}", p.d, p.z);
         // `remove_tree_mapped`, not `remove_tree_forced`: the cache now holds layers unpacked with the
         // image's own ownership, so it contains directories this process does not own and cannot

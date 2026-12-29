@@ -10582,3 +10582,102 @@ fn save_to_a_terminal_says_where_to_write() {
     assert!(err.contains("`kern save aa:1 -o image.tar`"), "{err}");
     assert!(!err.contains("hint:") && !err.contains("tar:"), "{err}");
 }
+
+/// `kern gc --images` takes the images nobody uses and leaves the others whole: a running container
+/// still runs programs from its image, a stopped one starts again, one built on another keeps both.
+/// The whole cache went, and `kern exec` in a running container found no program at all.
+#[test]
+fn gc_images_keeps_what_containers_use() {
+    if let Some(why) = no_box_here() {
+        eprintln!("SKIP: no box can start here: {why:.300}");
+        return;
+    }
+    let (root, _) = with_cache("gcuse", &[]);
+    let me = std::process::id();
+    // Its own cache, data and runtime directory: `gc` cleans all three.
+    let run = |args: &[&str]| {
+        let out = kern()
+            .env("XDG_CACHE_HOME", root.join("c"))
+            .env("XDG_DATA_HOME", root.join("d"))
+            .env("XDG_RUNTIME_DIR", root.join("r"))
+            .args(args)
+            .output()
+            .expect("run kern");
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.success(), said)
+    };
+    for d in ["c", "d", "r", "ctx"] {
+        std::fs::create_dir_all(root.join(d)).expect("dir");
+        let _ = Command::new("chmod").arg("700").arg(root.join(d)).status();
+    }
+    let must = |args: &[&str]| {
+        let (ok, said) = run(args);
+        assert!(ok, "{args:?}: {said}");
+        said
+    };
+    let tar = root.join("a.tar").display().to_string();
+    let saved = kern()
+        .args(["save", "alpine:latest", "-o", &tar])
+        .output()
+        .expect("run kern");
+    assert!(saved.status.success());
+    must(&["load", "-i", &tar]);
+    for name in ["used:1", "stopped:1", "unused:1", "base:1"] {
+        must(&["tag", "alpine:latest", name]);
+    }
+    let ctx = root.join("ctx");
+    std::fs::write(ctx.join("f"), "x").expect("file");
+    std::fs::write(ctx.join("Dockerfile"), "FROM base:1\nCOPY f /f\n").expect("file");
+    must(&["build", "-t", "built:1", &ctx.display().to_string()]);
+    let (live, stopped, built) = (
+        format!("gc-live-{me}"),
+        format!("gc-stopped-{me}"),
+        format!("gc-built-{me}"),
+    );
+    must(&["run", "-d", "--name", &live, "used:1", "sleep", "60"]);
+    must(&["run", "-d", "--name", &built, "built:1", "sleep", "60"]);
+    must(&["run", "--name", &stopped, "stopped:1", "true"]);
+
+    let said = must(&["gc", "--images"]);
+    let left = must(&["images"]);
+    let alive = [
+        run(&["exec", &live, "find", "/usr", "-name", "apk*"]),
+        run(&["exec", &built, "cat", "/f", "/etc/alpine-release"]),
+        run(&["start", &stopped]),
+    ];
+    for name in [&live, &built, &stopped] {
+        let _ = run(&["rm", "-f", name]);
+    }
+    // With no container left the cache goes whole, as it always did.
+    let (all_ok, all) = run(&["gc", "--images"]);
+    let none = run(&["images"]).1;
+    let _ = std::fs::remove_dir_all(&root);
+
+    for (ok, why) in &alive {
+        assert!(ok, "after gc --images: {why}\ngc said: {said}");
+    }
+    for gone in ["unused:1", "alpine:latest"] {
+        assert!(!left.contains(gone), "{gone} stayed: {left}");
+    }
+    for (kept, holder) in [
+        ("used:1", &live),
+        ("stopped:1", &stopped),
+        ("built:1", &built),
+    ] {
+        assert!(left.contains(kept), "{kept} is gone: {left}");
+        assert!(
+            said.contains(&format!("kept {kept}: container '{holder}' uses it")),
+            "{said}"
+        );
+    }
+    assert!(
+        said.contains("kept base:1: built:1 is built on it"),
+        "{said}"
+    );
+    assert!(all_ok && all.contains("reclaimed the image cache"), "{all}");
+    assert!(none.contains("no images cached yet"), "{none}");
+}

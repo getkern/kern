@@ -71,7 +71,7 @@ COMMANDS:
     proxy (trust|untrust|status)                                   HTTPS for the .localhost names, with kern's own local CA
     events                                                         Stream box start/die/rename events (Ctrl-C; best-effort)
     prune                                                          Remove the leftovers of every ended box: logs, health, environment, recorded exit codes (one box: rm <name>)
-    gc [--images]                                                  Cleanup: prune + scratch + build layers. --images DELETES every cached image
+    gc [--images]                                                  Cleanup: prune + scratch + build layers. --images DELETES every image no container uses
     recover                                                        Reclaim orphaned scratch of dead boxes (also done by gc)
     history [-n N]                                                 Recently-run boxes
 

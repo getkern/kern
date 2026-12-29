@@ -40,6 +40,8 @@ boxes are kept.
 - **`kern stop` ends the program in two cases where it kept running**: a `--restart` box started as root, and a program
   with an AppArmor profile on the computer, such as MySQL on Ubuntu 24.04. `--timeout` and Ctrl-C had the same problem
   with those profiles. A box that does not end stays in `kern ps`, and kern says so.
+- **`kern gc --images` broke running containers**: it deleted the image under them, and every `kern exec` then failed. It
+  now removes only the images no container uses, running or stopped, and names those it keeps and what frees them.
 - **Two kerns of the same user with different runtime directories** no longer end each other's boxes.
 - **`--restart always` with `--egress-secret env=NAME`** said the box had started, and then every start failed because the
   key was not there. kern refuses it at once and says what to write: `file=PATH`.
@@ -62,8 +64,7 @@ boxes are kept.
 - `kern load` names the file it could not read, `kern save` to a terminal says what to type instead, and neither speaks
   of a registry login. A filtered `kern images` says that its total is of every image.
 - **The help of `kern top` (`?`) opens at its first line and can be read to the end** with the arrows; only its last lines
-  were shown. On some terminals the last character of a full line was missing. The disk alert says that
-  `kern gc --images` deletes all images.
+  were shown. On some terminals the last character of a full line was missing.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
 - **An update with the install script** wrote over the `kern` in use: a full disk or a download cut short left none that

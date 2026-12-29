@@ -606,6 +606,63 @@ fn box_using_image(r: &str) -> Option<String> {
         .map(|k| k.name)
 }
 
+/// The reference `stem` is built on, from its `.layers` or the older `.base`; `None` for a pulled one.
+fn base_of(cache: &std::path::Path, stem: &str) -> Option<String> {
+    let text = std::fs::read_to_string(cache.join(format!("{stem}.layers")))
+        .or_else(|_| std::fs::read_to_string(cache.join(format!("{stem}.base"))))
+        .ok()?;
+    let base = text.lines().next()?.split_whitespace().next()?;
+    Some(normalised_ref(base))
+}
+
+/// `kern gc --images` while containers have images: remove every image none of them needs, by the
+/// question `kern rmi` asks and with its removal, and say which stay and what frees them. `None` when
+/// no container has an image: the caller clears the whole cache, leftovers included.
+///
+/// THE WHOLE CACHE WENT, whoever used it. MEASURED: `kern gc --images` beside a running `alpine`
+/// answered 0, and every `kern exec` in it then failed with "No such file or directory": the cache IS
+/// a container's lower layer. An image another one is built on stays with it, for the same reason.
+/// A container of another runtime directory is not in this registry, so it is not seen here.
+pub(super) fn remove_unused(cache: &std::path::Path) -> Option<u64> {
+    let runs = crate::registry::list().iter().any(|i| !i.image.is_empty());
+    if !runs && crate::keepbox::list_matching(|_| true).is_empty() {
+        return None;
+    }
+    let entries = super::image_entries_in(cache, crate::listing::Detail::Read)
+        .0
+        .records;
+    // Name -> why it stays. Filled with the images containers name, then with what those stand on.
+    let mut kept: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for e in &entries {
+        if let Some(name) = box_using_image(&e.name) {
+            kept.insert(
+                normalised_ref(&e.name),
+                format!("container '{name}' uses it (`kern rm {name}` frees it)"),
+            );
+        }
+    }
+    let mut more = true;
+    while more {
+        more = false;
+        for e in &entries {
+            let of = normalised_ref(&e.name);
+            if let Some(base) = base_of(cache, &e.stem).filter(|_| kept.contains_key(&of)) {
+                more |= !kept.contains_key(&base);
+                kept.entry(base)
+                    .or_insert_with(|| format!("{of} is built on it"));
+            }
+        }
+    }
+    let mut freed = 0;
+    for e in &entries {
+        match kept.get(&normalised_ref(&e.name)) {
+            Some(why) => println!("kept {}: {why}", crate::ui::scrub(&e.name)),
+            None => freed += remove_image(cache, &e.name).unwrap_or(0),
+        }
+    }
+    Some(freed)
+}
+
 /// `kern rmi [-f] <image>...`.
 ///
 /// AN IMAGE A BOX USES IS REFUSED WITHOUT `-f`, in Docker's words. It was removed with "freed 3 B"

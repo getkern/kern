@@ -81,7 +81,7 @@ Also here: [settings](#settings-kerntoml), [stacks in TOML](#stacks-in-toml-boxn
 <tr><td><code>kern proxy (trust|untrust|status)</code></td><td>HTTPS for the .localhost names, with kern&#x27;s own local CA</td></tr>
 <tr><td><code>kern events</code></td><td>Stream box start/die/rename events (Ctrl-C; best-effort)</td></tr>
 <tr><td><code>kern prune</code></td><td>Remove the leftovers of every ended box: logs, health, environment, recorded exit codes (one box: rm &lt;name&gt;)</td></tr>
-<tr><td><code>kern gc [--images]</code></td><td>Cleanup: prune + scratch + build layers. --images DELETES every cached image</td></tr>
+<tr><td><code>kern gc [--images]</code></td><td>Cleanup: prune + scratch + build layers. --images DELETES every image no container uses</td></tr>
 <tr><td><code>kern recover</code></td><td>Reclaim orphaned scratch of dead boxes (also done by gc)</td></tr>
 <tr><td><code>kern history [-n N]</code></td><td>Recently-run boxes</td></tr>
 </tbody></table>

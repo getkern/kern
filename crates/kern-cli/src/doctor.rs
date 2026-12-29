@@ -2902,8 +2902,8 @@ fn check_storage() -> Vec<R> {
                     what,
                     format!(
                         "{}a pull, a build or a volume write fails when it is full: `kern gc` \
-                         frees build layers and leftovers, `kern gc --images` deletes every \
-                         cached image ({where_})",
+                         frees build layers and leftovers, `kern gc --images` deletes the \
+                         images no container uses ({where_})",
                         if pct >= FILL_CRIT_PCT {
                             "NEARLY FULL. "
                         } else {
