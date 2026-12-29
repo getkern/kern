@@ -6678,15 +6678,16 @@ fn unit_main_exit(unit: &str) -> Option<i32> {
     }
 }
 
-/// [`stop_managed_unit`], and the exit code of the run it stopped: `None` when `name` has no unit of
-/// kern's, `Some(None)` when systemd recorded no exit for it.
+/// [`stop_managed_unit`], and how the run it stopped ended: `None` when `name` has no unit of kern's,
+/// `Gone(None)` when systemd recorded no exit for it, `Unconfirmed` when something of the box is still
+/// there (`registry::end_left_behind`).
 ///
 /// THE CODE COMES FROM systemd BECAUSE ONLY systemd HAS IT. A unit runs `kern box` in the foreground,
 /// and a foreground box reports its code as its own exit status rather than in kern's registry: `stop`
 /// found nothing there and recorded 137. MEASURED: a `--restart=always` box whose shell traps SIGTERM
 /// and exits 0 was listed `exit 137` while systemd's `ExecMainStatus` said 0; Docker records 0. Read
 /// after the stop and before the unit is removed, while systemd still holds it.
-pub(crate) fn stop_managed_unit_with_exit(name: &str, grace: Option<u64>) -> Option<Option<i32>> {
+pub(crate) fn stop_managed_unit_with_exit(name: &str, grace: Option<u64>) -> Option<Teardown> {
     // Never the unit this process runs in: see `is_managed_box`.
     if inside_own_unit(name) {
         return None;
@@ -6714,6 +6715,8 @@ pub(crate) fn stop_managed_unit_with_exit(name: &str, grace: Option<u64>) -> Opt
         let _ = std::fs::remove_file(&handover);
         systemctl_user(&["reset-failed", &h]);
     }
+    let of_this_name = || registry::list().into_iter().filter(|b| b.name == name);
+    let mut runs: Vec<registry::Instance> = of_this_name().collect();
     // STOP THROUGH systemd, which SIGTERMs the run (its kern forwards it to the box), then disable:
     // an explicit stop is never restarted, whatever `Restart=` says.
     stop_unit_within(&unit, grace);
@@ -6730,7 +6733,17 @@ pub(crate) fn stop_managed_unit_with_exit(name: &str, grace: Option<u64>) -> Opt
     // AND ONCE MORE AFTER THE RELOAD: a run that ended between the stop and the removal leaves the
     // unit `failed`, which the reset above came too early for; a `not-found` unit resets as well.
     systemctl_user(&["reset-failed", &unit]);
-    Some(code)
+    // NOW THAT NOTHING STARTS IT AGAIN: the run there was before, and one started since.
+    runs.extend(of_this_name());
+    let mut gone = true;
+    for run in &runs {
+        gone &= registry::end_left_behind(run);
+    }
+    Some(if gone {
+        Teardown::Gone(code)
+    } else {
+        Teardown::Unconfirmed
+    })
 }
 
 /// The handover unit files ([`unit_text_handover`]) that start `name`'s unit.

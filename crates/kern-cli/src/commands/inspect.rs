@@ -3715,13 +3715,16 @@ fn stop_boxes_with_grace(
         if let Some(cg) = &box_cgroup {
             let _ = std::fs::write(cg.join("cgroup.freeze"), "0");
         }
-        let outcome = if let Some(code) = crate::commands::stop_managed_unit_with_exit(
+        let outcome = if let Some(ended) = crate::commands::stop_managed_unit_with_exit(
             &b.name,
             Some(grace.unwrap_or(b.stop_grace)),
         ) {
             // systemd owns the lifecycle and has torn the unit down; the run's code is systemd's
             // (see `stop_managed_unit_with_exit`), else kern's record, else the historical 137.
-            Teardown::Gone(code.or_else(|| registry::box_exit(b.pid, b.starttime)))
+            match ended {
+                Teardown::Gone(None) => Teardown::Gone(registry::box_exit(b.pid, b.starttime)),
+                other => other,
+            }
         } else if b.pid1_recorded > 0 && b.live_pid1().is_none() {
             // ⛔ THE WORKLOAD IS ALREADY GONE: phase 1's signal ended it before this loop reached
             // the box. With no reaper hold (a box without a dedicated cgroup has none) the
@@ -3855,8 +3858,12 @@ fn stop_boxes_with_grace(
         crate::commands::wait_supervisor_done(pid, starttime);
     }
     for n in &managed_only {
-        stop_managed_unit(n);
-        narrate_stop(&format!("stopped '{n}' (systemd-managed)"));
+        match crate::commands::stop_managed_unit_with_exit(n, None) {
+            Some(Teardown::Unconfirmed) => {
+                failures.push(format!("sent SIGKILL to '{n}' but it did not exit in time"))
+            }
+            _ => narrate_stop(&format!("stopped '{n}' (systemd-managed)")),
+        }
     }
     // Stopping a pod means removing its "root" too (like Docker Desktop's stop-the-project): once every
     // member of a pod is stopped, tear the pod down - its holder process, network namespace and shared

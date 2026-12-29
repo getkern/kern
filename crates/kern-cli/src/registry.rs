@@ -2984,6 +2984,27 @@ pub fn reap_orphan(inst: &Instance) -> bool {
     }
 }
 
+/// End what still runs of `inst` after systemd ended its unit, and say whether nothing does.
+///
+/// ⛔ A UNIT THAT STOPPED IS NOT A BOX THAT STOPPED. systemd ends what is in the unit's own cgroup, and
+/// root's boxes have theirs outside it: past the grace it killed the supervisor alone. MEASURED on
+/// Ubuntu 24.04, as root, a web server that does not hear `SIGTERM`: `stop` said it was stopped and it
+/// went on, 8 times of 8, with the record of it gone.
+pub fn end_left_behind(inst: &Instance) -> bool {
+    // PINNED FIRST, and asked again once it is: a number reused in between is another program's.
+    let pin = inst
+        .live_pid1()
+        .and_then(crate::pidfd::PidFd::open)
+        .filter(|_| inst.live_pid1().is_some());
+    let known = !matches!(kill_recorded_cgroup(inst), ReapOutcome::Unknown);
+    let Some(pin) = pin else {
+        return known && inst.live_pid1().is_none();
+    };
+    // ONE WITH NO CGROUP OF ITS OWN is ended by its first process, with which its PID namespace goes.
+    let _ = pin.send_signal(libc::SIGKILL);
+    pin.wait_exit(i32::try_from(CGROUP_EMPTY_WAIT.as_millis()).unwrap_or(i32::MAX))
+}
+
 /// Remove `inst`'s registry entry (`<name>-<pid>`). Best-effort - a box already gone is not an error.
 fn unregister_entry(inst: &Instance) {
     if let Ok(d) = dir() {
@@ -5886,6 +5907,33 @@ mod tests {
             "the exited record must be pruned from disk"
         );
         let _ = fs::remove_dir_all(&cg);
+    }
+
+    /// What systemd left of a box is ended and seen to end: with a cgroup of its own, here one that is gone, or without. One
+    /// that ended by itself is nothing to end.
+    #[test]
+    fn what_a_stopped_unit_leaves_is_ended() {
+        for cgroup in ["", "/sys/fs/cgroup/kern-no-such-box"] {
+            let mut child = std::process::Command::new("sleep")
+                .arg("60")
+                .spawn()
+                .expect("sleep");
+            let mut inst = parse(
+                "name=left-behind\npid=1073741821\npid1=0\nrootfs=/r\ncommand=sleep\nstarted=1\nstarttime=2\n",
+            )
+            .expect("a record");
+            inst.cgroup = cgroup.to_string();
+            inst.cgroup_id = (!cgroup.is_empty()).then_some((1, 1));
+            inst.record_pid1(i32::try_from(child.id()).expect("pid"));
+            assert!(inst.live_pid1().is_some(), "it runs");
+            assert!(end_left_behind(&inst), "ended");
+            let status = child.wait().expect("wait");
+            assert_eq!(
+                std::os::unix::process::ExitStatusExt::signal(&status),
+                Some(libc::SIGKILL)
+            );
+            assert!(end_left_behind(&inst), "nothing is left");
+        }
     }
 
     /// A box whose supervisor was SIGKILLed leaves its sidecars; the prune that finds the exited
