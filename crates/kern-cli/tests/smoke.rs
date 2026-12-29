@@ -1928,7 +1928,7 @@ fn a_bridge_member_has_a_route_out_and_still_reaches_its_peers() {
         "up",
         "-d",
     ]);
-    let inside = |cmd: &str| run(&["exec", "brt-uno", "--", "sh", "-c", cmd]).0;
+    let inside = |cmd: &str| run(&["exec", "brt-uno-1", "--", "sh", "-c", cmd]).0;
     let routes = inside("ip route");
     let resolv = inside("cat /etc/resolv.conf");
     let peer = inside("getent hosts due");
@@ -1938,10 +1938,7 @@ fn a_bridge_member_has_a_route_out_and_still_reaches_its_peers() {
 
     // A host without pasta, or one whose policy refuses the namespace opens, cannot produce the
     // condition: say so instead of asserting on a machine that could not answer.
-    if err.contains("user namespaces")
-        || err.contains("pasta")
-        || (routes.is_empty() && peer.is_empty())
-    {
+    if err.contains("user namespaces") || !err.contains("each service gets its own NAT (pasta)") {
         eprintln!("skip: this host could not bring the bridge stack up ({err})");
         return;
     }

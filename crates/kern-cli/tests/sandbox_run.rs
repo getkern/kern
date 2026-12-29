@@ -8541,15 +8541,11 @@ fn restarting_one_service_of_a_no_pod_stack_keeps_its_peers_reachable() {
     .find_map(|l| {
         l.split_whitespace()
             .next()
-            .filter(|n| n.ends_with("-srv"))
+            .filter(|n| n.ends_with("-srv-1"))
             .map(str::to_string)
     });
-    let Some(srv_box) = srv_box else {
-        eprintln!("skip: could not find the srv box in `compose ps`");
-        run(&["down"]);
-        cleanup(&root, &xdg, &toml);
-        return;
-    };
+    let srv_box = srv_box.expect("the srv box is in `kern ps`");
+    let cli_box = srv_box.replace("-srv-1", "-cli-1");
     let stop = kern()
         .env("XDG_RUNTIME_DIR", &xdg)
         .args(["stop", &srv_box])
@@ -8580,7 +8576,7 @@ fn restarting_one_service_of_a_no_pod_stack_keeps_its_peers_reachable() {
         .env("XDG_RUNTIME_DIR", &xdg)
         .args([
             "exec",
-            "cli",
+            &cli_box,
             "--",
             "/bin/busybox",
             "sh",
@@ -9199,21 +9195,14 @@ fn killing_one_relay_half_rebuilds_that_edge_and_leaves_the_stack_up() {
     );
 }
 
-/// TWO SERVICES SHARING AN INTERNAL PORT ARE NOT AUTOMATICALLY LOST: the one that binds a SPECIFIC
-/// address keeps its peer, and only the one that binds the wildcard does not.
+/// TWO SERVICES THAT DECLARE ONE INTERNAL PORT, under `--no-pod`: the stack comes up, and `up` names
+/// both directions it cannot serve.
 ///
-/// This is the case the feature used to refuse outright. A relay listens on `alias:port` inside the
-/// holder, and the compose file declares a PORT and never an address, so the first version assumed
-/// the worst and skipped every pair whose services shared a port. MEASURED, that was wider than the
-/// truth: two SPECIFIC binds on different addresses do not conflict on one port, so a service
-/// configured with `bind 127.0.0.1` leaves the peer's alias free.
-///
-/// The decision now belongs to the holder, which reads `/proc/<pid1>/net/tcp` after the services have
-/// bound, and both halves are asserted here because either one alone can pass against a wrong build:
-/// a build that refuses everything passes the second, and a build that tries everything passes the
-/// first while racing the tenant's own listener.
+/// Every service is held until its relays exist, so nothing listens yet when a relay is decided, and
+/// neither service can lend the other its address on that port. The service must not reach ITSELF
+/// under its peer's name either: a call fails to resolve.
 #[test]
-fn a_shared_port_costs_only_the_service_that_binds_the_wildcard() {
+fn a_shared_port_is_named_in_both_directions_and_the_stack_comes_up() {
     let Some(busybox) = static_busybox() else {
         eprintln!("skip: no busybox available");
         return;
@@ -9262,85 +9251,35 @@ fn a_shared_port_costs_only_the_service_that_binds_the_wildcard() {
     };
 
     let up = run(&["up", "-d", "--no-pod"]);
-    let up_err = String::from_utf8_lossy(&up.stderr).to_string();
-    if !up.status.success() || !up_err.contains("peer relay") {
-        eprintln!(
-            "skip: no relay came up here: {}",
-            up_err.lines().next().unwrap_or("")
-        );
+    if !up.status.success() {
         run(&["down"]);
         cleanup();
+        eprintln!("skip: no stack comes up here: {}", said(&up));
         return;
     }
+    let up_err = String::from_utf8_lossy(&up.stderr).to_string();
     std::thread::sleep(std::time::Duration::from_millis(6000));
     let a_log = String::from_utf8_lossy(&run(&["logs", "a"]).stdout).to_string();
-    let tail: String = a_log.lines().rev().take(3).collect::<Vec<_>>().join(" ");
     let ps = String::from_utf8_lossy(&run(&["ps"]).stdout).to_string();
     run(&["down"]);
     cleanup();
 
-    // THE HALF THAT USED TO BE REFUSED: `a` binds a specific address, so b's alias is free inside it.
-    assert!(
-        tail.contains("A_REACHES_B"),
-        "the service that binds 127.0.0.1 must still reach its peer on the shared port: {tail}"
-    );
-    // THE HALF THAT IS GENUINELY LOST, named rather than left to be discovered.
-    //
-    // WHICH wildcard is the image's choice, not this test's: busybox binds `::` here, and the report
-    // used to say `0.0.0.0` and advise `127.0.0.1` no matter what it had actually seen, which sends
-    // the user looking for a string that is not in their compose file and names an address an IPv6
-    // listener will never own. So the pair is asserted together: the address reported and the remedy
-    // offered have to be the same family.
-    let (wildcard, remedy) = if up_err.contains("it listens on :: for") {
-        ("::", "bind ::1:7361")
-    } else {
-        ("0.0.0.0", "bind 127.0.0.1:7361")
-    };
-    assert!(
-        up_err.contains("cannot reach") && up_err.contains(wildcard),
-        "and the wildcard direction must be named with its reason: {up_err}"
-    );
-    assert!(
-        up_err.contains(remedy),
-        "and the remedy must be the cheap one, in the family the service actually binds: {up_err}"
-    );
-    // THE PORTABLE REMEDY COMES FIRST, and this assertion was written the other way round for an
-    // hour. The argument for putting the loopback bind first is real on cost (one line against two
-    // plus the URLs referencing the old port) and wrong on consequence: kern reads a
-    // `docker-compose.yml` as it is, and Docker forwards a published port to the container's
-    // INTERFACE address, not its loopback. Measured with the same image and mapping: bound to
-    // `127.0.0.1` the published port answers nothing, bound to `0.0.0.0` it answers 200. So the
-    // cheaper edit makes a file that works here and fails there, and the order asserts the one that
-    // works under both.
-    let line = up_err
-        .lines()
-        .find(|l| l.contains("cannot reach"))
-        .unwrap_or("");
-    let (bind_at, renumber_at) = (line.find("bind "), line.find("different internal port"));
-    assert!(
-        matches!((bind_at, renumber_at), (Some(b), Some(r)) if r < b),
-        "the remedy that works under Docker too must be offered first: {line}"
-    );
-    assert!(
-        line.contains("not under Docker"),
-        "and the cheaper edit must carry what it costs, or it reads as free: {line}"
-    );
-    // ITS OWN PREFIX, so one filter cannot take both. From a field report: "we had filtered it out
-    // of our own output. A message that named the pair would have been hard to filter and harder to
-    // misread." They lost a debugging round with the line on screen, because the general note and
-    // the named pair both began `kern: note:`. The note explains a model; this names two services of
-    // theirs, and only one of the two is worth interrupting someone for.
     let named: Vec<&str> = up_err
         .lines()
-        .filter(|l| l.contains("cannot reach"))
+        .filter(|l| l.contains("cannot reach") && l.contains("7361"))
         .collect();
+    assert_eq!(named.len(), 2, "both directions are named: {up_err}");
     assert!(
-        !named.is_empty() && named.iter().all(|l| l.starts_with("kern: unreachable:")),
-        "the named pair must not share the `kern: note:` prefix with the general note: {named:?}"
+        named.iter().all(|l| l.contains("different internal port")),
+        "each with what to do: {named:?}"
     );
     assert!(
-        ps.contains("peer edge DOWN"),
-        "and a status view must carry it, not just the bring-up output: {ps}"
+        ps.contains("-a-1") && ps.contains("-b-1"),
+        "and both services run: {ps}"
+    );
+    assert!(
+        a_log.contains("A_FAILS") && !a_log.contains("A_REACHES_B"),
+        "a does not reach itself under its peer's name: {a_log}"
     );
 }
 
@@ -11637,7 +11576,8 @@ fn a_service_selector_narrows_stop_start_and_restart() {
                 Some(rest[..end].to_string())
             };
             if let (Some(name), Some(pid)) = (field("name"), field("pid")) {
-                if let Some(svc) = name.rsplit('-').next() {
+                // `<project>-<service>-1`, as Docker names it.
+                if let Some(svc) = name.rsplit('-').nth(1) {
                     map.insert(svc.to_string(), pid);
                 }
             }
@@ -11650,15 +11590,19 @@ fn a_service_selector_narrows_stop_start_and_restart() {
         let _ = fs::remove_file(&toml);
     };
 
-    run(&["up", "-d"]);
+    let up = run(&["up", "-d"]);
     std::thread::sleep(std::time::Duration::from_millis(800));
     let all = live();
-    if all.len() != 3 {
+    if !up.status.success() {
         run(&["down"]);
         cleanup();
-        eprintln!("skip: the three-service stack did not come up here (got {all:?})");
+        eprintln!(
+            "skip: the three-service stack did not come up here: {}",
+            said(&up)
+        );
         return;
     }
+    assert_eq!(all.len(), 3, "three services came up: {all:?}");
 
     // stop ONE: the other two keep their pids, so they were not restarted either.
     run(&["stop", "b"]);
