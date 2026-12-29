@@ -2955,6 +2955,7 @@ mod net_resource_tests {
 
     #[test]
     fn flat_image_key_is_content_addressed_and_ignore_aware() {
+        let _g = crate::env_guard();
         // Guards the flat-build cache key: content-addressed (a changed Dockerfile / copied file busts
         // it → never a stale image) yet ignore-aware (an ignored file's change does NOT bust it).
         use crate::dockerfile::Instr;
