@@ -471,7 +471,7 @@ pub fn info() -> Result<(), Error> {
         libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0
     };
     row("userns", if userns { "enabled" } else { "DISABLED" });
-    let reserved = match crate::gpu::reserved(std::path::Path::new("/")).len() {
+    let reserved = match crate::gpu::reserved_count(std::path::Path::new("/")) {
         0 => String::new(),
         n => format!(", {n} {}", crate::gpu::RESERVED),
     };

@@ -42,6 +42,7 @@
 //!   `systemd-run` three times to time the scope toll. Optimising a `read_to_string` here would buy
 //!   a fraction of a percent of one interactive command and cost clarity.
 
+use std::io::BufRead;
 use std::path::Path;
 
 /// PCI vendor identifiers, as they appear in `/sys/class/drm/card*/device/vendor`.
@@ -218,12 +219,12 @@ pub struct Reserved {
 /// What a card given to virtual machines is said to be, on every surface.
 pub const RESERVED: &str = "reserved for virtual machines";
 
-/// The graphics cards bound to `vfio-pci`, by address. `root` is `/`, or a test's own tree.
-pub fn reserved(root: &Path) -> Vec<Reserved> {
+/// The address, vendor and device of each graphics card bound to `vfio-pci`.
+fn bound_to_vfio(root: &Path) -> Vec<(String, u32, u32)> {
     let Ok(entries) = std::fs::read_dir(root.join("sys/bus/pci/drivers/vfio-pci")) else {
         return Vec::new();
     };
-    let mut out: Vec<Reserved> = entries
+    entries
         .flatten()
         .filter_map(|e| {
             let dir = e.path();
@@ -233,10 +234,23 @@ pub fn reserved(root: &Path) -> Vec<Reserved> {
             if read_hex_id(&dir.join("class"))? >> 16 != 0x03 {
                 return None;
             }
-            let (vendor, device) = (
-                read_hex_id(&dir.join("vendor"))?,
-                read_hex_id(&dir.join("device"))?,
-            );
+            let vendor = read_hex_id(&dir.join("vendor"))?;
+            Some((pci_address, vendor, read_hex_id(&dir.join("device"))?))
+        })
+        .collect()
+}
+
+/// How many cards are [`Reserved`], without their names: looking those up reads the PCI list, which took
+/// `kern info` from 1.0 to 2.4 ms to print a number.
+pub fn reserved_count(root: &Path) -> usize {
+    bound_to_vfio(root).len()
+}
+
+/// The graphics cards bound to `vfio-pci`, by address. `root` is `/`, or a test's own tree.
+pub fn reserved(root: &Path) -> Vec<Reserved> {
+    let mut out: Vec<Reserved> = bound_to_vfio(root)
+        .into_iter()
+        .map(|(pci_address, vendor, device)| {
             let name = pci_name(root, vendor, device)
                 .or_else(|| twin_name(root, vendor, device))
                 .unwrap_or_else(|| {
@@ -245,7 +259,7 @@ pub fn reserved(root: &Path) -> Vec<Reserved> {
                         Vendor::from_pci(vendor).label()
                     )
                 });
-            Some(Reserved { pci_address, name })
+            Reserved { pci_address, name }
         })
         .collect();
     out.sort_by(|a, b| a.pci_address.cmp(&b.pci_address));
@@ -257,16 +271,26 @@ pub fn reserved(root: &Path) -> Vec<Reserved> {
 fn pci_name(root: &Path, vendor: u32, device: u32) -> Option<String> {
     let list = ["usr/share/misc/pci.ids", "usr/share/hwdata/pci.ids"]
         .iter()
-        .find_map(|p| std::fs::read(root.join(p)).ok())?;
-    let list = String::from_utf8_lossy(&list);
+        .find_map(|p| std::fs::File::open(root.join(p)).ok())?;
+    // A line at a time, and no further than the device: the list is 1.4 MB.
+    let mut list = std::io::BufReader::with_capacity(64 * 1024, list);
     let (vendor, device) = (format!("{vendor:04x}  "), format!("\t{device:04x}  "));
-    let line = list
-        .lines()
-        .skip_while(|l| !l.starts_with(&vendor))
-        .skip(1)
-        // Its devices are indented; the next vendor is not.
-        .take_while(|l| l.starts_with('\t') || l.starts_with('#') || l.is_empty())
-        .find_map(|l| l.strip_prefix(&device))?;
+    let (mut line, mut in_vendor) = (Vec::new(), false);
+    let line = loop {
+        line.clear();
+        if list.read_until(b'\n', &mut line).ok()? == 0 {
+            return None;
+        }
+        if !in_vendor {
+            in_vendor = line.starts_with(vendor.as_bytes());
+        } else if let Some(name) = line.strip_prefix(device.as_bytes()) {
+            break String::from_utf8_lossy(name).into_owned();
+        } else if !matches!(line.first(), Some(b'\t' | b'#' | b'\n')) {
+            // Its devices are indented; the next vendor is not.
+            return None;
+        }
+    };
+    let line = line.trim_end();
     let name = line
         .split_once('[')
         .and_then(|(_, rest)| rest.split_once(']'))
@@ -1163,6 +1187,7 @@ mod tests {
         let driver = root.join("sys/bus/pci/drivers/vfio-pci");
         std::fs::create_dir_all(&driver).expect("driver");
         assert!(super::reserved(&root).is_empty(), "nothing bound");
+        assert_eq!(super::reserved_count(&root), 0);
         for (at, class) in [("0000:06:00.0", "0x030000"), ("0000:06:00.1", "0x040300")] {
             let dev = root.join("sys/devices").join(at);
             std::fs::create_dir_all(&dev).expect("device");
@@ -1179,6 +1204,7 @@ mod tests {
             }]
         };
         assert_eq!(super::reserved(&root), seen("NVIDIA 10de:2d04"));
+        assert_eq!(super::reserved_count(&root), 1);
         // Another card of the same model, in use by its driver, gives the name; one of another does not.
         for (at, device, model) in [
             ("0000:01:00.0", "0x2d03", "Not this"),
