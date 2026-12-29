@@ -2944,7 +2944,22 @@ fn check_storage() -> Vec<R> {
             });
         }
     }
+    let records = std::fs::read_dir(crate::builds::builds_dir()).map_or(0, |d| d.flatten().count());
+    let keep = crate::config::load_cached(None).is_ok_and(|c| c.kern.build_keep.is_some());
+    out.extend(build_history_row(records, keep));
     out
+}
+
+/// A build history longer than anyone reads, with the command that keeps it short. Nothing on a short one
+/// or where `[kern] build_keep` already says how many: there is nothing to do.
+fn build_history_row(records: usize, keep_is_set: bool) -> Option<R> {
+    const MANY: usize = 1_000;
+    (records > MANY && !keep_is_set).then(|| {
+        R::ok_note(
+            &format!("build history: {records} builds, all kept"),
+            &format!("to keep only the newest {MANY}: `kern config set build_keep {MANY}`"),
+        )
+    })
 }
 
 fn check_kernel() -> R {
@@ -4433,6 +4448,21 @@ mod tests {
                 !is_pasteable_username(bad),
                 "accepted a hostile name: {bad:?}"
             );
+        }
+    }
+
+    /// A LONG BUILD HISTORY IS SAID WITH ITS COMMAND, which is one `kern config set` takes; a short one, or
+    /// one already limited, is not said.
+    #[test]
+    fn a_long_build_history_is_said_with_the_command_that_limits_it() {
+        assert!(super::build_history_row(1_000, false).is_none());
+        assert!(super::build_history_row(35_461, true).is_none());
+        match super::build_history_row(35_461, false) {
+            Some(R::Ok(msg, note)) => {
+                assert!(msg.contains("35461 builds"), "{msg}");
+                assert!(note.contains("kern config set build_keep 1000"), "{note}");
+            }
+            _ => panic!("advice, not a fault"),
         }
     }
 
