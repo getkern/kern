@@ -6577,18 +6577,12 @@ fn is_kern_managed_unit(path: &std::path::Path) -> bool {
 /// Path of the systemd user unit for a persistent box named `name` (if the user's systemd dir is
 /// resolvable). Existence of this file is what marks a box as systemd-managed. Returns `None` for a
 /// name that isn't a valid box name - `kern stop <name>` takes raw, unvalidated names, and a `../`
-/// one must never let `stop_managed_unit`'s `remove_file` escape the systemd user dir.
+/// one must never let `stop_managed_unit_with_exit`'s `remove_file` escape the systemd user dir.
 fn managed_unit_path(name: &str) -> Option<PathBuf> {
     BoxName::parse(name).ok()?;
     user_systemd_dir()
         .ok()
         .map(|d| d.join(unit_file_name(name)))
-}
-
-/// If `name` is a persistent (systemd-managed) box, stop + disable its unit and remove the unit file
-/// so it neither restarts nor returns at reboot. Returns `true` if a unit was found and torn down.
-fn stop_managed_unit(name: &str) -> bool {
-    stop_managed_unit_with_exit(name, None).is_some()
 }
 
 /// Whether `name` runs as a systemd unit kern wrote (`--restart`): stopped through systemd only.
@@ -6678,8 +6672,9 @@ fn unit_main_exit(unit: &str) -> Option<i32> {
     }
 }
 
-/// [`stop_managed_unit`], and how the run it stopped ended: `None` when `name` has no unit of kern's,
-/// `Gone(None)` when systemd recorded no exit for it, `Unconfirmed` when something of the box is still
+/// If `name` is a persistent (systemd-managed) box, stop + disable its unit and remove the unit file
+/// so it neither restarts nor returns at reboot. How its run ended: `None` when `name` has no unit of
+/// kern's, `Gone(None)` when systemd recorded no exit for it, `Unconfirmed` when something of the box is still
 /// there (`registry::end_left_behind`).
 ///
 /// THE CODE COMES FROM systemd BECAUSE ONLY systemd HAS IT. A unit runs `kern box` in the foreground,

@@ -7076,10 +7076,18 @@ fn install_persistent_box(
     // as Docker creates no container whose start failed.
     let (up, state) = wait_unit_came_up(&unit_name);
     if !up {
-        let _ = stop_managed_unit(name.as_str());
+        let left = match stop_managed_unit_with_exit(name.as_str(), None) {
+            Some(Teardown::Unconfirmed) => {
+                format!(
+                    "; its program is still running: `kern stop {}` ends it",
+                    name.as_str()
+                )
+            }
+            _ => String::new(),
+        };
         return Err(Error::Sandbox(format!(
             "the box unit did not start (systemd says `{state}`), and was removed: \
-             `journalctl --user -u {unit_name}` says why",
+             `journalctl --user -u {unit_name}` says why{left}",
         )));
     }
     // stderr, as the detached start's line (`await_box_started` says why): stdout is for data.
