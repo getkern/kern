@@ -114,6 +114,15 @@ kern self-update --rollback   # put back the previous one
 Images, volumes and containers stay. If kern came from Homebrew, a package, pip, npm or cargo, that tool updates it, and
 `self-update` tells you the command.
 
+**On Windows, do not use an `install.ps1` you saved from 0.63.8 or earlier**: if one of its downloads fails, it can make
+kern's distro again, empty, and the images, containers and volumes are lost. `kern self-update` never removes the distro,
+whatever version you have. To keep a copy of everything first, in PowerShell (it stops your containers):
+
+```powershell
+wsl --terminate kern
+wsl --export kern "$HOME\kern-backup.tar"
+```
+
 ## Uninstall
 
 ```sh
