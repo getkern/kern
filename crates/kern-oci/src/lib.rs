@@ -10,7 +10,7 @@ mod net;
 mod pull;
 mod push;
 mod search;
-pub use archive::{load, save, save_many, Loaded, SaveItem};
+pub use archive::{is_tar, load, save, save_many, unpack_added, Loaded, SaveItem};
 pub use pull::{
     dir_mode, fetch_image_config, normalize_ref, pull, remote_config_digest,
     remote_config_digest_for, remote_digests_for, remote_record_for, salvage_layer_blobs,
@@ -64,6 +64,10 @@ pub mod __fuzz {
         // The device-stripping re-emitter shares the SAME untrusted corpus: it parses at the same fixed
         // offsets and must equally never panic (no OOB slice, no unbounded read / write). Its output is
         // re-vetted by the unchanged vetter before extraction, so a parsing slip fails closed downstream.
+        let _ = crate::pull::directories_said(&mut std::io::Cursor::new(data));
+        if let Some(first) = data.first_chunk() {
+            let _ = crate::pull::is_tar_header(first);
+        }
         let mut out: Vec<u8> = Vec::new();
         let _ = crate::pull::strip_device_members(&mut std::io::Cursor::new(data), &mut out);
     }

@@ -1703,8 +1703,10 @@ fn build_run(
                 from: _,
                 chmod,
                 chown,
+                unpack,
             } => {
-                announce(step, format!("COPY {} {dst}", srcs.join(" ")));
+                let verb = if *unpack { "ADD" } else { "COPY" };
+                announce(step, format!("{verb} {} {dst}", srcs.join(" ")));
                 // Expand `*`/`?`/`[…]` globs against the context (Docker does), so `COPY *.txt /d/`
                 // copies each match; a literal source passes through. Errors if a glob matches nothing.
                 let srcs = expand_copy_srcs(ctx, srcs)?;
@@ -1728,6 +1730,7 @@ fn build_run(
                         crate::commands::rootfs::CopyMeta {
                             chmod: chmod.as_deref(),
                             chown: chown.as_deref(),
+                            unpack: unpack.then_some(work),
                         },
                     )?;
                 }
@@ -1739,6 +1742,7 @@ fn build_run(
                 checksum,
                 chmod,
                 chown,
+                unpack,
             } => {
                 announce(step, format!("ADD {url} {dst}"));
                 let dl = work.join(format!("addurl{step}"));
@@ -1754,6 +1758,7 @@ fn build_run(
                     crate::commands::rootfs::CopyMeta {
                         chmod: None,
                         chown: chown.as_deref(),
+                        unpack: unpack.then_some(work),
                     },
                 )?;
                 i += 1;
@@ -1778,6 +1783,7 @@ fn build_run(
                     crate::commands::rootfs::CopyMeta {
                         chmod: None,
                         chown: chown.as_deref(),
+                        unpack: None,
                     },
                 )?;
                 i += 1;
@@ -2090,7 +2096,9 @@ fn build_layered_cached(
                 from: _,
                 chmod,
                 chown,
+                unpack,
             } => {
+                let verb = if *unpack { "ADD" } else { "COPY" };
                 // Expand `*`/`?`/`[…]` globs against the context before hashing, so the cache key
                 // reflects the ACTUAL matched files (a new match must miss the cache).
                 let expanded = expand_copy_srcs(ctx, srcs)?;
@@ -2106,7 +2114,7 @@ fn build_layered_cached(
                 key = layer_key(
                     &key,
                     &format!(
-                        "COPY\u{0}{DST_RESOLUTION}\u{0}{dst}\u{0}CHMOD\u{0}{}\u{0}WD\u{0}{}\u{0}{}",
+                        "{verb}\u{0}{DST_RESOLUTION}\u{0}{dst}\u{0}CHMOD\u{0}{}\u{0}WD\u{0}{}\u{0}{}",
                         chmod.as_deref().unwrap_or(""),
                         config.workdir.as_deref().unwrap_or(""),
                         content.join(","),
@@ -2116,7 +2124,7 @@ fn build_layered_cached(
                 announce(
                     step,
                     format!(
-                        "COPY {} {dst}{}",
+                        "{verb} {} {dst}{}",
                         srcs.join(" "),
                         if hit { " (cached)" } else { "" }
                     ),
@@ -2145,6 +2153,7 @@ fn build_layered_cached(
                             crate::commands::rootfs::CopyMeta {
                                 chmod: chmod.as_deref(),
                                 chown: chown.as_deref(),
+                                unpack: unpack.then_some(work),
                             },
                         )?;
                     }
@@ -2161,6 +2170,7 @@ fn build_layered_cached(
                 checksum,
                 chmod,
                 chown,
+                unpack,
             } => {
                 // Key on url + checksum + chmod + dst: with a `--checksum` this layer is fully
                 // content-addressed; without one, the URL string identifies it (a changed remote
@@ -2168,7 +2178,8 @@ fn build_layered_cached(
                 key = layer_key(
                     &key,
                     &format!(
-                        "ADDURL\u{0}{DST_RESOLUTION}\u{0}{url}\u{0}{}\u{0}{}\u{0}{dst}\u{0}WD\u{0}{}",
+                        "ADDURL{}\u{0}{DST_RESOLUTION}\u{0}{url}\u{0}{}\u{0}{}\u{0}{dst}\u{0}WD\u{0}{}",
+                        if *unpack { "+UNPACK" } else { "" },
                         checksum.as_deref().unwrap_or(""),
                         chmod.as_deref().unwrap_or(""),
                         config.workdir.as_deref().unwrap_or(""),
@@ -2197,6 +2208,7 @@ fn build_layered_cached(
                         crate::commands::rootfs::CopyMeta {
                             chmod: None,
                             chown: chown.as_deref(),
+                            unpack: unpack.then_some(work),
                         },
                     )?;
                     commit_layer(&fresh, &lc, &key)?;
@@ -2245,6 +2257,7 @@ fn build_layered_cached(
                         crate::commands::rootfs::CopyMeta {
                             chmod: None,
                             chown: chown.as_deref(),
+                            unpack: None,
                         },
                     )?;
                     commit_layer(&fresh, &lc, &key)?;
@@ -2473,7 +2486,11 @@ pub fn build_check(args: BuildArgs) -> Result<(), Error> {
                 truncate(&argv.join(" ").replace('\n', " "), 68),
             ),
             crate::dockerfile::Instr::Copy {
-                srcs, dst, from, ..
+                srcs,
+                dst,
+                from,
+                unpack,
+                ..
             } => {
                 // A CONTEXT COPY IS CHECKED, not merely listed. The verb's claim is "this builds
                 // here", and a file whose first `COPY ../../etc/passwd` the build refuses does NOT
@@ -2506,6 +2523,7 @@ pub fn build_check(args: BuildArgs) -> Result<(), Error> {
                             }
                             format!("COPY --from={i}")
                         }
+                        None if *unpack => "ADD".to_string(),
                         None => "COPY".to_string(),
                     },
                     format!("{} -> {dst}", truncate(&srcs.join(" "), 46)),

@@ -5411,6 +5411,7 @@ fn prepare_stage(
                     from: Some(cf),
                     chmod,
                     chown,
+                    unpack: _,
                 } => {
                     // Resolve the source's overlay chain (top-first list of layer dirs), pulling an
                     // external image on demand. A build STAGE takes precedence over an image of the same
@@ -5487,6 +5488,7 @@ fn prepare_stage(
                         from: None,
                         chmod: chmod.clone(),
                         chown: chown.clone(),
+                        unpack: false,
                     });
                 }
                 // A context COPY (from: None) - the stage references the real build context.

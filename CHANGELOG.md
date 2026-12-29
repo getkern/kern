@@ -32,6 +32,9 @@ boxes are kept.
 
 ### Fixed
 
+- **`ADD` opens an archive.** `ADD app.tar.gz /app/` copied the closed file, and the build did not say so. It now unpacks a
+  tar of the build context, plain or compressed with gzip, bzip2, xz or zstd, as Docker does. If a build of yours unpacks
+  the file itself in a later `RUN`, use `COPY`, or `ADD --unpack=false`.
 - **`kern stop` ends the program in two cases where it kept running**: a `--restart` box started as root, and a program
   with an AppArmor profile on the computer, such as MySQL on Ubuntu 24.04. `--timeout` and Ctrl-C had the same problem
   with those profiles. A box that does not end stays in `kern ps`, and kern says so.

@@ -2978,6 +2978,7 @@ mod net_resource_tests {
                 from: None,
                 chmod: None,
                 chown: None,
+                unpack: false,
             },
         ];
         let key = |c: &std::path::Path| flat_image_key("base", &instrs, c, c, ig.as_ref());
@@ -3002,6 +3003,7 @@ mod net_resource_tests {
                 from: None,
                 chmod: None,
                 chown: None,
+                unpack: false,
             },
         ];
         assert_ne!(

@@ -14,7 +14,7 @@ It has no Swarm, no overlay networks and no plugins, and it is not a Kubernetes 
 |---|---|
 | images from any registry | the same, `@sha256:` checked, gzip and zstd, private ones with `kern login` in place of `docker login` |
 | `docker-compose.yml` | read as it is, with its override file, `.env`, `profiles`, `extends`, `include` |
-| `Dockerfile`, `.dockerignore` | `kern build`: multi-stage, heredocs, `RUN --mount` (cache, secret, ssh, bind, tmpfs), `--platform`, a cache per step |
+| `Dockerfile`, `.dockerignore` | `kern build`: multi-stage, heredocs, `RUN --mount` (cache, secret, ssh, bind, tmpfs), `ADD` that opens a tar (plain, gzip, bzip2, xz, zstd), `--platform`, a cache per step |
 | `docker run`, `ps`, `exec`, `logs`, `cp`, `stop`, `rm` ... | the same verbs: [CLI.md](CLI.md) |
 | `docker save`, `load`, `push`, `tag`, `commit` | the same verbs |
 | programs that use Docker's API | [the socket](#the-docker-socket) |

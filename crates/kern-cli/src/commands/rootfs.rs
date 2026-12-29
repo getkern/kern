@@ -1892,28 +1892,19 @@ pub(crate) fn context_escape_reason(ctx: &std::path::Path, src_rel: &str) -> Opt
 pub(crate) struct CopyMeta<'a> {
     pub(crate) chmod: Option<&'a str>,
     pub(crate) chown: Option<&'a str>,
+    /// For an `ADD`: a source that is a tar is opened, with this directory of the build's own to work in.
+    pub(crate) unpack: Option<&'a std::path::Path>,
 }
 
-pub(crate) fn copy_into_rootfs(
-    ctx: &std::path::Path,
-    src_rel: &str,
+/// Where in the image `dst` is: from the WORKDIR when it is relative, and THROUGH THE IMAGE'S SYMLINKS, as docker resolves a
+/// destination: `/bin/uv` on a usr-merged image is `/usr/bin/uv`, and writing a real `bin/` would hide the image's `/bin`
+/// (see `chain_resolve`). A trailing `/` is the caller's statement that the destination is a directory and is kept.
+fn dst_in_image(
     rootfs: &std::path::Path,
+    chain: &[String],
     dst: &str,
     workdir: Option<&str>,
-    chain: &[String],
-    meta: CopyMeta<'_>,
-) -> Result<(), Error> {
-    let CopyMeta { chmod, chown } = meta;
-    // Source must resolve to a real path INSIDE the context (no `../`, no symlink pointing out).
-    // The rule itself is [`context_escape_reason`], so `build --check` asks the same question
-    // without performing the copy; this call site keeps its own wording.
-    let src = std::fs::canonicalize(context_path(ctx, src_rel))
-        .map_err(|e| Error::Sandbox(format!("COPY source '{src_rel}': {e}")))?;
-    if !src.starts_with(ctx) {
-        return Err(Error::Sandbox(format!(
-            "COPY source '{src_rel}' escapes the build context"
-        )));
-    }
+) -> String {
     // A relative destination is taken against the current WORKDIR (default `/`).
     let dst_abs = if dst.starts_with('/') {
         dst.to_string()
@@ -1926,6 +1917,191 @@ pub(crate) fn copy_into_rootfs(
     // both worked, which is why it survived: only a DIRECTORY source with a relative dot
     // destination under a non-root WORKDIR hits it.
     let dst_abs = collapse_dot_segments(&dst_abs);
+    // `rootfs` IS THE TOP LAYER: the flat build passes the whole image there and an empty `chain`.
+    let mut seen: Vec<String> = chain.to_vec();
+    seen.push(rootfs.to_string_lossy().into_owned());
+    let resolved = crate::commands::imagecache::chain_resolve(&seen, &dst_abs);
+    if dst.ends_with('/') && !resolved.is_empty() {
+        format!("/{resolved}/")
+    } else {
+        format!("/{resolved}")
+    }
+}
+
+/// `ADD` of `src`, a tar: what it holds goes into the directory `dst`, made when it is not there. A name that is taken is
+/// taken over, a directory that is there is filled. The owners are the archive's, or `--chown`'s; `--chmod` is not for it.
+/// All as docker, but for a link of the image to a directory (`/bin`): it is gone through, where docker hides what is behind.
+fn add_archive(
+    src: &std::path::Path,
+    work: &std::path::Path,
+    rootfs: &std::path::Path,
+    dst: &str,
+    workdir: Option<&str>,
+    chain: &[String],
+    chown: Option<&str>,
+) -> Result<(), String> {
+    let to = dst_in_image(rootfs, chain, dst, workdir);
+    let to = sanitize_rootfs_rel(dst, &to).map_err(|e| e.to_string())?;
+    let owner = chown
+        .map(|c| resolve_chown(c, rootfs, chain))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let mut seen = chain.to_vec();
+    seen.push(rootfs.to_string_lossy().into_owned());
+    let place = |open: &std::path::Path,
+                 said: &std::collections::HashSet<std::path::PathBuf>,
+                 ranged: bool| {
+        if let Some((u, g)) = owner.filter(|&o| o != (0, 0)) {
+            if !ranged || !lchown_tree(open, u, g) {
+                return Err(format!(
+                    "--chown={u}:{g}: owning files as a user of the image that is not root needs a range of subordinate ids; \
+                     `kern doctor` says whether this computer gives one"
+                ));
+            }
+        }
+        let p = Placing {
+            rootfs,
+            seen: &seen,
+            said,
+            ranged,
+            owner: owner.unwrap_or((0, 0)),
+        };
+        p.dir_here(std::path::Path::new(&to))
+            .and_then(|()| p.fill(open, std::path::Path::new(""), std::path::Path::new(&to)))
+            .map_err(|e| e.to_string())
+    };
+    kern_oci::unpack_added(src, work, owner.is_none(), place).map_err(|e| e.to_string())
+}
+
+/// An opened archive on its way into the layer `rootfs`. `seen` is the image so far, that layer last.
+struct Placing<'a> {
+    rootfs: &'a std::path::Path,
+    seen: &'a [String],
+    said: &'a std::collections::HashSet<std::path::PathBuf>,
+    ranged: bool,
+    owner: (u32, u32),
+}
+
+impl Placing<'_> {
+    /// Move what is in `from`, which is `inside` of the archive, into `to`, a directory of the layer.
+    fn fill(
+        &self,
+        from: &std::path::Path,
+        inside: &std::path::Path,
+        to: &std::path::Path,
+    ) -> std::io::Result<()> {
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            let (inside, want) = (inside.join(e.file_name()), to.join(e.file_name()));
+            if !e.file_type()?.is_dir() {
+                let target = self.rootfs.join(&want);
+                match std::fs::symlink_metadata(&target) {
+                    Ok(m) if m.is_dir() => std::fs::remove_dir_all(&target)?,
+                    Ok(_) => std::fs::remove_file(&target)?,
+                    Err(_) => {}
+                }
+                std::fs::rename(e.path(), &target)?;
+                continue;
+            }
+            let behind = want
+                .to_str()
+                .map(|w| crate::commands::imagecache::chain_resolve(self.seen, w))
+                .map(std::path::PathBuf::from)
+                .filter(|b| *b != want && self.has_dir(b));
+            let at = behind.as_ref().unwrap_or(&want);
+            self.dir_here(at)?;
+            if behind.is_none() && self.said.contains(&inside) {
+                self.like(&self.rootfs.join(at), &std::fs::symlink_metadata(e.path())?)?;
+            }
+            self.fill(&e.path(), &inside, at)?;
+        }
+        Ok(())
+    }
+
+    /// What the image has at `rel` is a directory?
+    fn has_dir(&self, rel: &std::path::Path) -> bool {
+        self.top(rel).is_some_and(|m| m.is_dir())
+    }
+
+    /// What the image shows at `rel`: the highest layer that has it.
+    fn top(&self, rel: &std::path::Path) -> Option<std::fs::Metadata> {
+        let layers = self.seen.iter().rev();
+        layers
+            .map(std::path::Path::new)
+            .find_map(|l| std::fs::symlink_metadata(l.join(rel)).ok())
+    }
+
+    /// Make `rel` a directory of the layer with all above it: one the image has is as it is there, a new one is `owner`'s, 0755.
+    fn dir_here(&self, rel: &std::path::Path) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let mut at = std::path::PathBuf::new();
+        for part in rel.components() {
+            at.push(part);
+            let here = self.rootfs.join(&at);
+            let was = self.top(&at);
+            match std::fs::symlink_metadata(&here) {
+                Ok(m) if m.is_dir() => continue,
+                Ok(_) => std::fs::remove_file(&here)?,
+                Err(_) => {}
+            }
+            std::fs::create_dir(&here)?;
+            match was.filter(|m| m.is_dir()) {
+                Some(m) => self.like(&here, &m)?,
+                None => {
+                    self.own(&here, self.owner.0, self.owner.1)?;
+                    std::fs::set_permissions(&here, std::fs::Permissions::from_mode(0o755))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Give `here`, a directory, the owner and then the mode of `m`: a change of owner clears bits of the mode.
+    fn like(&self, here: &std::path::Path, m: &std::fs::Metadata) -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        self.own(here, m.uid(), m.gid())?;
+        std::fs::set_permissions(here, m.permissions())
+    }
+
+    /// With one id only everything is its own already.
+    fn own(&self, here: &std::path::Path, uid: u32, gid: u32) -> std::io::Result<()> {
+        if !self.ranged {
+            return Ok(());
+        }
+        std::os::unix::fs::lchown(here, Some(uid), Some(gid))
+    }
+}
+
+pub(crate) fn copy_into_rootfs(
+    ctx: &std::path::Path,
+    src_rel: &str,
+    rootfs: &std::path::Path,
+    dst: &str,
+    workdir: Option<&str>,
+    chain: &[String],
+    meta: CopyMeta<'_>,
+) -> Result<(), Error> {
+    let CopyMeta {
+        chmod,
+        chown,
+        unpack,
+    } = meta;
+    // Source must resolve to a real path INSIDE the context (no `../`, no symlink pointing out).
+    // The rule itself is [`context_escape_reason`], so `build --check` asks the same question
+    // without performing the copy; this call site keeps its own wording.
+    let src = std::fs::canonicalize(context_path(ctx, src_rel))
+        .map_err(|e| Error::Sandbox(format!("COPY source '{src_rel}': {e}")))?;
+    if !src.starts_with(ctx) {
+        return Err(Error::Sandbox(format!(
+            "COPY source '{src_rel}' escapes the build context"
+        )));
+    }
+    if let Some(work) = unpack.filter(|_| src.is_file()) {
+        let named = |e: String| Error::Build(format!("ADD '{src_rel}': {e}"));
+        if kern_oci::is_tar(&src).map_err(|e| named(e.to_string()))? {
+            return add_archive(&src, work, rootfs, dst, workdir, chain, chown).map_err(named);
+        }
+    }
     // Destination resolution (Docker semantics, verified against `docker build`):
     //   - a FILE into a directory dest keeps its basename → `dst/<file>`.
     //   - a DIRECTORY source has its CONTENTS copied into dest (`COPY dir /d/` → `/d/<contents>`,
@@ -1933,20 +2109,7 @@ pub(crate) fn copy_into_rootfs(
     //   - a FILE to a non-dir dest is a rename → `dst`.
     // `rootfs` is this unit's fresh (empty) layer, so a dir that exists only in a LOWER layer is found
     // via `chain` (the cached-layer build); the flat build passes an empty chain.
-    //
-    // THROUGH THE IMAGE'S SYMLINKS, as docker resolves the destination: `/bin/uv` on a usr-merged
-    // image is `/usr/bin/uv`, and writing a real `bin/` would hide the image's `/bin` (see
-    // `chain_resolve`). A trailing `/` is the caller's statement that the destination is a directory
-    // and is kept.
-    // `rootfs` IS THE TOP LAYER: the flat build passes the whole image there and an empty `chain`.
-    let mut seen: Vec<String> = chain.to_vec();
-    seen.push(rootfs.to_string_lossy().into_owned());
-    let resolved = crate::commands::imagecache::chain_resolve(&seen, &dst_abs);
-    let dst_abs = if dst.ends_with('/') && !resolved.is_empty() {
-        format!("/{resolved}/")
-    } else {
-        format!("/{resolved}")
-    };
+    let dst_abs = dst_in_image(rootfs, chain, dst, workdir);
     let dst_clean = dst_abs.trim_start_matches('/');
     let dst_is_dir =
         dst.ends_with('/') || rootfs.join(dst_clean).is_dir() || chain_has_dir(chain, dst_clean);

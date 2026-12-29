@@ -3342,13 +3342,13 @@ pub(crate) fn check_layer_safe(tar_path: &Path, comp: Compression) -> Result<(),
     res
 }
 
-const TAR_BLOCK: usize = 512;
+pub(crate) const TAR_BLOCK: usize = 512;
 /// Cap on a GNU long-name / long-link / PAX record set - a real one is a few KB; refuse the absurd.
 const TAR_MAX_LONG: u64 = 1 << 20;
 
 /// Read up to `buf.len()` bytes (retrying on EINTR). Returns the count: `0` = clean EOF, `< len` = a
 /// short final read.
-fn read_block(r: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<usize> {
+pub(crate) fn read_block(r: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut n = 0;
     while n < buf.len() {
         match r.read(&mut buf[n..]) {
@@ -3393,6 +3393,73 @@ fn tar_num(field: &[u8]) -> Option<u64> {
         return Some(0);
     }
     u64::from_str_radix(s, 8).ok()
+}
+
+/// Does `block`, the first of a file, say that the file is a tar? Its checksum decides, as for docker.
+pub(crate) fn is_tar_header(block: &[u8; TAR_BLOCK]) -> bool {
+    let said = tar_field(&block[148..156]);
+    let Ok(said) = i64::from_str_radix(said.trim(), 8) else {
+        return false;
+    };
+    // The field itself counts as eight spaces. Some old writers summed signed bytes.
+    let sum = |of: fn(u8) -> i64| -> i64 {
+        let field = 148..156;
+        block
+            .iter()
+            .enumerate()
+            .map(|(i, &b)| if field.contains(&i) { 32 } else { of(b) })
+            .sum()
+    };
+    said == sum(i64::from) || said == sum(|b| i64::from(b as i8))
+}
+
+/// The directories `r`, a VETTED plain tar, has a member of its own for, as paths under its root: only of these does it say
+/// an owner and a mode. One that is only in the path of a file is not here.
+pub(crate) fn directories_said(
+    r: &mut impl std::io::Read,
+) -> Result<std::collections::HashSet<std::path::PathBuf>, OciError> {
+    let mut said = std::collections::HashSet::new();
+    let mut header = [0u8; TAR_BLOCK];
+    let (mut name, mut pax_size): (Option<String>, Option<u64>) = (None, None);
+    loop {
+        let n = read_block(r, &mut header).map_err(|e| OciError::Extract(e.to_string()))?;
+        if n < TAR_BLOCK || header.iter().all(|&b| b == 0) {
+            return Ok(said);
+        }
+        let own = tar_num(&header[124..136])
+            .ok_or_else(|| OciError::Extract("bad tar size field".into()))?;
+        match header[156] {
+            b'L' | b'x' | b'K' | b'g' if own > TAR_MAX_LONG => {
+                return Err(OciError::Extract("oversized tar record".into()))
+            }
+            b'L' => name = Some(tar_field(&take_data(r, own, own as usize)?)),
+            b'x' => {
+                let info = parse_pax(&take_data(r, own, own as usize)?);
+                name = info.path.or(name);
+                pax_size = info.size;
+            }
+            b'K' | b'g' => drop(take_data(r, own, 0)?),
+            kind => {
+                let path = name.take().unwrap_or_else(|| {
+                    let (dir, base) = (tar_field(&header[345..500]), tar_field(&header[..100]));
+                    if dir.is_empty() {
+                        base
+                    } else {
+                        format!("{dir}/{base}")
+                    }
+                });
+                if kind == b'5' {
+                    let plain = Path::new(&path).components();
+                    said.insert(
+                        plain
+                            .filter(|c| matches!(c, std::path::Component::Normal(_)))
+                            .collect(),
+                    );
+                }
+                take_data(r, pax_size.take().unwrap_or(own), 0)?;
+            }
+        }
+    }
 }
 
 /// Consume `len` bytes of member data plus its zero-padding to the next 512-block boundary, keeping
@@ -4016,6 +4083,27 @@ pub(crate) fn filter_layer_to(
             }
         }
     };
+    filtered(strip_res, out, out_path)
+}
+
+/// [`filter_layer_to`] of a stream that is a plain tar already.
+pub(crate) fn filter_stream_to(
+    r: &mut impl std::io::Read,
+    cap: u64,
+    out_path: std::path::PathBuf,
+) -> Result<std::path::PathBuf, OciError> {
+    let mut out = std::fs::File::create(&out_path)
+        .map_err(|e| OciError::Extract(format!("create filtered layer: {e}")))?;
+    let strip_res = strip_device_members_capped(r, &mut out, cap, SetuidBits::Keep);
+    filtered(strip_res, out, out_path)
+}
+
+/// The end of a filter: the copy it made is closed, vetted, and gone if any of it went wrong.
+fn filtered(
+    strip_res: Result<(), OciError>,
+    mut out: std::fs::File,
+    out_path: std::path::PathBuf,
+) -> Result<std::path::PathBuf, OciError> {
     // Persist the output before re-vetting/extracting it, then close it so it can be re-read.
     use std::io::Write as _;
     let finish = strip_res.and_then(|()| {
@@ -5964,6 +6052,52 @@ mod tests {
 
     fn have_tar() -> bool {
         Command::new("tar").arg("--version").output().is_ok()
+    }
+
+    /// `ADD` opens what this says is a tar, and gives an image's directory another owner only when the tar has it.
+    #[test]
+    fn a_tar_is_known_by_its_first_block_and_says_its_directories() {
+        let member = |name: &str, kind: u8, size: usize| {
+            let mut h = [0u8; TAR_BLOCK];
+            h[..name.len()].copy_from_slice(name.as_bytes());
+            h[124..135].copy_from_slice(format!("{size:011o}").as_bytes());
+            h[156] = kind;
+            rechecksum(&mut h);
+            h
+        };
+        let first = member("./", b'5', 0);
+        assert!(is_tar_header(&first));
+        let mut changed = first;
+        changed[0] ^= 1;
+        assert!(!is_tar_header(&changed));
+        assert!(
+            !is_tar_header(&[0u8; TAR_BLOCK]),
+            "an empty archive is a file, as for docker"
+        );
+        assert!(!is_tar_header(&[0xffu8; TAR_BLOCK]));
+        let long = format!("long/{}/", "d".repeat(150));
+        let mut data = [0u8; TAR_BLOCK];
+        data[..long.len()].copy_from_slice(long.as_bytes());
+        let mut tar: Vec<u8> = Vec::new();
+        for block in [
+            first,
+            member("./a/b/", b'5', 0),
+            member("only/in/a/path", b'0', 3),
+            member("body/of/a/file/", b'5', 0), // the three bytes of the file above: not a member
+            member("././@LongLink", b'L', long.len()),
+            data,
+            member("cut", b'5', 0),
+            [0u8; TAR_BLOCK],
+        ] {
+            tar.extend_from_slice(&block);
+        }
+        let mut said: Vec<_> = directories_said(&mut tar.as_slice())
+            .unwrap()
+            .into_iter()
+            .collect();
+        said.sort();
+        let want = ["", "a/b", long.trim_end_matches('/')];
+        assert_eq!(said, want.map(std::path::PathBuf::from));
     }
 
     #[test]

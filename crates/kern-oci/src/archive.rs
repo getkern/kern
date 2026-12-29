@@ -300,6 +300,104 @@ pub fn load(src: Option<&Path>, work: &Path) -> Result<Vec<Loaded>, OciError> {
     Ok(out)
 }
 
+/// What `ADD` opens, by the first bytes of the file: the program that takes the compression off, or none for a plain tar.
+/// The same five as docker.
+fn takes_it_off(head: &[u8]) -> Option<&'static str> {
+    match head {
+        [0x1f, 0x8b, 0x08, ..] => Some("gzip"),
+        [b'B', b'Z', b'h', ..] => Some("bzip2"),
+        [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => Some("xz"),
+        [0x28, 0xb5, 0x2f, 0xfd, ..] => Some("zstd"),
+        _ => None,
+    }
+}
+
+/// `file` read with its compression taken off, by a program that ends when this is dropped.
+struct Opened {
+    from: Box<dyn std::io::Read>,
+    by: Option<std::process::Child>,
+}
+
+impl Opened {
+    fn of(file: &Path) -> Result<Self, OciError> {
+        use std::io::{Read, Seek};
+        let cannot = |e: std::io::Error| OciError::Extract(format!("{}: {e}", file.display()));
+        let mut f = std::fs::File::open(file).map_err(cannot)?;
+        let mut head = Vec::with_capacity(6);
+        f.by_ref().take(6).read_to_end(&mut head).map_err(cannot)?;
+        f.rewind().map_err(cannot)?;
+        let Some(program) = takes_it_off(&head) else {
+            return Ok(Opened {
+                from: Box::new(f),
+                by: None,
+            });
+        };
+        let mut by = Command::new(program)
+            .arg("-dc")
+            .stdin(f)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => OciError::Extract(format!(
+                    "`{program}` is not installed, and this file is compressed with it: install {program}, or give the file uncompressed"
+                )),
+                _ => OciError::Tool(program, e.to_string()),
+            })?;
+        let from: Box<dyn Read> = match by.stdout.take() {
+            Some(out) => Box::new(out),
+            None => Box::new(std::io::empty()),
+        };
+        Ok(Opened { from, by: Some(by) })
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        if let Some(mut by) = self.by.take() {
+            let _ = by.kill();
+            let _ = by.wait();
+        }
+    }
+}
+
+/// Is `file` a tar, as it is or compressed? What it holds says it, not its name.
+pub fn is_tar(file: &Path) -> Result<bool, OciError> {
+    let mut block = [0u8; crate::pull::TAR_BLOCK];
+    let n = crate::pull::read_block(&mut Opened::of(file)?.from, &mut block).unwrap_or(0);
+    Ok(n == block.len() && crate::pull::is_tar_header(&block))
+}
+
+/// Open `file`, a tar [`is_tar`] knows, under `work`, a directory of the caller's own, and hand what it held to `place`: vetted
+/// and extracted as each layer of [`load`] is. `place` gets the directory, the ones the archive has a member for, and whether
+/// the owners there are the archive's (`keep_owner` asked, and a range of ids to give them); it runs with the powers of the
+/// unpacking over the files of the image's users, in another process: what it says goes to the screen.
+pub fn unpack_added(
+    file: &Path,
+    work: &Path,
+    keep_owner: bool,
+    place: impl FnOnce(&Path, &std::collections::HashSet<PathBuf>, bool) -> Result<(), String>,
+) -> Result<(), OciError> {
+    let cannot = |e: std::io::Error| OciError::Extract(e.to_string());
+    let cap = crate::pull::layer_byte_cap(std::fs::metadata(file).map_err(cannot)?.len());
+    let (tar, open) = (work.join("added.tar"), work.join("added"));
+    let tar = crate::pull::filter_stream_to(&mut Opened::of(file)?.from, cap, tar)?;
+    let said = std::fs::File::open(&tar)
+        .map_err(cannot)
+        .and_then(|f| crate::pull::directories_said(&mut std::io::BufReader::new(f)));
+    let done = said.and_then(|said| {
+        let (tar, open) = (tar.clone(), open.clone());
+        unpack_as_root(move |ranged| {
+            extract_into(&tar, Compression::Plain, &open, ranged && keep_owner)?;
+            let placed = place(&open, &said, ranged).map_err(OciError::Extract);
+            let _ = std::fs::remove_dir_all(&open);
+            placed
+        })
+    });
+    let _ = std::fs::remove_file(&tar);
+    done
+}
+
 /// Extract a vetted layer tar (compression `comp`) into a FRESH `staging` dir, preserving the image's
 /// exact modes and mapping ownership to the (in-ns root) extracting user - the same tar invocation
 /// pull uses for a registry layer. Caller runs this inside [`unpack_as_root`].

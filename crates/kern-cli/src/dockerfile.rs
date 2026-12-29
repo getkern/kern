@@ -17,11 +17,11 @@
 //! (stage names tracked, `--from` validated against earlier stages via [`resolve_from`]) and executed by
 //! `commands::build_multi_stage`, which builds each stage through the single-stage path and copies
 //! artifacts across stages.
-//! `ADD <url> <dst>` fetches a remote file (HTTPS-only, optional `--checksum` verified); `ADD`
-//! auto-extraction of a local archive is NOT done. `TARGETOS`/`TARGETARCH`/`TARGETPLATFORM` and the
+//! `ADD <url> <dst>` fetches a remote file (HTTPS-only, optional `--checksum` verified), and `ADD` of a tar of
+//! the context, compressed or not, opens it; `--unpack=` says otherwise for either. `TARGETOS`/`TARGETARCH`/`TARGETPLATFORM` and the
 //! `BUILD*` platform ARGs are auto-seeded for the host, exactly as BuildKit does.
 //! Deliberately NOT supported (rejected with a clear error, never silently ignored): `ONBUILD` (it
-//! changes downstream build behaviour) and `ADD`'s local-archive auto-extraction. Comments (`#`),
+//! changes downstream build behaviour). Comments (`#`),
 //! blank lines and backslash line-continuations are handled; `ARG`/`ENV` values substitute into
 //! later `${VAR}`/`$VAR`.
 //! BuildKit `RUN` **heredocs** (`RUN <<EOF … EOF`, incl. `<<-` tab-strip, quoted `<<'EOF'`, and the
@@ -145,6 +145,8 @@ pub enum Instr {
         /// the image's own `/etc/passwd` and `/etc/group` as Docker resolves it. `None` = the box's
         /// root, which is what a COPY gives under Docker.
         chown: Option<String>,
+        /// An `ADD`, which opens a source that is a tar; `COPY` and `ADD --unpack=false` copy it.
+        unpack: bool,
     },
     Env(String, String),
     Workdir(String),
@@ -192,6 +194,8 @@ pub enum Instr {
         chmod: Option<String>,
         /// `--chown`, as on `Copy`.
         chown: Option<String>,
+        /// `--unpack`: a tar is opened at `dst`, as one of the context is.
+        unpack: bool,
     },
     /// `COPY <<DELIM … DELIM <dst>` - BuildKit's inline-file COPY: the heredoc body is written
     /// verbatim to `dst` in the image, no build context needed. `chmod` is the optional `--chmod=<octal>`
@@ -811,6 +815,8 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                 let mut checksum: Option<String> = None;
                 let mut chmod: Option<String> = None;
                 let mut chown: Option<String> = None;
+                // `ADD` opens an archive of the context and not one it fetched, unless it is told.
+                let mut unpack: Option<bool> = None;
                 while toks.first().is_some_and(|t| t.starts_with("--")) {
                     let flag = toks.remove(0);
                     if let Some(c) = flag.strip_prefix("--chown=") {
@@ -852,6 +858,12 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                         });
                     } else if flag.starts_with("--from") {
                         return err("--from is only supported on COPY (multi-stage)");
+                    } else if kw == "ADD" && (flag == "--unpack" || flag.starts_with("--unpack=")) {
+                        unpack = Some(match flag.strip_prefix("--unpack=") {
+                            None | Some("true" | "1") => true,
+                            Some("false" | "0") => false,
+                            Some(_) => return err("ADD --unpack is true or false"),
+                        });
                     } else if is_accepted_copy_flag(&flag) {
                         // metadata flag - accepted and dropped
                     } else {
@@ -882,6 +894,7 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                         checksum,
                         chmod,
                         chown,
+                        unpack: unpack == Some(true),
                     });
                     continue;
                 }
@@ -896,6 +909,7 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                     from,
                     chmod,
                     chown,
+                    unpack: kw == "ADD" && unpack != Some(false),
                 });
             }
             "EXPOSE" => {
@@ -2211,6 +2225,7 @@ mod tests {
                 from: None,
                 chmod: None,
                 chown: None,
+                unpack: false,
             }
         );
     }
@@ -2229,6 +2244,7 @@ mod tests {
                 from: None,
                 chmod: Some("755".into()),
                 chown: None,
+                unpack: false,
             }
         );
         // And on a `COPY --from` too (flag order independent; needs a real earlier stage).
@@ -2406,6 +2422,7 @@ mod tests {
                 from: Some(CopyFrom::Stage("build".into())),
                 chmod: None,
                 chown: None,
+                unpack: false,
             }
         );
     }
@@ -2464,6 +2481,7 @@ mod tests {
                 from: Some(CopyFrom::Image("busybox".into())),
                 chmod: None,
                 chown: None,
+                unpack: false,
             }
         );
         // A tagged/registry-qualified ref is fine too.
@@ -2495,6 +2513,7 @@ mod tests {
                 from: Some(CopyFrom::Stage("busybox".into())),
                 chmod: None,
                 chown: None,
+                unpack: false,
             }
         );
     }
@@ -2725,6 +2744,7 @@ mod tests {
                 from: None,
                 chmod: Some("644".into()),
                 chown: Some("1000:1000".into()),
+                unpack: false,
             }
         );
         // An unknown COPY flag is still rejected (never silently ignored).
@@ -2781,6 +2801,26 @@ mod tests {
     }
 
     #[test]
+    fn add_opens_and_copy_does_not() {
+        let none = HashMap::new();
+        let opens = |line: &str| match parse(&format!("FROM alpine\n{line}\n"), &none)
+            .unwrap()
+            .pop()
+        {
+            Some(Instr::Copy { unpack, .. } | Instr::AddUrl { unpack, .. }) => unpack,
+            other => panic!("{other:?}"),
+        };
+        assert!(opens("ADD a.tar /x/"));
+        assert!(opens("ADD --unpack a.tar /x/"));
+        assert!(!opens("ADD --unpack=false a.tar /x/"));
+        assert!(!opens("COPY a.tar /x/"));
+        assert!(!opens("ADD https://example.com/a.tar /x/"));
+        assert!(opens("ADD --unpack=true https://example.com/a.tar /x/"));
+        assert!(parse("FROM alpine\nADD --unpack=maybe a.tar /x/\n", &none).is_err());
+        assert!(parse("FROM alpine\nCOPY --unpack a.tar /x/\n", &none).is_err());
+    }
+
+    #[test]
     fn add_url_becomes_an_addurl_instruction_with_checksum() {
         // `ADD <url> <dst>` is now a real fetch instruction (executed by the builder via curl).
         let df = "FROM alpine\nADD https://example.com/f.tar.gz /tmp/f.tar.gz\n";
@@ -2792,6 +2832,7 @@ mod tests {
                 checksum: None,
                 chmod: None,
                 chown: None,
+                unpack: false,
             }
         );
         // With BuildKit `--checksum` (verified) and `--chmod` (applied - the download-a-binary pattern).
@@ -2804,6 +2845,7 @@ mod tests {
                 checksum: Some("sha256:abc123".into()),
                 chmod: Some("755".into()),
                 chown: None,
+                unpack: false,
             }
         );
         // A local-file ADD stays a Copy (no URL).
