@@ -2062,7 +2062,7 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
             &surplus,
             false,
             None,
-            crate::commands::DeafInit::WaitGrace,
+            crate::commands::DeafInit::KillIdle,
         );
         for n in &surplus {
             crate::commands::remove_logs_of(n);
@@ -3066,7 +3066,7 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
                 &cut_off,
                 false,
                 None,
-                crate::commands::DeafInit::WaitGrace,
+                crate::commands::DeafInit::KillIdle,
             );
         }
     }
@@ -3362,12 +3362,12 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
     if !stale_to_stop.is_empty() {
         let stale = &stale_to_stop;
         // Before the launch loop so the name is free when it is recreated. Docker's grace, as
-        // every compose teardown: see `DeafInit::WaitGrace`.
+        // every compose teardown: see `DeafInit::KillIdle`.
         let _ = crate::commands::inspect::stop_with_grace(
             stale,
             false,
             None,
-            crate::commands::DeafInit::WaitGrace,
+            crate::commands::DeafInit::KillIdle,
         );
         // A RECREATED service starts a new history, as a new container does under Docker: its
         // logs and its exit record go with the old box.
@@ -5654,7 +5654,15 @@ fn watch_and_abort(
         // KEEPING THE EXIT RECORDS, because the status being adopted may be one this very teardown
         // is about to produce: `--exit-code-from db`, where `db` never exits on its own, reports
         // the 137 the stop leaves behind. Reaping inside the teardown made every one of these exit 0.
-        crate::commands::tear_down_stack_keeping(all, &selected, pod, false, None)
+        crate::commands::tear_down_stack_keeping(
+            all,
+            &selected,
+            pod,
+            false,
+            None,
+            // Docker's wait, whole: another service may be finishing its work.
+            crate::commands::DeafInit::WaitGrace,
+        )
     };
     let torn_down = if who.is_empty() {
         // NO LOG TO FOLLOW IS NOT A REASON TO ABORT AT ONCE. Every box could have been launched in

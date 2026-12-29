@@ -5392,17 +5392,59 @@ fn compose_ps_q_names_the_service_by_an_id_a_recreate_changes() {
     );
 }
 
-/// A COMPOSE TEARDOWN LETS AN INIT THAT CANNOT HEAR SIGTERM FINISH INSIDE ITS GRACE, AS DOCKER DOES;
-/// `kern stop` STILL KILLS IT AT ONCE.
+/// `compose down` DOES NOT WAIT FOR A PROGRAM THAT CANNOT HEAR THE STOP AND IS DOING NOTHING. MEASURED
+/// before: 10,020 ms for one `httpd`, and for one `sleep`, which nothing but the kill could end. With `-t`
+/// the seconds asked for are waited.
+#[test]
+fn compose_down_ends_an_idle_deaf_service_at_once() {
+    let dir = std::env::temp_dir().join(format!("kern-it-idle-{}", std::process::id()));
+    let xdg = dir.join("rt");
+    std::fs::create_dir_all(&xdg).expect("runtime dir");
+    std::fs::write(
+        dir.join("compose.yml"),
+        "services:\n  a:\n    image: alpine\n    command: sleep 9999\n",
+    )
+    .expect("compose file");
+    let c = |verb: &[&str]| {
+        let out = kern()
+            .current_dir(&dir)
+            .env("XDG_RUNTIME_DIR", &xdg)
+            .args(["compose", "-f", "compose.yml", "-p", "idle"])
+            .args(verb)
+            .output()
+            .expect("run kern");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let down = |verb: &[&str]| {
+        let _ = c(&["up", "-d"]);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let ran = c(&["ps"]).contains("idle");
+        let t = std::time::Instant::now();
+        let _ = c(verb);
+        (ran, t.elapsed())
+    };
+    let (ran, at_once) = down(&["down"]);
+    let (_, asked) = down(&["down", "-t", "2"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    if !ran {
+        eprintln!("SKIP: this host did not run the stack");
+        return;
+    }
+    assert!(at_once < std::time::Duration::from_secs(3), "{at_once:?}");
+    assert!(asked >= std::time::Duration::from_secs(2), "{asked:?}");
+}
+
+/// A COMPOSE TEARDOWN AND `kern stop` LET AN INIT THAT CANNOT HEAR SIGTERM FINISH ITS WORK INSIDE ITS GRACE,
+/// AS DOCKER DOES.
 ///
 /// MEASURED against Docker: a service whose PID 1 is Python with no SIGTERM handler (it catches only
 /// SIGINT, `SigCgt 0x2`, so the kernel discards a SIGTERM to a namespace's init) printed its result
 /// under Docker, which waits the grace before SIGKILL, and nothing under kern, which killed it on the
 /// spot. The same init here, finishing a 2 s job in-process (no child the stop signal could reach):
-/// `compose down` at 1 s must let it write its file and return well inside the 10 s grace, while
-/// `kern stop` of the same box keeps its immediate kill (the SDKs stop their boxes on a deadline).
+/// both must let it write its file and return well inside the 10 s grace. `kern stop` killed it at once up
+/// to 0.63.8; what must end at once is a program with nothing left to do.
 #[test]
-fn compose_down_lets_a_deaf_init_finish_and_kern_stop_still_kills_it() {
+fn compose_down_and_kern_stop_let_a_deaf_init_finish() {
     let dir = std::env::temp_dir().join(format!("kern-it-deaf-{}", std::process::id()));
     let out = dir.join("out");
     let _ = std::fs::create_dir_all(&out);
@@ -5453,8 +5495,7 @@ fn compose_down_lets_a_deaf_init_finish_and_kern_stop_still_kills_it() {
     let t = std::time::Instant::now();
     let _ = run(&["stop", &name]);
     let stop = t.elapsed();
-    std::thread::sleep(std::time::Duration::from_millis(2500));
-    let after_stop = out.join("done").exists();
+    let after_stop = std::fs::read_to_string(out.join("done")).unwrap_or_default();
     let _ = run(&["rm", &name]);
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&xdg);
@@ -5475,13 +5516,10 @@ fn compose_down_lets_a_deaf_init_finish_and_kern_stop_still_kills_it() {
         down < std::time::Duration::from_secs(6),
         "and returned when it ended: {down:?}"
     );
+    assert_eq!(after_stop.trim(), "DONE", "and so did kern stop");
     assert!(
-        stop < std::time::Duration::from_secs(1),
-        "kern stop still kills at once: {stop:?}"
-    );
-    assert!(
-        !after_stop,
-        "so the job that kern stop ended never wrote its file"
+        stop < std::time::Duration::from_secs(6),
+        "which returned when it ended: {stop:?}"
     );
 }
 

@@ -7866,6 +7866,7 @@ fn stop_stack(
     pod: &str,
     // The `-t <secs>` of this invocation, or `None` to keep each box's own `--stop-timeout`.
     grace: Option<u64>,
+    deaf: DeafInit,
 ) -> Stopped {
     // DEPENDENTS FIRST, AND ONE LEVEL AT A TIME. Docker stops a service before the services it
     // depends on, and waits for a level to exit (or exhaust its grace) before signalling the next.
@@ -7900,10 +7901,7 @@ fn stop_stack(
         if batch.is_empty() {
             continue;
         }
-        // A compose teardown waits the grace even for an init that cannot hear the signal, as
-        // Docker does: see `DeafInit::WaitGrace`.
-        let _ =
-            crate::commands::inspect::stop_with_grace(&batch, false, grace, DeafInit::WaitGrace);
+        let _ = crate::commands::inspect::stop_with_grace(&batch, false, grace, deaf);
     }
     for n in &names {
         if !is_box_alive(n) {
@@ -10539,7 +10537,7 @@ pub(crate) fn tear_down_stack(
     selected: &[String],
     pod: &str,
 ) -> (usize, bool) {
-    tear_down_stack_keeping(boxes, selected, pod, true, None).0
+    tear_down_stack_keeping(boxes, selected, pod, true, None, DeafInit::KillIdle).0
 }
 
 /// [`tear_down_stack`], with a say over whether the exit records are reaped, and returning the
@@ -10557,6 +10555,7 @@ pub(crate) fn tear_down_stack_keeping(
     reap: bool,
     // `Some(n)` replaces every box's own `--stop-timeout` for this teardown: `down -t <secs>`.
     grace: Option<u64>,
+    deaf: DeafInit,
 ) -> ((usize, bool), Vec<String>) {
     // The relay holder FIRST, before the boxes stop. Killing it takes every relay with it through
     // PDEATHSIG, and doing it first means no relay is left pumping into a box that is being torn
@@ -10597,7 +10596,7 @@ pub(crate) fn tear_down_stack_keeping(
             crate::network::leave(net, box_name);
         }
     }
-    let outcome = stop_stack(boxes, selected, pod, grace);
+    let outcome = stop_stack(boxes, selected, pod, grace, deaf);
     let names = outcome.asked;
     // `down` takes the services' anonymous volumes (an image's VOLUME) too: the next `up` makes its
     // boxes under the same names, and must find fresh ones, as docker's new containers get fresh
@@ -11688,7 +11687,8 @@ fn run_terminal_verb(
             // desktop: `compose down -t 0` of three `sleep` services took 10.27 s, the whole
             // default grace, where Docker kills at once.
             let (stopped, pod_existed) =
-                tear_down_stack_keeping(boxes, &all, pod, true, o.stop_timeout).0;
+                tear_down_stack_keeping(boxes, &all, pod, true, o.stop_timeout, DeafInit::KillIdle)
+                    .0;
             // THE LOGS GO WITH THE SERVICES, as Docker removes a container's log with it: the next
             // `up` starts each service with an empty history, and a stack brought up and down in a
             // loop no longer leaves one log file per run behind (measured: five runs of one service
@@ -11801,7 +11801,7 @@ fn run_terminal_verb(
             }
             // `kill` is the stop with no grace: SIGKILL now, the exit recorded as 137.
             let grace = if kill { Some(0) } else { o.stop_timeout };
-            let names = stop_stack(boxes, &chosen, pod, grace).stopped;
+            let names = stop_stack(boxes, &chosen, pod, grace, DeafInit::KillIdle).stopped;
             let (verb, done) = if kill {
                 ("kill", "killed")
             } else {
@@ -11850,7 +11850,7 @@ fn run_terminal_verb(
                 .filter(|b| selected(b))
                 .map(|b| b.name.clone())
                 .collect();
-            let names = stop_stack(boxes, &chosen, pod, o.stop_timeout).stopped;
+            let names = stop_stack(boxes, &chosen, pod, o.stop_timeout, DeafInit::KillIdle).stopped;
             // A restarted service is ONE service in `ps -a`, as a restarted container is one
             // container: the run that was stopped leaves no exited row beside the new one. Its log
             // is kept, which is what `logs` across a restart reads.

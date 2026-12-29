@@ -21,6 +21,8 @@ boxes are kept.
   user cannot open one of the card's nodes, kern names it before the box starts.
 - **`kern top` is easier to read**: each alert is one line, with the command that solves it, and a line longer than the
   window ends clean at its edge. `--json` is unchanged.
+- **`kern compose down` ends an idle service at once** when its program cannot hear the stop: 5 ms where one `httpd`
+  took 10 seconds. A program that hears it, is at work, or has another process beside it keeps all its time.
 - **The Mac install says only what you need**: that it is setting kern up, that containers can use the files in your
   home folder, and that kern is ready. When something fails, one line says why and one what to do. Every step is in
   `~/.kern/install.log`.
@@ -34,6 +36,9 @@ boxes are kept.
   with an AppArmor profile on the computer, such as MySQL on Ubuntu 24.04. `--timeout` and Ctrl-C had the same problem
   with those profiles. A box that does not end stays in `kern ps`, and kern says so.
 - **Two kerns of the same user with different runtime directories** no longer end each other's boxes.
+- **`kern stop` killed some programs in the middle of their work**: a script with something running under it, as the
+  first start of a database is; those that read the stop signal themselves, as `tini` does; and those that give up their
+  handler as they begin to close. They now have all their time, as with Docker.
 - **`kern top` cut port numbers**: `127.0.0.1:18095->80` was shown as `127.0.0.1:1809`.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.

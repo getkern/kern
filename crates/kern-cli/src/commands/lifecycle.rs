@@ -570,6 +570,33 @@ pub(crate) fn init_ignores_signal(pid1: i32, sig: i32) -> bool {
     signal_in_mask(pid1, sig, "SigIgn:")
 }
 
+/// Whether `sig` reaches this box's init: it catches it, ignores it, or holds it BLOCKED to read it itself
+/// (`sigwait`, a signalfd: `tini` does), which the kernel keeps for it even with the default action.
+///
+/// ASKED BEFORE THE SIGNAL GOES OUT. A program often gives its handler up as the first act of closing, so
+/// that a second signal ends it at once, and asked afterwards it looks like one that never listened.
+/// MEASURED: both kinds were killed 7 to 21 ms after the signal, in the middle of a 2 s shutdown that
+/// Docker waits for.
+pub(crate) fn init_hears_signal(pid1: i32, sig: i32) -> bool {
+    init_catches_signal(pid1, sig)
+        || init_ignores_signal(pid1, sig)
+        || blocked_in_a_thread(pid1, sig)
+}
+
+/// Does any thread of `pid1` hold `sig` blocked. The handlers are the whole process's, this mask is each
+/// thread's own. Unreadable answers `true`, as [`signal_in_mask`] does.
+fn blocked_in_a_thread(pid1: i32, sig: i32) -> bool {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid1}/task")) else {
+        return true;
+    };
+    tasks.flatten().any(|t| {
+        t.file_name()
+            .to_str()
+            .and_then(|n| n.parse().ok())
+            .is_none_or(|tid| signal_in_mask(tid, sig, "SigBlk:"))
+    })
+}
+
 /// One bit out of one `/proc/<pid>/status` signal mask (`SigCgt:`, `SigIgn:`, ...), signal `n` at
 /// bit `n - 1`. Unreadable, unparsable or absent answers `true`: the callers use it to decide
 /// whether to be PATIENT, and an unknown must not shorten a real shutdown.
@@ -605,7 +632,7 @@ fn mask_in_status(status: &[u8], field: &[u8]) -> Option<u64> {
     (digits > 0).then_some(mask)
 }
 
-/// Whether `sig` can reach the box's init (`pid1` catches or ignores it), read from
+/// Whether `sig` can reach the box's init (as [`init_hears_signal`] says it), read from
 /// `/proc/<pid1>/status` with NO allocation: for the post-fork timeout watchdog, which must not
 /// touch the allocator. `true` when it cannot be read, which keeps the grace.
 ///
@@ -657,8 +684,11 @@ unsafe fn init_hears_no_alloc(pid1: i32, sig: i32) -> bool {
     match (
         mask_in_status(status, b"SigCgt:"),
         mask_in_status(status, b"SigIgn:"),
+        mask_in_status(status, b"SigBlk:"),
     ) {
-        (Some(caught), Some(ignored)) => (caught | ignored) & (1u64 << (sig - 1)) != 0,
+        (Some(caught), Some(ignored), Some(blocked)) => {
+            (caught | ignored | blocked) & (1u64 << (sig - 1)) != 0
+        }
         _ => true,
     }
 }
@@ -1085,15 +1115,102 @@ pub(crate) enum GraceSignal {
 /// AN ENUM AND NOT A `bool`, for the reason [`GraceSignal`] is one: two callers with two obligations.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum DeafInit {
-    /// Kill it at once: waiting is a guaranteed delay. `kern stop` and the sandbox SDKs, whose
-    /// teardown is on a deadline (the Node SDK gives `kern stop` 5 s).
+    /// Kill it at once. One-off sandboxes only: what they hold is thrown away, and their teardown is on a
+    /// deadline (the Node SDK gives `kern stop` 5 s).
     Kill,
     /// Wait out the grace anyway, returning as soon as it exits, as Docker does. The workload keeps
     /// running for the grace and can finish what it was doing: MEASURED against Docker, a compose
     /// file whose `ml-trainer` (Python as PID 1, no SIGTERM handler) was still importing torch when
     /// `--abort-on-container-exit` stopped the stack printed its result under Docker and nothing
-    /// under kern, which killed it on the spot. Every `kern compose` teardown uses this.
+    /// under kern, which killed it on the spot. `up --abort-on-container-exit` uses this, and a stop
+    /// given its seconds (`-t`).
     WaitGrace,
+    /// At once if it is alone and asleep ([`init_is_idle`]), else as [`DeafInit::WaitGrace`]: `kern stop`
+    /// and every other `kern compose` teardown. MEASURED before: `compose down` of one `httpd` took 10,020 ms,
+    /// all of it waiting for a program that could not hear. The first start of a Postgres is a script that
+    /// cannot hear either, with `initdb` under it, and that one keeps its time.
+    KillIdle,
+}
+
+/// Whether the box's init is its only process, and asleep: then a stop it cannot hear waits for nothing.
+/// In doubt `false`: ten seconds lost are better than data lost.
+///
+/// NOT ALONE is a script with `initdb` or a migration under it, or a `kern exec` at work. MEASURED: such a
+/// child, writing for 5 s, was cut after 16 ms by the `kern stop` of 0.63.8; Docker lets it finish.
+/// Nor is one that sleeps and may wake inside the grace, `grace_secs`: see [`sleep_may_end_within`].
+pub(crate) fn init_is_idle(pid1: i32, grace_secs: u64) -> bool {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid1}/task")) else {
+        return false;
+    };
+    let mut seen = false;
+    for t in tasks {
+        let Ok(t) = t.map(|t| t.path()) else {
+            return false;
+        };
+        let asleep = std::fs::read_to_string(t.join("stat")).is_ok_and(|s| {
+            registry::stat_field(&s, 3) == Some("S") && !sleep_may_end_within(&t, &s, grace_secs)
+        });
+        let childless =
+            std::fs::read_to_string(t.join("children")).is_ok_and(|c| c.trim().is_empty());
+        if !asleep || !childless {
+            return false;
+        }
+        seen = true;
+    }
+    seen && !pid_ns_has_others(pid1)
+}
+
+/// Is this thread in a timed sleep that may end within `secs`: it then goes on with its work, as
+/// `sleep(2); write the result` does. `sleep 9999` cannot: less time than that has passed since the thread
+/// began. A thread that waits for something else, as a server does for a connection, is not sleeping here.
+/// `true` when the kernel does not say, and for a sleep given as an hour of the clock.
+fn sleep_may_end_within(thread: &std::path::Path, stat: &str, secs: u64) -> bool {
+    let Ok(call) = std::fs::read_to_string(thread.join("syscall")) else {
+        return true;
+    };
+    let mut words = call.split_whitespace();
+    let Some(nr) = words.next().and_then(|n| n.parse::<libc::c_long>().ok()) else {
+        return true;
+    };
+    let args: Vec<u64> = words
+        .map_while(|w| u64::from_str_radix(w.trim_start_matches("0x"), 16).ok())
+        .collect();
+    let at = match nr {
+        libc::SYS_nanosleep => args.first(),
+        libc::SYS_clock_nanosleep if args.get(1) == Some(&0) => args.get(2),
+        libc::SYS_clock_nanosleep | libc::SYS_restart_syscall => return true,
+        _ => return false,
+    };
+    let mut first = [0u8; 8];
+    let read = at.is_some_and(|&at| {
+        std::fs::File::open(thread.join("mem"))
+            .and_then(|m| std::os::unix::fs::FileExt::read_exact_at(&m, &mut first, at))
+            .is_ok()
+    });
+    let age = registry::stat_field(stat, 22)
+        .and_then(|t| t.parse().ok())
+        .and_then(crate::history::ran_ms_since_ticks);
+    match (read, u64::try_from(i64::from_ne_bytes(first)), age) {
+        (true, Ok(asked), Some(age)) => asked <= secs.saturating_add(age / 1000 + 1),
+        _ => true,
+    }
+}
+
+/// Is a process other than `pid1` in its pid namespace: a `kern exec` has its parent outside, so it is
+/// nobody's child in there. One this user cannot look at is not one of its boxes.
+fn pid_ns_has_others(pid1: i32) -> bool {
+    let (Some(ns), Ok(all)) = (
+        crate::pod::ns_inode(pid1, "pid"),
+        std::fs::read_dir("/proc"),
+    ) else {
+        return true;
+    };
+    all.flatten().any(|e| {
+        e.file_name()
+            .to_str()
+            .and_then(|n| n.parse::<i32>().ok())
+            .is_some_and(|p| p != pid1 && crate::pod::ns_inode(p, "pid") == Some(ns))
+    })
 }
 
 pub(crate) fn kill_box_graceful(
@@ -1123,9 +1240,7 @@ pub(crate) fn kill_box_graceful(
         // kernel discards it for a PID-namespace init, so waiting on it is a guaranteed delay.
         let graceful = grace_ms > 0
             && already.is_none()
-            && (deaf == DeafInit::WaitGrace
-                || init_catches_signal(pid1, stop_signal)
-                || init_ignores_signal(pid1, stop_signal));
+            && (deaf == DeafInit::WaitGrace || init_hears_signal(pid1, stop_signal));
         if graceful {
             // Graceful phase: the configured signal to the box init, and to the supervisor's group so
             // a foreground box's helpers hear it too. SKIPPED ENTIRELY when the caller has already
@@ -1836,10 +1951,10 @@ pub(crate) fn current_health(name: &str) -> String {
 
 #[cfg(test)]
 mod signal_mask_tests {
-    use super::{init_hears_no_alloc, mask_in_status, signal_in_mask};
+    use super::{init_hears_no_alloc, init_hears_signal, mask_in_status};
 
     /// The `SigCgt:`/`SigIgn:` masks, read once for both readers; and the allocation-free reader
-    /// answers as the ordinary one does, signal by signal, on a live process (this one).
+    /// answers as the ordinary one does, signal by signal, on a live process.
     #[test]
     fn the_signal_masks_read_alike_with_and_without_allocation() {
         let status = b"Name:\tsh\nSigIgn:\t0000000000000004\nSigCgt:\t0000000000004002\n";
@@ -1847,16 +1962,42 @@ mod signal_mask_tests {
         assert_eq!(mask_in_status(status, b"SigCgt:"), Some(0x4002));
         assert_eq!(mask_in_status(status, b"SigBlk:"), None);
         assert_eq!(mask_in_status(b"SigCgt:\tzz\n", b"SigCgt:"), None);
-        let me = std::process::id() as i32;
-        for sig in 1..=64 {
-            let either = signal_in_mask(me, sig, "SigCgt:") || signal_in_mask(me, sig, "SigIgn:");
-            // SAFETY: reads a /proc file through libc into a stack buffer.
-            assert_eq!(
-                unsafe { init_hears_no_alloc(me, sig) },
-                either,
-                "signal {sig}"
-            );
+        // A program at rest that catches TERM, ignores USR1 and holds USR2 blocked. Not this process: every
+        // thread it starts blocks all signals for an instant.
+        let mut sh = std::process::Command::new("sh");
+        sh.args(["-c", "trap '' USR1; trap : TERM; echo ready; read x"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        // SAFETY: only async-signal-safe calls, on a set of this closure's own.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut sh, || {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, libc::SIGUSR2);
+                libc::sigprocmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+                Ok(())
+            });
         }
+        let mut child = sh.spawn().expect("sh");
+        let mut ready = [0u8; 6];
+        let out = child.stdout.as_mut().expect("its output");
+        std::io::Read::read_exact(out, &mut ready).expect("ready");
+        let pid = child.id() as i32;
+        for sig in 1..=64 {
+            // SAFETY: reads a /proc file through libc into a stack buffer.
+            let bare = unsafe { init_hears_no_alloc(pid, sig) };
+            assert_eq!(bare, init_hears_signal(pid, sig), "signal {sig}");
+        }
+        for (sig, heard) in [
+            (libc::SIGTERM, true),
+            (libc::SIGUSR1, true),
+            (libc::SIGUSR2, true),
+            (libc::SIGQUIT, false),
+        ] {
+            assert_eq!(init_hears_signal(pid, sig), heard, "signal {sig}");
+        }
+        drop(child.stdin.take());
+        let _ = child.wait();
         // Unreadable: the grace is kept.
         assert!(unsafe { init_hears_no_alloc(i32::MAX, 15) });
     }

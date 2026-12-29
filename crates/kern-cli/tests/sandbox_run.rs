@@ -1318,7 +1318,7 @@ fn an_init_that_ignores_the_stop_signal_is_given_its_grace() {
         let _ = fs::remove_dir_all(&xdg);
         return;
     }
-    let _ = start("grace-dfl", "while :; do /bin/busybox sleep 1; done");
+    let _ = start("grace-dfl", "exec /bin/busybox sleep 9999");
     std::thread::sleep(std::time::Duration::from_millis(600));
 
     let timed = |name: &str| -> u128 {
@@ -1354,6 +1354,143 @@ fn an_init_that_ignores_the_stop_signal_is_given_its_grace() {
         default_disposition < 1_000,
         "the fast path regressed: an init that cannot hear the signal waited {default_disposition} ms"
     );
+}
+
+/// `kern stop` waits for a program that heard the stop and is closing, however it listens: one that gives
+/// its handler up as the first act of closing, and one that holds the signal blocked and reads it itself,
+/// as `tini` does. MEASURED before: both killed 7 to 21 ms after the signal, where Docker waits.
+#[test]
+fn stop_lets_a_program_that_heard_it_finish_closing() {
+    let Some(busybox) = static_busybox() else {
+        eprintln!("skip: no busybox available");
+        return;
+    };
+    if !userns_plausible() {
+        eprintln!("skip: unprivileged user namespaces disabled");
+        return;
+    }
+    let root = build_rootfs(&busybox, "stop-hears");
+    fs::copy(&busybox, root.join("bin/sh")).expect("sh in the rootfs");
+    let mut cases = vec![(
+        "hears-once",
+        vec![
+            "/bin/sh",
+            "-c",
+            "trap 'trap - TERM; /bin/busybox sleep 1; exit 7' TERM; \
+             while :; do /bin/busybox sleep 0.1; done",
+        ],
+    )];
+    // The signal the box is stopped with is the one that counts: this one hears USR1 only.
+    cases.push((
+        "hears-usr1",
+        vec![
+            "/bin/sh",
+            "-c",
+            "trap '/bin/busybox sleep 1; exit 7' USR1; while :; do /bin/busybox sleep 0.1; done",
+        ],
+    ));
+    // Read by the main thread, or (with an argument) by a second thread.
+    let src = "#include <signal.h>\n#include <unistd.h>\n#include <pthread.h>\nstatic sigset_t s;\
+               static void*w(void*a){int n;sigwait(&s,&n);sleep(1);_exit(7);return a;}\n\
+               int main(int c,char**v){pthread_t t;(void)v;sigemptyset(&s);sigaddset(&s,SIGTERM);\
+               sigprocmask(SIG_BLOCK,&s,0);if(c<2)w(0);pthread_create(&t,0,w,0);\
+               pthread_join(t,0);return 1;}\n";
+    let flags = ["-static", "-pthread"];
+    match compile_helper(&["cc", "gcc", "clang"], &flags, src, "w.c", "sigwait") {
+        Some(bin) => {
+            fs::copy(&bin, root.join("bin/sigwait")).expect("helper in the rootfs");
+            let _ = bin.parent().map(fs::remove_dir_all);
+            cases.push(("hears-blocked", vec!["/bin/sigwait"]));
+            cases.push(("hears-thread", vec!["/bin/sigwait", "second"]));
+        }
+        None => eprintln!("skip: no C compiler for the program that reads a blocked signal"),
+    }
+    let xdg = std::env::temp_dir().join(format!("kern-it-hears-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&xdg);
+    fs::create_dir_all(&xdg).expect("runtime dir");
+    let run = |args: &[&str]| {
+        kern()
+            .env("XDG_RUNTIME_DIR", &xdg)
+            .args(args)
+            .output()
+            .expect("run kern")
+    };
+    let rootfs = root.to_str().expect("utf-8 path");
+    let mut got = Vec::new();
+    for (name, cmd) in &cases {
+        let mut args = vec!["box", name, "--rootfs", rootfs, "-d"];
+        if *name == "hears-usr1" {
+            args.extend(["--stop-signal", "USR1"]);
+        }
+        args.push("--");
+        args.extend(cmd);
+        let up = run(&args);
+        assert!(up.status.success(), "{up:?}");
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let _ = run(&["stop", name]);
+        got.push(
+            String::from_utf8_lossy(&run(&["wait", name]).stdout)
+                .trim()
+                .to_string(),
+        );
+        let _ = run(&["rm", "-f", name]);
+    }
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&xdg);
+    assert_eq!(got, vec!["7"; cases.len()], "the program's own exit code");
+}
+
+/// `kern stop` LETS A SCRIPT'S CHILD FINISH. The script cannot hear the stop, and under it something writes:
+/// the first start of a database is this shape (`initdb`), and so is a migration. MEASURED before: cut 16 ms
+/// after the stop, with 1 line written of 5; Docker waits, and all are.
+#[test]
+fn stop_lets_the_child_of_a_deaf_script_finish() {
+    let Some(busybox) = static_busybox() else {
+        eprintln!("skip: no busybox available");
+        return;
+    };
+    if !userns_plausible() {
+        eprintln!("skip: unprivileged user namespaces disabled");
+        return;
+    }
+    let root = build_rootfs(&busybox, "stop-child");
+    fs::copy(&busybox, root.join("bin/sh")).expect("sh in the rootfs");
+    let xdg = std::env::temp_dir().join(format!("kern-it-child-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&xdg);
+    fs::create_dir_all(&xdg).expect("runtime dir");
+    let run = |args: &[&str]| {
+        kern()
+            .env("XDG_RUNTIME_DIR", &xdg)
+            .args(args)
+            .output()
+            .expect("run kern")
+    };
+    let work =
+        "(for i in 1 2 3 4 5; do /bin/busybox sleep 1; echo line $i; done); echo end; exit 7";
+    let up = run(&[
+        "box",
+        "child",
+        "--rootfs",
+        root.to_str().expect("utf-8 path"),
+        "-d",
+        "--",
+        "/bin/sh",
+        "-c",
+        work,
+    ]);
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let t = std::time::Instant::now();
+    let _ = run(&["stop", "child"]);
+    let took = t.elapsed();
+    let log = String::from_utf8_lossy(&run(&["logs", "child"]).stdout).into_owned();
+    let code = String::from_utf8_lossy(&run(&["wait", "child"]).stdout).into_owned();
+    let _ = run(&["rm", "-f", "child"]);
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&xdg);
+    assert!(up.status.success(), "{up:?}");
+    assert_eq!(log.lines().count(), 6, "every line was written: {log}");
+    assert_eq!(code.trim(), "7", "the script's own exit code");
+    assert!(took < std::time::Duration::from_secs(8), "{took:?}");
 }
 
 /// A COMMAND RUN INSIDE A BOX KNOWS THE BOX'S NAME, because Docker sets `HOSTNAME` and checks read it.
@@ -3694,12 +3831,11 @@ fn stop_skips_a_grace_the_kernel_would_make_pointless() {
             "3",
             "--",
             "/bin/busybox",
-            "sh",
-            "-c",
             // THE DEFAULT DISPOSITION, which is what this test is about: no `trap`, so the kernel
-            // discards the signal for a namespace init and the grace can end nothing. The ignored
-            // case has its own test now, and it must NOT be measured here.
-            "while :; do sleep 0.2; done",
+            // discards the signal for a namespace init and the grace can end nothing. ALONE and
+            // asleep: a script with a child under it is given its time, and has its own test.
+            "sleep",
+            "9999",
         ])
         .output()
         .expect("run kern");

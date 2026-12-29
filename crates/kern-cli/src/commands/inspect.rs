@@ -3341,7 +3341,7 @@ fn record_stop_exit(b: &registry::Instance, code: i32) {
 }
 
 pub fn stop(names: &[String], all: bool) -> Result<(), Error> {
-    stop_with_grace(names, all, None, crate::commands::DeafInit::Kill)
+    stop_with_grace(names, all, None, crate::commands::DeafInit::KillIdle)
 }
 
 /// `kern kill -s SIGNAL <name>... | --all`: `signal` to each named box's init, through a pidfd, as
@@ -3590,6 +3590,13 @@ fn stop_boxes_with_grace(
     // one before it, so every member is killed on its own grace and the stack still finishes in
     // max(grace). `sort_by_key` is stable, so boxes asking the same grace keep the caller's order.
     targets.sort_by_key(|b| grace.unwrap_or(b.stop_grace));
+    // One-off sandboxes are ended at once: see `DeafInit::Kill`.
+    let sandbox = |b: &registry::Instance| crate::history::kind_of(&b.name) != "box";
+    let deaf = if deaf == crate::commands::DeafInit::KillIdle && targets.iter().all(sandbox) {
+        crate::commands::DeafInit::Kill
+    } else {
+        deaf
+    };
     // PHASE 1: send every box its stop signal BEFORE waiting on any of them, and share ONE deadline.
     // Stopping serially made each box burn its own full grace in turn, so an N-service stack of
     // workloads that ignore SIGTERM took N x grace (measured: 20 s for two `sh -c sleep` services).
@@ -3601,7 +3608,7 @@ fn stop_boxes_with_grace(
     // knows a stop ended it and writes ONE history line saying so. See `registry::mark_stopping`.
     // A COMPOSE STOP WAITS FOR A BOX STILL BEING SET UP TO RUN ITS WORKLOAD, before any signal and
     // before the reapers are held, so everything below sees its real init. See `wait_for_workload`.
-    if deaf == crate::commands::DeafInit::WaitGrace {
+    if deaf != crate::commands::DeafInit::Kill {
         for b in targets.iter_mut() {
             let budget = std::time::Duration::from_secs(grace.unwrap_or(b.stop_grace));
             if let Some(fresh) = crate::commands::wait_for_workload(&b.name, b.pid, budget) {
@@ -3639,6 +3646,28 @@ fn stop_boxes_with_grace(
             } else {
                 ReaperHold::none()
             }
+        })
+        .collect();
+    // Which boxes get their time, asked before any signal: see `init_hears_signal`.
+    let waits: Vec<bool> = targets
+        .iter()
+        .map(|b| {
+            let sig = if b.stop_signal > 0 {
+                b.stop_signal
+            } else {
+                libc::SIGTERM
+            };
+            b.live_pid1().is_some_and(|p1| {
+                crate::commands::init_hears_signal(p1, sig)
+                    || match deaf {
+                        crate::commands::DeafInit::Kill => false,
+                        crate::commands::DeafInit::WaitGrace => true,
+                        crate::commands::DeafInit::KillIdle => {
+                            grace.is_some()
+                                || (!sandbox(b) && !crate::commands::init_is_idle(p1, b.stop_grace))
+                        }
+                    }
+            })
         })
         .collect();
     // The supervisors whose workload this stop saw exit: waited for once their reapers are released.
@@ -3688,7 +3717,7 @@ fn stop_boxes_with_grace(
         }
     }
 
-    for b in &targets {
+    for (b, waits) in targets.iter().zip(&waits) {
         // ORPHANED box: its supervisor is already dead (that is what makes it orphaned), so the
         // pid-based kill below has nothing to signal - the box's PID 1 and its `-p` forwarder are
         // reachable ONLY through the recorded cgroup. `reap_orphan` SIGKILLs that whole cgroup at once
@@ -3791,7 +3820,11 @@ fn stop_boxes_with_grace(
                 // exactly the boxes with `stop_grace > 0`, and for the rest `remaining_grace_ms` is
                 // 0 and the graceful phase is skipped, so this is true in both arms.
                 crate::commands::GraceSignal::AlreadySent,
-                deaf,
+                if *waits {
+                    crate::commands::DeafInit::WaitGrace
+                } else {
+                    crate::commands::DeafInit::Kill
+                },
             )
         };
         // NOT SEEN TO END, SO NOT WRITTEN DOWN AS ENDED: its record stays, and with it the way to stop
@@ -3810,7 +3843,7 @@ fn stop_boxes_with_grace(
             // The workload is gone and the supervisor was never signalled: end it now, before
             // its restart policy (whose first backoff is a second) can start the next run. The
             // teardown below is the one a SIGKILLed supervisor already gets.
-            crate::commands::DeafInit::WaitGrace => {
+            crate::commands::DeafInit::WaitGrace | crate::commands::DeafInit::KillIdle => {
                 if b.pid > 1 && registry::is_alive(b.pid, b.starttime) {
                     unsafe { libc::kill(-b.pid, libc::SIGKILL) };
                 }
@@ -4248,7 +4281,7 @@ pub fn restart(names: &[String], grace: Option<u64>) -> Result<(), Error> {
                 std::slice::from_ref(&inst.name),
                 false,
                 grace,
-                crate::commands::DeafInit::Kill,
+                crate::commands::DeafInit::KillIdle,
             );
             STOP_NARRATES_TO_STDERR.store(false, std::sync::atomic::Ordering::Relaxed);
             if let Err(e) = stopped {
