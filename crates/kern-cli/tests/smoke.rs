@@ -202,6 +202,13 @@ fn lifecycle_verbs_reject_bad_input() {
     // It said the name was not running and answered 0; `[]` stays on stdout for a JSON reader.
     fails_naming(&["stats", ghost], "no running container named");
     fails_naming(&["stats", "--json", ghost], "no running container named");
+    for bad in [
+        &["history", "-n", "x"][..],
+        &["history", "-n", "0"],
+        &["history", "-n"],
+    ] {
+        fails_naming(bad, "history -n <count>");
+    }
     // The four verbs a new user needs were in `kern --help` and not in this list.
     fails_naming(&["sandbox", "bogus"], "sandbox run ");
     fails_naming(&["sandbox", "bogus"], "sandbox create <name>");

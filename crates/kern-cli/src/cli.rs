@@ -2856,10 +2856,15 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
                 )));
             }
             Command::History {
-                count: flag_value(&rest, "-n")
-                    .and_then(|v| v.parse().ok())
-                    .filter(|n| *n >= 1)
-                    .unwrap_or(20),
+                // A value that is not a count is refused, not read as "no -n": it printed the default.
+                count: match n_value {
+                    None => 20,
+                    Some(i) => rest
+                        .get(i)
+                        .and_then(|v| v.parse().ok())
+                        .filter(|n| *n >= 1)
+                        .ok_or(Error::Usage("history -n <count>, a number from 1 up"))?,
+                },
             }
         }
         // `login [registry] [--username U]` / `logout [registry]`: registry credentials.
