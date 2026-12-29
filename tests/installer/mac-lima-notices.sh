@@ -86,7 +86,7 @@ if [ "${STEP:-yes}" = yes ]; then
   # shellcheck source=/dev/null
   . "$top/step.sh"
   limactl stop --tty=false "$vm" >/dev/null 2>&1; limactl start --tty=false "$vm" >/dev/null 2>&1 || red "the VM did not start again"
-  in_vm systemctl show lima-guestagent -p ExecStart | grep -q "kern __lima-notices" || red "after a start Lima's own command is run"
+  in_vm systemctl show lima-guestagent -p ExecStart | grep "kern __lima-notices" >/dev/null || red "after a start Lima's own command is run"
 fi
 
 : > "$top/app.js"; in_vm timeout 90 python3 -I "$top/hear.py" "$top" & hear=$!

@@ -51,7 +51,7 @@ for how in none terminal; do
   grep -q "\[edit\]" "$LOG" && red "$how: the VM was edited"
   first=$(grep -n "CALL \[start\] \[--tty=false\]" "$LOG" | head -1 | cut -d: -f1); look=$(grep -v -- --help "$LOG" | grep -c "\[shell\]")
   [ -n "$first" ] && [ "$look" -gt 0 ] || red "$how: the VM was not started, or never used"
-  grep "CALL \[shell\]" "$LOG" | grep -v -- "--help" | grep -v -q "\[--tty=false\]" && red "$how: a call Lima may ask at"
+  grep "CALL \[shell\]" "$LOG" | grep -v -- "--help" | grep -v "\[--tty=false\]" >/dev/null && red "$how: a call Lima may ask at"
   # THE `kern` IT WROTE, when Lima's host agent is there and the VM is not: the one that would ask.
   rm -f "$ON" "$LOG"; echo $$ > "$HOME/.lima/kern/ha.pid"
   PATH="$top/bin:/usr/bin:/bin" python3 -I "$top/on.py" "$how" "$HOME/.local/bin/kern" ps > "$top/said" 2>&1 </dev/null

@@ -147,14 +147,12 @@ if has '^\.github/workflows/'; then
             || die "$w does not parse as YAML"
     done
     ok "workflow YAML"
-    # NO AUTOMATIC JOB ON AN ARM64 MAC. On 2026-11-18 GitHub assigned no arm64 macOS runner for 15
-    # minutes, three times, and cancelled the job: a red X on main with nothing wrong in the code.
-    # `-intel` labels were assigned every time. The one exception is the probe that exists to ask
-    # what an arm64 runner can do, and it only runs by hand.
-    arm=$(grep -nE '^[[:space:]]*runs-on:[[:space:]]*macos-' .github/workflows/*.yml \
-        | grep -v -- '-intel' | grep -v '^\.github/workflows/macos-vm-probe\.yml:' || true)
-    [ -z "$arm" ] || die "a workflow job on an arm64 macOS runner (use macos-15-intel): $arm"
-    ok "macOS jobs on Intel runners"
+    # NO MAC IN ci.yml. GitHub at times has none to give, cancels the job after 15 minutes, and the
+    # whole run is red with nothing wrong in the code: arm64 on 2026-11-18, Intel on 2026-12-28. The
+    # checks on a Mac are workflows of their own (macos-guards.yml, macos-install.yml).
+    mac=$(grep -nE '^[[:space:]]*runs-on:[[:space:]]*macos-' .github/workflows/ci.yml || true)
+    [ -z "$mac" ] || die "a job on a Mac in ci.yml (its place is macos-guards.yml): $mac"
+    ok "no Mac in ci.yml"
     # The CI's own `workflow syntax` job runs actionlint WITH shellcheck over every `run:` script;
     # a YAML parse alone missed two shellcheck infos that turned main red (2026-11-17). Same here,
     # through uvx, when it is installed.
