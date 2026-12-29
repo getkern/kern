@@ -66,6 +66,11 @@ enum Mode {
     Nav,
     /// A read-only text pane (profile/volume detail, an error). Any key closes it.
     Overlay(String),
+    /// The keyboard help, from line `top`: longer than most windows, so the arrows move in it and any
+    /// other key closes it.
+    Help {
+        top: usize,
+    },
     /// A box's output, followed live: re-read on every refresh. The lifecycle keys of the Boxes tab
     /// still act on THIS box (`s` asks first, `p`/`u` act), Esc/Enter go back, `q` quits. As a plain
     /// `Overlay` it was a snapshot taken when Enter was pressed, so it looked frozen, and any key
@@ -660,13 +665,7 @@ pub fn run() -> Result<(), crate::error::Error> {
             );
             // The frame is already capped to `term_rows` by `render` itself - one place decides the
             // height, so this loop cannot disagree with it.
-            // Clear each line to end-of-line (`\x1b[K`) so a shorter/blank line in the new frame wipes
-            // any leftover text from the previous one (no residue, no flicker), then erase everything
-            // below the frame (`\x1b[J`) in case the new frame has fewer lines.
-            let painted = frame.replace('\n', "\x1b[K\n");
-            let _ = out.write_all(b"\x1b[H"); // cursor home
-            let _ = out.write_all(painted.as_bytes());
-            let _ = out.write_all(b"\x1b[J");
+            let _ = out.write_all(painted(&frame).as_bytes());
             let _ = out.flush();
         }
 
@@ -799,6 +798,11 @@ pub fn run() -> Result<(), crate::error::Error> {
                     break;
                 }
             }
+            Mode::Help { top } => match help_step(key, top, cols, term_rows) {
+                Some(top) => mode = Mode::Help { top },
+                None if is_quit(key) && key != [0x1b] => break,
+                None => {}
+            },
             // Which part of kern's data to move: arrows or its letter, Enter goes on to the disks.
             Mode::PickWhat { sel } => {
                 let n = crate::config::DIR_KEYS.len();
@@ -1098,7 +1102,7 @@ fn handle_nav(
     // `?` opens the full-key help overlay from ANY tab - the discoverable safety net every good TUI
     // has (htop/k9s/lazydocker). The footer always advertises `?` so a first-time user knows it exists.
     if key[0] == b'?' {
-        *mode = Mode::Overlay(help_text());
+        *mode = Mode::Help { top: 0 };
         return false;
     }
     match key[0] {
@@ -4281,6 +4285,11 @@ fn render(
             s.push_str(&text_pane(p, text, body_rows, width));
             format!("{d}[{z}any key{d}] back{z}")
         }
+        Mode::Help { top } => {
+            let (page, keys) = help_pane(p, *top, body_rows, width);
+            s.push_str(&page);
+            keys
+        }
         Mode::BoxLog { text, name } => {
             let head = crate::history::kind_of(name) != "box";
             s.push_str(&text_pane_from(p, text, body_rows, width, head));
@@ -4412,6 +4421,25 @@ fn render(
     lines.join("\n")
 }
 
+/// The bytes that draw `frame` over the one before: each line is cleared BEFORE it is written, the last
+/// with everything under it. After a line as wide as the window the cursor still stands on its last
+/// character, and clearing from there took that character away: MEASURED in GNU screen, where
+/// `running` read `runnin` and the `…` of a cut line was gone.
+fn painted(frame: &str) -> String {
+    let (above, last) = frame.rsplit_once('\n').unwrap_or(("", frame));
+    let mut out = String::from("\x1b[H");
+    if frame.contains('\n') {
+        for line in above.split('\n') {
+            out.push_str("\x1b[K");
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str("\x1b[J");
+    out.push_str(last);
+    out
+}
+
 /// How many columns `line` takes. Colour codes take none.
 fn columns(line: &str) -> usize {
     let mut code = false;
@@ -4455,10 +4483,91 @@ fn clip(line: &str, cols: usize, reset: &str) -> String {
     format!("{}…{reset}", &line[..cut])
 }
 
+/// `line` in pieces of at most `cols` columns, cut between words, the later ones under the text of the
+/// first. A word longer than the room is left whole: `render` cuts it with its sign.
+fn fold(line: &str, cols: usize) -> Vec<String> {
+    let lead = line.chars().take_while(|c| *c == ' ').count();
+    let mut out = Vec::new();
+    let mut rest = line.to_string();
+    while rest.chars().count() > cols {
+        let at = rest
+            .char_indices()
+            .take(cols.saturating_add(1))
+            .filter(|(i, c)| *c == ' ' && *i > lead + 4)
+            .last()
+            .map(|(i, _)| i);
+        let Some(at) = at else { break };
+        let tail = rest[at..].trim_start().to_string();
+        out.push(rest[..at].trim_end().to_string());
+        rest = format!("{}{tail}", " ".repeat(lead + 4));
+        if tail.is_empty() {
+            return out;
+        }
+    }
+    out.push(rest);
+    out
+}
+
+/// The help's lines under its title, folded to the window.
+fn help_lines(width: usize) -> Vec<String> {
+    help_text()
+        .lines()
+        .skip(1)
+        .flat_map(|l| fold(l, width.saturating_sub(2)))
+        .collect()
+}
+
+/// Where the help stands after `key`, or `None` when the key closes it.
+fn help_step(key: &[u8], top: usize, cols: usize, term_rows: usize) -> Option<usize> {
+    let page = term_rows.saturating_sub(14).max(1);
+    let last = help_lines(cols.clamp(40, 120)).len().saturating_sub(page);
+    let to = match key {
+        [0x1b, b'[' | b'O', rest @ ..] => match rest {
+            b"A" => top.saturating_sub(1),
+            b"B" => top.saturating_add(1),
+            b"5~" => top.saturating_sub(page),
+            b"6~" => top.saturating_add(page),
+            b"H" | b"1~" | b"7~" => 0,
+            b"F" | b"4~" | b"8~" => last,
+            _ => return None,
+        },
+        b"k" => top.saturating_sub(1),
+        b"j" => top.saturating_add(1),
+        b" " => top.saturating_add(page),
+        _ => return None,
+    };
+    Some(to.min(last))
+}
+
+/// The help from line `top`, and its footer: the arrows only when there is more than fits.
+fn help_pane(p: &Palette, top: usize, body_rows: usize, width: usize) -> (String, String) {
+    let (b, d, z) = (p.b, p.d, p.z);
+    let title = help_text();
+    let title = title.lines().next().unwrap_or("help");
+    let lines = help_lines(width);
+    let take = body_rows.saturating_sub(2).max(1);
+    let top = top.min(lines.len().saturating_sub(take));
+    let end = (top + take).min(lines.len());
+    let mut s = format!("\n  {b}{title}{z}\n");
+    for l in &lines[top..end] {
+        s.push_str(&format!("  {l}\n"));
+    }
+    let more = if lines.len() > take {
+        format!(
+            "{d}[{z}↑↓ PgUp/PgDn{d}] lines {}-{end} of {}   {z}",
+            top + 1,
+            lines.len()
+        )
+    } else {
+        String::new()
+    };
+    (s, format!("{more}{d}[{z}any other key{d}] back{z}"))
+}
+
 /// The `?` help overlay: the complete keymap + what each tab is for, in plain language. Rendered in the
-/// read-only [`Mode::Overlay`] pane (any key closes it). First line is the bold title (see `text_pane`).
+/// read-only [`Mode::Help`] pane. First line is the bold title (see `text_pane`).
 fn help_text() -> String {
-    "kern top - keyboard help  (press any key to close)\n\
+    "kern top - keyboard help\n\
      \n\
      MOVE\n\
        Tab / → / l      next tab            ← / h      previous tab\n\
@@ -4505,9 +4614,6 @@ fn help_text() -> String {
      \n\
      BUILDS tab\n\
        d  delete      D  delete ALL build records       Enter  view the transcript\n\
-     \n\
-     PROFILES tab\n\
-       n  new         e  edit         d  delete\n\
      \n\
      STORAGE tab\n\
        n  new         e  edit         d  delete        Enter  details\n\
@@ -4595,10 +4701,7 @@ fn text_pane_from(p: &Palette, text: &str, body_rows: usize, width: usize, head:
         s.push_str(&format!("  {d}(no output yet){z}\n"));
     }
     for l in &body[start..end] {
-        let clean: String = crate::ui::scrub(l)
-            .chars()
-            .take(width.saturating_sub(2))
-            .collect();
+        let clean = clip(&crate::ui::scrub(l), width.saturating_sub(2), "");
         s.push_str(&format!("  {clean}\n"));
     }
     s
@@ -5890,7 +5993,7 @@ fn alerts(p: &Palette, host: &HostStats) -> String {
     if disk >= crate::logview::FILL_WARN_PCT {
         let c = fill_colour(p, disk);
         out.push_str(&format!(
-            "  {c}Disk {disk} % full{z}. To make room: {c}kern gc --images{z}\n"
+            "  {c}Disk {disk} % full{z}. {c}kern gc{z} frees leftovers; {c}kern gc --images{z} deletes all images\n"
         ));
     }
     let logs = host.logs_fill;
@@ -8654,6 +8757,43 @@ mod tests {
         }
     }
 
+    /// Every line of the help can be reached at the smallest usual window, starting from its first:
+    /// it opened on its LAST lines, and any key closed it.
+    #[test]
+    fn the_whole_help_can_be_read_in_a_small_window() {
+        for (cols, rows) in [(80, 24), (100, 30), (120, 40)] {
+            let body = rows - 12;
+            let all = help_lines(cols);
+            let shown = |top| help_pane(&plain(), top, body, cols);
+            assert!(shown(0).0.contains("MOVE"), "{}", shown(0).0);
+            assert!(shown(0).1.contains("lines 1-"), "{}", shown(0).1);
+            let (mut top, mut seen) = (0, String::new());
+            loop {
+                seen.push_str(&shown(top).0);
+                let next = help_step(b"\x1b[6~", top, cols, rows).expect("a page down stays");
+                if next == top {
+                    break;
+                }
+                top = next;
+            }
+            for l in &all {
+                assert!(seen.contains(l.as_str()), "{cols}x{rows}: never shown: {l}");
+                assert!(l.chars().count() <= cols - 2, "{cols}: too wide: {l}");
+            }
+            assert_eq!(help_step(b"\x1b[A", 0, cols, rows), Some(0));
+            assert_eq!(help_step(b"x", 3, cols, rows), None);
+        }
+        assert!(!help_text().contains("PROFILES"), "a tab that is not there");
+    }
+
+    /// A line is cleared before it is written, never after: a line as wide as the window keeps its
+    /// last character on a terminal that clears it.
+    #[test]
+    fn no_line_is_cleared_after_it_is_written() {
+        assert_eq!(painted("ab\n\ncd"), "\x1b[H\x1b[Kab\n\x1b[K\n\x1b[Jcd");
+        assert_eq!(painted("one"), "\x1b[H\x1b[Jone");
+    }
+
     #[test]
     fn question_mark_opens_help_and_footer_advertises_it() {
         // `?` from any tab opens the help overlay (discoverable safety net).
@@ -8674,10 +8814,11 @@ mod tests {
             &mut mode,
         );
         assert!(
-            matches!(mode, Mode::Overlay(_)),
-            "`?` must open the help overlay"
+            matches!(mode, Mode::Help { top: 0 }),
+            "`?` must open the help overlay at its first line"
         );
-        if let Mode::Overlay(t) = &mode {
+        {
+            let t = help_text();
             assert!(t.contains("keyboard help"), "overlay is the help text");
             assert!(
                 t.contains("Overview") && t.contains("Containers"),
@@ -8720,6 +8861,9 @@ mod tests {
         assert!(!out.contains('\x07'));
         assert!(out.contains("l5"));
         assert!(!out.contains("l1"), "old lines beyond the tail are dropped");
+        // A line that does not fit says so.
+        let long = text_pane(&plain(), "t\n0123456789abcdefghij", 5, 12);
+        assert!(long.contains("  012345678…\n"), "{long}");
     }
 
     /// A text field pre-filled with a value (test helper).
