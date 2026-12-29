@@ -11211,12 +11211,18 @@ fn hold_until_the_pod_is_gone() -> ! {
     /// One poll. Long enough to be free, short enough that a leak is measured in seconds.
     const POLL: std::time::Duration = std::time::Duration::from_secs(30);
     let mut missing_in_a_row = 0u8;
+    let mut unused = UnusedSlot::from_env(&dir);
+    let poll = unused.as_ref().map_or(POLL, |u| u.limit.min(POLL));
     loop {
-        std::thread::sleep(POLL);
+        std::thread::sleep(poll);
+        if unused.as_mut().is_some_and(|u| u.is_over(&dir)) {
+            // SAFETY: as below. The slot was this process's to take, so no box is in the namespace.
+            unsafe { libc::_exit(0) };
+        }
         // ITS DIRECTORY AND KERN'S REGISTRY BESIDE IT. `<runtime>/kern/instances` exists whenever
         // kern is in use there; a `rm -rf` of the runtime directory that raced a pool filler writing
         // into the slot left `kern/netpool/<slot>` behind ("Directory not empty"), and the holder of
-        // that slot saw its directory and held its pasta (29 MB) for good. MEASURED: 2 of 10. Both
+        // that slot saw its directory and held its pasta (15 MB) for good. MEASURED: 2 of 10. Both
         // probes keep the rule above: only a definite absence counts.
         let probe = holder_dirs_probe(&dir);
         let (next, release) = pod_holder_verdict(missing_in_a_row, probe);
@@ -11243,6 +11249,63 @@ fn hold_until_the_pod_is_gone() -> ! {
             // them exits on its own netns watch.
             unsafe { libc::_exit(0) };
         }
+    }
+}
+
+/// A network made ahead that no box has taken: it ends once the pool has served nobody for `limit`.
+///
+/// ONLY FOR A POOL SLOT, whose maker sets `KERN_POD_UNUSED_S`; a pod's holder never has it.
+///
+/// THE TIME IS THIS PROCESS'S OWN, and the file only says that something happened: `<pool>/.used` is
+/// written again each time a box takes from the pool (by the filler, off the box's path), and a new
+/// date in it starts the count over. A wall clock set back or forward ends nothing early and keeps
+/// nothing for ever, and a night of suspend does not count.
+struct UnusedSlot {
+    limit: std::time::Duration,
+    since: std::time::Instant,
+    used: Option<std::time::SystemTime>,
+}
+
+impl UnusedSlot {
+    fn from_env(slot: &std::path::Path) -> Option<Self> {
+        let seconds: u64 = std::env::var("KERN_POD_UNUSED_S").ok()?.parse().ok()?;
+        slot.parent()
+            .filter(|p| p.file_name().is_some_and(|n| n == "netpool"))?;
+        (seconds > 0).then(|| Self {
+            limit: std::time::Duration::from_secs(seconds),
+            since: std::time::Instant::now(),
+            used: Self::last_use(slot),
+        })
+    }
+
+    fn last_use(slot: &std::path::Path) -> Option<std::time::SystemTime> {
+        std::fs::metadata(slot.parent()?.join(".used"))
+            .and_then(|m| m.modified())
+            .ok()
+    }
+
+    /// Whether the slot is over, and then it is gone from the pool. TAKEN AS A BOX TAKES ONE: `link`
+    /// onto `claimed` has one winner, so a box that arrives now either has the slot, and this keeps
+    /// holding it, or finds it taken and goes on to the next.
+    fn is_over(&mut self, slot: &std::path::Path) -> bool {
+        let used = Self::last_use(slot);
+        if used != self.used {
+            self.used = used;
+            self.since = std::time::Instant::now();
+        }
+        if self.since.elapsed() < self.limit || !slot.join("ready").exists() {
+            return false;
+        }
+        let mine = slot.join("claim.unused");
+        // No live identity in it: were this process to end half way, the next sweep removes the slot.
+        let won = std::fs::write(&mine, "0:0").is_ok()
+            && std::fs::hard_link(&mine, slot.join("claimed")).is_ok();
+        let _ = std::fs::remove_file(&mine);
+        if won {
+            let _ = std::fs::remove_file(slot.join("ready"));
+            let _ = std::fs::remove_dir_all(slot);
+        }
+        won
     }
 }
 

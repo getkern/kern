@@ -12,6 +12,8 @@ struct World {
     root: PathBuf,
     /// Searched before the caller's own `PATH`.
     bin: Option<PathBuf>,
+    /// Seconds a ready slot is kept unused, instead of kern's own 10 minutes.
+    unused_s: Option<u32>,
 }
 
 impl World {
@@ -25,11 +27,19 @@ impl World {
             .expect("chmod rt");
         std::fs::write(root.join("cfg/kern/kern.toml"), "[kern]\nnet_pool = 2\n")
             .expect("kern.toml");
-        World { root, bin: None }
+        World {
+            root,
+            bin: None,
+            unused_s: None,
+        }
     }
 
     fn out(&self, args: &[&str]) -> (bool, String) {
-        let o = Command::new(env!("CARGO_BIN_EXE_kern"))
+        let mut c = Command::new(env!("CARGO_BIN_EXE_kern"));
+        if let Some(s) = self.unused_s {
+            c.env("KERN_POD_UNUSED_S", s.to_string());
+        }
+        let o = c
             .args(args)
             .env("XDG_RUNTIME_DIR", self.root.join("rt"))
             .env("XDG_CONFIG_HOME", self.root.join("cfg"))
@@ -114,6 +124,75 @@ fn two_ready(w: &World) -> Vec<i32> {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Networks nobody takes are ended, processes and directories, and the next box has the pool filled
+/// again. One a box is using is not: it stays for as long as the box, with its network. A box taking
+/// from the pool starts the count over for those that wait.
+#[test]
+fn networks_nobody_takes_are_ended_and_one_in_use_is_kept() {
+    let mut w = World::new("unused");
+    w.unused_s = Some(3);
+    let (ok, why) = w.out(&["run", "--rm", "alpine:latest", "true"]);
+    if !ok {
+        eprintln!("skip: no box here: {why}");
+        return;
+    }
+    let (_, info) = w.out(&["info"]);
+    if !info.contains("kept ready") {
+        eprintln!("skip: no network pool on this host: {info}");
+        return;
+    }
+    assert_eq!(two_ready(&w).len(), 2);
+    let name = format!("in-use-{}", std::process::id());
+    let (ok, why) = w.out(&[
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        &name,
+        "alpine:latest",
+        "sleep",
+        "60",
+    ]);
+    assert!(ok, "{why}");
+    let waiting = two_ready(&w);
+    assert_eq!(waiting.len(), 2);
+    // Boxes for longer than the time an unused network has: the pool is there all along.
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_secs(1));
+        let (ok, why) = w.out(&["run", "--rm", "alpine:latest", "true"]);
+        assert!(ok, "{why}");
+        assert_eq!(two_ready(&w).len(), 2, "a pool in use stays full");
+    }
+    let last = two_ready(&w);
+    let gone = |pid: &i32| !Path::new(&format!("/proc/{pid}/ns/net")).exists();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !(holders(&w.pool()).is_empty() && last.iter().all(gone)) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let left = holders(&w.pool());
+    let alive: Vec<_> = last.iter().filter(|p| !gone(p)).collect();
+    let slots = std::fs::read_dir(w.pool())
+        .expect("pool")
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .count();
+    let (net, dev) = w.out(&["exec", &name, "cat", "/proc/net/dev"]);
+    let (again, why) = w.out(&["run", "--rm", "alpine:latest", "true"]);
+    let refilled = two_ready(&w).len();
+    let _ = w.out(&["rm", "-f", &name]);
+    assert!(
+        left.is_empty() && alive.is_empty(),
+        "still there after 20 s: slots of {left:?}, processes {alive:?}"
+    );
+    assert_eq!(slots, 1, "only the slot of the box in use is left");
+    assert!(
+        net && dev.contains("eth0:"),
+        "the box in use lost its network: {dev}"
+    );
+    assert!(again, "{why}");
+    assert_eq!(refilled, 2, "the next box has the pool filled again");
 }
 
 /// After an update the pool still holds networks an older kern prepared, whose `pasta` takes the

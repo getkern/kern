@@ -239,8 +239,8 @@ pub struct KernSettings {
     pub build_keep: Option<u32>,
     /// `net_pool` - how many NATs kern keeps ready, per kind of uid map, for boxes on their own
     /// network: a box that finds one starts without waiting for pasta. MEASURED: each ready NAT holds
-    /// about 29 MB resident (its pasta's buffers), and with 3 ready a burst of 3 boxes started in
-    /// 7 ms instead of 18. Absent means 1; 0 turns the pool off, as `KERN_NET_POOL=0` does; at most 8.
+    /// about 15 MB resident (its pasta's buffers), and with 3 ready a burst of 3 boxes started in
+    /// 7 ms instead of 18. Absent means 2; 0 turns the pool off, as `KERN_NET_POOL=0` does; at most 8.
     pub net_pool: Option<u8>,
     /// `sandbox_history_max_size` - the size at which the finished-sandbox history rotates. The
     /// history holds this file and one rotated generation, so it is bounded at twice this. Absent
@@ -326,7 +326,7 @@ pub(crate) const SETTABLE_KERN_KEYS: &[(&str, SettingKind, &str)] = &[
     (
         "net_pool",
         SettingKind::CountOrZero,
-        "NATs kept ready so a box starts without waiting for pasta, about 29 MB each (default 2, 0 = off, at most 8)",
+        "NATs kept ready so a box starts without waiting for pasta, about 15 MB each, ended after 10 minutes unused (default 2, 0 = off, at most 8)",
     ),
     (
         "sandbox_history_max_size",
@@ -1315,7 +1315,7 @@ fn apply_kern(k: &mut KernSettings, key: &str, v: &str) -> Result<(), String> {
         "net_pool" => {
             let n = value_u32(v)?;
             k.net_pool = Some(u8::try_from(n).ok().filter(|n| *n <= 8).ok_or_else(|| {
-                format!("[kern] net_pool = {n}: expected 0 to 8 (each ready NAT holds about 29 MB)")
+                format!("[kern] net_pool = {n}: expected 0 to 8 (each ready NAT holds about 15 MB)")
             })?);
         }
         "build_keep" => {
@@ -4969,7 +4969,7 @@ mod retention_settings_tests {
         assert!(kern_value_toml(SettingKind::Word(&["memory", "disk"]), "tape").is_err());
     }
 
-    /// `net_pool` takes 0 (the pool off) to 8, and nothing past it: each ready NAT holds ~29 MB.
+    /// `net_pool` takes 0 (the pool off) to 8, and nothing past it: each ready NAT holds ~15 MB.
     #[test]
     fn net_pool_takes_zero_to_eight() {
         for (v, want) in [("0", Some(0u8)), ("1", Some(1)), ("8", Some(8))] {

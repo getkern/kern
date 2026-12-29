@@ -78,7 +78,7 @@ out: 153 against 126 Gbit/s), and kern with one going out (103 against 86).
 
 - **Memory of idle containers**: 50 of them took 540 to 620 MB with kern and 280 to 440 MB with Docker in three runs, its
   daemon not counted. Each kern box has a process that looks after it and one for its network. With nothing running, kern holds
-  about 30 MB for the two networks it keeps ready, from the first container on, and Docker 128 MB.
+  about 30 MB for two networks kept ready, until ten minutes pass with no container started; Docker holds 128 MB.
 - **Many connections out of a container, and short messages at the machine's own address**: Docker, as root, has the
   kernel pass the data on. kern needs no root, so a small process of its own does it.
 

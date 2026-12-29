@@ -22,6 +22,9 @@
 //! in-place path would have built (a slot is taken only when its map is the one the box would
 //! get). Anything else takes the in-place path, unchanged: see [`kind_for`].
 //!
+//! UNUSED. A slot no box takes for [`UNUSED_SECONDS`] is ended by its own holder, which takes it as a
+//! box would, so the two cannot both have it.
+//!
 //! LIFETIME. The holder must outlive the box: pasta watches `/proc/<holder>/ns`, so a holder that
 //! ended under a running box would take its network with it. The process that runs the box releases
 //! the slot once the box is over ([`NetSlot::release`]). One killed before it can is covered by
@@ -55,6 +58,14 @@ const BUILDER: &str = "builder";
 const FAILED: &str = ".failed";
 /// How long a failure stops new attempts.
 const FAILED_BACKOFF: std::time::Duration = std::time::Duration::from_secs(300);
+/// When a box last took from the pool. The holders read its date (`UnusedSlot` in kern-isolation).
+const USED: &str = ".used";
+/// How long a slot nobody takes is kept: its holder ends it then, and the next box with a network has
+/// the pool filled again behind it.
+///
+/// WHY. A slot is about 15 MB, and until 0.63.8 the two of the default stayed from the first box to
+/// the next reboot. The cost of ending them is one start of about 12 ms instead of 3 after a pause.
+const UNUSED_SECONDS: u64 = 600;
 /// Slots kept ready per kind when `[kern] net_pool` is not set. A burst beyond them takes the in-place
 /// path, as before.
 ///
@@ -62,7 +73,7 @@ const FAILED_BACKOFF: std::time::Duration = std::time::Duration::from_secs(300);
 /// other time: the first took the slot and the second came while its replacement was still starting
 /// pasta (12-20 ms), so starts alternated fast and slow. MEASURED on WSL2 rootless, 12 back-to-back
 /// `kern run --rm alpine true`: one slot 265 ms in all (6 of 12 from the pool), two 171 ms (9 of 12),
-/// three 146 ms (10 of 12). A slot holds about 29 MB; `kern config set net_pool 1` keeps the old
+/// three 146 ms (10 of 12). A slot holds about 15 MB; `kern config set net_pool 1` keeps the old
 /// default, `0` turns the pool off.
 pub(crate) const TARGET_DEFAULT: usize = 2;
 
@@ -477,7 +488,7 @@ pub(crate) fn fill_verb(kind: &str) -> i32 {
     // NOT `root()`, WHICH MAKES EVERY MISSING PARENT. A filler starts after the box that asked for
     // it; one that ran after its runtime directory was removed (a test's, a logged-out user's)
     // built the tree again and put a slot in it, whose holder then saw its directory there and held
-    // its namespaces and its pasta (29 MB) for good. MEASURED: two slots of a removed test runtime
+    // its namespaces and its pasta (15 MB) for good. MEASURED: two slots of a removed test runtime
     // alive minutes later, the tree recreated around them. Only an existing pool directory is filled.
     let Some(root) = crate::registry::existing_runtime_subdir("netpool") else {
         return 0;
@@ -485,6 +496,8 @@ pub(crate) fn fill_verb(kind: &str) -> i32 {
     if !root.is_dir() {
         return 0;
     }
+    // Before the lock: a box took from the pool, also when another filler is at work.
+    let _ = std::fs::write(root.join(USED), b"");
     let lock_path = root.join(format!(".fill-{}.lock", kind.as_str()));
     let Ok(lock) = std::fs::OpenOptions::new()
         .create(true)
@@ -608,7 +621,7 @@ pub(crate) fn discard_ready() {
 }
 
 /// End the ready slots of each kind beyond the first `keep`, for `kern config set net_pool`: a pool
-/// made smaller, or turned off, no longer holds what it will never hand out (each slot about 29 MB).
+/// made smaller, or turned off, no longer holds what it will never hand out (each slot about 15 MB).
 /// MEASURED before: after `net_pool 0` the three ready slots stayed, and nothing would claim them.
 pub(crate) fn discard_ready_beyond(keep: usize) {
     let Some(root) = existing_runtime_root() else {
@@ -786,6 +799,10 @@ fn spawn_holder(dir: &Path, kind: Kind) -> Result<i32, String> {
         }
     }
     cmd.env_remove("KERN_POD_BRIDGE");
+    // A test may ask for a shorter time.
+    if crate::global_env("KERN_POD_UNUSED_S").is_none() {
+        cmd.env("KERN_POD_UNUSED_S", UNUSED_SECONDS.to_string());
+    }
     let mut child = cmd.spawn().map_err(|e| format!("pod holder: {e}"))?;
     let pid = i32::try_from(child.id()).map_err(|_| "pod holder: pid out of range".to_string())?;
     let ready = child

@@ -497,7 +497,7 @@ pub fn info() -> Result<(), Error> {
             "net pool",
             &format!(
                 "{} ready, {used} in use, {keep} kept ready: a box's NAT made ahead of it, so it \
-                 starts without waiting for pasta, about 29 MB each (`kern config set net_pool N`, \
+                 starts without waiting for pasta, about 15 MB each, ended after 10 minutes unused (`kern config set net_pool N`, \
                  0 turns it off)",
                 single + range
             ),

@@ -449,7 +449,7 @@ kern info                           # what is in force, and where everything is
 | `allow_gpu_grants` | `false` | compose files may take GPUs |
 | `allow_device_grants` | `false` | compose files may take host devices |
 | `compose_privileged` | `false` | compose files may use `privileged: true` |
-| `net_pool` | `2` | networks kept ready for the next start, about 15 MB each; `0` to `8` |
+| `net_pool` | `2` | networks kept ready for the next start, about 15 MB each, ended after 10 minutes without a start; `0` to `8` |
 | `local_domains`, `local_domains_port` | `true`, 80 or 8780 | the [local names](#local-names) |
 | `data_dir` | `~/.local/share/kern` | where everything is kept; `images_dir`, `volumes_dir`, `logs_dir` and `history_dir` move one part |
 | `log_max_size`, `log_max_file` | `16m`, `2` | size and number of the log files of each box |
@@ -466,8 +466,8 @@ A file you download cannot give itself anything: the `allow_` keys and `compose_
 file has an error, none of it is applied, and `kern validate <file>` says where it is.
 
 **What stays on when nothing runs.** No daemon. After the first container with a network, kern keeps two networks ready, about
-30 MB in all. They stay until the machine restarts, or until `kern config set net_pool 0`, which ends them at once; each start
-is then a little slower.
+30 MB in all, and ends them when ten minutes pass with no such container started. The next one makes them again.
+`kern config set net_pool 0` turns them off; each start is then a little slower.
 
 ## Stacks in TOML: `[box.NAME]`
 

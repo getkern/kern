@@ -299,7 +299,7 @@ What maps, what does not, and where the differences bite: [docs/DOCKER-COMPAT.md
 | Run a command in a running container | **1.06 ms** | 39.77 ms | **30x faster** |
 | `git status` on 10,000 files, in a running container | **10.1 ms** | 52.3 ms | **5x faster** |
 | Published port, one connection | 102 Gbit/s | 102 Gbit/s | the same |
-| Memory, nothing running | **30 MB** | 128 MB | two networks kept ready |
+| Memory, nothing running | **30 MB** | 128 MB | two networks kept ready, for 10 minutes |
 | Root to run containers | **no** | yes, unless set up rootless | |
 
 Measure it on your machine: `./bench.sh --quick --against docker`, about a minute. Without `--quick` it measures everything.
