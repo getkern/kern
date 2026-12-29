@@ -1622,6 +1622,25 @@ fn inspect_image(name: &str, json: bool) -> Result<(), Error> {
     let safe = crate::commands::imagecache::cache_entry_for(&cache, name);
     let present = crate::commands::imagecache::image_present(&cache, &safe);
     if !present {
+        // A KEPT BOX IS A THIRD SUBJECT WITH THAT NAME, and saying "nothing named 'x'" about a
+        // layer sitting in the store is the same defect as the one the note above records for
+        // images: `kern ps -a` listed it while `kern inspect` denied it existed.
+        // BEFORE THE EXIT RECORD, which a detached run of the same box leaves for an hour: asked first,
+        // it refused `kern inspect` of a container `kern ps -a` listed as kept.
+        // AND IT IS REPORTED, as `docker inspect` reports a stopped container: what its record
+        // holds, in the words `kern ps -a` uses for the same row. MEASURED before: a refusal, so a
+        // `--restart always` box between two runs could not be inspected at all.
+        if let Some(dir) = crate::keepbox::dir_of(name) {
+            if let Some((argv, _)) = crate::keepbox::read(&dir) {
+                if let Some(mut k) = crate::keepbox::list_matching(|n| n == name)
+                    .into_iter()
+                    .next()
+                {
+                    k.unit = crate::commands::managed_unit_runs(name);
+                    return inspect_kept(&k, &argv, &dir, json);
+                }
+            }
+        }
         // THREE SUBJECTS, NOT TWO. A reader who reaches here has usually just watched a box run,
         // and the third case is the one they are in: the box EXITED. `kern ps -a` lists it with its
         // code and `kern ps -a --json` carries the same as a field, so answering "nothing named
@@ -1636,23 +1655,6 @@ fn inspect_image(name: &str, json: bool) -> Result<(), Error> {
                 "no running box named '{name}': it exited with {}. `kern ps -a` lists recently-exited boxes and `kern ps -a --json` carries the code as a field; `kern inspect` reports a box while it runs",
                 exited.code
             )));
-        }
-        // A KEPT BOX IS A THIRD SUBJECT WITH THAT NAME, and saying "nothing named 'x'" about a
-        // layer sitting in the store is the same defect as the one the note above records for
-        // images: `kern ps -a` listed it while `kern inspect` denied it existed.
-        // AND IT IS REPORTED, as `docker inspect` reports a stopped container: what its record
-        // holds, in the words `kern ps -a` uses for the same row. MEASURED before: a refusal, so a
-        // `--restart always` box between two runs could not be inspected at all.
-        if let Some(dir) = crate::keepbox::dir_of(name) {
-            if let Some((argv, _)) = crate::keepbox::read(&dir) {
-                if let Some(mut k) = crate::keepbox::list_matching(|n| n == name)
-                    .into_iter()
-                    .next()
-                {
-                    k.unit = crate::commands::managed_unit_runs(name);
-                    return inspect_kept(&k, &argv, &dir, json);
-                }
-            }
         }
         // NEITHER EXISTS, so name both subjects: a reader told only about boxes goes looking for
         // the wrong thing.

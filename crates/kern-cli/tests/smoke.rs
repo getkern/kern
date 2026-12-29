@@ -10395,7 +10395,7 @@ fn build_reads_the_dockerfile_or_the_context_from_stdin() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A container somebody can start, inspected on this host, or `None` with the reason printed.
+/// Start a detached container named `name`; `false`, with the reason printed, where none can start.
 fn started(name: &str, more: &[&str], cmd: &[&str]) -> bool {
     if let Some(why) = no_box_here() {
         eprintln!("SKIP: no box can start here: {why:.300}");
@@ -10446,4 +10446,29 @@ fn inspect_shows_the_process_cap_nobody_asked_for() {
         .find(|l| l.starts_with("pids-cap"))
         .expect("a pids-cap row");
     assert!(row.ends_with(&format!(" {held}")), "{row}, held {held}");
+}
+
+/// A container that ended and is kept is what somebody inspects to see why: `kern ps -a` lists it, so
+/// `kern inspect` shows it, with its exit code. The exit record of the same run answered first, and
+/// refused.
+#[test]
+fn inspect_shows_a_kept_container_that_exited() {
+    let name = format!("keptseen-{}", std::process::id());
+    if !started(&name, &["--keep"], &["sh", "-c", "exit 3"]) {
+        return;
+    }
+    let _ = kern().args(["wait", &name]).output().expect("run kern");
+    let text = kern().args(["inspect", &name]).output().expect("run kern");
+    let json = kern()
+        .args(["inspect", "--json", &name])
+        .output()
+        .expect("run kern");
+    let _ = kern().args(["rm", &name]).output();
+    let said = String::from_utf8_lossy(&text.stdout).into_owned();
+    assert!(
+        text.status.success() && said.contains("exit 3"),
+        "{said}{}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    assert!(json.status.success() && !json.stdout.is_empty());
 }
