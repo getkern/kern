@@ -2967,7 +2967,16 @@ pub(crate) fn pin_image_if(image: &str, id: &str) {
 /// it. A built image's BASE is pinned too and its manifest points at the base's pin, so a re-pull of
 /// the base does not move it either.
 pub(crate) fn pin_image(image: &str) -> Option<String> {
-    pin_image_depth(&cache_dir(), image, 0)
+    let cache = cache_dir();
+    let _one = pins_lock(&cache);
+    pin_image_depth(&cache, image, 0)
+}
+
+/// One pin is made or released at a time. MEASURED: containers of several images on one base, started
+/// together, each found the base's pin half made, cleared it as a leftover and made it again, and the
+/// base's pin was gone at the end: `kern start` then asked a registry for `kern-pin/<id>`.
+fn pins_lock(cache: &std::path::Path) -> Option<std::fs::File> {
+    entry_lock(cache, "kern-pin").ok()
 }
 
 fn pin_image_depth(cache: &std::path::Path, image: &str, depth: u32) -> Option<String> {
@@ -3123,6 +3132,7 @@ pub(crate) fn release_pin(image_id: &str) {
         return;
     }
     let cache = cache_dir();
+    let _one = pins_lock(&cache);
     let mut next = Some(pin_ref(image_id));
     let mut hops = 0u32;
     while let Some(pin) = next.take() {

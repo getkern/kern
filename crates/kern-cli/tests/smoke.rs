@@ -10904,6 +10904,121 @@ fn gc_images_keeps_what_containers_use() {
     assert!(none.contains("no images cached yet"), "{none}");
 }
 
+/// A cache, data and two runtime directories of its own, with `alpine:latest` in, and `kern` run there:
+/// `run(which runtime dir, KERN_BUILD_FLAT, args)`.
+type OwnKern = Box<dyn Fn(&str, bool, &[&str]) -> (bool, String) + Sync>;
+fn own_kern_with_alpine(tag: &str) -> (std::path::PathBuf, OwnKern) {
+    let (root, _) = with_cache(tag, &[]);
+    for d in ["c", "d", "r", "r2", "ctx"] {
+        std::fs::create_dir_all(root.join(d)).expect("dir");
+        let _ = Command::new("chmod").arg("700").arg(root.join(d)).status();
+    }
+    let tar = root.join("a.tar").display().to_string();
+    let saved = kern()
+        .args(["save", "alpine:latest", "-o", &tar])
+        .output()
+        .expect("run kern");
+    assert!(saved.status.success());
+    let at = root.clone();
+    let run = move |runtime: &str, flat: bool, args: &[&str]| {
+        let mut c = kern();
+        if flat {
+            c.env("KERN_BUILD_FLAT", "1");
+        }
+        let out = c
+            .env("XDG_CACHE_HOME", at.join("c"))
+            .env("XDG_DATA_HOME", at.join("d"))
+            .env("XDG_RUNTIME_DIR", at.join(runtime))
+            .args(args)
+            .output()
+            .expect("run kern");
+        let said = [out.stdout, out.stderr].map(|o| String::from_utf8_lossy(&o).into_owned());
+        (out.status.success(), said.concat())
+    };
+    assert!(run("r", false, &["load", "-i", &tar]).0);
+    (root, Box::new(run))
+}
+
+/// Kept containers of many images on ONE base, started together, all keep that base: each made the
+/// base's copy (its pin) while another was at it, cleared the half made one, and a later `kern start`
+/// asked a registry for `kern-pin/<id>`.
+#[test]
+fn containers_started_together_all_keep_their_common_base() {
+    if let Some(why) = no_box_here() {
+        eprintln!("SKIP: no box can start here: {why:.300}");
+        return;
+    }
+    const N: usize = 12;
+    let (root, run) = own_kern_with_alpine("pinrace");
+    let me = std::process::id();
+    let ctx = root.join("ctx").display().to_string();
+    for i in 0..N {
+        std::fs::write(
+            root.join("ctx/Dockerfile"),
+            format!("FROM alpine:latest\nCMD [\"echo\", \"{i}\"]\n"),
+        )
+        .expect("file");
+        let (ok, said) = run("r", false, &["build", "-t", &format!("many{i}:1"), &ctx]);
+        assert!(ok, "{said}");
+    }
+    let name = |i: usize| format!("pinrace{i}-{me}");
+    std::thread::scope(|s| {
+        for i in 0..N {
+            let run = &run;
+            s.spawn(move || {
+                run(
+                    "r",
+                    false,
+                    &["run", "--name", &name(i), &format!("many{i}:1")],
+                )
+            });
+        }
+    });
+    // The pins are made beside the containers: until all of them are there, or ten seconds.
+    let images = root.join("c/kern/images");
+    let pins = || -> Vec<String> {
+        std::fs::read_dir(&images)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.starts_with("kern-pin_"))
+            .collect()
+    };
+    let built = |all: &[String]| -> Vec<String> {
+        all.iter()
+            .filter_map(|n| n.strip_suffix(".layers"))
+            .filter(|n| all.contains(&format!("{n}.ok")))
+            .map(str::to_string)
+            .collect()
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while built(&pins()).len() < N && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let all = pins();
+    let bases: Vec<String> = built(&all)
+        .iter()
+        .map(|n| std::fs::read_to_string(images.join(format!("{n}.layers"))).unwrap_or_default())
+        .map(|b| b.lines().next().unwrap_or_default().replace('/', "_"))
+        .collect();
+    let again: Vec<_> = (0..N)
+        .map(|i| run("r", false, &["start", &name(i)]))
+        .collect();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(bases.len(), N, "a pin for each: {all:?}");
+    for base in &bases {
+        let whole = |n: &&String| n.starts_with(base) && n.ends_with(".ok");
+        assert!(
+            base.starts_with("kern-pin_") && all.iter().any(|n| whole(&n)),
+            "the base {base:?} is not kept: {all:?}"
+        );
+    }
+    for (ok, said) in &again {
+        assert!(ok, "{said}");
+    }
+}
+
 /// An image a STOPPED container uses goes only with `-f`, and the refusal says so.
 #[test]
 fn rmi_forces_only_the_image_of_a_stopped_container() {
