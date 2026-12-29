@@ -205,6 +205,95 @@ fn pci_address(device_dir: &Path) -> Option<String> {
     ok.then_some(bdf)
 }
 
+/// A graphics card bound to `vfio-pci`: given to virtual machines, so no driver of this computer shows
+/// it. It has no DRM card and no `nvidia-smi` line, and without this it looks as if it were not there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reserved {
+    /// Its PCI address, `0000:06:00.0`.
+    pub pci_address: String,
+    /// `GeForce RTX 5060 Ti` from the computer's PCI list, or `NVIDIA 10de:2d04` without one.
+    pub name: String,
+}
+
+/// What a card given to virtual machines is said to be, on every surface.
+pub const RESERVED: &str = "reserved for virtual machines";
+
+/// The graphics cards bound to `vfio-pci`, by address. `root` is `/`, or a test's own tree.
+pub fn reserved(root: &Path) -> Vec<Reserved> {
+    let Ok(entries) = std::fs::read_dir(root.join("sys/bus/pci/drivers/vfio-pci")) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Reserved> = entries
+        .flatten()
+        .filter_map(|e| {
+            let dir = e.path();
+            // `bind`, `new_id` and `module` are here too: only an address is a device.
+            let pci_address = pci_address(&dir)?;
+            // Class 03: a display controller. The card's sound function is bound beside it.
+            if read_hex_id(&dir.join("class"))? >> 16 != 0x03 {
+                return None;
+            }
+            let (vendor, device) = (
+                read_hex_id(&dir.join("vendor"))?,
+                read_hex_id(&dir.join("device"))?,
+            );
+            let name = pci_name(root, vendor, device)
+                .or_else(|| twin_name(root, vendor, device))
+                .unwrap_or_else(|| {
+                    format!(
+                        "{} {vendor:04x}:{device:04x}",
+                        Vendor::from_pci(vendor).label()
+                    )
+                });
+            Some(Reserved { pci_address, name })
+        })
+        .collect();
+    out.sort_by(|a, b| a.pci_address.cmp(&b.pci_address));
+    out
+}
+
+/// A device's name in the computer's own PCI list: what is in brackets, the name on the box it was sold
+/// in, or all of it. `None` when there is no list or the device is not in it.
+fn pci_name(root: &Path, vendor: u32, device: u32) -> Option<String> {
+    let list = ["usr/share/misc/pci.ids", "usr/share/hwdata/pci.ids"]
+        .iter()
+        .find_map(|p| std::fs::read(root.join(p)).ok())?;
+    let list = String::from_utf8_lossy(&list);
+    let (vendor, device) = (format!("{vendor:04x}  "), format!("\t{device:04x}  "));
+    let line = list
+        .lines()
+        .skip_while(|l| !l.starts_with(&vendor))
+        .skip(1)
+        // Its devices are indented; the next vendor is not.
+        .take_while(|l| l.starts_with('\t') || l.starts_with('#') || l.is_empty())
+        .find_map(|l| l.strip_prefix(&device))?;
+    let name = line
+        .split_once('[')
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .map_or(line, |(name, _)| name)
+        .trim();
+    let printable = !name.is_empty() && !name.chars().any(char::is_control);
+    printable.then(|| name.chars().take(60).collect())
+}
+
+/// The name NVIDIA's driver gives another card of the same model in this computer: a PCI list older than
+/// the card does not have it.
+fn twin_name(root: &Path, vendor: u32, device: u32) -> Option<String> {
+    std::fs::read_dir(root.join("proc/driver/nvidia/gpus"))
+        .ok()?
+        .flatten()
+        .find_map(|e| {
+            let twin = root.join("sys/bus/pci/devices").join(e.file_name());
+            let same = read_hex_id(&twin.join("vendor")) == Some(vendor)
+                && read_hex_id(&twin.join("device")) == Some(device);
+            let said =
+                same.then(|| std::fs::read_to_string(e.path().join("information")).ok())??;
+            let name = said.lines().find_map(|l| l.strip_prefix("Model:"))?.trim();
+            let name = name.strip_prefix("NVIDIA ").unwrap_or(name);
+            (!name.is_empty()).then(|| name.to_string())
+        })
+}
+
 /// The kernel driver bound to a card, from the `device/driver` symlink.
 ///
 /// Validated to a plain file name for the same reason as [`pci_address`]: it is read from a link
@@ -1065,6 +1154,56 @@ pub fn describe_identity(gpu: &Gpu) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A CARD GIVEN TO VIRTUAL MACHINES IS SEEN, WITH ITS NAME; its sound function, the driver's own files
+    /// and a card of another driver are not. With no PCI list it is named by its numbers.
+    #[test]
+    fn a_card_given_to_virtual_machines_is_seen_with_its_name() {
+        let root = std::env::temp_dir().join(format!("kern-gpu-reserved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let driver = root.join("sys/bus/pci/drivers/vfio-pci");
+        std::fs::create_dir_all(&driver).expect("driver");
+        assert!(super::reserved(&root).is_empty(), "nothing bound");
+        for (at, class) in [("0000:06:00.0", "0x030000"), ("0000:06:00.1", "0x040300")] {
+            let dev = root.join("sys/devices").join(at);
+            std::fs::create_dir_all(&dev).expect("device");
+            for (file, is) in [("class", class), ("vendor", "0x10de"), ("device", "0x2d04")] {
+                std::fs::write(dev.join(file), format!("{is}\n")).expect("attribute");
+            }
+            std::os::unix::fs::symlink(&dev, driver.join(at)).expect("bound");
+        }
+        std::fs::write(driver.join("bind"), "").expect("bind");
+        let seen = |name: &str| {
+            vec![super::Reserved {
+                pci_address: "0000:06:00.0".into(),
+                name: name.into(),
+            }]
+        };
+        assert_eq!(super::reserved(&root), seen("NVIDIA 10de:2d04"));
+        // Another card of the same model, in use by its driver, gives the name; one of another does not.
+        for (at, device, model) in [
+            ("0000:01:00.0", "0x2d03", "Not this"),
+            ("0000:02:00.0", "0x2d04", "GeForce RTX 5060 Ti"),
+        ] {
+            let dev = root.join("sys/bus/pci/devices").join(at);
+            let said = root.join("proc/driver/nvidia/gpus").join(at);
+            std::fs::create_dir_all(&dev).expect("device");
+            std::fs::create_dir_all(&said).expect("driver's place");
+            std::fs::write(dev.join("vendor"), "0x10de\n").expect("vendor");
+            std::fs::write(dev.join("device"), device).expect("model");
+            let text = format!("Model: \t\t NVIDIA {model}\nIRQ:   \t\t 1\n");
+            std::fs::write(said.join("information"), text).expect("information");
+        }
+        assert_eq!(super::reserved(&root), seen("GeForce RTX 5060 Ti"));
+        std::fs::remove_dir_all(root.join("proc")).expect("no driver");
+        std::fs::create_dir_all(root.join("usr/share/misc")).expect("list's place");
+        let list = "# a list\n1002  AMD\n\t2d04  Another maker's [Wrong]\n10de  NVIDIA Corporation\n\
+                    \t2d03  GB206 [Not this]\n\t2d04  GB206 [GeForce RTX 5060 Ti]\n\t\t1043 1234  A board\n\
+                    10df  Emulex\n";
+        std::fs::write(root.join("usr/share/misc/pci.ids"), list).expect("list");
+        assert_eq!(super::reserved(&root), seen("GeForce RTX 5060 Ti"));
+        std::fs::remove_dir_all(&root).expect("remove");
+    }
+
     /// The driver-store cache is believed only where it can be checked: with the key unchanged a
     /// forged line naming `/etc`, a directory outside the store or one without the CUDA driver is
     /// dropped, and a change to the store (a new directory moves its mtime) re-walks it.

@@ -471,7 +471,11 @@ pub fn info() -> Result<(), Error> {
         libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0
     };
     row("userns", if userns { "enabled" } else { "DISABLED" });
-    row("gpu", &gpu_inventory());
+    let reserved = match crate::gpu::reserved(std::path::Path::new("/")).len() {
+        0 => String::new(),
+        n => format!(", {n} {}", crate::gpu::RESERVED),
+    };
+    row("gpu", &format!("{}{reserved}", gpu_inventory()));
     // THE DEFAULTS A BOX GETS, which 0.61 made Docker's: what a reader asks first when a box
     // reaches (or cannot reach) the internet, or is killed at a memory figure. Facts of this host:
     // whether pasta is here decides the network, the RAM is the memory ceiling.
@@ -3043,8 +3047,22 @@ fn no_card_row(root: &std::path::Path) -> R {
 /// in the words where `overclaims` and `pentest/pentest-gpu-claims.sh` can both hold it.
 fn check_gpu() -> Vec<R> {
     let cards = crate::gpu::detect();
+    let reserved = crate::gpu::reserved(std::path::Path::new("/"));
+    let given = reserved.iter().map(|r| {
+        R::ok(format!(
+            "gpu {} ({}): {}",
+            r.name,
+            r.pci_address,
+            crate::gpu::RESERVED
+        ))
+    });
     if cards.is_empty() {
-        return vec![no_card_row(std::path::Path::new("/"))];
+        // "none" would be false with a card given to virtual machines.
+        return if reserved.is_empty() {
+            vec![no_card_row(std::path::Path::new("/"))]
+        } else {
+            given.collect()
+        };
     }
     // RESOLVED ONCE for every row. The resolver walks the driver's libraries, so calling it per
     // card would multiply the only expensive part of this check by the number of cards.
@@ -3057,6 +3075,7 @@ fn check_gpu() -> Vec<R> {
     if let Some(g) = grant.as_ref() {
         out.extend(gpu_driver_rows(g));
     }
+    out.extend(given);
     out
 }
 

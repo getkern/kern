@@ -28,7 +28,7 @@ use std::time::Instant;
 // SANDBOXES BESIDE BOXES (owner 29/11): the two things that run, side by side; the stores after.
 const TABS: [&str; 7] = [
     "Overview",
-    "Boxes",
+    "Containers",
     "Sandboxes",
     "Images",
     "Builds",
@@ -1192,7 +1192,7 @@ fn nav_boxes(k: u8, sel: usize, rows: &[Row], mode: &mut Mode) -> bool {
             let live: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
             if !live.is_empty() {
                 *mode = Mode::Confirm {
-                    prompt: format!("stop ALL {} running box(es)?  (y/n)", live.len()),
+                    prompt: format!("stop ALL {} running container(s)?  (y/n)", live.len()),
                     action: Pending::StopAllBoxes(live),
                 };
             }
@@ -1234,7 +1234,7 @@ fn box_log_key(key: &[u8], name: String, text: String, rows: &[Row]) -> Option<(
     let Some(i) = rows.iter().position(|r| r.name == name) else {
         return Some((
             Mode::Overlay(format!(
-                "{name}\nthe box is no longer running: nothing to stop or pause"
+                "{name}\nthe container is no longer running: nothing to stop or pause"
             )),
             false,
         ));
@@ -2001,7 +2001,7 @@ fn section_fields(section: &str) -> Vec<Field> {
         "vdisk" => vec![
             Field::text("name", "e.g. scratch"),
             Field::text("size", "e.g. 2g"),
-            Field::toggle("persistent", "survives box removal"),
+            Field::toggle("persistent", "survives container removal"),
             backend_field("vdisk"),
             Field::text("iops", "ops/s (optional)"),
             Field::text("bandwidth", "e.g. 100m (optional)"),
@@ -2020,11 +2020,13 @@ fn field_help(section: &str, label: &str) -> Option<&'static str> {
         ("vgpio", "i2c") => "I²C bus for sensors & small displays. Tick the bus your part is on.",
         ("vgpio", "spi") => "SPI bus for displays, ADCs, radios. Tick the port your part uses.",
         ("vgpio", "uart") => "Serial port for GPS, modems, consoles. Tick the tty it's on.",
-        ("vgpio", "camera") => "A camera. Tick it to let the box capture video.",
-        ("vgpio", "audio") => "The sound card. Tick to let the box play or record audio.",
-        ("vgpio", "bluetooth") => "The Bluetooth adapter. Tick to let the box use Bluetooth/BLE.",
+        ("vgpio", "camera") => "A camera. Tick it to let the container capture video.",
+        ("vgpio", "audio") => "The sound card. Tick to let the container play or record audio.",
+        ("vgpio", "bluetooth") => {
+            "The Bluetooth adapter. Tick to let the container use Bluetooth/BLE."
+        }
         ("vgpio", "pins") => "Raw GPIO pin numbers (e.g. 17 27) for LEDs, buttons, relays.",
-        ("vgpio", "leds") => "On-board LEDs you want the box to control.",
+        ("vgpio", "leds") => "On-board LEDs you want the container to control.",
         ("vgpio", "can") => "CAN bus - vehicle & industrial networking.",
         ("vgpio", "input") => "Input devices - keys, touchscreen, joystick.",
         ("vgpio", "midi") => "MIDI ports for music gear.",
@@ -2040,16 +2042,18 @@ fn field_help(section: &str, label: &str) -> Option<&'static str> {
         ("vgpio", "extra") => "Any other /dev path to pass, only if you know it exists.",
         ("vcpu", "name") => "A label for this CPU/memory slice - attach with  vcpu:NAME",
         ("vcpu", "cpus") => {
-            "How many cores the box may use, e.g. 4 - or 0.5 for half a core (= --cpus)."
+            "How many cores the container may use, e.g. 4 - or 0.5 for half a core (= --cpus)."
         }
         ("vcpu", "cpuset") => {
             "Pin to specific cores, e.g. 0-3 (= --cpuset-cpus). Leave blank to let it float."
         }
-        ("vcpu", "memory") => "Memory ceiling, e.g. 512m or 2g. The box is OOM-capped at this.",
+        ("vcpu", "memory") => {
+            "Memory ceiling, e.g. 512m or 2g. The container is stopped above this."
+        }
         ("vdisk", "name") => "A label for this scratch disk - attach with  vdisk:NAME",
         ("vdisk", "size") => "Max size of the scratch disk, e.g. 2g. Writes past it fail.",
         ("vdisk", "persistent") => {
-            "Keep the disk's data after the box is removed (default: wiped)."
+            "Keep the disk's data after the container is removed (default: wiped)."
         }
         _ => return None,
     };
@@ -3533,6 +3537,8 @@ struct HostStats {
     box_starts_spark: Vec<f64>,
     /// The host's NVIDIA cards, one entry each (see [`host_gpus`]). Empty on a host with none.
     gpus: Vec<GpuStat>,
+    /// The cards given to virtual machines, which no driver here lists (see [`reserved_cards`]).
+    reserved: Vec<crate::gpu::Reserved>,
     /// The Docker API socket and HTTPS, in `kern info`'s words ([`services`]); empty when not read.
     docker_api: String,
     https: String,
@@ -4058,7 +4064,7 @@ fn read_host(prev_cpu: Option<(u64, u64)>) -> (HostStats, Option<(u64, u64)>) {
     let logs_apart = logs_dir
         .as_ref()
         .filter(|d| apart_from_the_data(d))
-        .map(|d| d.display().to_string());
+        .map(|d| tilde(d));
     let logs_fill = logs_dir
         .as_ref()
         .and_then(|d| crate::commands::fs_fill(&d.to_string_lossy()))
@@ -4086,6 +4092,7 @@ fn read_host(prev_cpu: Option<(u64, u64)>) -> (HostStats, Option<(u64, u64)>) {
             box_starts_peak: 0.0,
             box_starts_spark: Vec::new(),
             gpus: host_gpus(),
+            reserved: reserved_cards().to_vec(),
             docker_api,
             https,
         },
@@ -4138,7 +4145,7 @@ fn render(
     // Title bar - a live host header, always visible on every tab (CPU · RAM · Disk · Boxes),
     // refreshed each frame. The green figures are the "now"; the dim ones the total/context.
     s.push_str(&format!(
-        "{b}{c} kern top{z}   {d}CPU{z} {g}{:>3.0}%{z} {d}/ {} cores{z}   {d}RAM{z} {g}{}{z}{d} / {}{z}   {d}Disk{z} {}{}{z}{d} / {}{z}{}   {d}Boxes{z} {g}{}{z}   {}\n\n",
+        "{b}{c} kern top{z}   {d}CPU{z} {g}{:>3.0}%{z} {d}/ {} cores{z}   {d}RAM{z} {g}{}{z}{d} / {}{z}   {d}Disk{z} {}{}{z}{d} / {}{z}{}   {d}Containers{z} {g}{}{z}   {}\n\n",
         host.cpu_pct,
         host.cores,
         human_bytes(host.mem_used),
@@ -4409,22 +4416,22 @@ fn help_text() -> String {
        q  or  Ctrl-C    quit\n\
      \n\
      TABS - what each one shows\n\
-       1 Overview   host CPU / RAM / load and the box totals\n\
-       2 Boxes      every box, kern run or kern box (pods grouped): MEM, CPU%, PIDS, HEALTH,\n\
-     \x20                PORTS; a --restart box between two runs is listed as restarting\n\
+       1 Overview   host CPU / RAM / load and the container totals\n\
+       2 Containers every container, by kern run or kern box (pods grouped): MEM, CPU%, PIDS, HEALTH,\n\
+     \x20                PORTS; a --restart container between two runs is listed as restarting\n\
      \x20                (yellow net:host / root-mapped / caps:+ / gpu:N / nested-userns flags a\n\
-     \x20                 box LESS isolated than default; gpu:N says WHICH cards, never how busy;\n\
+     \x20                 container LESS isolated than default; gpu:N says WHICH cards, never how busy;\n\
      \x20                 `browser` marks a kern browser, whose URLs `kern browser ls` prints)\n\
        3 Sandboxes  SDK, MCP and `kern sandbox run` sandboxes: running now, and the ones that\n\
-     \x20                finished with how they ended; act on a live one as on a box\n\
+     \x20                finished with how they ended; act on a live one as on a container\n\
        4 Images     cached OCI images: repository:tag, size, pulled age (like kern images)\n\
        5 Builds     build history: status, duration, size, age (like kern builds)\n\
        6 Storage    physical disks (read-only) and your named volumes\n\
-       7 Logs       every box's output in one stream, newest on top, live; ↓ goes back in time\n\
+       7 Logs       every container's output in one stream, newest on top, live; ↓ goes back in time\n\
      \n\
      LOGS tab\n\
        /  search (a|b matches either, case ignored; Esc clears)   e  level: all, warn+, error\n\
-       s  only the selected line's box (s again: all)             f  follow / pause\n\
+       s  only the selected line's container (s again: all)             f  follow / pause\n\
        Enter  the whole line     x  export what is shown as CSV     c  clear the view\n\
      \x20  a line's level is read from its text; a stack trace's lines take the level of the\n\
      \x20  line they continue. Read only while the tab is shown, and only what was appended.\n\
@@ -4435,10 +4442,10 @@ fn help_text() -> String {
        m  where the history is kept: memory (the default, cleared at reboot), disk (kept\n\
      \x20   across reboots) or off; c in the same menu clears it (asks first)\n\
      \n\
-     BOXES tab - act on the selected box\n\
+     CONTAINERS tab - act on the selected container\n\
        s  stop (asks first)   S  stop ALL (asks first)\n\
        p  pause               u  unpause\n\
-       Enter          its logs, live; s p u still act on the box there, Esc back\n\
+       Enter          its logs, live; s p u still act on it there, Esc back\n\
        on a STOPPED one (kept, as kern ps -a): Enter its log, r start it, d remove it (asks)\n\
      \n\
      IMAGES tab\n\
@@ -4556,13 +4563,13 @@ fn form_pane(p: &Palette, form: &Form, width: usize, body_rows: usize) -> String
     let (b, c, d, g, r, z) = (p.b, p.c, p.d, p.g, p.r, p.z);
     let mut s = format!("\n  {b}{}{z}\n", form.title);
     s.push_str(&format!(
-        "  {d}{z}{c}↑↓{z}{d}/{z}{c}Tab{z}{d} move · {z}{c}Space{z}{d} tick a box · {z}{c}⏎{z}{d} save · {z}{c}Esc{z}{d} cancel{z}\n"
+        "  {d}{z}{c}↑↓{z}{d}/{z}{c}Tab{z}{d} move · {z}{c}Space{z}{d} tick one · {z}{c}⏎{z}{d} save · {z}{c}Esc{z}{d} cancel{z}\n"
     ));
     // A one-line, plain-language explainer for the fiddly kinds so the user isn't left guessing.
     if let Submit::SaveProfile { section, .. } = &form.submit {
         let intro = match *section {
             "vgpio" => {
-                Some("Give the box real hardware. Not doing hardware work? Leave it empty - that's fine.")
+                Some("Give the container real hardware. Not doing hardware work? Leave it empty - that's fine.")
             }
             _ => None,
         };
@@ -5077,7 +5084,7 @@ fn data_pane(p: &Palette, key: &str, choices: &[DataChoice], sel: usize, width: 
     let running = crate::registry::list().len();
     if running > 0 {
         s.push_str(&format!(
-            "  {y}{running} box(es) running: stop them first (kern stop --all), the move is refused \
+            "  {y}{running} container(s) running: stop them first (kern stop --all), the move is refused \
              while one writes to the old place{z}\n\n"
         ));
     }
@@ -5254,12 +5261,16 @@ fn pick_pane(p: &Palette) -> String {
         format!("    {b}[{c}{key}{b}]{z}  {b}{name:<8}{z}{d}{what}{z}\n")
     };
     let mut s = format!("\n  {b}new profile{z}  {d}- pick a kind:{z}\n\n");
-    s.push_str(&row("c", "vcpu", "CPU / memory limits for a box"));
-    s.push_str(&row("g", "vgpio", "GPIO / I²C / SPI access for a box"));
+    s.push_str(&row("c", "vcpu", "CPU / memory limits for a container"));
+    s.push_str(&row(
+        "g",
+        "vgpio",
+        "GPIO / I²C / SPI access for a container",
+    ));
     s.push_str(&row(
         "v",
         "vdisk",
-        "a private, size-capped scratch disk for one box",
+        "a private, size-capped scratch disk for one container",
     ));
     s
 }
@@ -5307,7 +5318,7 @@ fn disks_summary() -> Option<String> {
 fn profiles_table(p: &Palette, profs: &[ProfRow], max_rows: usize, sel: usize) -> String {
     let (b, c, d, g, z) = (p.b, p.c, p.d, p.g, p.z);
     let mut s = format!(
-        "\n  {d}reusable specs - attach to a box: {z}{c}kern box vcpu:heavy vgpio:leds vdisk:scratch …{z}\n"
+        "\n  {d}reusable specs - attach to a container: {z}{c}kern box vcpu:heavy vgpio:leds vdisk:scratch …{z}\n"
     );
     // One titled sub-table per category, in a fixed order - an empty category still shows its header
     // + "none yet" so it's obvious the kind exists. `sel` is a flat index into `profs` (already sorted
@@ -5316,7 +5327,7 @@ fn profiles_table(p: &Palette, profs: &[ProfRow], max_rows: usize, sel: usize) -
     const CATS: [(&str, &str, &str); 3] = [
         ("vcpu", "vCPU", "CPU / memory slices"),
         ("vgpio", "vGPIO", "GPIO · I²C · device passthrough"),
-        ("vdisk", "vDisk", "per-box scratch disks"),
+        ("vdisk", "vDisk", "a scratch disk each"),
     ];
     // A WINDOW OVER THE FLAT LIST, as every other pane has, and a budget that counts this pane's own
     // chrome. It had neither: a shared row budget that stopped drawing at the limit (so a profile
@@ -5451,7 +5462,7 @@ fn nav_kept(k: u8, name: &str, mode: &mut Mode) -> bool {
         }
         b'd' => {
             *mode = Mode::Confirm {
-                prompt: format!("remove stopped box {name}?  (y/n)"),
+                prompt: format!("remove stopped container {name}?  (y/n)"),
                 action: Pending::RemoveKept(name.to_string()),
             };
             false
@@ -5596,7 +5607,7 @@ fn sandboxes_table_at(
         let last = slot + 1 == LIVE_ROWS;
         match live.get(slot) {
             Some(_) if last && live.len() > LIVE_ROWS => s.push_str(&format!(
-                "    {d}… {} more running, all of them in the Boxes tab{z}\n",
+                "    {d}… {} more running, all of them in the Containers tab{z}\n",
                 live.len() - slot
             )),
             Some(row) => s.push_str(&format!(
@@ -5848,9 +5859,7 @@ fn alerts(p: &Palette, host: &HostStats) -> String {
     if disk >= crate::logview::FILL_WARN_PCT {
         let c = fill_colour(p, disk);
         out.push_str(&format!(
-            "  {c}Disk {disk} % full{z}: images, volumes, builds and the sandbox history live here, \
-             and a write that finds it full fails (a pull, a build, a volume write). \
-             `kern gc` frees build layers and leftovers; `kern gc --images` the image cache\n"
+            "  {c}Disk {disk} % full{z}. To make room: {c}kern gc --images{z}\n"
         ));
     }
     let logs = host.logs_fill;
@@ -5861,9 +5870,8 @@ fn alerts(p: &Palette, host: &HostStats) -> String {
     {
         let c = fill_colour(p, logs);
         out.push_str(&format!(
-            "  {c}Log store {logs} % full{z} ({dir}): when it is full a box's \
-             output is DROPPED, never the box, and its log says how much was lost. `kern prune` \
-             frees the logs of boxes that ended\n"
+            "  {c}Logs {logs} % full{z} ({}). To make room: {c}kern prune{z}\n",
+            trunc(dir, 30)
         ));
     }
     if out.is_empty() {
@@ -5879,7 +5887,11 @@ fn gpu_header(p: &Palette, gpus: &[GpuStat]) -> String {
     if gpus.is_empty() && crate::localtls::in_the_macs_vm() {
         return format!("{}GPU: macOS only{}", p.d, p.z);
     }
-    gpu_header_with(p, gpus, detected_cards())
+    let detected = detected_cards();
+    if gpus.is_empty() && detected == 0 && !reserved_cards().is_empty() {
+        return format!("{}GPU for virtual machines{}", p.d, p.z);
+    }
+    gpu_header_with(p, gpus, detected)
 }
 
 /// The cards `kern doctor` sees (`gpu::detect`), counted ONCE per `kern top`: the header's fallback
@@ -5892,6 +5904,30 @@ fn detected_cards() -> usize {
     // WSL2 has no DRM card for its GPU: `card_count` counts the adapters behind /dev/dxg there, as
     // `kern info` does (two ioctls, no process), so the header agrees with info and doctor.
     *CARDS.get_or_init(crate::gpu::card_count)
+}
+
+/// The cards given to virtual machines, read ONCE per `kern top`: giving one or taking it back needs the
+/// administrator, and the name is looked for in a list of more than a megabyte.
+fn reserved_cards() -> &'static [crate::gpu::Reserved] {
+    static CARDS: std::sync::OnceLock<Vec<crate::gpu::Reserved>> = std::sync::OnceLock::new();
+    CARDS.get_or_init(|| crate::gpu::reserved(std::path::Path::new("/")))
+}
+
+/// One Overview row per card given to virtual machines, numbered after the `seen` ones above it.
+fn reserved_rows(p: &Palette, seen: &[GpuStat], reserved: &[crate::gpu::Reserved]) -> String {
+    let (b, d, z) = (p.b, p.d, p.z);
+    let first = seen.iter().map(|g| g.index.saturating_add(1)).max();
+    (first.unwrap_or(0)..)
+        .zip(reserved)
+        .map(|(n, r)| {
+            format!(
+                "  {b}{:<16}{z}{}  {d}{}{z}\n",
+                format!("GPU {n}"),
+                r.name,
+                crate::gpu::RESERVED
+            )
+        })
+        .collect()
 }
 
 fn gpu_header_with(p: &Palette, gpus: &[GpuStat], detected: usize) -> String {
@@ -6082,6 +6118,7 @@ fn overview(p: &Palette, rows: &[Row], host: &HostStats) -> String {
         gpu_nodes_from_flag,
         gpu_minor,
     ));
+    s.push_str(&reserved_rows(p, &host.gpus, &host.reserved));
     // Boxes - the aggregate of what kern is running.
     let total_mem: u64 = rows.iter().filter_map(|r| r.mem).sum();
     // `pct()` normalises a stray `-0.0` (float rounding on an idle host) to a clean `0.0`.
@@ -6094,7 +6131,7 @@ fn overview(p: &Palette, rows: &[Row], host: &HostStats) -> String {
     };
     // A store close to full is said before anything else on the screen that is not the host.
     s.push_str(&alerts(p, host));
-    s.push_str(&format!("\n  {b}BOXES{z}\n"));
+    s.push_str(&format!("\n  {b}CONTAINERS{z}\n"));
     s.push_str(&row("Running", format!("{}", rows.len())));
     s.push_str(&row("Memory", human_bytes(total_mem)));
     s.push_str(&row("CPU", format!("{total_cpu:.1} %")));
@@ -6117,7 +6154,7 @@ fn overview(p: &Palette, rows: &[Row], host: &HostStats) -> String {
         s.push_str(&row(
             "OOM kills",
             format!(
-                "{}{kills}{z} {d}in {oom_boxes} running box(es): a process ended, the box ran on{z}",
+                "{}{kills}{z} {d}in {oom_boxes} running container(s): a process ended, the container ran on{z}",
                 p.y
             ),
         ));
@@ -6159,7 +6196,7 @@ fn overview(p: &Palette, rows: &[Row], host: &HostStats) -> String {
     }
     if rows.is_empty() {
         s.push_str(&format!(
-            "\n  {d}no running boxes - start one with `kern run -d <image>`{z}\n"
+            "\n  {d}no running containers - start one with `kern run -d <image>`{z}\n"
         ));
     }
     s
@@ -6357,8 +6394,9 @@ fn boxes_table(p: &Palette, rows: &[Row], max_rows: usize, sel: usize, host: &Ho
     // the start-rate line below takes the second blank's place when it is there.
     // It says `boxes` and not `running boxes` because a row here can be ORPHANED, and the guard
     // that catches a dashboard contradicting its own STATUS column reads the whole pane.
-    let mut s =
-        format!("\n  {d}boxes (containers) - {z}{c}kern run -d --name <name> <image>{z}{d} · pods grouped{z}\n");
+    let mut s = format!(
+        "\n  {d}containers - {z}{c}kern run -d --name <name> <image>{z}{d} · pods grouped{z}\n"
+    );
     // Box-START rate. The live list below shows only boxes alive right NOW, but a `kern box` lives ~ms:
     // an agent firing hundreds/sec (via the SDK / kern-mcp) flickers past a 1 s refresh and never appears
     // in the list. This header counts STARTS as a rate + sparkline (a daemonless mmap counter, see
@@ -6367,7 +6405,7 @@ fn boxes_table(p: &Palette, rows: &[Row], max_rows: usize, sel: usize, host: &Ho
         let rate = host.box_starts_per_sec.round().max(0.0) as u64;
         let col = if host.box_starts_per_sec > 0.5 { g } else { d };
         s.push_str(&format!(
-            "  {d}starts, boxes and sandboxes {z}{col}{rate}{d}/sec{z}  {d}peak {z}{}{d}/s  total {z}{}{d}   recent {}{z}\n",
+            "  {d}starts, containers and sandboxes {z}{col}{rate}{d}/sec{z}  {d}peak {z}{}{d}/s  total {z}{}{d}   recent {}{z}\n",
             host.box_starts_peak.round() as u64,
             host.box_starts_total,
             spark(&host.box_starts_spark)
@@ -6400,7 +6438,7 @@ fn boxes_table(p: &Palette, rows: &[Row], max_rows: usize, sel: usize, host: &Ho
         "NAME", "PID", "UPTIME", "MEM", "CPU%", "PIDS", "HEALTH", "PORTS"
     ));
     if rows.is_empty() {
-        s.push_str(&format!("  {d}no running boxes{z}\n"));
+        s.push_str(&format!("  {d}no running containers{z}\n"));
         return s;
     }
     // The window starts wherever the selection is, so `i` stays the ABSOLUTE index into `rows`: the
@@ -6417,7 +6455,7 @@ fn boxes_table(p: &Palette, rows: &[Row], max_rows: usize, sel: usize, host: &Ho
         // flat, a pod's members sit under a `<pod> (pod · N boxes)` header, indented with ├─/└─.
         if !r.pod.is_empty() && r.pod != prev_pod {
             let n = rows.iter().filter(|x| x.pod == r.pod).count();
-            let plural = if n == 1 { "box" } else { "boxes" };
+            let plural = if n == 1 { "container" } else { "containers" };
             s.push_str(&format!(
                 "  {b}{c}{}{z} {d}(pod · {n} {plural}){z}\n",
                 r.pod
@@ -6882,7 +6920,7 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("OOM kills") && out.contains("4 in 1 running box"),
+            out.contains("OOM kills") && out.contains("4 in 1 running container"),
             "{out}"
         );
         assert!(
@@ -7251,7 +7289,7 @@ mod tests {
                 "the selected row is shown, marked:\n{out}"
             );
             assert!(
-                out.contains("3 more running, all of them in the Boxes tab"),
+                out.contains("3 more running, all of them in the Containers tab"),
                 "{out}"
             );
             assert!(out.contains("5 running"), "{out}");
@@ -7403,7 +7441,7 @@ mod tests {
         };
         let out = boxes_table(&plain(), &[], 10, usize::MAX, &host); // empty list, but starts happened
         assert!(
-            out.contains("starts, boxes and sandboxes"),
+            out.contains("starts, containers and sandboxes"),
             "shows the start-rate header"
         );
         assert!(
@@ -7413,7 +7451,7 @@ mod tests {
         // absent when nothing has started
         let none = boxes_table(&plain(), &[], 10, usize::MAX, &HostStats::default());
         assert!(
-            !none.contains("starts, boxes and sandboxes"),
+            !none.contains("starts, containers and sandboxes"),
             "no rate header before any box has started"
         );
     }
@@ -7473,7 +7511,7 @@ mod tests {
         assert_eq!(chrome(&busy), chrome(&idle), "same rows in both branches");
         let out = boxes_table(&plain(), &[], 10, usize::MAX, &idle);
         assert!(
-            out.contains("boxes (containers)"),
+            out.contains("containers - "),
             "the pane names what it lists, in the word a reader from another runtime searches for"
         );
         assert!(
@@ -7515,13 +7553,20 @@ mod tests {
         );
         let a = alerts(&plain(), &at(90, 10));
         assert!(a.contains("ALERTS") && a.contains("Disk 90 % full") && a.contains("kern gc"));
-        assert!(!a.contains("Log store"));
+        assert!(!a.contains("Logs "));
         let a = alerts(&plain(), &at(10, 96));
         assert!(
-            a.contains("Log store 96 % full (/mnt/logs)")
-                && a.contains("DROPPED")
-                && a.contains("kern prune")
+            a.contains("Logs 96 % full (/mnt/logs)") && a.contains("kern prune"),
+            "{a}"
         );
+        // AN ALERT IS READ, NOT CUT: whole on a terminal of 80, with the longest place it can name.
+        let long = HostStats {
+            logs_apart: Some(format!("/mnt/{}", "a".repeat(90))),
+            ..at(100, 100)
+        };
+        for l in alerts(&plain(), &long).lines() {
+            assert!(l.chars().count() <= 79, "{l}");
+        }
         assert!(!a.contains("Disk "));
         // The logs on the data's own disk, the default: one disk, one warning.
         let a = alerts(
@@ -7532,7 +7577,7 @@ mod tests {
             },
         );
         assert!(a.contains("Disk 87 % full"));
-        assert!(!a.contains("Log store") && !a.contains("RAM"), "{a}");
+        assert!(!a.contains("Logs ") && !a.contains("RAM"), "{a}");
     }
 
     #[test]
@@ -7613,6 +7658,7 @@ mod tests {
             box_starts_per_sec: 0.0,
             box_starts_peak: 0.0,
             box_starts_spark: Vec::new(),
+            reserved: Vec::new(),
             gpus: Vec::new(),
             docker_api: String::new(),
             https: String::new(),
@@ -7637,7 +7683,7 @@ mod tests {
             7,
             &[],
             5,
-            75,
+            80,
             24,
             0,
             &Mode::Nav,
@@ -7653,10 +7699,10 @@ mod tests {
         );
         // 3 boxes, 0 profiles, 0 volumes.
         assert!(
-            out.contains("Boxes (3)"),
-            "Boxes tab shows its count: {out}"
+            out.contains("Containers (3)"),
+            "the Containers tab shows its count: {out}"
         );
-        // AT 75 COLUMNS THE COUNTED TABS DO NOT FIT EVEN WITH TWO SPACES BETWEEN THEM, and the bar
+        // AT 80 COLUMNS THE COUNTED TABS DO NOT FIT EVEN WITH TWO SPACES BETWEEN THEM, and the bar
         // gives up the `(0)`s first, keeping every count that says something: the three above.
         assert!(
             !out.contains("Storage (0)"),
@@ -7736,7 +7782,7 @@ mod tests {
             11_961,
             &[],
             1_464,
-            76,
+            81,
             24,
             0,
             &Mode::Nav,
@@ -7765,16 +7811,19 @@ mod tests {
             7,
             &[],
             0,
-            62,
+            67,
             24,
             0,
             &Mode::Nav,
             &crate::logview::LogView::default(),
         );
-        assert!(!narrow.contains("Boxes (3)"), "narrow bar drops counts");
+        assert!(
+            !narrow.contains("Containers (3)"),
+            "narrow bar drops counts"
+        );
         for t in [
             "Overview",
-            "Boxes",
+            "Containers",
             "Images",
             "Builds",
             "Storage",
@@ -7786,7 +7835,7 @@ mod tests {
                 "narrow bar keeps every tab: missing {t}"
             );
         }
-        // AND IT FITS: the names alone with two spaces between them take 60 columns, so at 60 the
+        // AND IT FITS: the names alone with two spaces between them take 65 columns, so at 65 the
         // bar is one line no wider than the terminal. The fallback used to take the loose spacing
         // and wrap.
         let tightest = render(
@@ -7800,7 +7849,7 @@ mod tests {
             7,
             &[],
             0,
-            60,
+            65,
             24,
             0,
             &Mode::Nav,
@@ -7813,8 +7862,8 @@ mod tests {
         // VISIBLE columns: the selected tab carries reverse-video escapes even in the plain palette.
         let visible = bar.replace("\x1b[7m", "").replace("\x1b[27m", "");
         assert!(
-            visible.chars().count() <= 60 && bar.contains("Logs"),
-            "the names-only bar must fit 60 columns: {} columns, {bar:?}",
+            visible.chars().count() <= 65 && bar.contains("Logs"),
+            "the names-only bar must fit 65 columns: {} columns, {bar:?}",
             visible.chars().count()
         );
     }
@@ -8422,7 +8471,7 @@ mod tests {
         if let Mode::Overlay(t) = &mode {
             assert!(t.contains("keyboard help"), "overlay is the help text");
             assert!(
-                t.contains("Overview") && t.contains("Boxes"),
+                t.contains("Overview") && t.contains("Containers"),
                 "help explains the tabs"
             );
         }
@@ -8759,7 +8808,7 @@ leds = [\"led0\"]
         let collapsed = form_pane(&plain(), &form, 80, 40);
         assert!(collapsed.contains("Advanced"), "the fold is advertised");
         assert!(
-            collapsed.contains("Give the box real hardware"),
+            collapsed.contains("Give the container real hardware"),
             "a plain-language explainer guides the user:\n{collapsed}"
         );
         assert!(
@@ -9381,6 +9430,15 @@ mod gpu_overview_tests {
                 && jrow.contains("49 C"),
             "{jrow}"
         );
+        let given = [crate::gpu::Reserved {
+            pci_address: "0000:06:00.0".into(),
+            name: "GeForce RTX 5060 Ti".into(),
+        }];
+        assert_eq!(
+            reserved_rows(&p, &g[..1], &given),
+            "  GPU 1           GeForce RTX 5060 Ti  reserved for virtual machines\n"
+        );
+        assert!(reserved_rows(&p, &[], &given).starts_with("  GPU 0 "));
         assert_eq!(gpu_header(&p, &jet), "GPU 1");
         assert_eq!(gpu_header_with(&p, &[], 0), "GPU none");
         // A card doctor sees and the per-card reader cannot read (WSL2's /dev/dxg): counted, not "none".
