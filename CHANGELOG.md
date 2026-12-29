@@ -40,6 +40,16 @@ boxes are kept.
   the image stops the build.
 - **`kern load` took a damaged image for a good one**: a byte changed in a layer or in the settings of a saved image was
   loaded with nothing said. Each part is now compared with the digest the archive gives for it, as a pull always did.
+- **A build copies what its lines say, as Docker does.** `.dockerignore` applied also to `COPY --from`: with `dist` in it,
+  `COPY --from=build /app/dist` made an empty directory. Two stages with a file of the same name could be exchanged, and
+  `COPY *` took files that `.dockerignore` leaves out. `--exclude` and `--parents` are now followed.
+  **If a Dockerfile of yours has more than one stage, build its image again.** The first build after the update makes
+  every step again.
+- **The build cache sees every change**: a `--chown` added, a file or folder renamed, the mode of a folder, a private
+  folder of a stage. Before, kern said `cached` and kept the old files. A date alone still changes nothing.
+- **`COPY --from` keeps the owner of the files**, links give the file they lead to, and a copy into a folder leaves the
+  folder's owner and mode as they are. A copy into a private home of another user no longer fails.
+- **`COPY <<EOF` replaces variables** and keeps the last newline. Put the word in quotes to keep the text as it is.
 - **A tag built again without layers is whole.** With `KERN_BUILD_FLAT=1`, or on a system that has no layers for a normal
   user, building a tag again failed when its image had a private directory of another user, and the old image lost files.
 - **`kern stop` ends the program in two cases where it kept running**: a `--restart` box started as root, and a program

@@ -2521,8 +2521,11 @@ pub(crate) fn content_hash(
                 }
             }
             Ok(m) if m.is_dir() => {
+                use std::os::unix::fs::PermissionsExt;
                 feed(h, b"D");
                 feed(h, rel.as_bytes());
+                // The copy keeps a directory's mode as it does a file's.
+                feed(h, &(m.permissions().mode() & 0o7777).to_le_bytes());
                 // (name, is_dir) straight from readdir: `DirEntry::file_type()` reads d_type from the
                 // readdir buffer (no extra stat on Linux ext4/xfs/btrfs/tmpfs), and a symlink reports
                 // is_dir()==false so it's routed through the leaf `excluded` check exactly like
@@ -3213,21 +3216,32 @@ pub(crate) fn flat_image_key(
     use crate::dockerfile::Instr;
     let mut acc = format!("{domain}\0{instrs:?}");
     for instr in instrs {
-        // Only a context COPY (`from: None`) reads build-context files whose BYTES aren't in `Debug`;
-        // fold their content hash in so an edit to a copied file busts the key.
-        if let Instr::Copy {
-            srcs, from: None, ..
+        // A COPY whose files are on this computer: their BYTES aren't in `Debug`; fold their content
+        // hash in so an edit to a copied file busts the key. A stage or an image is told by its own.
+        let Instr::Copy {
+            srcs, from, pick, ..
         } = instr
-        {
-            if let Ok(expanded) = expand_copy_srcs(ctx, srcs) {
-                for s in &expanded {
-                    acc.push('\0');
-                    acc.push_str(&content_hash(
-                        &super::rootfs::context_path(ctx, s),
-                        ctx_root,
-                        ig,
-                    ));
-                }
+        else {
+            continue;
+        };
+        let (ctx, root, ig) = match from {
+            None => (ctx, ctx_root, ig),
+            Some(crate::dockerfile::CopyFrom::Taken(t)) => (t.dir.as_path(), t.dir.as_path(), None),
+            Some(_) => continue,
+        };
+        if let Some(o) = crate::dockerfile::CopyFrom::owners(from.as_ref()) {
+            acc.push_str(&format!("\0{o:?}"));
+        }
+        if let Ok(expanded) = super::rootfs::copy_sources(ctx, srcs, pick, ig) {
+            for s in &expanded {
+                acc.push('\0');
+                acc.push_str(s);
+                let out = super::rootfs::left_out(ctx, s, &pick.exclude, ig);
+                acc.push_str(&content_hash(
+                    &super::rootfs::context_path(ctx, s),
+                    root,
+                    out.as_ref(),
+                ));
             }
         }
     }

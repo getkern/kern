@@ -147,6 +147,7 @@ pub enum Instr {
         chown: Option<String>,
         /// An `ADD`, which opens a source that is a tar; `COPY` and `ADD --unpack=false` copy it.
         unpack: bool,
+        pick: Pick,
     },
     Env(String, String),
     Workdir(String),
@@ -198,10 +199,13 @@ pub enum Instr {
         unpack: bool,
     },
     /// `COPY <<DELIM … DELIM <dst>` - BuildKit's inline-file COPY: the heredoc body is written
-    /// verbatim to `dst` in the image, no build context needed. `chmod` is the optional `--chmod=<octal>`
+    /// to `dst` in the image, no build context needed. Its variables are replaced, unless the word is in quotes: see
+    /// [`inline_file`]. `chmod` is the optional `--chmod=<octal>`
     /// (a heredoc script commonly needs `--chmod=755`).
     WriteFile {
         content: String,
+        /// The ARG and ENV of the Dockerfile so far; `None` when the word is in quotes.
+        known: Option<std::collections::BTreeMap<String, String>>,
         dst: String,
         chmod: Option<String>,
         /// `--chown`, as on `Copy`.
@@ -307,6 +311,54 @@ pub enum CopyFrom {
     Stage(String),
     /// An external image reference (`busybox`, `nginx:alpine`, `ghcr.io/org/img:1.2`, …) to pull.
     Image(String),
+    /// What was taken out of one of those for this COPY alone, on this computer. Never written by the parser.
+    Taken(Taken),
+}
+
+impl CopyFrom {
+    /// The owners a COPY keeps: those of a stage or an image, never those of the build context.
+    pub fn owners(from: Option<&Self>) -> Option<&Owners> {
+        match from {
+            Some(Self::Taken(t)) if !t.owners.is_empty() => Some(&t.owners),
+            _ => None,
+        }
+    }
+}
+
+/// The directory of a [`CopyFrom::Taken`]. It has another name in every build, so a cache key, which is made of what an
+/// instruction prints as, does not see it: what is in it is hashed on its own.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Taken {
+    pub dir: std::path::PathBuf,
+    /// Who owns, in the image, each path under `dir` that is not root's: on disk they are all the builder's.
+    pub owners: Owners,
+}
+
+/// Ids in the image, by path.
+pub type Owners = std::collections::BTreeMap<std::path::PathBuf, (u32, u32)>;
+
+impl std::fmt::Debug for Taken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("taken")
+    }
+}
+
+/// Which files of its sources a COPY takes, and under which names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pick {
+    /// `--exclude`, one pattern each: of the paths under a directory, or of the name of a file.
+    pub exclude: Vec<String>,
+    /// `--parents`: a source keeps its directories, those after `/./` when it has one.
+    pub parents: bool,
+}
+
+impl Pick {
+    /// The path under the destination that `source` keeps with `--parents`.
+    pub fn kept(source: &str) -> String {
+        let kept = source.split_once("/./").map_or(source, |(_, kept)| kept);
+        let parts = kept.split('/').filter(|p| !p.is_empty() && *p != ".");
+        parts.collect::<Vec<_>>().join("/")
+    }
 }
 
 /// Lint a parsed instruction list for common Dockerfile smells, returning a human-readable warning per
@@ -402,6 +454,8 @@ struct HeredocOp {
     delim: String,
     /// `true` for `<<-`: strip leading TABs from body lines and allow a tab-indented close.
     strip_tabs: bool,
+    /// The word was in quotes: nothing in the body is replaced.
+    quoted: bool,
 }
 
 /// One collected heredoc: its delimiter, the joined body (`\n`-separated, tabs already stripped for
@@ -409,6 +463,9 @@ struct HeredocOp {
 struct Heredoc {
     delim: String,
     body: String,
+    /// It has at least one line, be it blank.
+    any: bool,
+    quoted: bool,
     terminated: bool,
 }
 
@@ -466,6 +523,7 @@ fn scan_heredoc_ops(s: &str) -> Vec<HeredocOp> {
             end: j,
             delim,
             strip_tabs,
+            quoted: quote.is_some(),
         });
         i = j;
     }
@@ -796,7 +854,13 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                         return err("COPY <<DELIM needs exactly a destination path");
                     };
                     out.push(Instr::WriteFile {
-                        content: hd.body.clone(),
+                        content: if hd.any {
+                            format!("{}\n", hd.body)
+                        } else {
+                            String::new()
+                        },
+                        known: (!hd.quoted)
+                            .then(|| vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
                         dst: dst.clone(),
                         chmod: hd_chmod,
                         chown: hd_chown,
@@ -817,6 +881,7 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                 let mut chown: Option<String> = None;
                 // `ADD` opens an archive of the context and not one it fetched, unless it is told.
                 let mut unpack: Option<bool> = None;
+                let mut pick = Pick::default();
                 while toks.first().is_some_and(|t| t.starts_with("--")) {
                     let flag = toks.remove(0);
                     if let Some(c) = flag.strip_prefix("--chown=") {
@@ -864,6 +929,19 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                             Some("false" | "0") => false,
                             Some(_) => return err("ADD --unpack is true or false"),
                         });
+                    } else if let Some(pattern) = flag.strip_prefix("--exclude=") {
+                        if pattern.is_empty() {
+                            return err(&format!(
+                                "{kw} --exclude needs a pattern, e.g. --exclude=*.log"
+                            ));
+                        }
+                        pick.exclude.push(pattern.to_string());
+                    } else if let Some(v) = flag.strip_prefix("--parents") {
+                        pick.parents = match v {
+                            "" | "=true" | "=1" => true,
+                            "=false" | "=0" => false,
+                            _ => return err(&format!("{kw} --parents is true or false")),
+                        };
                     } else if is_accepted_copy_flag(&flag) {
                         // metadata flag - accepted and dropped
                     } else {
@@ -910,6 +988,7 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                     chmod,
                     chown,
                     unpack: kw == "ADD" && unpack != Some(false),
+                    pick,
                 });
             }
             "EXPOSE" => {
@@ -1258,6 +1337,8 @@ fn logical_lines(text: &str, esc: char) -> Vec<Logical> {
             heredocs.push(Heredoc {
                 delim: op.delim,
                 body: body.join("\n"),
+                any: !body.is_empty(),
+                quoted: op.quoted,
                 terminated,
             });
             // A body that ran to EOF swallowed any later openers - stop; the RUN handler reports it.
@@ -1484,7 +1565,7 @@ fn is_accepted_copy_flag(flag: &str) -> bool {
     let name = name.split('=').next().unwrap_or(name);
     matches!(
         name,
-        "chown" | "chmod" | "link" | "checksum" | "exclude" | "parents" | "keep-git-dir"
+        "chown" | "chmod" | "link" | "checksum" | "keep-git-dir"
     )
 }
 
@@ -1610,6 +1691,34 @@ fn subst(s: &str, vars: &HashMap<String, String>) -> String {
 /// semantics), because that part does not depend on what the base image declares.
 fn subst_env(s: &str, vars: &HashMap<String, String>) -> String {
     subst_impl(s, vars, false, true)
+}
+
+/// What a `COPY <<WORD` writes: `content` with each `$VAR` replaced from `env`, the image's environment so far, and `known`;
+/// a backslash gives the character after it as it is, `\$VAR` too. All as docker. With no `known` the content is as written.
+pub(crate) fn inline_file(
+    content: &str,
+    known: Option<&std::collections::BTreeMap<String, String>>,
+    env: &[String],
+) -> String {
+    let Some(known) = known else {
+        return content.to_string();
+    };
+    let mut vars: HashMap<String, String> =
+        known.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    vars.extend(
+        env.iter()
+            .filter_map(|e| e.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string())),
+    );
+    let (mut out, mut rest) = (String::with_capacity(content.len()), content);
+    while let Some((before, after)) = rest.split_once('\\') {
+        out.push_str(&subst(before, &vars));
+        let mut next = after.chars();
+        out.extend(next.next());
+        rest = next.as_str();
+    }
+    out.push_str(&subst(rest, &vars));
+    out
 }
 
 /// Finish an ENV value against the environment accumulated so far, as `KEY=VALUE` entries - the image
@@ -2226,6 +2335,7 @@ mod tests {
                 chmod: None,
                 chown: None,
                 unpack: false,
+                pick: Pick::default(),
             }
         );
     }
@@ -2245,6 +2355,7 @@ mod tests {
                 chmod: Some("755".into()),
                 chown: None,
                 unpack: false,
+                pick: Pick::default(),
             }
         );
         // And on a `COPY --from` too (flag order independent; needs a real earlier stage).
@@ -2423,6 +2534,7 @@ mod tests {
                 chmod: None,
                 chown: None,
                 unpack: false,
+                pick: Pick::default(),
             }
         );
     }
@@ -2482,6 +2594,7 @@ mod tests {
                 chmod: None,
                 chown: None,
                 unpack: false,
+                pick: Pick::default(),
             }
         );
         // A tagged/registry-qualified ref is fine too.
@@ -2514,6 +2627,7 @@ mod tests {
                 chmod: None,
                 chown: None,
                 unpack: false,
+                pick: Pick::default(),
             }
         );
     }
@@ -2626,14 +2740,37 @@ mod tests {
     }
 
     #[test]
+    fn copy_heredoc_replaces_variables_as_docker_does() {
+        // Each answer read from docker 29.1 with BuildKit.
+        let known = [("V", "arg"), ("E", "early")].map(|(k, v)| (k.to_string(), v.to_string()));
+        let known = known.into_iter().collect();
+        let env = ["E=ee=1".to_string()];
+        for (text, want) in [
+            ("v $V ${E} \"$V\" '$V'\n", "v arg ee=1 \"arg\" 'arg'\n"),
+            ("\\$V ${N:-def} \\\\ \\n end\n\n", "$V def \\ n end\n\n"),
+            ("[$N]\n", "[]\n"),
+            ("", ""),
+        ] {
+            assert_eq!(super::inline_file(text, Some(&known), &env), want);
+        }
+        assert_eq!(super::inline_file("\\$V $V\n", None, &env), "\\$V $V\n");
+    }
+
+    #[test]
     fn copy_heredoc_writes_the_body_to_the_destination() {
         // BuildKit `COPY <<DELIM <dst>` writes the heredoc body verbatim to <dst>.
         let df = "FROM alpine\nCOPY <<EOF /app/x\nhello\nworld\nEOF\n";
-        let got = parse(df, &ba()).unwrap();
+        let mut got = parse(df, &ba()).unwrap();
+        if let Instr::WriteFile { known, .. } = &mut got[1] {
+            // The word has no quotes: the variables known here, the platform's among them.
+            assert!(known.as_ref().is_some_and(|k| k.contains_key("TARGETARCH")));
+            *known = None;
+        }
         assert_eq!(
             got[1],
             Instr::WriteFile {
-                content: "hello\nworld".into(),
+                content: "hello\nworld\n".into(),
+                known: None,
                 dst: "/app/x".into(),
                 chmod: None,
                 chown: None,
@@ -2645,7 +2782,8 @@ mod tests {
         assert_eq!(
             parse(df2, &ba()).unwrap()[1],
             Instr::WriteFile {
-                content: "#!/bin/sh\necho ${NOPE}".into(),
+                content: "#!/bin/sh\necho ${NOPE}\n".into(),
+                known: None,
                 dst: "/run.sh".into(),
                 chmod: Some("755".into()),
                 chown: None,
@@ -2745,6 +2883,7 @@ mod tests {
                 chmod: Some("644".into()),
                 chown: Some("1000:1000".into()),
                 unpack: false,
+                pick: Pick::default(),
             }
         );
         // An unknown COPY flag is still rejected (never silently ignored).

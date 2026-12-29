@@ -437,6 +437,17 @@ pub(crate) fn merged_view_extract(
     src_rel: Extract<'_>,
     out_dir: &std::path::Path,
 ) -> Result<(), Error> {
+    merged_view_extract_for(chain, src_rel, out_dir, false)
+}
+
+/// [`merged_view_extract`], and with `mine` all that is taken is this user's: a private directory of another user of the image
+/// could be neither copied nor hashed, and a change in it was not seen. Who owned it is read by [`owners_in_image`].
+pub(crate) fn merged_view_extract_for(
+    chain: &[String],
+    src_rel: Extract<'_>,
+    out_dir: &std::path::Path,
+    mine: bool,
+) -> Result<(), Error> {
     let first = match merged_view_extract_once(chain, src_rel, out_dir) {
         Ok(()) => return Ok(()),
         Err(e) => e,
@@ -448,9 +459,17 @@ pub(crate) fn merged_view_extract(
     {
         return Err(first);
     }
-    // A clean destination for the second attempt: the first one may have copied part of the tree.
+    // A clean destination for the second attempt: the first one may have copied part of the tree. What another source of the
+    // same COPY left beside it stays.
+    let only = match src_rel {
+        Extract::Entry(p) => std::path::Path::new(p).file_name(),
+        _ => None,
+    };
     if let Ok(rd) = std::fs::read_dir(out_dir) {
         for e in rd.flatten() {
+            if only.is_some_and(|n| n != e.file_name()) {
+                continue;
+            }
             let p = e.path();
             if p.is_dir() && !p.is_symlink() {
                 let _ = std::fs::remove_dir_all(&p);
@@ -463,7 +482,13 @@ pub(crate) fn merged_view_extract(
         if !ranged {
             return 2;
         }
-        i32::from(merged_view_extract_once(chain, src_rel, out_dir).is_err())
+        if merged_view_extract_once(chain, src_rel, out_dir).is_err() {
+            return 1;
+        }
+        i32::from(
+            mine && !std::fs::read_dir(out_dir)
+                .is_ok_and(|d| d.flatten().all(|e| lchown_tree(&e.path(), 0, 0))),
+        )
     }) {
         Ok(0) => Ok(()),
         _ => Err(first),
@@ -1659,7 +1684,7 @@ pub(crate) fn glob_match_component(pat: &[u8], name: &[u8]) -> bool {
             if name.is_empty() {
                 return false;
             }
-            let neg = pat.get(1) == Some(&b'!');
+            let neg = matches!(pat.get(1), Some(b'!' | b'^'));
             let mut i = if neg { 2 } else { 1 };
             let start = i;
             let mut hit = false;
@@ -1688,7 +1713,8 @@ pub(crate) fn glob_match_component(pat: &[u8], name: &[u8]) -> bool {
 /// Expand a COPY source pattern (context-relative, `/`-separated) into matching relative paths, one
 /// component at a time (Docker matches `filepath.Match` per component). A component with no glob meta
 /// is taken literally. Sorted; empty if nothing matched.
-pub(crate) fn glob_expand_ctx(ctx: &std::path::Path, pattern: &str) -> Vec<String> {
+/// `deep`, for `--parents`: `**` is any number of directories, none included.
+pub(crate) fn glob_expand_ctx(ctx: &std::path::Path, pattern: &str, deep: bool) -> Vec<String> {
     let comps: Vec<&str> = pattern
         .trim_start_matches("./")
         .split('/')
@@ -1703,7 +1729,9 @@ pub(crate) fn glob_expand_ctx(ctx: &std::path::Path, pattern: &str) -> Vec<Strin
             } else {
                 ctx.join(base)
             };
-            if has_glob_meta(comp) {
+            if deep && comp == "**" {
+                directories_under(ctx, base.clone(), &mut next);
+            } else if has_glob_meta(comp) {
                 if let Ok(rd) = std::fs::read_dir(&base_dir) {
                     for e in rd.flatten() {
                         let nm = e.file_name();
@@ -1730,8 +1758,182 @@ pub(crate) fn glob_expand_ctx(ctx: &std::path::Path, pattern: &str) -> Vec<Strin
         }
         cur = next;
     }
+    cur.retain(|c| !c.is_empty());
     cur.sort();
+    cur.dedup();
     cur
+}
+
+/// `base`, a directory of `ctx`, and every directory under it, no link gone through.
+fn directories_under(ctx: &std::path::Path, base: String, out: &mut Vec<String>) {
+    for e in std::fs::read_dir(ctx.join(&base))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let inside = if base.is_empty() {
+                name
+            } else {
+                format!("{base}/{name}")
+            };
+            directories_under(ctx, inside, out);
+        }
+    }
+    out.push(base);
+}
+
+/// The sources of one COPY as they are in `ctx`: patterns expanded, and without what the ignore file `ig` or `--exclude` leaves
+/// out. A source WRITTEN there that the ignore file leaves out is an error, as for docker: the build does not have it.
+pub(crate) fn copy_sources(
+    ctx: &std::path::Path,
+    srcs: &[String],
+    pick: &crate::dockerfile::Pick,
+    ig: Option<&crate::dockerignore::DockerIgnore>,
+) -> Result<Vec<String>, Error> {
+    use crate::dockerignore::DockerIgnore;
+    let exclude = DockerIgnore::from_str(&pick.exclude.join("\n"));
+    let root = std::fs::canonicalize(ctx).unwrap_or_else(|_| ctx.to_path_buf());
+    // As it is written and as what it leads to: a link is no way round the ignore file.
+    let ignored = |s: &str| {
+        let Some(ig) = ig else { return false };
+        let real = std::fs::canonicalize(context_path(ctx, s)).ok();
+        let is_dir = real.as_ref().is_some_and(|r| r.is_dir());
+        let real =
+            real.and_then(|r| Some(r.strip_prefix(&root).ok()?.to_string_lossy().into_owned()));
+        let written = s
+            .split('/')
+            .filter(|p| !p.is_empty() && *p != ".")
+            .collect::<Vec<_>>()
+            .join("/");
+        let out = |p: &str| {
+            if is_dir {
+                ig.can_prune_dir(p)
+            } else {
+                ig.excluded(p)
+            }
+        };
+        out(&written) || real.is_some_and(|r| out(&r))
+    };
+    let mut all = Vec::new();
+    for s in srcs {
+        let mut found = expand_copy_srcs(ctx, std::slice::from_ref(s), pick.parents)?;
+        let n = found.len();
+        found.retain(|f| !ignored(f));
+        if found.is_empty() && n > 0 {
+            return Err(Error::Build(format!(
+                "COPY '{s}': the .dockerignore of the build context leaves it out"
+            )));
+        }
+        all.extend(found);
+    }
+    if !pick.exclude.is_empty() {
+        all.retain(|f| {
+            let name = std::path::Path::new(f)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            context_path(ctx, f).is_dir() || !name.is_some_and(|n| exclude.excluded(&n))
+        });
+    }
+    Ok(all)
+}
+
+/// What is left out of the directory `source` of `ctx` by the ignore file `ig` and by `--exclude`; `None` when nothing is.
+pub(crate) fn left_out(
+    ctx: &std::path::Path,
+    source: &str,
+    exclude: &[String],
+    ig: Option<&crate::dockerignore::DockerIgnore>,
+) -> Option<crate::dockerignore::DockerIgnore> {
+    if exclude.is_empty() {
+        return ig.cloned();
+    }
+    let root = std::fs::canonicalize(ctx).unwrap_or_else(|_| ctx.to_path_buf());
+    let real = std::fs::canonicalize(context_path(ctx, source)).ok();
+    let under = real.and_then(|r| Some(r.strip_prefix(&root).ok()?.to_string_lossy().into_owned()));
+    let under = under.unwrap_or_else(|| source.to_string());
+    Some(crate::dockerignore::DockerIgnore::and_exclude(
+        ig, &under, exclude,
+    ))
+}
+
+/// Copy the sources of one COPY or ADD, as [`copy_sources`] gave them, into the layer `rootfs`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn copy_all(
+    ctx: &std::path::Path,
+    srcs: &[String],
+    pick: &crate::dockerfile::Pick,
+    ig: Option<&crate::dockerignore::DockerIgnore>,
+    rootfs: &std::path::Path,
+    dst: &str,
+    workdir: Option<&str>,
+    chain: &[String],
+    meta: CopyMeta<'_>,
+) -> Result<(), Error> {
+    for s in srcs {
+        let out = left_out(ctx, s, &pick.exclude, ig);
+        let meta = CopyMeta {
+            left_out: out.as_ref(),
+            ..meta
+        };
+        if !pick.parents {
+            copy_into_rootfs(ctx, s, rootfs, dst, workdir, chain, meta)?;
+            continue;
+        }
+        let kept = crate::dockerfile::Pick::kept(s);
+        let is_dir = context_path(ctx, s).is_dir();
+        let dirs = if is_dir {
+            kept.as_str()
+        } else {
+            kept.rsplit_once('/').map_or("", |(d, _)| d)
+        };
+        let at = format!("{}/{dirs}/", dst.trim_end_matches('/'));
+        copy_into_rootfs(ctx, s, rootfs, &at, workdir, chain, meta)?;
+        keep_parents(ctx, s, dirs, rootfs, dst, workdir, chain, meta)?;
+    }
+    Ok(())
+}
+
+/// The directories `dirs` that `--parents` made for the source `s` under `dst`: with the mode and the owner they have in `ctx`,
+/// or `--chown`'s.
+#[allow(clippy::too_many_arguments)]
+fn keep_parents(
+    ctx: &std::path::Path,
+    s: &str,
+    dirs: &str,
+    rootfs: &std::path::Path,
+    dst: &str,
+    workdir: Option<&str>,
+    chain: &[String],
+    meta: CopyMeta<'_>,
+) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
+    let chown = meta.chown.map(|c| resolve_chown(c, rootfs, chain));
+    let chown = chown.transpose()?;
+    let before = s.split_once("/./").map_or("", |(before, _)| before);
+    let before = before.trim_start_matches('/');
+    let from = ctx.join(before);
+    let to = sanitize_rootfs_rel(dst, &dst_in_image(rootfs, chain, dst, workdir))?;
+    let (mut at, mut items) = (String::new(), Vec::new());
+    for part in dirs.split('/').filter(|p| !p.is_empty()) {
+        at = if at.is_empty() {
+            part.to_string()
+        } else {
+            format!("{at}/{part}")
+        };
+        if let Ok(m) = std::fs::metadata(from.join(&at)) {
+            let rel = format!("{}/{at}", to.trim_end_matches('/'));
+            let kept = || meta.owners?.get(&std::path::Path::new(before).join(&at));
+            let (uid, gid) = chown.or(kept().copied()).unwrap_or((0, 0));
+            items.push((
+                rel.trim_start_matches('/').to_string(),
+                DirOwner::Made(uid, gid, m.permissions().mode() & 0o7777),
+            ));
+        }
+    }
+    own_created_dirs(rootfs, &items);
+    Ok(())
 }
 
 /// Expand any glob sources in a context COPY/ADD `srcs` list against `ctx`; literal sources pass
@@ -1739,11 +1941,12 @@ pub(crate) fn glob_expand_ctx(ctx: &std::path::Path, pattern: &str) -> Vec<Strin
 pub(crate) fn expand_copy_srcs(
     ctx: &std::path::Path,
     srcs: &[String],
+    deep: bool,
 ) -> Result<Vec<String>, Error> {
     let mut out = Vec::new();
     for s in srcs {
         if has_glob_meta(s) {
-            let m = glob_expand_ctx(ctx, s);
+            let m = glob_expand_ctx(ctx, s, deep);
             if m.is_empty() {
                 return Err(Error::Sandbox(format!("COPY: no source files match '{s}'")));
             }
@@ -1894,6 +2097,182 @@ pub(crate) struct CopyMeta<'a> {
     pub(crate) chown: Option<&'a str>,
     /// For an `ADD`: a source that is a tar is opened, with this directory of the build's own to work in.
     pub(crate) unpack: Option<&'a std::path::Path>,
+    /// What of a directory is not copied: the context's ignore file and `--exclude`.
+    pub(crate) left_out: Option<&'a crate::dockerignore::DockerIgnore>,
+    /// The owners of what comes from a stage or an image, by path under the copy's context.
+    pub(crate) owners: Option<&'a crate::dockerfile::Owners>,
+}
+
+/// Copy `src`, of a layer of an image, to `target`: links as links, modes kept, all of it this user's. As root of the
+/// subordinate ids when this user cannot read it all.
+pub(crate) fn take_from_layer(src: &std::path::Path, target: &std::path::Path) -> bool {
+    let copy = |quiet: bool| {
+        let mut cp = std::process::Command::new("cp");
+        cp.arg("-a").arg("--reflink=auto").arg("--"); // CoW clone on btrfs/xfs (near-free); plain copy elsewhere
+        if quiet {
+            cp.stderr(std::process::Stdio::null());
+        }
+        cp.arg(src).arg(target).status().is_ok_and(|s| s.success())
+    };
+    copy(true)
+        || matches!(
+            kern_isolation::with_id_mapped_userns(|_| i32::from(
+                !copy(false) || !lchown_tree(target, 0, 0)
+            )),
+            Ok(0)
+        )
+}
+
+/// Add to `owners` what the source `s` of the image whose layers are `chain`, top first, has that is not root's. `at` is where
+/// `s` was taken to under `own`. As this user, and as root of the subordinate ids where a directory of the image does not
+/// let this user in.
+pub(crate) fn owners_in_image(
+    chain: &[String],
+    s: &str,
+    own: &std::path::Path,
+    at: &str,
+    owners: &mut crate::dockerfile::Owners,
+) -> Result<(), Error> {
+    let Some(ids) = kern_isolation::BoxIds::of_this_user() else {
+        return Ok(()); // with one id, all there is on disk is root's
+    };
+    let base_first: Vec<String> = chain.iter().rev().cloned().collect();
+    let real = crate::commands::imagecache::chain_resolve(&base_first, s);
+    let from: Vec<std::path::PathBuf> = chain
+        .iter()
+        .map(|l| std::path::Path::new(l).join(&real))
+        .collect();
+    let taken = own.join(at);
+    if find_owners(
+        &from,
+        &taken,
+        std::path::Path::new(at),
+        &|u, g| ids.in_box(u, g),
+        owners,
+    )
+    .is_ok()
+    {
+        return Ok(());
+    }
+    // Its answer comes back through a file: the child is a fork.
+    let list = own.with_extension("owners");
+    let code = kern_isolation::with_id_mapped_userns(|_| {
+        let mut found = crate::dockerfile::Owners::new();
+        let looked = find_owners(
+            &from,
+            &taken,
+            std::path::Path::new(at),
+            &|u, g| (u, g),
+            &mut found,
+        );
+        let mut text = Vec::new();
+        for (p, (u, g)) in &found {
+            text.extend_from_slice(format!("{u} {g} ").as_bytes());
+            text.extend_from_slice(std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()));
+            text.push(0);
+        }
+        i32::from(looked.is_err() || std::fs::write(&list, text).is_err())
+    });
+    let text = std::fs::read(&list).unwrap_or_default();
+    let _ = std::fs::remove_file(&list);
+    if !matches!(code, Ok(0)) {
+        return Err(Error::Build(format!(
+            "COPY --from: the owners of '{s}' could not be read"
+        )));
+    }
+    for line in text.split(|b| *b == 0) {
+        let mut part = line.splitn(3, |b| *b == b' ');
+        let mut id = || std::str::from_utf8(part.next()?).ok()?.parse::<u32>().ok();
+        if let (Some(u), Some(g), Some(p)) = (id(), id(), part.next()) {
+            let p: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(p);
+            owners.insert(p.into(), (u, g));
+        }
+    }
+    Ok(())
+}
+
+/// The owner of `taken`, and of all under it, is that of the highest layer that has it, of the paths `from`, top first.
+fn find_owners(
+    from: &[std::path::PathBuf],
+    taken: &std::path::Path,
+    at: &std::path::Path,
+    ids: &dyn Fn(u32, u32) -> (u32, u32),
+    owners: &mut crate::dockerfile::Owners,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let is_dir = std::fs::symlink_metadata(taken)?.is_dir();
+    let mut under = Vec::new();
+    let mut first = true;
+    for p in from {
+        let m = match std::fs::symlink_metadata(p) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(e),
+            Err(_) => continue,
+        };
+        if std::mem::take(&mut first) {
+            let who = ids(m.uid(), m.gid());
+            if who != (0, 0) {
+                owners.insert(at.to_path_buf(), who);
+            }
+        }
+        if !is_dir || !m.is_dir() {
+            break;
+        }
+        under.push(p);
+    }
+    if is_dir {
+        for e in std::fs::read_dir(taken)? {
+            let name = e?.file_name();
+            let from: Vec<_> = under.iter().map(|p| p.join(&name)).collect();
+            find_owners(&from, &taken.join(&name), &at.join(&name), ids, owners)?;
+        }
+    }
+    Ok(())
+}
+
+/// Give what a COPY took of `src`, a path of its context `ctx`, and put at `target`, the owners it had. A directory that is
+/// copied is not in the image, only what is in it.
+fn keep_owners(
+    owners: &crate::dockerfile::Owners,
+    ctx: &std::path::Path,
+    src: &std::path::Path,
+    target: &std::path::Path,
+    src_rel: &str,
+) -> Result<(), Error> {
+    let Ok(rel) = src.strip_prefix(ctx) else {
+        return Ok(());
+    };
+    let is_dir = src.is_dir();
+    let mine: Vec<_> = owners
+        .iter()
+        .filter_map(|(p, who)| {
+            let rest = p.strip_prefix(rel).ok()?;
+            match rest.as_os_str().is_empty() {
+                true if is_dir => None,
+                true => Some((target.to_path_buf(), *who)),
+                false => Some((target.join(rest), *who)),
+            }
+        })
+        .collect();
+    if mine.is_empty() {
+        return Ok(());
+    }
+    let give = |p: &std::path::Path, (u, g): (u32, u32)| -> std::io::Result<()> {
+        let m = match std::fs::symlink_metadata(p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()), // --exclude
+            m => m?,
+        };
+        lchown_whole(p, &m, u, g)
+    };
+    let done = kern_isolation::with_id_mapped_userns(|ranged| {
+        i32::from(!ranged || !mine.iter().all(|(p, who)| give(p, *who).is_ok()))
+    });
+    match done {
+        Ok(0) => Ok(()),
+        _ => Err(Error::Build(format!(
+            "COPY --from '{src_rel}': its files could not be given the owners they have there"
+        ))),
+    }
 }
 
 /// Where in the image `dst` is: from the WORKDIR when it is relative, and THROUGH THE IMAGE'S SYMLINKS, as docker resolves a
@@ -2085,6 +2464,8 @@ pub(crate) fn copy_into_rootfs(
         chmod,
         chown,
         unpack,
+        left_out,
+        owners,
     } = meta;
     // Source must resolve to a real path INSIDE the context (no `../`, no symlink pointing out).
     // The rule itself is [`context_escape_reason`], so `build --check` asks the same question
@@ -2114,8 +2495,10 @@ pub(crate) fn copy_into_rootfs(
     let dst_is_dir =
         dst.ends_with('/') || rootfs.join(dst_clean).is_dir() || chain_has_dir(chain, dst_clean);
     let target_rel = if dst_is_dir && !src.is_dir() {
-        let base = src
+        // The name it was asked by: a link's own, not that of the file it leads to.
+        let base = std::path::Path::new(src_rel)
             .file_name()
+            .or(src.file_name())
             .ok_or(Error::Sandbox("COPY source has no file name".into()))?;
         format!(
             "{}/{}",
@@ -2141,11 +2524,21 @@ pub(crate) fn copy_into_rootfs(
         )));
     }
     let target = rootfs.join(&target_rel);
-    materialize_dst_dirs(rootfs, chain, &parent_rel);
-    // THE PARENTS THE IMAGE ALREADY HAS KEEP THEIR OWNER (see `own_created_dirs`).
-    if !chain.is_empty() {
-        own_created_dirs(rootfs, &dir_owners(chain, &parent_rel, None));
-    }
+    let chown_ids = chown.map(|c| resolve_chown(c, rootfs, chain)).transpose()?;
+    // THE DIRECTORIES THIS COPY MAKES IN THE LAYER, the destination too when one is copied: those the image already has keep
+    // their owner (see `own_created_dirs`), a new one is `--chown`'s, as docker does.
+    let dirs = if src.is_dir() {
+        &target_rel
+    } else {
+        &parent_rel
+    };
+    let (new, kept): (Vec<_>, Vec<_>) = dir_owners(chain, dirs, chown_ids)
+        .into_iter()
+        .filter(|(rel, _)| !rootfs.join(rel).is_dir())
+        .partition(|(_, owner)| matches!(owner, DirOwner::Ids(..)));
+    let new = if chown_ids.is_some() { new } else { Vec::new() };
+    materialize_dst_dirs(rootfs, chain, dirs);
+    own_created_dirs(rootfs, &kept);
     // If the target itself is an existing symlink, unlink it so we don't copy THROUGH it out of the
     // rootfs (COPY overwrites the name, following Docker).
     if let Ok(m) = std::fs::symlink_metadata(&target) {
@@ -2153,26 +2546,24 @@ pub(crate) fn copy_into_rootfs(
             let _ = std::fs::remove_file(&target);
         }
     }
-    // WHAT THIS COPY CREATES, for `--chown`: a file's own path, or a directory's copied entries plus
-    // the destination when this copy makes it. A directory that was already there keeps its owner,
-    // as under Docker, which owns only what the instruction adds.
-    let chown_ids = chown.map(|c| resolve_chown(c, rootfs, chain)).transpose()?;
+    // WHAT THIS COPY CREATES, for `--chown`: a file's own path, or a directory's copied entries. The directories it was put
+    // in are in `new` when this copy made them; one that was already there keeps its owner, as under Docker.
     let copied: Vec<std::path::PathBuf> = if src.is_dir() {
-        let mut v: Vec<std::path::PathBuf> = std::fs::read_dir(&src)
+        std::fs::read_dir(&src)
             .map(|rd| rd.flatten().map(|e| target.join(e.file_name())).collect())
-            .unwrap_or_default();
-        if !target.exists() {
-            v.push(target.clone());
-        }
-        v
+            .unwrap_or_default()
     } else {
         vec![target.clone()]
     };
     let finish = |res: Result<(), Error>| -> Result<(), Error> {
         res?;
         match chown_ids {
-            Some((uid, gid)) => chown_copied(&copied, uid, gid, src_rel),
-            None => Ok(()),
+            Some((uid, gid)) => {
+                chown_copied(&copied, uid, gid, src_rel)?;
+                own_created_dirs(rootfs, &new);
+                Ok(())
+            }
+            None => owners.map_or(Ok(()), |o| keep_owners(o, ctx, &src, &target, src_rel)),
         }
     };
     // When the build context carries a `.dockerignore`/`.kernignore`, a directory COPY must skip the
@@ -2181,7 +2572,7 @@ pub(crate) fn copy_into_rootfs(
     // with an ignore file present goes through a no-follow Rust walk instead of `cp -a`. With NO ignore
     // file (the common case) the fast `cp -a` path below is unchanged.
     if src.is_dir() {
-        if let Some(ig) = crate::dockerignore::DockerIgnore::load(ctx) {
+        if let Some(ig) = left_out {
             // The destination itself is a directory here, so it gets the same treatment as its
             // parents: the image's mode when the chain below already has it, 0755 when it is new.
             materialize_dst_dirs(rootfs, chain, &target_rel);
@@ -2191,12 +2582,12 @@ pub(crate) fn copy_into_rootfs(
             // that would leak the very secrets the ignore file exists to keep out. Falls back to raw
             // `ctx` only if canonicalize fails (then the walk fails CLOSED on any un-strippable entry).
             let ctx_root = std::fs::canonicalize(ctx).unwrap_or_else(|_| ctx.to_path_buf());
-            if let Err(e) = copy_dir_filtered(&src, &target, &ctx_root, &ig) {
+            if let Err(e) = copy_dir_filtered(&src, &target, &ctx_root, ig) {
                 if !retried_as_ranged_root(&copied, || {
                     // The destination too: as the builder it could not be made under a directory
                     // a box user owns.
                     materialize_dst_dirs(rootfs, chain, &target_rel);
-                    copy_dir_filtered(&src, &target, &ctx_root, &ig).is_ok()
+                    copy_dir_filtered(&src, &target, &ctx_root, ig).is_ok()
                 }) {
                     return Err(Error::Sandbox(format!("COPY '{src_rel}' → '{dst}': {e}")));
                 }
@@ -2218,15 +2609,29 @@ pub(crate) fn copy_into_rootfs(
     // target is never read at build time. If this `cp -a` is ever replaced (e.g. a Rust `walkdir` copy
     // for portability), that replacement MUST be no-follow too, or a `leak -> /host/secret` inside a
     // build context would leak the host file into the image. Verified live: it does not, today.
+    // THE DESTINATION KEEPS ITS OWN MODE AND OWNER, as docker leaves it: `cp -a dir/.` gives it the source's, so `COPY . /` of a
+    // folder that is 0775 made the image's root 0775.
     let run = || {
-        std::process::Command::new("cp")
+        use std::os::unix::fs::MetadataExt;
+        let was = std::fs::symlink_metadata(&target).ok();
+        let out = std::process::Command::new("cp")
             .arg("-a")
             .arg("--") // src/target are absolute, but never let cp parse them as flags
             .arg(&arg)
             .arg(&target)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
-            .output()
+            .output()?;
+        if let Some(was) = was.filter(|m| m.is_dir() && src.is_dir() && out.status.success()) {
+            let is = std::fs::symlink_metadata(&target)?;
+            if (is.uid(), is.gid()) != (was.uid(), was.gid()) {
+                std::os::unix::fs::lchown(&target, Some(was.uid()), Some(was.gid()))?;
+            }
+            if is.mode() != was.mode() {
+                std::fs::set_permissions(&target, was.permissions())?;
+            }
+        }
+        Ok::<_, std::io::Error>(out)
     };
     let out = run();
     // `cp -a` TRIES TO KEEP THE SOURCE'S OWNER, and the builder is not root: a context whose files
@@ -2289,7 +2694,7 @@ fn lchown_tree(p: &std::path::Path, uid: u32, gid: u32) -> bool {
     let Ok(m) = std::fs::symlink_metadata(p) else {
         return true;
     };
-    let mut ok = std::os::unix::fs::lchown(p, Some(uid), Some(gid)).is_ok();
+    let mut ok = lchown_whole(p, &m, uid, gid).is_ok();
     if m.file_type().is_dir() {
         if let Ok(rd) = std::fs::read_dir(p) {
             for e in rd.flatten() {
@@ -2298,6 +2703,21 @@ fn lchown_tree(p: &std::path::Path, uid: u32, gid: u32) -> bool {
         }
     }
     ok
+}
+
+/// `lchown` of `p`, which is `m`, with its set-id bits: a change of owner clears them.
+fn lchown_whole(
+    p: &std::path::Path,
+    m: &std::fs::Metadata,
+    uid: u32,
+    gid: u32,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::os::unix::fs::lchown(p, Some(uid), Some(gid))?;
+    if !m.is_symlink() && m.permissions().mode() & 0o6000 != 0 {
+        std::fs::set_permissions(p, m.permissions())?;
+    }
+    Ok(())
 }
 
 /// A `cp` line that only says it could not keep a source file's owner (BusyBox: "can't preserve
@@ -2417,8 +2837,18 @@ pub(crate) fn copy_dir_filtered(
             if ig.can_prune_dir(&rel) {
                 continue;
             }
+            let made = !dest.is_dir();
             std::fs::create_dir_all(&dest)?;
             copy_dir_filtered(&path, &dest, ctx, ig)?;
+            // Left out itself, it was gone through for a `!` rule: it is in the image only for what is in it.
+            if made && ig.excluded(&rel) && std::fs::remove_dir(&dest).is_ok() {
+                continue;
+            }
+            // Last, and with the mode it has in the source, as `cp -a` does: it can be one nobody may write in.
+            std::fs::set_permissions(
+                &dest,
+                std::fs::Permissions::from_mode(md.permissions().mode()),
+            )?;
         } else if ig.excluded(&rel) {
             continue;
         } else if ft.is_symlink() {
@@ -2466,6 +2896,8 @@ pub(crate) enum DirOwner {
     /// Ids in the box's map (the build `USER`'s, for a directory `WORKDIR` creates), mode 0755 as
     /// docker gives a directory it creates.
     Ids(u32, u32),
+    /// Ids in the box's map, and the mode.
+    Made(u32, u32, u32),
 }
 
 /// The owner every component of `rel` should have in a layer stacked on `chain`: the component's own
@@ -2524,6 +2956,7 @@ pub(crate) fn own_created_dirs(layer: &std::path::Path, items: &[(String, DirOwn
                     Err(_) => continue,
                 },
                 DirOwner::Ids(u, g) => (*u, *g, 0o755),
+                DirOwner::Made(u, g, mode) => (*u, *g, *mode),
             };
             let here = layer.join(rel);
             if !std::fs::symlink_metadata(&here).is_ok_and(|m| m.is_dir()) {

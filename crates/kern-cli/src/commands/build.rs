@@ -872,6 +872,11 @@ fn record_build_history(
     super::imagecache::replace_image_config(&cache, &safe, &cfgfile, &cfg);
 }
 
+/// `--chown` in a layer's key: without it, one added to a COPY already built found the layer that was there, and changed nothing.
+fn key_owner(chown: Option<&str>) -> String {
+    chown.map_or(String::new(), |c| format!("+CHOWN={c}"))
+}
+
 fn build_one(args: BuildArgs) -> Result<(), Error> {
     let tag = args
         .tag
@@ -1127,7 +1132,8 @@ fn build_multi_stage(
     // there can't false-hit. (Base-image *tag mutation* isn't detected - same as Docker's own build.)
     let ms_ig = crate::dockerignore::DockerIgnore::load(ctx);
     let ms_ctx_root = std::fs::canonicalize(ctx).unwrap_or_else(|_| ctx.to_path_buf());
-    let ms_key = flat_image_key("multistage", instrs, ctx, &ms_ctx_root, ms_ig.as_ref());
+    // `2`: under the key without it, what a stage gave could be the context's, another stage's or nothing (`prepare_stage`).
+    let ms_key = flat_image_key("multistage2", instrs, ctx, &ms_ctx_root, ms_ig.as_ref());
     if flat_cache_hit(tag, &ms_key) {
         // Nothing was built, so no stage chose a path: the record says that rather than carrying a
         // value from a previous build in this process.
@@ -1163,8 +1169,6 @@ fn build_multi_stage(
         };
         let StagePrep {
             stage_instrs,
-            pulled_from_stage,
-            stage_uses_context,
             from_stage,
         } = prep;
         // Only the FINAL stage's dependency matters. An intermediate stage that rests on an earlier
@@ -1175,29 +1179,9 @@ fn build_multi_stage(
             final_rests_on_stage = from_stage;
         }
 
-        // Choose the stage's build context WITHOUT copying the (possibly huge) real context unless the
-        // stage actually COPYs from it (Finding B): the common `FROM alpine` + only `COPY --from` case
-        // builds against the small sub-context alone. Cases:
-        //  - no --from pull:            use the real ctx directly (byte-identical to single-stage).
-        //  - --from pull, no ctx COPY:  build against the sub-context only (no full-context copy).
-        //  - --from pull AND ctx COPY:  graft the sub-context onto a copy of the real ctx (rare).
-        let stage_ctx = if !pulled_from_stage {
-            ctx.to_path_buf()
-        } else if !stage_uses_context {
-            subctx.clone()
-        } else {
-            let merged = work.join(format!("ctx-{si}"));
-            let _ = std::fs::remove_dir_all(&merged);
-            copy_tree(ctx, &merged)?;
-            // Overlay the pulled files on top of the real context (an explicit COPY --from wins on a
-            // name clash, which is the intent).
-            merge_context(&subctx, &merged)?;
-            merged
-        };
-
         let stage_work = work.join(format!("s{si}"));
         let _ = std::fs::create_dir_all(&stage_work);
-        if let Err(e) = build_run(quiet, &stage_tag, &stage_ctx, &stage_work, &stage_instrs) {
+        if let Err(e) = build_run(quiet, &stage_tag, ctx, &stage_work, &stage_instrs) {
             cleanup_stage_tags(&stage_tags);
             return Err(e);
         }
@@ -1732,40 +1716,50 @@ fn build_run(
             Instr::Copy {
                 srcs,
                 dst,
-                from: _,
+                from,
                 chmod,
                 chown,
                 unpack,
+                pick,
             } => {
+                // What came out of a stage or an image is by itself: the context's ignore file is not about it.
+                let (ctx, ig) = match from {
+                    Some(crate::dockerfile::CopyFrom::Taken(t)) => (t.dir.as_path(), None),
+                    _ => (ctx, ig.as_ref()),
+                };
+                let owners = crate::dockerfile::CopyFrom::owners(from.as_ref());
                 let verb = if *unpack { "ADD" } else { "COPY" };
                 announce(step, format!("{verb} {} {dst}", srcs.join(" ")));
                 // Expand `*`/`?`/`[…]` globs against the context (Docker does), so `COPY *.txt /d/`
                 // copies each match; a literal source passes through. Errors if a glob matches nothing.
-                let srcs = expand_copy_srcs(ctx, srcs)?;
+                let srcs = rootfs::copy_sources(ctx, srcs, pick, ig)?;
                 // Copying multiple sources requires a directory destination (else each would clobber
                 // the same name) - error rather than silently keep only the last, like Docker.
                 if srcs.len() > 1
+                    && !pick.parents
                     && !(dst.ends_with('/') || write_dir.join(dst.trim_start_matches('/')).is_dir())
                 {
                     return Err(Error::Sandbox(format!(
                         "COPY with multiple sources needs a directory destination (end '{dst}' with '/')"
                     )));
                 }
-                for s in &srcs {
-                    copy_into_rootfs(
-                        ctx,
-                        s,
-                        &write_dir,
-                        dst,
-                        config.workdir.as_deref(),
-                        &[],
-                        crate::commands::rootfs::CopyMeta {
-                            chmod: chmod.as_deref(),
-                            chown: chown.as_deref(),
-                            unpack: unpack.then_some(work),
-                        },
-                    )?;
-                }
+                rootfs::copy_all(
+                    ctx,
+                    &srcs,
+                    pick,
+                    ig,
+                    &write_dir,
+                    dst,
+                    config.workdir.as_deref(),
+                    &[],
+                    crate::commands::rootfs::CopyMeta {
+                        chmod: chmod.as_deref(),
+                        chown: chown.as_deref(),
+                        unpack: unpack.then_some(work),
+                        left_out: None,
+                        owners,
+                    },
+                )?;
                 i += 1;
             }
             Instr::AddUrl {
@@ -1791,16 +1785,20 @@ fn build_run(
                         chmod: None,
                         chown: chown.as_deref(),
                         unpack: unpack.then_some(work),
+                        left_out: None,
+                        owners: None,
                     },
                 )?;
                 i += 1;
             }
             Instr::WriteFile {
                 content,
+                known,
                 dst,
                 chmod,
                 chown,
             } => {
+                let content = &crate::dockerfile::inline_file(content, known.as_ref(), &config.env);
                 announce(step, format!("COPY (inline heredoc) {dst}"));
                 let dl = work.join(format!("inline{step}"));
                 write_inline_file(&dl, content)?;
@@ -1816,6 +1814,8 @@ fn build_run(
                         chmod: None,
                         chown: chown.as_deref(),
                         unpack: None,
+                        left_out: None,
+                        owners: None,
                     },
                 )?;
                 i += 1;
@@ -2124,28 +2124,56 @@ fn build_layered_cached(
             Instr::Copy {
                 srcs,
                 dst,
-                from: _,
+                from,
                 chmod,
                 chown,
                 unpack,
+                pick,
             } => {
+                // What came out of a stage or an image is by itself: the context's ignore file is not about it.
+                let (ctx, root, ig) = match from {
+                    Some(crate::dockerfile::CopyFrom::Taken(t)) => {
+                        (t.dir.as_path(), t.dir.as_path(), None)
+                    }
+                    _ => (ctx, ctx_root.as_path(), ig.as_ref()),
+                };
+                let owners = crate::dockerfile::CopyFrom::owners(from.as_ref());
                 let verb = if *unpack { "ADD" } else { "COPY" };
                 // Expand `*`/`?`/`[…]` globs against the context before hashing, so the cache key
                 // reflects the ACTUAL matched files (a new match must miss the cache).
-                let expanded = expand_copy_srcs(ctx, srcs)?;
+                let expanded = rootfs::copy_sources(ctx, srcs, pick, ig)?;
                 // Hash only what a real COPY would keep: apply the context `.dockerignore` (loaded once
                 // above, matched against the CANONICAL context root, like `copy_into_rootfs`) so an
                 // ignored `node_modules`/`.git`/secret neither busts the key nor gets hashed at all.
                 let content: Vec<String> = expanded
                     .iter()
-                    .map(|s| content_hash(&rootfs::context_path(ctx, s), &ctx_root, ig.as_ref()))
+                    .map(|s| {
+                        let out = rootfs::left_out(ctx, s, &pick.exclude, ig);
+                        let from = rootfs::context_path(ctx, s);
+                        let bytes = content_hash(&from, root, out.as_ref());
+                        // A file goes by its name into a directory: `COPY b /d/` is not `COPY a /d/`, were they alike.
+                        match from.file_name() {
+                            Some(name) if !from.is_dir() => {
+                                format!("{bytes}={}", name.to_string_lossy())
+                            }
+                            _ => bytes,
+                        }
+                    })
                     .collect();
                 // `chmod` is part of the cache key: two builds identical but for `--chmod` must NOT
                 // share a layer (else the second would inherit the first's mode).
+                let picked = match pick.parents {
+                    // Its sources' paths are in the image.
+                    true => format!("\u{0}{pick:?}\u{0}{}", expanded.join("\u{0}")),
+                    false if pick.exclude.is_empty() => String::new(),
+                    false => format!("\u{0}{pick:?}"),
+                };
+                let owned = owners.map_or(String::new(), |o| format!("\u{0}OWN{o:?}"));
                 key = layer_key(
                     &key,
                     &format!(
-                        "{verb}\u{0}{DST_RESOLUTION}\u{0}{dst}\u{0}CHMOD\u{0}{}\u{0}WD\u{0}{}\u{0}{}",
+                        "{verb}{}\u{0}{DST_RESOLUTION}\u{0}{dst}\u{0}CHMOD\u{0}{}\u{0}WD\u{0}{}\u{0}{}{picked}{owned}",
+                        key_owner(chown.as_deref()),
                         chmod.as_deref().unwrap_or(""),
                         config.workdir.as_deref().unwrap_or(""),
                         content.join(","),
@@ -2166,6 +2194,7 @@ fn build_layered_cached(
                     own_only_dir(&fresh)
                         .map_err(|e| Error::Sandbox(format!("build layer: {e}")))?;
                     if expanded.len() > 1
+                        && !pick.parents
                         && !(dst.ends_with('/')
                             || chain_has_dir(&chain, dst.trim_start_matches('/')))
                     {
@@ -2173,21 +2202,23 @@ fn build_layered_cached(
                             "COPY with multiple sources needs a directory destination (end '{dst}' with '/')"
                         )));
                     }
-                    for s in &expanded {
-                        copy_into_rootfs(
-                            ctx,
-                            s,
-                            &fresh,
-                            dst,
-                            config.workdir.as_deref(),
-                            &chain,
-                            crate::commands::rootfs::CopyMeta {
-                                chmod: chmod.as_deref(),
-                                chown: chown.as_deref(),
-                                unpack: unpack.then_some(work),
-                            },
-                        )?;
-                    }
+                    rootfs::copy_all(
+                        ctx,
+                        &expanded,
+                        pick,
+                        ig,
+                        &fresh,
+                        dst,
+                        config.workdir.as_deref(),
+                        &chain,
+                        crate::commands::rootfs::CopyMeta {
+                            chmod: chmod.as_deref(),
+                            chown: chown.as_deref(),
+                            unpack: unpack.then_some(work),
+                            left_out: None,
+                            owners,
+                        },
+                    )?;
                     commit_layer(&fresh, &lc, &key)?;
                     unit += 1;
                 }
@@ -2209,8 +2240,9 @@ fn build_layered_cached(
                 key = layer_key(
                     &key,
                     &format!(
-                        "ADDURL{}\u{0}{DST_RESOLUTION}\u{0}{url}\u{0}{}\u{0}{}\u{0}{dst}\u{0}WD\u{0}{}",
+                        "ADDURL{}{}\u{0}{DST_RESOLUTION}\u{0}{url}\u{0}{}\u{0}{}\u{0}{dst}\u{0}WD\u{0}{}",
                         if *unpack { "+UNPACK" } else { "" },
+                        key_owner(chown.as_deref()),
                         checksum.as_deref().unwrap_or(""),
                         chmod.as_deref().unwrap_or(""),
                         config.workdir.as_deref().unwrap_or(""),
@@ -2240,6 +2272,8 @@ fn build_layered_cached(
                             chmod: None,
                             chown: chown.as_deref(),
                             unpack: unpack.then_some(work),
+                            left_out: None,
+                            owners: None,
                         },
                     )?;
                     commit_layer(&fresh, &lc, &key)?;
@@ -2251,16 +2285,19 @@ fn build_layered_cached(
             }
             Instr::WriteFile {
                 content,
+                known,
                 dst,
                 chmod,
                 chown,
             } => {
+                let content = &crate::dockerfile::inline_file(content, known.as_ref(), &config.env);
                 // Content-addressed: the full body (+ chmod) is folded into the layer key (layer_key
                 // hashes its whole repr), so editing the heredoc or its mode busts the cache.
                 key = layer_key(
                     &key,
                     &format!(
-                        "WRITEFILE\u{0}{DST_RESOLUTION}\u{0}{dst}\u{0}{}\u{0}WD\u{0}{}\u{0}{content}",
+                        "WRITEFILE{}\u{0}{DST_RESOLUTION}\u{0}{dst}\u{0}{}\u{0}WD\u{0}{}\u{0}{content}",
+                        key_owner(chown.as_deref()),
                         chmod.as_deref().unwrap_or(""),
                         config.workdir.as_deref().unwrap_or(""),
                     ),
@@ -2289,6 +2326,8 @@ fn build_layered_cached(
                             chmod: None,
                             chown: chown.as_deref(),
                             unpack: None,
+                            left_out: None,
+                            owners: None,
                         },
                     )?;
                     commit_layer(&fresh, &lc, &key)?;
@@ -2554,6 +2593,7 @@ pub fn build_check(args: BuildArgs) -> Result<(), Error> {
                             }
                             format!("COPY --from={i}")
                         }
+                        Some(crate::dockerfile::CopyFrom::Taken(_)) => "COPY --from".to_string(),
                         None if *unpack => "ADD".to_string(),
                         None => "COPY".to_string(),
                     },

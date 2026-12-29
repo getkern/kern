@@ -4759,15 +4759,17 @@ impl Drop for DirHandle {
     }
 }
 
-/// A directory's permission bits (`st_mode & 0o7777`), read through an `O_NOFOLLOW` descriptor.
+/// A directory's permission bits (`st_mode & 0o7777`), no link followed.
 ///
-/// `None` when the path is not a directory, IS a symlink, or cannot be opened - each of which means
-/// there is no directory mode of ours to report. The no-follow open is the point: the caller uses
+/// `None` when the path is not a directory or IS a symlink. It is asked, not opened: a private directory of another user of the
+/// image, such as a 0750 home, had no mode here, and a COPY into it failed. The no-follow is the point: the caller uses
 /// this to copy a mode from one tree to another, and a symlink planted at either end must not turn
 /// that into a read of whatever it points at.
 #[must_use]
 pub fn dir_mode(dir: &Path) -> Option<u32> {
-    DirHandle::open(dir).and_then(|h| h.mode())
+    use std::os::unix::fs::PermissionsExt;
+    let m = std::fs::symlink_metadata(dir).ok()?;
+    m.is_dir().then(|| m.permissions().mode() & 0o7777)
 }
 
 /// Set a directory's permission bits through an `O_NOFOLLOW` descriptor. `false` if the path could

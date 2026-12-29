@@ -19,17 +19,23 @@
 use std::path::Path;
 
 /// One compiled ignore rule: its `/`-split pattern segments and whether it's a `!` re-include.
+#[derive(Clone)]
 struct Rule {
     negated: bool,
     segs: Vec<String>,
 }
 
 /// A compiled set of ignore rules for one build context.
+#[derive(Clone)]
 pub struct DockerIgnore {
     rules: Vec<Rule>,
     /// True if any rule is a `!` re-include - then an excluded directory can't be pruned wholesale
     /// (a descendant might be re-included), so the walk must descend into it.
     has_negation: bool,
+    /// The directory these rules are of what is under, from the context's root: the root itself for an ignore file.
+    under: Vec<String>,
+    /// Rules of their own beside these: neither brings back what the other leaves out.
+    and: Option<Box<DockerIgnore>>,
 }
 
 impl DockerIgnore {
@@ -85,7 +91,22 @@ impl DockerIgnore {
         DockerIgnore {
             rules,
             has_negation,
+            under: Vec::new(),
+            and: None,
         }
+    }
+
+    /// `rules`, if any, and the `patterns` of `COPY --exclude`, which are of the paths under the copied directory `source`.
+    pub fn and_exclude(rules: Option<&DockerIgnore>, source: &str, patterns: &[String]) -> Self {
+        let mut exclude = DockerIgnore::from_str(&patterns.join("\n"));
+        exclude.under = source
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        let mut both = rules.cloned().unwrap_or_else(|| DockerIgnore::from_str(""));
+        both.and = Some(Box::new(exclude));
+        both
     }
 
     /// Whether the context-relative path `rel` (forward slashes, no leading `./`) is EXCLUDED. Applies
@@ -96,9 +117,18 @@ impl DockerIgnore {
             .split('/')
             .filter(|s| !s.is_empty())
             .collect();
+        self.excludes(&path) || self.and.as_ref().is_some_and(|a| a.excludes(&path))
+    }
+
+    /// Whether these rules, without the others beside them, leave `path` out.
+    fn excludes(&self, path: &[&str]) -> bool {
+        let n = self.under.len();
+        if path.len() <= n || self.under.iter().zip(path).any(|(u, p)| u != p) {
+            return false;
+        }
         let mut excluded = false;
         for r in &self.rules {
-            if pattern_matches(&r.segs, &path) {
+            if pattern_matches(&r.segs, &path[n..]) {
                 excluded = !r.negated;
             }
         }
@@ -109,7 +139,9 @@ impl DockerIgnore {
     /// it's excluded AND there are no `!` re-includes anywhere (else a descendant might be re-included,
     /// so we must descend). A conservative, correctness-preserving optimization for the common case.
     pub fn can_prune_dir(&self, rel: &str) -> bool {
-        !self.has_negation && self.excluded(rel)
+        let path: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+        let prunes = |i: &DockerIgnore| !i.has_negation && i.excludes(&path);
+        prunes(self) || self.and.as_ref().is_some_and(|a| prunes(a))
     }
 }
 
@@ -141,6 +173,10 @@ fn segs_match(pat: &[String], path: &[&str]) -> bool {
 /// Glob-match a single pattern SEGMENT against a single path SEGMENT: `*` = any run of chars (within
 /// the segment), `?` = one char, everything else literal. No `/` ever appears in a segment.
 fn wildcard_match(pat: &str, name: &str) -> bool {
+    // A class, `[Ss]ecret` or `*.[ch]`, is what it is in a COPY source.
+    if pat.contains('[') {
+        return crate::commands::glob_match_component(pat.as_bytes(), name.as_bytes());
+    }
     let p: Vec<char> = pat.chars().collect();
     let n: Vec<char> = name.chars().collect();
     // Classic backtracking wildcard matcher (`*` greedy with a fallback star position).
@@ -174,6 +210,32 @@ mod tests {
 
     fn ig(text: &str) -> DockerIgnore {
         DockerIgnore::from_str(text)
+    }
+
+    #[test]
+    fn a_class_matches_and_exclude_is_of_the_copied_directory() {
+        let i = ig("[.]env\n*.[oa]\n[^a-c]x\n");
+        assert!(i.excluded(".env") && i.excluded("x.o") && i.excluded("x.a") && i.excluded("dx"));
+        assert!(!i.excluded("x.c") && !i.excluded("ax"));
+        let i = DockerIgnore::and_exclude(
+            Some(&ig("secret\n")),
+            "src",
+            &[
+                "*.log".into(),
+                "!secret".into(),
+                "deep/**/x".into(),
+                "!keep.log".into(),
+            ],
+        );
+        assert!(i.excluded("src/a.log") && !i.excluded("a.log") && !i.excluded("src/in/a.log"));
+        assert!(
+            i.excluded("src/deep/x") && i.excluded("src/deep/a/b/x") && !i.excluded("src/keep.log")
+        );
+        assert!(
+            i.excluded("secret"),
+            "an exclusion taken back is its own, not the ignore file's"
+        );
+        assert!(!i.excluded("src"), "the directory itself is what is copied");
     }
 
     #[test]

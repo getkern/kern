@@ -2979,6 +2979,7 @@ mod net_resource_tests {
                 chmod: None,
                 chown: None,
                 unpack: false,
+                pick: Default::default(),
             },
         ];
         let key = |c: &std::path::Path| flat_image_key("base", &instrs, c, c, ig.as_ref());
@@ -3004,6 +3005,7 @@ mod net_resource_tests {
                 chmod: None,
                 chown: None,
                 unpack: false,
+                pick: Default::default(),
             },
         ];
         assert_ne!(
@@ -3732,19 +3734,19 @@ mod glob_tests {
             std::fs::write(dir.join(f), b"x").unwrap();
         }
         std::fs::write(dir.join("d/a.txt"), b"x").unwrap();
-        let mut got = glob_expand_ctx(&dir, "*.txt");
+        let mut got = glob_expand_ctx(&dir, "*.txt", false);
         got.sort();
         assert_eq!(got, vec!["f.txt".to_string(), "g.txt".to_string()]);
         assert_eq!(
-            glob_expand_ctx(&dir, "d/*.txt"),
+            glob_expand_ctx(&dir, "d/*.txt", false),
             vec!["d/a.txt".to_string()]
         );
         // A literal source passes through expand_copy_srcs; an unmatched glob is an error.
         assert_eq!(
-            expand_copy_srcs(&dir, &["f.txt".to_string()]).unwrap(),
+            expand_copy_srcs(&dir, &["f.txt".to_string()], false).unwrap(),
             vec!["f.txt".to_string()]
         );
-        assert!(expand_copy_srcs(&dir, &["*.zzz".to_string()]).is_err());
+        assert!(expand_copy_srcs(&dir, &["*.zzz".to_string()], false).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

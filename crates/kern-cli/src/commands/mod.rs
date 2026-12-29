@@ -5363,10 +5363,6 @@ fn announce_built(tag: &str) {
 /// A stage's rewritten instruction list plus the two flags that pick its build context.
 struct StagePrep {
     stage_instrs: Vec<crate::dockerfile::Instr>,
-    /// The stage pulled from ≥1 source stage (files grafted into the sub-context `subctx`).
-    pulled_from_stage: bool,
-    /// The stage has ≥1 plain `COPY` from the real build context.
-    stage_uses_context: bool,
     /// This stage's `FROM` named an EARLIER STAGE and was rewritten to that stage's temp tag.
     ///
     /// The caller needs it because the consequence outlives this function: the built image's overlay
@@ -5391,8 +5387,7 @@ fn prepare_stage(
 ) -> Result<StagePrep, Error> {
     use crate::dockerfile::{resolve_from, CopyFrom, Instr};
     let mut stage_instrs: Vec<Instr> = Vec::with_capacity(slice.len());
-    let mut stage_uses_context = false;
-    let mut pulled_from_stage = false;
+    let mut taken = 0usize;
     let mut from_stage = false;
     // Resolve each SOURCE STAGE's overlay chain at most once per stage. We copy files DIRECTLY from the
     // chain (no full-rootfs squash) - the squash only happens as a fallback for a directory source,
@@ -5412,6 +5407,7 @@ fn prepare_stage(
                     chmod,
                     chown,
                     unpack: _,
+                    pick,
                 } => {
                     // Resolve the source's overlay chain (top-first list of layer dirs), pulling an
                     // external image on demand. A build STAGE takes precedence over an image of the same
@@ -5421,6 +5417,10 @@ fn prepare_stage(
                     // `merged_view_extract` with `openat2(RESOLVE_IN_ROOT)`), so an external image's
                     // `srcs` are confined to its rootfs exactly like a stage's - no `..`/symlink escape.
                     let (chain, label): (Vec<String>, String) = match cf {
+                        // Only this function makes one, and of an instruction it is not given again.
+                        CopyFrom::Taken(_) => {
+                            return Err(Error::Build("COPY --from: taken twice (internal)".into()))
+                        }
                         CopyFrom::Stage(fref) => {
                             let src_idx = resolve_from(fref, stage_names, si).ok_or_else(|| {
                                 Error::Build(format!(
@@ -5457,43 +5457,73 @@ fn prepare_stage(
                             (image_chains[img].clone(), label)
                         }
                     };
-                    if !pulled_from_stage {
-                        let _ = std::fs::create_dir_all(subctx);
-                        pulled_from_stage = true;
-                    }
+                    // A DIRECTORY OF ITS OWN FOR EACH COPY. They all went into one, and that over the
+                    // build context: `COPY --from=a /out/app /a` and `COPY --from=b /out/app /b` both
+                    // gave b's file, `COPY app /x` gave a stage's `app`, and a `dist` of a stage was
+                    // empty because the context's `.dockerignore` names one.
+                    let own = subctx.join(taken.to_string());
+                    taken += 1;
+                    std::fs::create_dir_all(&own)
+                        .map_err(|e| Error::Build(format!("COPY --from: {e}")))?;
                     // Rewrite to a plain COPY from the sub-context (same dst-side guards downstream),
                     // each source under the NAME IT WAS COPIED AS. The source's own spelling was used
                     // before, and for `/` or `.` that is the sub-context's root: `COPY --from=ctx . /k`
                     // put the directory itself under /k, and `/` made the copy read `/` (see
                     // `rootfs::context_path`). Docker copies a root's CONTENTS.
                     let mut names: Vec<String> = Vec::with_capacity(srcs.len());
+                    let mut owners = crate::dockerfile::Owners::new();
+                    // `at` is where in `own` the source `s` is. `--chown` gives its own.
+                    let owners_of = |at: &str, s: &str, owners: &mut _| match chown {
+                        None => rootfs::owners_in_image(&chain, s, &own, at, owners),
+                        Some(_) => Ok(()),
+                    };
                     for s in srcs {
                         if is_root_source(s) {
-                            let name = fresh_entry(subctx, "kern-from-root");
-                            copy_root_from_stage_chain(&chain, &subctx.join(&name))?;
-                            names.push(name);
+                            let name = fresh_entry(&own, "kern-from-root");
+                            copy_root_from_stage_chain(&chain, &own.join(&name))?;
+                            owners_of(&name, s, &mut owners)?;
+                            // Under `--parents` a root keeps nothing of its path.
+                            names.push(if pick.parents {
+                                format!("{name}/./")
+                            } else {
+                                name
+                            });
+                        } else if pick.parents {
+                            let up = s
+                                .trim_end_matches('/')
+                                .rsplit_once('/')
+                                .map_or("", |(d, _)| d);
+                            let up = rootfs::sanitize_rootfs_rel(s, up)?;
+                            taken_parents(&chain, &own, &up, &mut owners)?;
+                            copy_from_stage_chain(&chain, s, &own.join(&up), &label)?;
+                            let at = rootfs::collapse_dot_segments(s);
+                            owners_of(at.trim_start_matches('/'), s, &mut owners)?;
+                            names.push(s.trim_end_matches('/').to_string());
                         } else {
-                            copy_from_stage_chain(&chain, s, subctx, &label)?;
-                            names.push(
-                                std::path::Path::new(s.trim_end_matches('/'))
-                                    .file_name()
-                                    .map(|b| b.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| s.clone()),
-                            );
+                            copy_from_stage_chain(&chain, s, &own, &label)?;
+                            let name = std::path::Path::new(s.trim_end_matches('/'))
+                                .file_name()
+                                .map(|b| b.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| s.clone());
+                            owners_of(&name, s, &mut owners)?;
+                            names.push(name);
                         }
                     }
                     stage_instrs.push(Instr::Copy {
                         srcs: names,
                         dst: dst.clone(),
-                        from: None,
+                        from: Some(CopyFrom::Taken(crate::dockerfile::Taken {
+                            dir: own,
+                            owners,
+                        })),
                         chmod: chmod.clone(),
                         chown: chown.clone(),
                         unpack: false,
+                        pick: pick.clone(),
                     });
                 }
                 // A context COPY (from: None) - the stage references the real build context.
                 Instr::Copy { .. } => {
-                    stage_uses_context = true;
                     stage_instrs.push(ins.clone());
                 }
                 // `FROM <earlier-stage>` - the OTHER half of multi-stage, and it was missing.
@@ -5556,8 +5586,6 @@ fn prepare_stage(
     build()?;
     Ok(StagePrep {
         stage_instrs,
-        pulled_from_stage,
-        stage_uses_context,
         from_stage,
     })
 }
@@ -5598,29 +5626,49 @@ fn copy_root_from_stage_chain(chain: &[String], target: &std::path::Path) -> Res
     std::fs::create_dir_all(target)
         .map_err(|e| Error::Build(format!("COPY --from: {}: {e}", target.display())))?;
     if chain.len() >= 2 {
-        return merged_view_extract(chain, Extract::Whole, target);
+        return merged_view_extract_for(chain, Extract::Whole, target, true);
     }
     let first = chain
         .first()
         .ok_or_else(|| Error::Build("COPY --from: the source has no layer".into()))?;
     let root = std::fs::canonicalize(first)
         .map_err(|e| Error::Build(format!("COPY --from source rootfs '{first}': {e}")))?;
-    let ok = std::process::Command::new("cp")
-        .arg("-a")
-        .arg("--reflink=auto")
-        .arg("--")
-        .arg(root.join("."))
-        .arg(target)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !ok {
+    if !rootfs::take_from_layer(&root.join("."), target) {
         return Err(Error::Build("COPY --from could not copy '/'".into()));
     }
     Ok(())
 }
 
+/// A source that is a LINK gives what it leads to in the stage, under the link's name, as docker does.
 fn copy_from_stage_chain(
+    chain: &[String],
+    src_rel: &str,
+    dest: &std::path::Path,
+    source: &str,
+) -> Result<(), Error> {
+    take_from_stage_chain(chain, src_rel, dest, source)?;
+    let Some(name) = std::path::Path::new(src_rel).file_name() else {
+        return Ok(());
+    };
+    let taken = dest.join(name);
+    if !std::fs::symlink_metadata(&taken).is_ok_and(|m| m.is_symlink()) {
+        return Ok(());
+    }
+    let base_first: Vec<String> = chain.iter().rev().cloned().collect();
+    let real = imagecache::chain_resolve(&base_first, src_rel);
+    let failed = |e: std::io::Error| Error::Build(format!("COPY --from '{src_rel}': {e}"));
+    let apart = dest.join(fresh_entry(dest, ".kern-link"));
+    std::fs::create_dir(&apart).map_err(failed)?;
+    take_from_stage_chain(chain, &real, &apart, source)?;
+    let got = std::path::Path::new(&real)
+        .file_name()
+        .ok_or_else(|| Error::Build(format!("COPY --from '{src_rel}': a link to '/'")))?;
+    std::fs::remove_file(&taken).map_err(failed)?;
+    std::fs::rename(apart.join(got), &taken).map_err(failed)?;
+    std::fs::remove_dir(&apart).map_err(failed)
+}
+
+fn take_from_stage_chain(
     chain: &[String],
     src_rel: &str,
     dest: &std::path::Path,
@@ -5642,7 +5690,7 @@ fn copy_from_stage_chain(
     if chain.len() >= 2 {
         // ≥2 stacked layers → cross-layer opaque is possible → read the kernel-merged view (which also
         // handles file AND directory sources uniformly, confining `src_rel` via `openat2(RESOLVE_IN_ROOT)`).
-        return merged_view_extract(chain, Extract::Entry(src_rel), dest).map_err(named);
+        return merged_view_extract_for(chain, Extract::Entry(src_rel), dest, true).map_err(named);
     }
     // Exactly one layer: it IS its own merged rootfs (no cross-layer opaque to honour). Copy directly
     // through the shared single-rootfs confine helper (canonicalize + `starts_with`, `cp -a` no-follow).
@@ -5684,21 +5732,12 @@ fn copy_from_stage_rootfs(
             "COPY --from source '{src_rel}' escapes the source stage"
         )));
     }
-    let name = src
+    let name = std::path::Path::new(clean)
         .file_name()
+        .or(src.file_name())
         .ok_or(Error::Build("COPY --from source has no file name".into()))?;
     let target = dest.join(name);
-    // `cp -a --` no-follow, preserving modes - same tool/flags as the rest of the builder.
-    let ok = std::process::Command::new("cp")
-        .arg("-a")
-        .arg("--reflink=auto") // CoW clone on btrfs/xfs (near-free); plain copy elsewhere
-        .arg("--")
-        .arg(&src)
-        .arg(&target)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !ok {
+    if !rootfs::take_from_layer(&src, &target) {
         return Err(Error::Build(format!(
             "COPY --from could not copy '{src_rel}'"
         )));
@@ -5706,30 +5745,40 @@ fn copy_from_stage_rootfs(
     Ok(())
 }
 
-/// Overlay `from`'s entries onto `into` (used to graft stage-copied files onto a build sub-context).
-/// Each entry may be a file OR a directory, so we can't use `copy_tree` (which assumes a dir); a plain
-/// `cp -a --` on the entry path handles both.
-fn merge_context(from: &std::path::Path, into: &std::path::Path) -> Result<(), Error> {
-    for e in std::fs::read_dir(from).map_err(|e| Error::Build(e.to_string()))? {
-        let e = e.map_err(|e| Error::Build(e.to_string()))?;
-        let dst = into.join(e.file_name());
-        let _ = std::fs::remove_dir_all(&dst);
-        let _ = std::fs::remove_file(&dst);
-        let ok = std::process::Command::new("cp")
-            .arg("-a")
-            .arg("--reflink=auto") // CoW clone on btrfs/xfs (near-free); plain copy elsewhere
-            .arg("--")
-            .arg(e.path())
-            .arg(&dst)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !ok {
-            return Err(Error::Build(format!(
-                "grafting '{}' into the build context failed",
-                e.file_name().to_string_lossy()
-            )));
+/// Make the directories `up` in `own`, each with the mode it has in the stage or image whose layers are `chain`, top first, and
+/// its owner in `owners`.
+fn taken_parents(
+    chain: &[String],
+    own: &std::path::Path,
+    up: &str,
+    owners: &mut crate::dockerfile::Owners,
+) -> Result<(), Error> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let ids = kern_isolation::BoxIds::of_this_user();
+    let base_first: Vec<String> = chain.iter().rev().cloned().collect();
+    let mut at = std::path::PathBuf::new();
+    for part in up.split('/').filter(|p| !p.is_empty() && *p != ".") {
+        at.push(part);
+        let here = own.join(&at);
+        let failed = |e: std::io::Error| Error::Build(format!("COPY --from: {e}"));
+        std::fs::create_dir_all(&here).map_err(failed)?;
+        let real = imagecache::chain_resolve(&base_first, &at.to_string_lossy());
+        let in_image = chain
+            .iter()
+            .find_map(|l| std::fs::symlink_metadata(std::path::Path::new(l).join(&real)).ok());
+        let mode = in_image.as_ref().map_or(0o755, |m| m.permissions().mode());
+        if let (Some(m), Some(ids)) = (in_image, &ids) {
+            let who = ids.in_box(m.uid(), m.gid());
+            if who != (0, 0) {
+                owners.insert(at.clone(), who);
+            }
         }
+        // The builder still has to write in it.
+        std::fs::set_permissions(
+            &here,
+            std::fs::Permissions::from_mode(mode & 0o7777 | 0o700),
+        )
+        .map_err(failed)?;
     }
     Ok(())
 }

@@ -145,6 +145,7 @@ pub use real::pid_maps_current_range;
 pub use real::single_threaded;
 pub use real::want_exec_witness;
 pub use real::with_id_mapped_userns;
+pub use real::BoxIds;
 /// Which of the host's NVIDIA cards a box may see in the driver's own `/proc` enumeration.
 pub use real::GpuEnumeration;
 pub use real::BOX_ADDR;

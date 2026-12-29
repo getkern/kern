@@ -7375,6 +7375,39 @@ pub fn id_range_signature() -> Option<String> {
     })
 }
 
+/// How the ids on this computer's disk read inside a box of this user: the user itself is 0, the subordinate range follows.
+pub struct BoxIds {
+    own: (u32, u32),
+    sub_uid: (u32, u32),
+    sub_gid: (u32, u32),
+}
+
+impl BoxIds {
+    /// `None` when this user has no range, and so every file of an image is its own.
+    pub fn of_this_user() -> Option<Self> {
+        // SAFETY: neither call has a precondition, and neither can fail.
+        let own = unsafe { (libc::geteuid(), libc::getegid()) };
+        detect_id_range(own.0, own.1).map(|r| Self {
+            own,
+            sub_uid: (r.sub_uid, r.uid_count),
+            sub_gid: (r.sub_gid, r.gid_count),
+        })
+    }
+
+    /// The owner `uid:gid` on disk, as a box sees it. One that is in no range is given to root, as a build does with it.
+    pub fn in_box(&self, uid: u32, gid: u32) -> (u32, u32) {
+        let one = |id: u32, own: u32, (sub, count): (u32, u32)| match id.checked_sub(sub) {
+            _ if id == own => 0,
+            Some(n) if n < count => n + 1,
+            _ => 0,
+        };
+        (
+            one(uid, self.own.0, self.sub_uid),
+            one(gid, self.own.1, self.sub_gid),
+        )
+    }
+}
+
 pub fn id_range_available() -> bool {
     let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
     detect_id_range(euid, egid).is_some()
