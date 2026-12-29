@@ -332,14 +332,7 @@ fn resolve_manifest(
     // That digest is also the repository digest; asked by tag, it is the hash of what the registry
     // answered, taken before descending into the platform's manifest.
     let repo_digest = if reference.starts_with("sha256:") {
-        // THE REGISTRY'S ANSWER FIRST: a digest it does not have comes back as an `errors[]`
-        // document, and hashing that against the digest reported "manifest digest mismatch" with
-        // advice to pull again for a damaged blob, about a digest that names nothing. MEASURED on
-        // Docker Hub with `alpine@sha256:000...`. A body that is not an error is verified as before.
-        if is_registry_error(&manifest) {
-            return Err(manifest_error(&manifest, &registry, &repo));
-        }
-        verify_digest_bytes(manifest.as_bytes(), &reference)?;
+        manifest_is(&manifest, &reference, &registry, &repo)?;
         Some(reference.clone())
     } else {
         sha256_of(manifest.as_bytes())
@@ -363,7 +356,7 @@ fn resolve_manifest(
         // The index names the sub-manifest by digest; verify the fetched sub-manifest against it, so the
         // chain is content-addressed end to end (index -> arch manifest -> already-verified blobs).
         let sub = fetch_manifest(&registry, &repo, &digest, &auth)?;
-        verify_digest_bytes(sub.as_bytes(), &digest)?;
+        manifest_is(&sub, &digest, &registry, &repo)?;
         sub
     } else {
         manifest
@@ -1184,6 +1177,19 @@ fn valid_path_component(c: &str) -> bool {
 /// [`manifest_error`] gives it?
 fn is_registry_error(body: &str) -> bool {
     array_after(body, "errors").is_some_and(|arr| !split_objects(arr).is_empty())
+}
+
+/// The manifest asked for as `digest` is that one.
+///
+/// THE REGISTRY'S ANSWER FIRST: a digest it does not have, and a pull past its limit, come back as an
+/// `errors[]` document, and hashing that against the digest reported "manifest digest mismatch" with advice to
+/// pull again for a damaged blob. MEASURED on Docker Hub: with `alpine@sha256:000...`, and with the limit
+/// reached between the index and the manifest of this processor. A body that is not an error is verified.
+fn manifest_is(body: &str, digest: &str, registry: &str, repo: &str) -> Result<(), OciError> {
+    if is_registry_error(body) {
+        return Err(manifest_error(body, registry, repo));
+    }
+    verify_digest_bytes(body.as_bytes(), digest)
 }
 
 fn manifest_error(manifest: &str, registry: &str, repo: &str) -> OciError {
@@ -6385,6 +6391,27 @@ mod tests {
             opened_real,
             "a real directory must still open, or the guard proves nothing"
         );
+    }
+
+    /// A manifest asked for by digest and answered with the registry's limit is the limit, not damage.
+    #[test]
+    fn a_limit_reached_on_the_way_is_not_a_damaged_manifest() {
+        let ask = |body: &str, digest: &str| {
+            manifest_is(body, digest, "registry-1.docker.io", "library/alpine")
+                .map_err(|e| e.to_string())
+        };
+        let hello = "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        let limit =
+            r#"{"errors":[{"code":"TOOMANYREQUESTS","message":"You have reached your limit."}]}"#;
+        let said = ask(limit, hello).expect_err("an error document is not the manifest");
+        assert!(
+            said.contains("rate-limiting") && said.contains("kern login"),
+            "{said}"
+        );
+        assert!(!said.contains("mismatch"), "{said}");
+        assert_eq!(ask("hello", hello), Ok(()));
+        let other = ask("hellO", hello).expect_err("other bytes are refused");
+        assert!(other.contains("mismatch"), "{other}");
     }
 
     /// A registry that says WHY must not be paraphrased into something else.
