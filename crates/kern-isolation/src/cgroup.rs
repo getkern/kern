@@ -2671,6 +2671,100 @@ fn proc_entry_exists(pid: u32) -> bool {
     unsafe { libc::access(buf.as_ptr().cast(), libc::F_OK) == 0 }
 }
 
+/// The extended attribute of a box's cgroup that says which kern it is of: the runtime directory where that one keeps its
+/// records, as its environment gives it.
+///
+/// `kern.slice` IS ONE FOR ALL THE KERNS OF A USER, whatever runtime directory each has (a systemd unit's, a test's, another
+/// install's). MEASURED on 0.63.7 and 0.63.8, 3 of 3: the start of one ended the boxes of the other whose supervisor had been
+/// killed, which the other's `ps`, `stop` and `--restart` still answered for.
+///
+/// In the cgroup and not in its name, which other versions of kern read too. The kernel takes `user.*` there from 5.7 on.
+const WHOSE: &CStr = c"user.kern.runtime";
+
+/// Whose a box's cgroup is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Whose {
+    Ours,
+    Another,
+    /// It does not say: made by a kern of before [`WHOSE`], or on a kernel that takes no attribute there.
+    Unsaid,
+}
+
+/// The runtime directory of this process, in the words [`WHOSE`] is written with.
+fn our_runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|d| d.is_absolute())
+        .unwrap_or_else(|| {
+            // SAFETY: takes nothing and cannot fail.
+            PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }))
+        })
+}
+
+/// Say that the cgroup `leaf` is this kern's. One that cannot be told is left as it is: see [`Whose::Unsaid`].
+fn say_whose(leaf: &Path, runtime: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(at) = std::ffi::CString::new(leaf.as_os_str().as_bytes()) else {
+        return;
+    };
+    let said = runtime.as_os_str().as_bytes();
+    // SAFETY: two NUL-terminated strings and a live buffer with its length.
+    unsafe {
+        libc::setxattr(
+            at.as_ptr(),
+            WHOSE.as_ptr(),
+            said.as_ptr().cast(),
+            said.len(),
+            0,
+        );
+    }
+}
+
+/// Whose the cgroup `leaf` is, for the kern whose runtime directory is `ours`.
+fn whose(leaf: &Path, ours: &Path) -> Whose {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(at) = std::ffi::CString::new(leaf.as_os_str().as_bytes()) else {
+        return Whose::Unsaid;
+    };
+    let mut said = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: two NUL-terminated strings and a buffer this frame owns, with its length.
+    let len = unsafe {
+        libc::getxattr(
+            at.as_ptr(),
+            WHOSE.as_ptr(),
+            said.as_mut_ptr().cast(),
+            said.len(),
+        )
+    };
+    let Some(said) = usize::try_from(len).ok().and_then(|n| said.get(..n)) else {
+        // THERE AND NOT TO BE READ is another's word all the same.
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ENODATA | libc::EOPNOTSUPP) => Whose::Unsaid,
+            _ => Whose::Another,
+        };
+    };
+    let said = Path::new(std::ffi::OsStr::from_bytes(said));
+    // THE SAME DIRECTORY BY ANOTHER NAME is asked of the disk, only when the words differ.
+    let same = said == ours
+        || matches!((fs::canonicalize(said), fs::canonicalize(ours)), (Ok(a), Ok(b)) if a == b);
+    if same {
+        Whose::Ours
+    } else {
+        Whose::Another
+    }
+}
+
+/// Whether a sweep ends what still runs in a box's cgroup whose supervisor is dead. One of another kern's, never: that one
+/// knows its box, and is the one to say. One that does not say whose it is, only when the user asked for the cleaning
+/// (`kern gc`): the start of a box is no such request.
+fn may_end(whose: Whose, asked: bool) -> bool {
+    match whose {
+        Whose::Ours => true,
+        Whose::Another => false,
+        Whose::Unsaid => asked,
+    }
+}
+
 /// Reap the capped leaves under `slice` whose owner is dead, self-healing the one leak the RAII guard
 /// cannot cover: a process SIGKILL'd before its `Drop` could run leaves its (now-empty) dir behind.
 ///
@@ -2681,7 +2775,14 @@ fn proc_entry_exists(pid: u32) -> bool {
 ///
 /// BOTH LEAF FAMILIES ARE SWEPT AND ONLY ONE IS KILLED; see [`Leaf`] and the `may_kill` decision below.
 /// `rmdir` is the safety valve under either: it fails on a cgroup that still holds anything.
+///
+/// ANOTHER KERN'S BOX IS NOT ENDED, whatever became of its supervisor: see [`WHOSE`] and [`may_end`].
 fn sweep_orphan_boxes(slice: &std::path::Path, limit: usize) {
+    sweep_orphan_boxes_of(slice, limit, &our_runtime_dir());
+}
+
+/// [`sweep_orphan_boxes`], by the kern whose runtime directory is `ours`.
+fn sweep_orphan_boxes_of(slice: &std::path::Path, limit: usize, ours: &Path) {
     let Ok(rd) = fs::read_dir(slice) else { return };
     for (seen, e) in rd.flatten().enumerate() {
         if limit != 0 && seen >= limit {
@@ -2729,7 +2830,7 @@ fn sweep_orphan_boxes(slice: &std::path::Path, limit: usize) {
             // alone: `remove_dir` no-ops on it, and the sweep that runs after the last survivor exits
             // removes it then.
             let path = e.path();
-            if may_kill {
+            if may_kill && may_end(whose(&path, ours), limit == 0) {
                 let _ = kill_cgroup(&path);
             }
             remove_box_tree(&path);
@@ -4227,6 +4328,10 @@ pub fn apply_limits(
         child = parent.join(leaf.dir_name());
         fs::create_dir(&child).ok()?;
     }
+    let boxed = matches!(leaf, Leaf::Box(_));
+    if boxed {
+        say_whose(&child, &our_runtime_dir());
+    }
 
     // Set the memory + PID caps. If BOTH fail the controllers aren't delegated here - do NOT leave a
     // useless cgroup behind and do NOT pretend the workload is capped. Clean up and bail, so the
@@ -4483,6 +4588,9 @@ pub fn apply_limits(
     } else if !supervisor_needs_leaf(supervisor_forks_workload, origin_group_kills) {
         None // already outside anything that can group-kill it: nothing to build, nothing to remove
     } else if fs::create_dir(&sup_leaf).is_ok() || sup_leaf.is_dir() {
+        if boxed {
+            say_whose(&sup_leaf, &our_runtime_dir());
+        }
         if fs::write(
             sup_leaf.join("cgroup.procs"),
             std::process::id().to_string(),
@@ -6670,6 +6778,59 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&slice);
+    }
+
+    /// Of two kerns of one user, with one `kern.slice` between them, the start of a box of one ends nothing of the other's,
+    /// and still ends its own whose supervisor is dead. The user's own `kern gc` ends also what does not say whose it is.
+    #[test]
+    fn a_sweep_ends_no_box_of_another_kern() {
+        let base = std::env::temp_dir().join(format!("kern-whose-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (ours, theirs) = (base.join("ours"), base.join("theirs"));
+        for d in [&ours, &theirs] {
+            fs::create_dir_all(d).unwrap();
+        }
+        std::os::unix::fs::symlink(&ours, base.join("link")).unwrap();
+        let dead = (2u32..2_000_000)
+            .rev()
+            .find(|pid| !proc_entry_exists(*pid))
+            .unwrap_or(u32::MAX);
+        let killed = |limit: usize| -> Option<Vec<&'static str>> {
+            let slice = base.join(format!("slice-{limit}"));
+            let leaf = |tag: &str| slice.join(format!("{BOX_LEAF_PREFIX}{tag}-{dead}"));
+            for (tag, of) in [
+                ("own", Some(&ours)),
+                ("by-link", Some(&base.join("link"))),
+                ("other", Some(&theirs)),
+                ("unsaid", None),
+            ] {
+                fs::create_dir_all(leaf(tag)).unwrap();
+                if let Some(of) = of {
+                    say_whose(&leaf(tag), of);
+                }
+            }
+            if whose(&leaf("own"), &ours) == Whose::Unsaid {
+                eprintln!("skip: {} takes no user attribute", base.display());
+                return None;
+            }
+            sweep_orphan_boxes_of(&slice, limit, &ours);
+            Some(
+                ["own", "by-link", "other", "unsaid"]
+                    .into_iter()
+                    .filter(|t| leaf(t).join("cgroup.kill").exists())
+                    .collect(),
+            )
+        };
+        let (at_start, by_gc) = (killed(SWEEP_LIMIT), killed(0));
+        let _ = fs::remove_dir_all(&base);
+        if let (Some(at_start), Some(by_gc)) = (at_start, by_gc) {
+            assert_eq!(at_start, ["own", "by-link"]);
+            assert_eq!(by_gc, ["own", "by-link", "unsaid"]);
+        }
+        let ends = |w| (may_end(w, false), may_end(w, true));
+        assert_eq!(ends(Whose::Ours), (true, true));
+        assert_eq!(ends(Whose::Another), (false, false));
+        assert_eq!(ends(Whose::Unsaid), (false, true));
     }
 
     #[test]
