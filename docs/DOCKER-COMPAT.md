@@ -101,6 +101,10 @@ refused with the right name. Only `x-*` fields and the keys Docker itself ignore
 
 - **A `COPY` that finds nothing stops the build**, also with a pattern: Docker makes the image without the files. If the files
   may be missing, name one that is always there in the same line: `COPY package.json yarn.lock* ./`.
+- **A stage with about 35 lines that write files or more** stops with "too many layers to overlay". Join some `RUN` or `COPY`
+  lines, or split the stage in two.
+- **`FROM scratch` leaves `PATH` and the working directory empty**: Docker writes both in the image. If your program needs
+  them, add `ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` and `WORKDIR /`.
 
 **Network**
 
@@ -136,6 +140,8 @@ refused with the right name. Only `x-*` fields and the keys Docker itself ignore
 - **`kern commit` and `kern export` want a running container.** For a stopped one: `kern start NAME`, then the command.
   `kern cp` and `kern diff` take a stopped one too.
 - **`kern run` keeps the container** until `kern rm`, unless `--rm`. `kern box` removes it at the end, unless `--keep`.
+- **`kern gc` and `kern rmi` see a container of another `XDG_RUNTIME_DIR`** only once it is running, not while it starts. With
+  one image cache and two runtime directories, clean up when nothing is starting.
 - **`--privileged`** gives a container that can run containers, not the host's root: no host devices, no host kernel settings.
 - **`ptrace` works** (`strace`, `gdb`); `process_vm_readv` does not.
 - **Traefik's docker provider, Portainer and Watchtower** need `/var/run/docker.sock`, which is not there.
