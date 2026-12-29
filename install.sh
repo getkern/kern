@@ -330,14 +330,28 @@ kern_macos() {
   fi
   tout=""
   case "$lhelp" in *--timeout*) tout="--timeout=30m" ;; esac
+  # LIMA NEVER ASKS: `limactl shell` of a VM that is stopped wants to know, on a terminal, whether to
+  # start it, and waits (seen after a `brew upgrade` with the VM stopped, 28/12). Empty for a Lima
+  # without the flag.
+  nt=""
+  case "$(limactl shell --help 2>/dev/null)" in *--tty*) nt="--tty=false" ;; esac
+  vm_on() {
+    [ "$(limactl list --format '{{.Status}}' "$vm" 2>/dev/null)" = "Running" ] && return 0
+    info "starting the Lima VM '${vm}'"
+    # shellcheck disable=SC2086
+    lima_run limactl start --tty=false $tout "$vm" || err "could not start the Lima VM '${vm}'."
+  }
   # The VM: created once, started when it is stopped.
   if [ -n "$vexists" ]; then
+    # STARTED BEFORE IT IS LOOKED INTO: of one that was stopped, Rosetta was taken for missing, and
+    # the VM edited again at each install.
+    vm_on
     # A VM MADE BY AN EARLIER INSTALL lacks what is listed above: given here, once, with the restart
     # Lima needs to apply it (said first: boxes running in it stop).
     vyaml="${LIMA_HOME:-$HOME/.lima}/${vm}/lima.yaml"
     missing=""
     case " $vopts " in *" --mount-inotify "*) grep -q '^mountInotify: true' "$vyaml" 2>/dev/null || missing="$missing --mount-inotify" ;; esac
-    case " $vopts " in *" --rosetta "*) limactl shell "$vm" test -e /proc/sys/fs/binfmt_misc/rosetta 2>/dev/null || missing="$missing --rosetta" ;; esac
+    case " $vopts " in *" --rosetta "*) limactl shell ${nt:+"$nt"} "$vm" test -e /proc/sys/fs/binfmt_misc/rosetta 2>/dev/null || missing="$missing --rosetta" ;; esac
     if [ -n "$missing" ]; then
       info "updating the Lima VM '${vm}' (file change notifications, Rosetta): it restarts once, and boxes running in it stop"
       # `|| true`: a VM that is already stopped makes `stop` fail, and under `set -e` that ended the
@@ -346,11 +360,7 @@ kern_macos() {
       # shellcheck disable=SC2086
       limactl edit --tty=false $missing "$vm" >/dev/null 2>&1 || note "could not update the Lima VM '${vm}' (${missing# })"
     fi
-    if [ "$(limactl list --format '{{.Status}}' "$vm" 2>/dev/null)" != "Running" ]; then
-      info "starting the Lima VM '${vm}'"
-      # shellcheck disable=SC2086
-      lima_run limactl start --tty=false $tout "$vm" || err "could not start the Lima VM '${vm}'."
-    fi
+    vm_on
   else
     # THE IMAGE IS UBUNTU 24.04 LTS MINIMAL, not Lima's default. The default is the latest Ubuntu
     # SERVER image, 931 MiB on an Apple Silicon Mac (3.5 min at 4.4 MiB/s, measured), and nobody
@@ -418,14 +428,14 @@ kern_macos() {
       url2="https://raw.githubusercontent.com/${REPO}/v${mver#v}/install.sh" ;;
   esac
   # shellcheck disable=SC2016
-  limactl shell "$vm" sh -c 'f=$(mktemp) && { curl -fsSL "$1" -o "$f" 2>/dev/null || curl -fsSL "$2" -o "$f"; } &&
+  limactl shell ${nt:+"$nt"} "$vm" sh -c 'f=$(mktemp) && { curl -fsSL "$1" -o "$f" 2>/dev/null || curl -fsSL "$2" -o "$f"; } &&
     sudo env KERN_VERSION="$3" KERN_INSTALL_FROM_MAC=1 KERN_COLOR="$4" NO_COLOR="$5" sh "$f"; r=$?; rm -f "$f"; exit $r' \
     sh "$url1" "$url2" "$mver" "$( [ -n "$GRN" ] && echo 1)" "$( [ -n "$GRN" ] || echo 1)" ||
     err "installing kern inside the VM failed."
   # The steps below took 5 s with nothing said (measured, 13/12).
   info "finishing the VM: AppArmor profile, uidmap/passt/zstd, the launcher"
   # shellcheck disable=SC2016
-  limactl shell "$vm" sh -c '
+  limactl shell ${nt:+"$nt"} "$vm" sh -c '
     if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
       /usr/local/bin/kern doctor --apparmor-profile | sudo tee /etc/apparmor.d/kern >/dev/null &&
         sudo apparmor_parser -r /etc/apparmor.d/kern
@@ -439,7 +449,7 @@ kern_macos() {
   # The LOCK TIMEOUT: a VM still in its first boot holds apt's lock (Lima installs its own packages
   # then), and the install run again right after a Ctrl-C failed here at once (measured, 13/12).
   # shellcheck disable=SC2016
-  limactl shell "$vm" sh -c '
+  limactl shell ${nt:+"$nt"} "$vm" sh -c '
     { command -v newuidmap && command -v pasta && command -v zstd; } >/dev/null 2>&1 ||
       ! command -v apt-get >/dev/null 2>&1 ||
       sudo apt-get -o DPkg::Lock::Timeout=300 install -y -q uidmap passt zstd >/dev/null 2>&1' ||
@@ -453,7 +463,7 @@ kern_macos() {
   # an older release) is held by systemd's start limit, and a plain `restart` is refused even once the
   # right binary is there. MEASURED in the VM: `failed` after the restart, `active` with the reset.
   # shellcheck disable=SC2016
-  limactl shell "$vm" sh -c '
+  limactl shell ${nt:+"$nt"} "$vm" sh -c '
     d="$HOME/.config/systemd/user" && mkdir -p "$d" &&
       printf "%s\n" "[Unit]" "Description=kern: the commands from the Mac, run inside the user systemd tree" \
         "" "[Service]" "ExecStart=/usr/local/bin/kern __launcher" "KillMode=process" "Restart=on-failure" \
@@ -471,7 +481,7 @@ kern_macos() {
   # GENERATOR, because Lima writes its unit again at each start: whatever command it has then is the one
   # run. Where the unit is not one known here, or kern cannot, nothing is put before it.
   # shellcheck disable=SC2016
-  limactl shell "$vm" sudo sh -c '
+  limactl shell ${nt:+"$nt"} "$vm" sudo sh -c '
     g=/etc/systemd/system-generators/kern-lima-notices
     mkdir -p "${g%/*}" && cat > "$g.new" && chmod 755 "$g.new" && mv "$g.new" "$g" &&
       systemctl daemon-reload || exit 1
@@ -503,6 +513,7 @@ NOTICES
     printf '%s\n' "# Remove: kern uninstall (it shows what it removes; --yes removes it)"
     printf '%s\n' 'PATH="$HOME/.kern/lima/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"'
     printf "vm='%s'\n" "$vm"
+    printf "nt='%s'\n" "$nt"
     kern_mac_uninstall_src
     # `kern uninstall` is the Mac's own, before the VM is started: it deletes the VM.
     printf '%s\n' '[ "${1:-}" = uninstall ] && { shift; kern_mac_uninstall "kern uninstall" "$@"; exit $?; }'
@@ -633,7 +644,7 @@ for a in "$@"; do q "$a"; c="$c $R"; done
 fast=
 if [ -r "$d/ssh.config" ] && grep -qx "Host lima-$vm" "$d/ssh.config" 2>/dev/null; then fast=1; fi
 vm_run() {
-  if [ -n "$fast" ]; then ssh -F "$d/ssh.config" -q -T "lima-$vm" "$1"; else limactl shell "$vm" sh -c "$1"; fi
+  if [ -n "$fast" ]; then ssh -F "$d/ssh.config" -q -T "lima-$vm" "$1"; else limactl shell ${nt:+"$nt"} "$vm" sh -c "$1"; fi
 }
 # HTTPS FOR THE .localhost NAMES: the VM makes the authority and serves the names, and the browsers
 # that must trust it are the Mac's, which read the login keychain. So `kern proxy trust` adds it there
@@ -793,8 +804,8 @@ run_c() {
     t=-T; [ -t 0 ] && [ -t 1 ] && t=-t
     ssh -F "$d/ssh.config" -q "$t" "lima-$vm" "$c"; return
   fi
-  if [ -n "$no_in" ]; then limactl shell "$vm" sh -c "$c" </dev/null; return; fi
-  limactl shell "$vm" sh -c "$c"
+  if [ -n "$no_in" ]; then limactl shell ${nt:+"$nt"} "$vm" sh -c "$c" </dev/null; return; fi
+  limactl shell ${nt:+"$nt"} "$vm" sh -c "$c"
 }
 # A PUBLISHED PORT THIS MAC ALREADY USES IS SAID. Lima carries a box's port to the Mac's localhost,
 # and when another program there holds it, Lima only writes "address already in use" in its own log:
@@ -868,8 +879,8 @@ if [ -z "$pchk" ]; then
     t=-T; [ -t 0 ] && [ -t 1 ] && t=-t
     exec ssh -F "$d/ssh.config" -q "$t" "lima-$vm" "$c"
   fi
-  if [ -n "$no_in" ]; then exec limactl shell "$vm" sh -c "$c" </dev/null; fi
-  exec limactl shell "$vm" sh -c "$c"
+  if [ -n "$no_in" ]; then exec limactl shell ${nt:+"$nt"} "$vm" sh -c "$c" </dev/null; fi
+  exec limactl shell ${nt:+"$nt"} "$vm" sh -c "$c"
 fi
 warn_port() {
   echo "kern: warning: port $1 on this Mac is held by $2, so localhost:$1 reaches $2 and not the box; stop it or publish another port" >&2

@@ -57,7 +57,11 @@ class Kern < Formula
           # (about a minute, seen on a new Mac, 13/12). The VM's kern is this same version.
           if [ "$#" -eq 1 ] && { [ "$1" = "--version" ] || [ "$1" = "-V" ]; }; then
             echo "kern $v"
-            echo "kern: its Lima VM is made by the first other command (about a minute on Apple silicon, once)" >&2
+            if [ -d "${LIMA_HOME:-$HOME/.lima}/${KERN_VM:-kern}" ]; then
+              echo "kern: your images and volumes are kept" >&2
+            else
+              echo "kern: its Lima VM is made by the first other command (about a minute on Apple silicon, once)" >&2
+            fi
             exit 0
           fi
           echo "kern: setting up kern $v in its Lima VM (once; after an upgrade, a few seconds)" >&2
