@@ -114,6 +114,8 @@ Three things to know:
 - **`kern run -p 80 -p 81`**, two ports with no host port written, was refused as a duplicate. Each gets a free port.
 - **`kern ps`** keeps its rows in the terminal when a container publishes many ports: whole ports, then `+N`. A pipe and
   `--no-trunc` get them all. Its section titles, and the empty `kern history`, say "container".
+- **`kern top`: a key could act on another container** than the selected one, when one started or ended: the cursor was a
+  position. It now stays on its container, image, build or volume; when that one is gone, the next action key does nothing.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
 - **Windows: an update that could not finish erased the images, containers and volumes.** One download that failed was

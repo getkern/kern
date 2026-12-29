@@ -552,6 +552,7 @@ pub fn run() -> Result<(), crate::error::Error> {
     let p = Palette::detect();
     let mut tab = 0usize;
     let mut sel = 0usize; // highlighted row on the active list tab
+    let mut held = Held::default();
     let mut mode = Mode::Nav;
     let mut prev: HashMap<i32, (u64, Instant)> = HashMap::new();
     let mut prev_cpu: Option<(u64, u64)> = None;
@@ -587,7 +588,8 @@ pub fn run() -> Result<(), crate::error::Error> {
     let mut snap = refresh_full(&mut prev, &mut prev_cpu, &mut prev_box, &mut box_hist, tab);
     loop {
         let (cols, term_rows) = term_size();
-        let list_len = tab_list_len(
+        held.follow(tab, row_ids(tab, &snap), &mut sel);
+        let mut list_len = tab_list_len(
             tab,
             &snap.rows,
             &snap.profs,
@@ -646,6 +648,10 @@ pub fn run() -> Result<(), crate::error::Error> {
         if std::mem::take(&mut skip_paint) {
             // Straight to the wait below.
         } else {
+            // The two lists read just above, on the first frame of their tab.
+            if held.rows.is_empty() && matches!(tab, TAB_BUILDS | TAB_IMAGES) {
+                held.rows = row_ids(tab, &snap);
+            }
             let frame = render(
                 &p,
                 tab,
@@ -765,6 +771,19 @@ pub fn run() -> Result<(), crate::error::Error> {
                 if pfds[0].revents & libc::POLLIN == 0 {
                     continue;
                 }
+                // A key came with the change: it was meant for the list on screen.
+                held.follow(tab, row_ids(tab, &snap), &mut sel);
+                list_len = tab_list_len(
+                    tab,
+                    &snap.rows,
+                    &snap.profs,
+                    &snap.vols,
+                    &snap.builds,
+                    snap.builds_total,
+                    &snap.images,
+                    &snap.sbx,
+                );
+                sel = sel.min(list_len.saturating_sub(1));
             }
             // 64, not 8: a paste or a fast repeat delivers more than eight bytes at once, and a
             // buffer that truncates them just moves the loss one layer down.
@@ -978,6 +997,9 @@ pub fn run() -> Result<(), crate::error::Error> {
                 if burst && key.len() == 1 && key.first().is_some_and(u8::is_ascii_alphanumeric) {
                     continue;
                 }
+                if held.drops(key) {
+                    continue;
+                }
                 dirty = handle_nav(
                     key,
                     &mut tab,
@@ -1028,6 +1050,86 @@ pub fn run() -> Result<(), crate::error::Error> {
 /// `q` / `Q` / `Ctrl-C`, or a lone `Esc` (not the start of an arrow-key escape sequence).
 fn is_quit(key: &[u8]) -> bool {
     matches!(key.first(), Some(b'q' | b'Q' | 0x03)) || key == [0x1b]
+}
+
+/// What the selection of a list tab is ON, so it stays on that row when the list changes under it.
+///
+/// THE SELECTION WAS A POSITION. A container that ended, or one started from this very tab, moved the
+/// others up or down by one, and the next key (`p` and `r` ask nothing) acted on another container
+/// than the one the cursor had been put on.
+#[derive(Default)]
+struct Held {
+    tab: usize,
+    rows: Vec<RowId>,
+    /// The row the cursor was on has left the list: the next action key does nothing, since it was
+    /// meant for that row and the cursor is now on another.
+    gone: bool,
+}
+
+/// One selectable row of a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RowId {
+    /// A container, sandbox, image, build or volume, by the name its keys act on.
+    Named(String),
+    /// A finished sandbox: new ones push the list down all the time and Enter only reads one, so the
+    /// cursor keeps its position among them.
+    Finished,
+}
+
+impl Held {
+    /// The lists were read again: put `sel` back on the row it was on.
+    fn follow(&mut self, tab: usize, rows: Vec<RowId>, sel: &mut usize) {
+        if tab != self.tab {
+            self.gone = false;
+        } else if let Some(was) = self.rows.get(*sel) {
+            if rows.get(*sel) != Some(was) {
+                match rows.iter().position(|r| r == was) {
+                    Some(at) => *sel = at,
+                    None => self.gone = true,
+                }
+            }
+        }
+        self.tab = tab;
+        self.rows = rows;
+    }
+
+    /// Whether `key`, pressed in a list, is dropped because its row has left. Moving, changing tab
+    /// and the help are not actions on a row.
+    fn drops(&mut self, key: &[u8]) -> bool {
+        let gone = std::mem::take(&mut self.gone);
+        gone && !matches!(
+            key.first(),
+            Some(0x1b | b'?' | b'\t' | b'h' | b'j' | b'k' | b'l' | b'1'..=b'7')
+        )
+    }
+}
+
+/// The selectable rows of `tab`, in the order they are drawn. Empty for a tab with none, and for one
+/// whose list is not read yet.
+fn row_ids(tab: usize, snap: &Snapshot) -> Vec<RowId> {
+    let named = |n: &str| RowId::Named(n.to_string());
+    match tab {
+        TAB_BOXES => snap
+            .rows
+            .iter()
+            .filter(|r| crate::history::kind_of(&r.name) == "box")
+            .map(|r| named(&r.name))
+            .chain(kept_rows().iter().take(KEPT_ROWS).map(|k| named(&k.name)))
+            .collect(),
+        TAB_SANDBOXES => {
+            let live = live_sandboxes(&snap.rows);
+            live.iter()
+                .take(sbx_live_selectable(live.len()))
+                .map(|r| named(&r.name))
+                .chain(snap.sbx.iter().map(|_| RowId::Finished))
+                .collect()
+        }
+        // The entry, not the reference: one tag can be there for several platforms.
+        TAB_IMAGES => snap.images.iter().map(|i| named(&i.stem)).collect(),
+        TAB_BUILDS => snap.builds.iter().map(|b| named(&b.id)).collect(),
+        TAB_STORAGE => snap.vols.iter().map(|v| named(&v.raw)).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Number of selectable rows on the active tab (0 for Overview).
@@ -7427,6 +7529,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The cursor is on a row, not on a position; and a key meant for a row that left does nothing.
+    #[test]
+    fn the_cursor_follows_its_row_and_a_key_for_one_that_left_is_dropped() {
+        let ids = |names: &[&str]| -> Vec<RowId> {
+            names
+                .iter()
+                .map(|n| match *n {
+                    "-" => RowId::Finished,
+                    n => RowId::Named(n.into()),
+                })
+                .collect()
+        };
+        let mut h = Held::default();
+        let mut sel = 1;
+        h.follow(TAB_BOXES, ids(&["a", "b", "c"]), &mut sel);
+        assert_eq!(sel, 1, "the first list moves nothing");
+        h.follow(TAB_BOXES, ids(&["b", "c"]), &mut sel);
+        assert_eq!((sel, h.drops(b"p")), (0, false), "still b");
+        h.follow(TAB_BOXES, ids(&["a0", "a1", "b", "c"]), &mut sel);
+        assert_eq!(sel, 2, "still b");
+        h.follow(TAB_BOXES, ids(&["c"]), &mut sel);
+        assert!(h.drops(b"p"), "b left: the key is not for c");
+        assert!(!h.drops(b"p"), "only the one key");
+        // Moving is never dropped, and it is a choice of its own.
+        sel = 0;
+        h.follow(TAB_BOXES, ids(&["d"]), &mut sel);
+        assert!(!h.drops(b"j") && !h.drops(b"p"));
+        // Another tab: its rows have nothing to do with the last one's.
+        h.follow(TAB_BOXES, ids(&["e"]), &mut sel);
+        h.follow(TAB_IMAGES, ids(&["x"]), &mut sel);
+        assert!(!h.drops(b"d"));
+        // Finished sandboxes come and go under a cursor that stays; a live one under it is not one.
+        let mut sel = 1;
+        h.follow(TAB_SANDBOXES, ids(&["-", "-"]), &mut sel);
+        h.follow(TAB_SANDBOXES, ids(&["-", "-", "-"]), &mut sel);
+        assert_eq!((sel, h.drops(b"s")), (1, false));
+        sel = 0;
+        h.follow(TAB_SANDBOXES, ids(&["dev", "-"]), &mut sel);
+        assert_eq!((sel, h.drops(b"s")), (1, false), "on a finished one still");
     }
 
     /// A STOPPED, KEPT BOX IS LISTED AS `kern ps -a` LISTS IT, and its keys are `kern start`'s and

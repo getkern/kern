@@ -400,6 +400,78 @@ fn top_of_a_box_lists_its_isolated_session_and_not_another_box() {
     );
 }
 
+/// The cursor of the Containers tab stays on its container when another one ends, and a key pressed
+/// after its own container ended acts on nothing: `p` pauses with no question, and it paused the
+/// container that had moved under the cursor.
+#[test]
+fn a_key_in_top_never_acts_on_a_container_that_moved_under_the_cursor() {
+    if no_tty_device() {
+        eprintln!("skip: no /dev/ptmx");
+        return;
+    }
+    let w = World::new("follow");
+    for n in ["topfol-a", "topfol-b", "topfol-c"] {
+        let (ok, why) = w.out(&[
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            n,
+            "alpine:latest",
+            "sleep",
+            "90",
+        ]);
+        if !ok {
+            let _ = w.out(&["stop", "-t", "0", "topfol-a"]);
+            eprintln!("skip: no box here: {why}");
+            return;
+        }
+    }
+    let paused = |n: &str| {
+        w.out(&["ps"])
+            .1
+            .lines()
+            .any(|l| l.contains(n) && l.contains("paused"))
+    };
+    let mut top = Top::start(&w, 40, 140);
+    top.key(b"2", 800);
+    top.key(b"\x1b[B", 500);
+    // Containers started in one second are in no fixed order: the last frame says which is where.
+    let drawn = top.drawn();
+    let frame = drawn.rsplit("kern top").next().unwrap_or("");
+    let order: Vec<&str> = frame
+        .lines()
+        .filter_map(|l| l.find("topfol-").and_then(|i| l.get(i..i + 8)))
+        .collect();
+    let &[above, on, below] = order.as_slice() else {
+        panic!("three rows wanted, got {order:?}\n{frame}");
+    };
+    let _ = w.out(&["stop", "-t", "0", above]);
+    std::thread::sleep(Duration::from_millis(1500));
+    top.key(b"p", 1500);
+    let (it, other) = (paused(on), paused(below));
+    let _ = w.out(&["unpause", on]);
+    let _ = w.out(&["stop", "-t", "0", on]);
+    std::thread::sleep(Duration::from_millis(1500));
+    top.key(b"p", 1500);
+    let after = paused(below);
+    let _ = top.quit();
+    let _ = w.out(&["unpause", below]);
+    let _ = w.out(&["stop", "-t", "0", below]);
+    if !it && !other {
+        eprintln!("skip: pause does not work on this host");
+        return;
+    }
+    assert!(
+        it && !other,
+        "the cursor was on {on}, and `p` paused {below}"
+    );
+    assert!(
+        !after,
+        "a key meant for {on}, which had ended, paused {below}"
+    );
+}
+
 /// `kern ps` on a terminal of 80 columns keeps every row in it, and says how many ports it leaves out.
 /// Four ports of one container made every row 156 columns wide, so all of them wrapped.
 #[test]
