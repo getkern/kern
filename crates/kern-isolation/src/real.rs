@@ -9408,6 +9408,10 @@ fn drop_caps_around_identity(
     keep_groups: bool,
     dumpable_after: bool,
 ) -> Result<(), (CapDropStep, Error)> {
+    // THE UMASK OF A CONTAINER, NOT THE CALLER'S: with a desktop's usual 002 every file a program or a RUN made was 664 where
+    // docker makes it 644. Here as every program of a box comes by, and before a filter that could refuse the call.
+    // SAFETY: umask has no preconditions and cannot fail.
+    unsafe { libc::umask(0o022) };
     drop_cap_bounding(mask).map_err(|e| (CapDropStep::Bounding, e))?;
     if let Some((uid, gid)) = run_as {
         set_user(uid, gid, extra_gids, keep_groups, dumpable_after)
