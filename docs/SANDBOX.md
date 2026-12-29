@@ -126,7 +126,7 @@ On another machine, over SSH or in WSL:
 
 ## Network rules
 
-`--egress-allow` lets a box reach only the hosts you name, and their subdomains. In the SDKs it is `egress_allow=[...]`.
+`--egress-allow` lets a box reach only the hosts you name, and their subdomains. In the SDKs it is `egress_allow=[...]`. `kern sandbox` does not take it: use `kern run --rm`, as here.
 
 ```sh
 kern run --rm --egress-allow pypi.org,files.pythonhosted.org python:3.12-slim pip download requests

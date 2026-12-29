@@ -99,7 +99,7 @@ refused with the right name. Only `x-*` fields and the keys Docker itself ignore
 
 **Network**
 
-- **Ports below 1024 move**: without root, 80 becomes 8080 and 443 becomes 8443, and kern says so. To keep them, allow low
+- **Ports below 1024 move**, as root too: 80 becomes 8080 and 443 becomes 8443, and kern says so. To keep them, allow low
   ports with `sudo sysctl net.ipv4.ip_unprivileged_port_start=80`.
 - **Ports open on every interface, as with Docker.** To keep them on this computer: `kern config set publish_bind 127.0.0.1`.
 - **A container cannot reach the host's `127.0.0.1`.** It reaches the host at its own address: add
@@ -123,6 +123,11 @@ refused with the right name. Only `x-*` fields and the keys Docker itself ignore
 - **32-bit programs do not run** (i386, 32-bit ARM): they end with exit 159, by design.
 - **`up -d` fails if a service exits at once with an error**, and names it. Docker returns 0.
 - **No memory limit means the host's memory**, as under Docker. `compose_memory_max` sets a ceiling.
+- **`kern start` reads `--env-file` again**: change the file between `stop` and `start` and the container gets the new
+  values. Docker keeps the old ones. To keep them here, leave the file as it is, or write the values with `-e`.
+- **A container that cannot hear the stop** ends at once if it is one program at rest (`sleep 9999`, a small web server).
+  If it has work to finish, or may have, it gets its 10 seconds, as with Docker: a script, `tail -f /dev/null`. To wait
+  less: `kern stop -t 1`.
 - **`kern run` keeps the container** until `kern rm`, unless `--rm`. `kern box` removes it at the end, unless `--keep`.
 - **`--privileged`** gives a container that can run containers, not the host's root: no host devices, no host kernel settings.
 - **`ptrace` works** (`strace`, `gdb`); `process_vm_readv` does not.
