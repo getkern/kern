@@ -427,3 +427,57 @@ fn the_current_release_is_nothing_to_do() {
     assert_eq!(std::fs::read(w.bin()).expect("read kern"), original);
     w.assert_bin_holds_only(false);
 }
+
+/// Run an update with `name` (a program self-update starts) answering `script` instead.
+fn with_stand_in(w: &World, key: &Signer, name: &str, script: &str) -> Output {
+    let dir = w.root.join("stand-in");
+    std::fs::create_dir_all(&dir).expect("stand-in dir");
+    let p = dir.join(name);
+    std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).expect("write the stand-in");
+    std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("chmod");
+    Command::new(w.bin())
+        .arg("self-update")
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+        .env(
+            "KERN_SELF_UPDATE_URL",
+            format!("file://{}", w.root.join("rel").display()),
+        )
+        .env("KERN_SELF_UPDATE_TEST_PUBKEY", key.public())
+        .env("KERN_SELF_UPDATE_TEST_VERSION", "0.51.1")
+        .output()
+        .expect("run kern self-update")
+}
+
+/// MEASURED on a tmpfs of 9 and of 12 MB holding kern: the first said "check the network" (curl's 23,
+/// "Failure writing output"), the second only tar's "Wrote only 2560 of 10240 bytes".
+#[test]
+fn a_full_disk_is_called_a_full_disk() {
+    let w = World::new("full");
+    let key = Signer::new(7);
+    let original = std::fs::read(w.bin()).expect("read kern");
+    let tarball = w.publish("kern 99.0.0");
+    w.put_signature(&key.sign(&tarball, &statement("99.0.0")));
+    for (name, script) in [
+        (
+            "curl",
+            "echo 'curl: (23) Failure writing output to destination' >&2; exit 23",
+        ),
+        (
+            "tar",
+            "echo 'tar: kern: Wrote only 2560 of 10240 bytes' >&2; exit 2",
+        ),
+    ] {
+        let text = said(&with_stand_in(&w, &key, name, script));
+        std::fs::remove_dir_all(w.root.join("stand-in")).expect("remove the stand-in");
+        assert!(text.contains("rc=Some(1)"), "{name}: accepted:\n{text}");
+        assert!(text.contains("free 20 MB"), "{name}: no remedy:\n{text}");
+        assert!(text.contains("nothing was replaced"), "{name}:\n{text}");
+        assert!(
+            !text.contains("network"),
+            "{name}: blames the network:\n{text}"
+        );
+        assert_eq!(std::fs::read(w.bin()).expect("read kern"), original);
+        w.assert_bin_holds_only(false);
+    }
+}

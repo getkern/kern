@@ -58,6 +58,7 @@ boxes are kept.
 - **An update with the install script** wrote over the `kern` in use: a full disk or a download cut short left none that
   worked, and a command given meanwhile failed. The new one now takes its place only once it is whole and runs, on
   Linux, Mac and Windows.
+- `kern self-update` on a full disk says so, instead of blaming the network.
 - Mac: a command that was running during an update, such as `kern compose up`, could run again when it ended.
 - When a `--restart` box does not come up, kern removes what it left, or names it with the command that ends it.
 - Mac: a date set on a file right after it is written stays.

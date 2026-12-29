@@ -493,6 +493,14 @@ const CURL_RESOLVE: i32 = 6;
 /// curl's exit for "operation timed out", which covers a name lookup that never answered.
 const CURL_TIMEOUT: i32 = 28;
 
+/// curl's exit for "the file could not be written".
+const CURL_WRITE: i32 = 23;
+
+/// What to do when a file of the update could not be written. The new binary, its archive and the
+/// old one together take about 12 MB beside the old one's own.
+const NO_ROOM: &str = "nothing was replaced. The disk that holds this kern is probably full: \
+                       free 20 MB there and run it again";
+
 fn fetch_as(url: &str, out: &Path, cap: u64, max_seconds: &str) -> Result<(), Fetched> {
     let local = cfg!(debug_assertions) && url.starts_with("file://");
     if !local && !url.starts_with("https://") {
@@ -551,6 +559,9 @@ fn fetch_as(url: &str, out: &Path, cap: u64, max_seconds: &str) -> Result<(), Fe
         let e = Error::SelfUpdate(format!("could not download {url}: {said}"));
         return Err(match done.status.code() {
             Some(c) if CURL_MISSING.contains(&c) => Fetched::Missing(e),
+            Some(CURL_WRITE) => Fetched::Failed(Error::SelfUpdate(format!(
+                "could not download {url}: {said}\n{NO_ROOM}"
+            ))),
             _ => Fetched::Failed(Error::SelfUpdate(format!(
                 "could not download {url}: {said}\nthe download did not complete, so nothing \
                  was replaced: check the network (DNS, a proxy) and run it again"
@@ -573,6 +584,9 @@ fn fetch_as(url: &str, out: &Path, cap: u64, max_seconds: &str) -> Result<(), Fe
     Ok(())
 }
 
+/// The start of a work directory's name; the process id, `-` and a number follow.
+const WORK_PREFIX: &str = ".kern-self-update-";
+
 /// A private directory next to the binary, removed on every way out.
 struct WorkDir(PathBuf);
 
@@ -582,7 +596,7 @@ impl WorkDir {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
-        let path = bindir.join(format!(".kern-self-update-{}-{nanos}", std::process::id()));
+        let path = bindir.join(format!("{WORK_PREFIX}{}-{nanos}", std::process::id()));
         // `create`, not `create_all`: an existing path is refused, so the directory removed on
         // drop is always one this process made.
         std::fs::DirBuilder::new()
@@ -823,7 +837,8 @@ fn install(to: Option<Version>, check: Option<bool>) -> Result<(), Error> {
         .map_err(|e| Error::SelfUpdate(format!("cannot run tar: {e}")))?;
     if !tar.status.success() {
         return Err(Error::SelfUpdate(format!(
-            "the release tarball does not unpack: {}",
+            // The archive is whole: its signature was just checked.
+            "the release tarball does not unpack: {}\n{NO_ROOM}",
             String::from_utf8_lossy(&tar.stderr).trim()
         )));
     }
