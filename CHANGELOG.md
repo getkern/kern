@@ -90,6 +90,7 @@ boxes are kept.
   `kern sandbox stats` no longer shows a time for no runs.
 - **`kern top`**: image, build and volume names are whole when they fit, and end in `…` when they do not; a path keeps its
   end; the column titles stand over their columns; the Overview counts containers and sandboxes apart.
+- **`kern run -p 80 -p 81`**, two ports with no host port written, was refused as a duplicate. Each gets a free port.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
 - **Windows: an update that could not finish erased the images, containers and volumes.** One download that failed was

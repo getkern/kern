@@ -6216,7 +6216,14 @@ fn parse_box(rest: &[&str]) -> Result<Command, Error> {
             // Keyed on protocol too: TCP and UDP are SEPARATE host ports, so `-p 53:53/tcp -p 53:53/udp`
             // (the common DNS shape) is NOT a duplicate - only two mappings of the SAME proto+addr+port
             // collide on one bind.
-            if ports[a].bind == ports[b].bind
+            // HOST PORT 0 IS "ANY FREE ONE", picked at start for each mapping: `-p 80 -p 81` is two
+            // ports of the host, and was refused here as one. A range is not that: it is one pool,
+            // and two mappings of the same one are still refused.
+            let any_free = ports[a].host == 0
+                && ports[a].host_pool.is_none()
+                && ports[a].box_port != ports[b].box_port;
+            if !any_free
+                && ports[a].bind == ports[b].bind
                 && ports[a].host == ports[b].host
                 && ports[a].udp == ports[b].udp
             {
@@ -10259,6 +10266,26 @@ mod tests {
                 ),
                 "parse must reject --apparmor {bad:?}"
             );
+        }
+    }
+
+    /// Two box ports with no host port written are two ports of the host, each picked at start.
+    #[test]
+    fn two_ports_with_no_host_number_are_not_a_duplicate() {
+        let run = |a: &str, b: &str| {
+            parse(&["box", "x", "-p", a, "-p", b].map(String::from)).map(|(_, c)| match c {
+                Command::BoxRun { ports, .. } => ports.iter().filter(|p| !p.implicit).count(),
+                _ => 0,
+            })
+        };
+        assert_eq!(run("80", "81").ok(), Some(2));
+        assert_eq!(run("127.0.0.1::80", "127.0.0.1::81").ok(), Some(2));
+        for (a, b) in [
+            ("8080:80", "8080:81"),
+            ("80", "80"),
+            ("9000-9003:80", "9000-9003:81"),
+        ] {
+            assert!(run(a, b).is_err(), "{a} and {b}");
         }
     }
 
