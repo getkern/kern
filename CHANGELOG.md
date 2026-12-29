@@ -38,6 +38,8 @@ boxes are kept.
 - **Two kerns of the same user with different runtime directories** no longer end each other's boxes.
 - **`--restart always` with `--egress-secret env=NAME`** said the box had started, and then every start failed because the
   key was not there. kern refuses it at once and says what to write: `file=PATH`.
+- **`kern run IMAGE df -h`** and every other command with `-h` or `--help` in it, after `kern run`, `kern exec` and
+  `kern compose run` or `exec`, printed kern's own help and did not run. The words after the image are the command's now.
 - **`kern stop` killed some programs in the middle of their work**: a script with something running under it, as the
   first start of a database is; those that read the stop signal themselves, as `tini` does; and those that give up their
   handler as they begin to close. They now have all their time, as with Docker.

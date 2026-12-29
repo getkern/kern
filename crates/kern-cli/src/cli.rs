@@ -1263,6 +1263,58 @@ pub(crate) fn reject_unknown_flags_attached(
     Ok(())
 }
 
+/// Where the words of `rest` stop being kern's and are the command a box runs, as Docker reads them: past
+/// the image of `run`, from the second word of `exec` (its first is the box), past the service of `compose
+/// run` and `compose exec`. The length for every other line.
+///
+/// `df -h`, `ls -h` and `psql -h db` are the point. MEASURED before: `kern run alpine df -h` printed kern's
+/// own help and exited 0.
+fn command_starts(rest: &[&str]) -> usize {
+    // The first word at or after `i` that is neither a flag nor the value of one.
+    let word = |mut i: usize, takes: &dyn Fn(&str, Option<&str>) -> bool| {
+        while let Some(a) = rest.get(i).filter(|a| a.starts_with('-')) {
+            i += 1 + usize::from(takes(a, rest.get(i + 1).copied()));
+        }
+        i
+    };
+    let exec = |a: &str, _: Option<&str>| {
+        EXEC_VALUE_FLAGS.contains(&a) || matches!(a, "-e" | "-u" | "-w" | "-l")
+    };
+    let end = match rest.first().copied() {
+        Some("run") => {
+            let mut i = word(1, &box_flag_takes);
+            while rest
+                .get(i)
+                .is_some_and(|a| crate::config::classify(a).is_some())
+            {
+                i = word(i + 1, &box_flag_takes);
+            }
+            let has_image = rest.iter().take(i).any(|a| {
+                let flag = a.split('=').next();
+                matches!(flag, Some("--image" | "--rootfs"))
+            });
+            i + usize::from(!has_image)
+        }
+        Some("exec") => word(word(1, &exec) + 1, &exec),
+        Some("compose") => match rest.iter().position(|a| matches!(*a, "run" | "exec")) {
+            Some(verb) => {
+                let takes = |a: &str, next: Option<&str>| {
+                    exec(a, next)
+                        || matches!(
+                            a,
+                            "-v" | "--volume" | "-t" | "--timeout" | "-p" | "--project-name"
+                        )
+                        || matches!(a, "--name" | "--entrypoint" | "--pull" | "--index")
+                };
+                word(verb + 1, &takes) + 1
+            }
+            None => rest.len(),
+        },
+        _ => rest.len(),
+    };
+    end.min(rest.len())
+}
+
 pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
     let opts = GlobalOpts;
     let rest: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1289,7 +1341,7 @@ pub fn parse(args: &[String]) -> Result<(GlobalOpts, Command), Error> {
         // flag belongs here exactly when its value is one element of somebody else's argv.
         const ARGV_ELEMENT_FLAGS: &[&str] = &["--health-cmd-argv", "--entrypoint"];
         let mut skip_value = false;
-        for a in &rest[1..] {
+        for a in &rest[1..command_starts(&rest)] {
             if *a == "--" {
                 break;
             }
@@ -9646,6 +9698,46 @@ mod tests {
             !matches!(parse(&argv).map(|(_, c)| c), Ok(Command::Help)),
             "`--help` after `--` is the command's arg, not a help request"
         );
+    }
+
+    /// `-h` AND `--help` OF THE PROGRAM IN THE BOX ARE THE PROGRAM'S, as Docker reads them; before the image,
+    /// the box or the service they are kern's.
+    #[test]
+    fn the_help_flag_of_the_command_in_a_box_is_not_kerns() {
+        // `compose` with no file looks for one through the environment.
+        let _g = crate::env_guard();
+        let help = |line: &str| {
+            let argv: Vec<String> = line.split(' ').map(str::to_string).collect();
+            matches!(parse(&argv).map(|(_, c)| c), Ok(Command::HelpFor(_)))
+        };
+        for line in [
+            "run alpine df -h",
+            "run --rm --memory 1g alpine ls -h",
+            "run --memory=1g -it alpine ls --help",
+            "run --image alpine ls -h",
+            "run alpine -h",
+            "exec db psql -h localhost",
+            "exec -it -u postgres db psql -h localhost",
+            "exec db -e A=b psql --help",
+            "compose exec db psql -h localhost",
+            "compose -f x.yml run --rm -e A=b web npm --help",
+        ] {
+            assert!(!help(line), "`kern {line}` must run the command");
+        }
+        for line in [
+            "run -h",
+            "run --memory 1g --help",
+            "run --memory 1g -h alpine",
+            "exec -h",
+            "exec db -h",
+            "exec -u postgres --help",
+            "compose exec -h",
+            "compose run --rm --help",
+            "compose up -h",
+            "stop web -h",
+        ] {
+            assert!(help(line), "`kern {line}` asks for help");
+        }
     }
 
     /// A FLAG'S VALUE IS NOT A HELP REQUEST. `--health-cmd-argv` and `--entrypoint` each carry one
