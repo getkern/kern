@@ -1411,63 +1411,146 @@ pub(crate) fn own_only_dir(dir: &std::path::Path) -> std::io::Result<()> {
         .create(dir)
 }
 
-/// Apply a Dockerfile `--chmod=<octal>` to a file the build just CREATED (an ADD-url download or a
-/// COPY-heredoc body), so `ADD --chmod=755 <url> /bin/tool` lands executable (the download-and-run
-/// pattern) - curl/`std::fs::write` create it 0644 otherwise. `None` = no flag, leave the mode as-is.
-/// The octal is parsed leniently (`755`, `0755`, `0o755`); a non-octal mode is a clear error.
+/// What a Dockerfile's `--chmod` says: `755`, or `u=rwX,go=rX` as `chmod` reads it.
+enum Chmod {
+    Bits(u32),
+    /// Whose bits (a mask), `+`, `-` or `=`, and which: `rwxXst`, or `u`, `g` or `o` for those one of them has.
+    Steps(Vec<(u32, u8, Vec<u8>)>),
+}
+
+impl Chmod {
+    fn read(mode: &str) -> Result<Self, Error> {
+        let text = mode.trim();
+        // `strip_prefix`, not `trim_start_matches`: the trim family strips REPEATEDLY, so `0o0o755`
+        // read as 755 - a mode nobody wrote, accepted in place of the error it should have been.
+        let digits = text.strip_prefix("0o").unwrap_or(text);
+        if digits.starts_with(|c: char| c.is_ascii_digit()) {
+            if let Ok(bits @ 0..=0o7777) = u32::from_str_radix(digits, 8) {
+                return Ok(Chmod::Bits(bits));
+            }
+        } else if let Some(steps) = Self::steps(text.as_bytes()) {
+            return Ok(Chmod::Steps(steps));
+        }
+        Err(Error::Sandbox(format!(
+            "--chmod: invalid mode '{mode}' (use 755, 0644 or u=rwX,go=rX)"
+        )))
+    }
+
+    fn steps(text: &[u8]) -> Option<Vec<(u32, u8, Vec<u8>)>> {
+        let mut steps = Vec::new();
+        for clause in text.split(|c| *c == b',') {
+            let ops = clause.iter().position(|c| b"+-=".contains(c))?;
+            let (who, mut rest) = clause.split_at(ops);
+            let mut mask = if who.is_empty() { 0o7777 } else { 0 };
+            for w in who {
+                mask |= match w {
+                    b'u' => 0o4700,
+                    b'g' => 0o2070,
+                    b'o' => 0o1007,
+                    b'a' => 0o7777,
+                    _ => return None,
+                };
+            }
+            while let Some((op, after)) = rest.split_first() {
+                let n = after.iter().position(|c| b"+-=".contains(c));
+                let (which, next) = after.split_at(n.unwrap_or(after.len()));
+                let one_of_them = matches!(which, [b'u' | b'g' | b'o']);
+                if !one_of_them && !which.iter().all(|c| b"rwxXst".contains(c)) {
+                    return None;
+                }
+                steps.push((mask, *op, which.to_vec()));
+                rest = next;
+            }
+        }
+        Some(steps)
+    }
+
+    /// The mode of a file or directory that has `was`.
+    fn of(&self, was: u32, is_dir: bool) -> u32 {
+        let steps = match self {
+            Chmod::Bits(bits) => return *bits,
+            Chmod::Steps(steps) => steps,
+        };
+        steps.iter().fold(was, |is, (mask, op, which)| {
+            let bits = which.iter().fold(0, |bits, c| {
+                bits | match c {
+                    b'r' => 0o444,
+                    b'w' => 0o222,
+                    b'x' => 0o111,
+                    b'X' if is_dir || is & 0o111 != 0 => 0o111,
+                    b's' => 0o6000,
+                    b't' => 0o1000,
+                    b'u' => (is >> 6 & 7) * 0o111,
+                    b'g' => (is >> 3 & 7) * 0o111,
+                    b'o' => (is & 7) * 0o111,
+                    _ => 0,
+                }
+            }) & mask;
+            match op {
+                b'+' => is | bits,
+                b'-' => is & !bits,
+                _ => is & !mask | bits,
+            }
+        })
+    }
+}
+
+/// Apply a Dockerfile's `--chmod` to a file the build just CREATED (an ADD-url download or a COPY-heredoc body), so
+/// `ADD --chmod=755 <url> /bin/tool` lands executable. `None` = no flag, leave the mode as-is.
 pub(crate) fn apply_chmod(path: &std::path::Path, mode: Option<&str>) -> Result<(), Error> {
     use std::os::unix::fs::PermissionsExt;
     let Some(mode) = mode else { return Ok(()) };
-    // `strip_prefix`, not `trim_start_matches`: the trim family strips REPEATEDLY, so `0o0o755`
-    // read as 755 - a mode nobody wrote, accepted in place of the error it should have been.
-    let cleaned = mode.trim();
-    let cleaned = cleaned.strip_prefix("0o").unwrap_or(cleaned);
-    let bits = u32::from_str_radix(cleaned, 8).map_err(|_| {
-        Error::Sandbox(format!(
-            "--chmod: invalid mode '{mode}' (use an octal mode like 755 or 0644)"
-        ))
-    })?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits))
-        .map_err(|e| Error::Sandbox(format!("--chmod {mode}: {e}")))
+    let failed = |e: std::io::Error| Error::Sandbox(format!("--chmod {mode}: {e}"));
+    let was = std::fs::metadata(path)
+        .map_err(failed)?
+        .permissions()
+        .mode()
+        & 0o7777;
+    let bits = Chmod::read(mode)?.of(was, false);
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).map_err(failed)
 }
 
-/// Apply a context/`--from` COPY's `--chmod=<octal>` to everything just copied at `target`: the file,
-/// or a directory AND its whole subtree - Docker's `--chmod` is recursive. `None` = no flag, leave the
-/// copied modes as-is. Symlinks are SKIPPED (never chmod THROUGH a symlink - the same no-follow
-/// invariant the `cp -a`/`copy_dir_filtered` copy upholds, so a `leak -> /host` in the context can't be
-/// used to chmod a host file). Directories are chmod'd AFTER their children so a restrictive mode
-/// (e.g. 0644) on the dir can't block our own descent.
-pub(crate) fn apply_chmod_tree(target: &std::path::Path, mode: Option<&str>) -> Result<(), Error> {
+/// Apply a COPY's `--chmod` to what it `copied`, each with its whole subtree as docker does, and to the directories it `made`
+/// to put them in, the outer first: those as docker's `mkdir` makes them, 755 at most, and 755 when the mode is not a number. One
+/// the image already had keeps its mode. Symlinks are SKIPPED (never chmod THROUGH a symlink, so a `leak -> /host` in the context can't be used to chmod a host file).
+fn apply_chmod_tree(
+    copied: &[std::path::PathBuf],
+    made: &[std::path::PathBuf],
+    mode: Option<&str>,
+) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
     let Some(mode) = mode else { return Ok(()) };
-    // `strip_prefix`, not `trim_start_matches`: the trim family strips REPEATEDLY, so `0o0o755`
-    // read as 755 - a mode nobody wrote, accepted in place of the error it should have been.
-    let cleaned = mode.trim();
-    let cleaned = cleaned.strip_prefix("0o").unwrap_or(cleaned);
-    let bits = u32::from_str_radix(cleaned, 8).map_err(|_| {
-        Error::Sandbox(format!(
-            "--chmod: invalid mode '{mode}' (use an octal mode like 755 or 0644)"
-        ))
-    })?;
-    chmod_tree_bits(target, bits);
+    let failed = |e: std::io::Error| Error::Sandbox(format!("--chmod {mode}: {e}"));
+    let mode = Chmod::read(mode)?;
+    for p in copied {
+        chmod_tree(p, &mode).map_err(failed)?;
+    }
+    if let Chmod::Bits(bits) = mode {
+        for dir in made.iter().rev() {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(bits & 0o755))
+                .map_err(failed)?;
+        }
+    }
     Ok(())
 }
 
-pub(crate) fn chmod_tree_bits(path: &std::path::Path, bits: u32) {
+/// A directory AFTER what is in it, so that a mode such as 0644 does not stop the way down.
+fn chmod_tree(path: &std::path::Path, mode: &Chmod) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let Ok(md) = std::fs::symlink_metadata(path) else {
-        return;
+    let md = match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()), // --exclude
+        md => md?,
     };
     if md.file_type().is_symlink() {
-        return; // never follow/chmod a symlink
+        return Ok(()); // never follow/chmod a symlink
     }
     if md.is_dir() {
-        if let Ok(rd) = std::fs::read_dir(path) {
-            for e in rd.flatten() {
-                chmod_tree_bits(&e.path(), bits);
-            }
+        for e in std::fs::read_dir(path)? {
+            chmod_tree(&e?.path(), mode)?;
         }
     }
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits));
+    let bits = mode.of(md.permissions().mode() & 0o7777, md.is_dir());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits))
 }
 
 /// Max bytes of the overlay `lowerdir=` chain - the mount-options buffer is ~one page (4 KiB); this
@@ -2642,7 +2725,7 @@ pub(crate) fn copy_into_rootfs(
     let copy = || copy_into_layer(ctx, src_rel, rootfs, dst, workdir, chain, meta);
     let at = dst_in_image(rootfs, chain, dst, workdir);
     let shut = |layer: &std::path::Path| {
-        let here = layer.join(at.trim_matches('/'));
+        let here = layer.join(at.trim_matches('/')).join("."); // into it: 0640 is seen, and not entered
         std::fs::symlink_metadata(here)
             .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
     };
@@ -2757,7 +2840,15 @@ fn copy_into_layer(
         .into_iter()
         .filter(|(rel, _)| !rootfs.join(rel).is_dir())
         .partition(|(_, owner)| matches!(owner, DirOwner::Ids(..)));
-    let new = if chown_ids.is_some() { new } else { Vec::new() };
+    let made: Vec<_> = new.iter().map(|(rel, _)| rootfs.join(rel)).collect();
+    let mode = match chmod.map(Chmod::read).transpose()? {
+        Some(Chmod::Bits(bits)) => bits & 0o755,
+        _ => 0o755,
+    };
+    let new: Vec<_> = new
+        .into_iter()
+        .filter_map(|(rel, _)| chown_ids.map(|(u, g)| (rel, DirOwner::Made(u, g, mode))))
+        .collect();
     materialize_dst_dirs(rootfs, chain, dirs);
     own_created_dirs(rootfs, &kept);
     // If the target itself is an existing symlink, unlink it so we don't copy THROUGH it out of the
@@ -2819,7 +2910,7 @@ fn copy_into_layer(
                     return Err(Error::Sandbox(format!("COPY '{src_rel}' → '{dst}': {e}")));
                 }
             }
-            return finish(apply_chmod_tree(&target, chmod));
+            return finish(apply_chmod_tree(&copied, &made, chmod));
         }
     }
     let arg = if src.is_dir() {
@@ -2900,7 +2991,7 @@ fn copy_into_layer(
         }
     }
     if ok {
-        finish(apply_chmod_tree(&target, chmod))
+        finish(apply_chmod_tree(&copied, &made, chmod))
     } else {
         Err(Error::Sandbox(format!("COPY '{src_rel}' → '{dst}' failed")))
     }

@@ -3831,7 +3831,15 @@ mod add_url_tests {
             std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
             0o644
         );
-        // A non-octal mode is a clear error, not a silent no-op.
+        for (m, want) in [("+x", 0o755), ("u=rwX,go=rX", 0o755), ("go=,u-x", 0o600)] {
+            apply_chmod(&f, Some(m)).unwrap();
+            let is = std::fs::metadata(&f).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(is, want, "mode {m}");
+        }
+        for m in ["", "+q", "x+r", "u=rwx,", "+644", "77777", "-"] {
+            assert_eq!(apply_chmod(&f, Some(m)).is_ok(), m == "-", "mode {m}");
+        }
+        // Neither digits nor what `chmod` takes: a clear error, not a silent no-op.
         assert!(apply_chmod(&f, Some("rwx")).is_err());
         assert!(apply_chmod(&f, Some("999")).is_err()); // 9 isn't an octal digit
         let _ = std::fs::remove_dir_all(&dir);

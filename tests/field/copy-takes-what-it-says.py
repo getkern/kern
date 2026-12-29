@@ -47,6 +47,8 @@ CASES |= {
     "from-a-stage": ("dist", MADE + "FROM made\nCOPY app /o/ctx\nCOPY --from=made /w/dist /o/dist\n", None, ["/o/dist/f"], []),
     "mount-from": ("dist\nx", MADE + FROM + "COPY app /o/ctx\nRUN --mount=type=bind,from=made,source=/w,target=/m cp -r /m/dist /m/x /o/\n", None, ["/o/dist/f", "/o/x"], []),
     "mount-context": ("", MADE + FROM + "COPY --from=made /w/app /o/app\nRUN --mount=type=bind,source=src,target=/m cp /m/a.go /o/\n", None, ["/o/a.go"], []),
+    "chmod-there": ("", FROM + "RUN mkdir -m 711 /o /o/a && mkdir -m 1777 /o/t\nCOPY --chmod=640 conf /o/a\nCOPY --chmod=a+w conf /o/t/\nCOPY --chmod=600 src /o\nCOPY --chmod=640 --chown=5:6 conf /o/own/er/\nCOPY --chmod=a+w --chown=5:6 conf /o/own2/er\nCOPY --chmod=u=rw,go= <<E /o/e\nE\n", None, ["/o/a/a.txt", "/o/t/b.md"], []),
+    "chmod-bad": ("", FROM + "COPY --chmod=u+q app /o/\n", "u+q", [], []),
     "mount-ignored": (".env\ndist\n**/*.log\nsrc/secret", FROM + "RUN --mount=type=bind,target=/m cp -r /m/. /o\nRUN --mount=type=bind,source=src,target=/m,rw touch /m/new && cp -r /m /o/two\n"
                       "RUN --mount=target=/m ls /m >/o/l; ls -ld /m/src/deep | cut -c1-10 >>/o/l\n", None, ["/o/src/a.go", "/o/two/new"], ["/o/.env", "/o/dist/local", "/o/src/a.log", "/o/two/secret/key"]),
     "mount-ignored-not": ("src\n!src/deep/er", FROM + "RUN --mount=type=bind,target=/m cp -r /m/. /o\n", None, ["/o/src/deep/er/c.go"], ["/o/src/a.go"]),
@@ -103,6 +105,8 @@ CASES |= {
     "nothing-stage": ("", MADE + FROM + "COPY --from=made /w/gone /o/\n", "gone", [], []),
     "nothing-add": ("", FROM + "ADD gone.tar /o/\n", "gone", [], []),
 }
+for i, m in enumerate(("+x", "+w", "u=rwX,go=rX", "a+X", "g-w,o=", "u+s", "go=u", "+t", "u=rw,g+w-r", "o=g", "4755", "ug+rw=x", "u+", "775", "0640", "1777")):
+    CASES[f"chmod-{i}"] = ("", OWNED + FROM + f"COPY --chmod={m} app conf/a.txt /o/\nCOPY --chmod={m} src /o/d\nCOPY --from=o --chmod={m} /h/s /h/in /o/h/\n", None, ["/o/app", "/o/d/deep/x"], [])
 # Where docker does another thing, and why kern does not follow. Printed, not hidden.
 UNLIKE = {n: "docker makes the image without the files; kern stops, and names the pattern" for n in ("nothing-glob", "nothing-ignored-glob", "nothing-stage-glob")}
 LOOK = "cd /o && find . | sort | while read -r f; do if [ -L \"$f\" ]; then echo \"/o${f#.} link $(readlink \"$f\") $(stat -c %u:%g \"$f\")\"; elif [ -d \"$f\" ]; then " \
