@@ -9655,3 +9655,42 @@ fn a_key_systemd_does_not_have_is_named() {
     ]));
     assert!(why.is_err_and(|e| e.to_string().contains("env=KERN_NO_SUCH_KEY")));
 }
+
+/// `kern build --no-cache` replaces a layer that another build may be mounting: its path is there at
+/// every instant, the new content ends up in it, and every old layer is kept aside.
+#[test]
+fn a_replaced_layer_is_never_missing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let lc = std::env::temp_dir().join(format!("kern-replace-layer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&lc);
+    let dest = lc.join("0123456789abcdef0123456789abcdef");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("n"), "0").unwrap();
+    let done = AtomicBool::new(false);
+    let missing = std::thread::scope(|s| {
+        let reader = s.spawn(|| {
+            let mut missing = 0u32;
+            // Relaxed: the flag only ends the loop, it publishes no other data.
+            while !done.load(Ordering::Relaxed) {
+                missing += u32::from(std::fs::symlink_metadata(&dest).is_err());
+            }
+            missing
+        });
+        let replaced: Result<(), String> = (1..=2000).try_for_each(|i| {
+            let content = lc.join("staging");
+            std::fs::create_dir(&content).map_err(|e| e.to_string())?;
+            std::fs::write(content.join("n"), i.to_string()).map_err(|e| e.to_string())?;
+            crate::commands::imagecache::replace_layer(&content, &dest, &lc)
+                .map_err(|e| e.to_string())
+        });
+        done.store(true, Ordering::Relaxed);
+        replaced.unwrap();
+        reader.join().unwrap()
+    });
+    let last = std::fs::read_to_string(dest.join("n")).unwrap();
+    let kept = std::fs::read_dir(&lc).unwrap().count();
+    std::fs::remove_dir_all(&lc).unwrap();
+    assert_eq!(missing, 0, "the layer was missing {missing} times");
+    assert_eq!(last, "2000");
+    assert_eq!(kept, 2001, "one layer in place and 2000 kept aside");
+}

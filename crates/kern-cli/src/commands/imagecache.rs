@@ -2650,9 +2650,7 @@ pub(crate) fn commit_layer(
     // image got yesterday's. The old directory is renamed to an unreferenced random key, which a box
     // already using it keeps (the mount holds it) and `kern gc` reclaims.
     if dest.exists() && crate::commands::buildmounts::no_cache() {
-        if let Some(aside) = random_layer_key() {
-            let _ = std::fs::rename(&dest, lc.join(aside));
-        }
+        replace_layer(content, &dest, lc)?;
     }
     if !dest.exists() {
         // Ignore a rename race (another build committed the identical key first) - content is equal.
@@ -2665,6 +2663,65 @@ pub(crate) fn commit_layer(
         let _ = std::fs::write(lc.join(format!("{key}.ok")), b"");
     }
     Ok(())
+}
+
+/// Put `content` where the layer `dest` is, and keep the old layer under an unreferenced key.
+///
+/// IN ONE STEP: another build whose chain names `dest`, the same Dockerfile built twice at the same
+/// time, may mount it at any instant. With the old layer moved away first there was a moment without
+/// one, and that build died with `--overlay-lower source ...: No such file or directory`.
+pub(crate) fn replace_layer(
+    content: &std::path::Path,
+    dest: &std::path::Path,
+    lc: &std::path::Path,
+) -> Result<(), Error> {
+    let failed =
+        |e: std::io::Error| Error::Oci(format!("cannot replace the layer {}: {e}", dest.display()));
+    let Some(aside) = random_layer_key().map(|k| lc.join(k)) else {
+        return Err(failed(std::io::Error::other("cannot read /dev/urandom")));
+    };
+    match exchange_dirs(content, dest) {
+        // `content` is now the old layer. Its caller deletes that path, and a box may still be
+        // reading from it, so if it cannot be put aside everything goes back as it was.
+        Ok(()) => std::fs::rename(content, &aside).map_err(|e| {
+            let _ = exchange_dirs(content, dest);
+            failed(e)
+        }),
+        // Removed in the meantime: the caller puts `content` in the empty place.
+        Err(_) if !dest.exists() => Ok(()),
+        // A filesystem without the exchange: two renames, and the old layer back if the second fails.
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => {
+            std::fs::rename(dest, &aside).map_err(failed)?;
+            std::fs::rename(content, dest).map_err(|e| {
+                let _ = std::fs::rename(&aside, dest);
+                failed(e)
+            })
+        }
+        Err(e) => Err(failed(e)),
+    }
+}
+
+/// Exchange two paths of one filesystem in a single step, so neither is ever missing.
+fn exchange_dirs(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let a = std::ffi::CString::new(a.as_os_str().as_bytes())?;
+    let b = std::ffi::CString::new(b.as_os_str().as_bytes())?;
+    // SAFETY: both are NUL-terminated strings that outlive the call, which only reads them.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 /// A fresh 32-hex name in the layer store's own shape, from the kernel's random source.
