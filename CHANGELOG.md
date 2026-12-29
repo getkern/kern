@@ -73,6 +73,8 @@ boxes are kept.
   were shown. On some terminals the last character of a full line was missing.
 - **`kern history`**: WHEN is the start of a running container and the end of one that exited, not
   the age of its last log line.
+- **`kern wait`** of an unknown name: it no longer says that kern keeps no stopped containers, and
+  says how long an exit code is kept.
 - **Several boxes started together**: rarely, `kern run -d` failed with "the network prepared for this box went away",
   or the box ran without its network.
 - **Windows: an update that could not finish erased the images, containers and volumes.** One download that failed was

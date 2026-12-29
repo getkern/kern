@@ -196,10 +196,11 @@ fn lifecycle_verbs_reject_bad_input() {
         ],
         "pids-limit",
     );
-    // "no such running box" resolution errors (kern keeps no stopped boxes).
+    // "no such running box" resolution errors.
     let ghost = "kern-smoke-no-such-box-zzz";
     fails(&["rename", ghost, "newname"]);
-    fails(&["wait", ghost]);
+    // It used to say "kern keeps no stopped boxes", which `ps -a` contradicts.
+    fails_naming(&["wait", ghost], "running or ended");
     fails(&["diff", ghost]);
     fails(&["update", ghost, "--memory", "64m"]);
 }

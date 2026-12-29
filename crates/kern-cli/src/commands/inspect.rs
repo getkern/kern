@@ -2583,7 +2583,8 @@ fn wait_for(names: &[String], removed_too: bool) -> Result<(), Error> {
                 continue;
             }
             return Err(Error::NotRunning(format!(
-                "no running box named '{name}' and no exit record for one (kern keeps no stopped boxes; the record is dropped by `prune`/`gc`, and an hour after the box exited)"
+                "no container named '{name}', running or ended. The exit code of one that ended is kept \
+                 for an hour, or until `kern prune` or `kern gc`"
             )));
         };
         // Block on the EXACT (name,pid) pair leaving the registry, so a reused pid or name can't make
