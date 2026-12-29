@@ -42,6 +42,9 @@ Three things to know:
 
 ### Fixed
 
+- **A running container keeps its files when its image is replaced** by `kern build`, `load`, `tag` or `commit`: the old files
+  were deleted under it. It also starts again after a stop when its image has a private folder of another user.
+- **`kern load` of an image already there** failed when it had a private folder of another user, and left no image.
 - **`kern save` and `kern push` write a file with several names once**, and a link with its owner. A 4 MB busybox was saved
   as 414 MB, one file for each of its 400 commands, and links made with `chown -h` or `COPY --chown` went out as root's.
 - **`ADD` opens an archive.** `ADD app.tar.gz /app/` copied the closed file, and the build did not say so. It now unpacks a

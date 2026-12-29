@@ -883,13 +883,18 @@ pub(crate) fn sweep_retired_images(cache: &std::path::Path, used: &InUse) -> usi
 }
 
 /// What a process that was killed, or a replaced image, left in the cache: `(entry, pid)` of
-/// `<entry>.old-<pid>[.<n>]`, `<entry>.pull-<pid>`, a build's `.build-<pid>` and `<file>.new-<pid>` ([`write_whole`]).
+/// `<entry>.old-<pid>[.<n>]`, `<entry>.pull-<pid>`, `<file>.new-<pid>` ([`write_whole`]).
 fn leftover(name: &str) -> Option<(&str, i32)> {
     let (entry, pid) = name
         .rsplit_once(".old-")
         .or_else(|| name.rsplit_once(".pull-"))
         .or_else(|| name.rsplit_once(".new-"))
-        .or_else(|| name.strip_prefix(".build-").map(|pid| ("", pid)))?;
+        .or_else(|| {
+            [".build-", ".load-", ".push-squash-"]
+                .iter()
+                .find_map(|made| name.strip_prefix(made))
+                .map(|pid| ("", pid))
+        })?;
     let pid = pid.split('.').next()?.parse().ok()?;
     (pid > 0).then_some((entry, pid))
 }
@@ -2863,48 +2868,24 @@ pub(crate) fn replace_layer(
     let Some(aside) = random_layer_key().map(|k| lc.join(k)) else {
         return Err(failed(std::io::Error::other("cannot read /dev/urandom")));
     };
-    match exchange_dirs(content, dest) {
+    if exchange(content, dest)? {
         // `content` is now the old layer. Its caller deletes that path, and a box may still be
         // reading from it, so if it cannot be put aside everything goes back as it was.
-        Ok(()) => std::fs::rename(content, &aside).map_err(|e| {
-            let _ = exchange_dirs(content, dest);
+        return std::fs::rename(content, &aside).map_err(|e| {
+            let _ = exchange(content, dest);
             failed(e)
-        }),
-        // Removed in the meantime: the caller puts `content` in the empty place.
-        Err(_) if !dest.exists() => Ok(()),
-        // A filesystem without the exchange: two renames, and the old layer back if the second fails.
-        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => {
-            std::fs::rename(dest, &aside).map_err(failed)?;
-            std::fs::rename(content, dest).map_err(|e| {
-                let _ = std::fs::rename(&aside, dest);
-                failed(e)
-            })
-        }
-        Err(e) => Err(failed(e)),
+        });
     }
-}
-
-/// Exchange two paths of one filesystem in a single step, so neither is ever missing.
-fn exchange_dirs(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let a = std::ffi::CString::new(a.as_os_str().as_bytes())?;
-    let b = std::ffi::CString::new(b.as_os_str().as_bytes())?;
-    // SAFETY: both are NUL-terminated strings that outlive the call, which only reads them.
-    let rc = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            a.as_ptr(),
-            libc::AT_FDCWD,
-            b.as_ptr(),
-            libc::RENAME_EXCHANGE,
-        )
-    };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
+    // Removed in the meantime: the caller puts `content` in the empty place.
+    if !dest.exists() {
+        return Ok(());
     }
+    // A filesystem without the exchange: two renames, and the old layer back if the second fails.
+    std::fs::rename(dest, &aside).map_err(failed)?;
+    std::fs::rename(content, dest).map_err(|e| {
+        let _ = std::fs::rename(&aside, dest);
+        failed(e)
+    })
 }
 
 /// A fresh 32-hex name in the layer store's own shape, from the kernel's random source.
@@ -3217,7 +3198,7 @@ fn link_entry(
     let diff = cache.join(format!("{src}.diff"));
     let layers = cache.join(format!("{src}.layers"));
     if flat.is_dir() {
-        link_tree(&flat, &cache.join(dst))?;
+        link_tree_mapped(&flat, &cache.join(dst))?;
     } else if layers.exists() {
         let body = std::fs::read_to_string(&layers)
             .map_err(|e| Error::Oci(format!("pin: read layers: {e}")))?;
@@ -3226,7 +3207,7 @@ fn link_entry(
             .map_err(|e| Error::Oci(format!("pin .layers: {e}")))?;
         cp(".base")?;
     } else if diff.is_dir() {
-        link_tree(&diff, &cache.join(format!("{dst}.diff")))?;
+        link_tree_mapped(&diff, &cache.join(format!("{dst}.diff")))?;
         let base = std::fs::read_to_string(cache.join(format!("{src}.base"))).unwrap_or_default();
         let rebased = rebase_on_pin(cache, &base, depth)?;
         std::fs::write(cache.join(format!("{dst}.base")), rebased)
@@ -3274,14 +3255,40 @@ fn rebase_on_pin(cache: &std::path::Path, body: &str, depth: u32) -> Result<Stri
     })
 }
 
+/// [`link_tree`], and again as root of an id-mapped namespace if this user could not finish: a folder of
+/// another user of the image (`chown -R 5 /data && chmod 700 /data`, a database's data folder) can be
+/// neither read nor made by the caller. MEASURED: such an image had no pin, and a stopped container of
+/// it could not start again once its tag named another image.
+fn link_tree_mapped(src: &std::path::Path, dst: &std::path::Path) -> Result<(), Error> {
+    let first = link_tree(src, dst);
+    if first.is_ok() {
+        return first;
+    }
+    let _ = force_remove_dir_all(dst);
+    let (from, to) = (src.to_path_buf(), dst.to_path_buf());
+    match kern_isolation::with_id_mapped_userns(move |_| i32::from(link_tree(&from, &to).is_err()))
+    {
+        Ok(0) => Ok(()),
+        _ => first,
+    }
+}
+
 /// `src` recreated at `dst` with every file a hard link to the original (no data copied), every
 /// symlink re-made, every directory made with its mode once its entries are in (an image directory
-/// may have no owner write bit, `dr-xr-xr-x` is ordinary). Not through a symlink: the walk reads
-/// links as links.
+/// may have no owner write bit, `dr-xr-xr-x` is ordinary). Directories and symlinks keep their owner; one
+/// this user cannot give is an error. Not through a symlink: the walk reads links as links.
 fn link_tree(src: &std::path::Path, dst: &std::path::Path) -> Result<(), Error> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let err = |what: &str, p: &std::path::Path, e: std::io::Error| {
         Error::Oci(format!("pin: {what} {}: {e}", p.display()))
+    };
+    let same_owner = |was: &std::fs::Metadata, p: &std::path::Path| {
+        let is = std::fs::symlink_metadata(p).map_err(|e| err("stat", p, e))?;
+        if (is.uid(), is.gid()) == (was.uid(), was.gid()) {
+            return Ok(());
+        }
+        std::os::unix::fs::lchown(p, Some(was.uid()), Some(was.gid()))
+            .map_err(|e| err("chown", p, e))
     };
     let meta = std::fs::symlink_metadata(src).map_err(|e| err("stat", src, e))?;
     std::fs::create_dir(dst).map_err(|e| err("mkdir", dst, e))?;
@@ -3297,10 +3304,14 @@ fn link_tree(src: &std::path::Path, dst: &std::path::Path) -> Result<(), Error> 
         } else if ft.is_symlink() {
             let target = std::fs::read_link(&from).map_err(|e| err("readlink", &from, e))?;
             std::os::unix::fs::symlink(target, &to).map_err(|e| err("symlink", &to, e))?;
+            let was = std::fs::symlink_metadata(&from).map_err(|e| err("stat", &from, e))?;
+            same_owner(&was, &to)?;
         } else {
             std::fs::hard_link(&from, &to).map_err(|e| err("link", &from, e))?;
         }
     }
+    // Before the mode, whose setgid bit a change of owner may clear.
+    same_owner(&meta, dst)?;
     std::fs::set_permissions(
         dst,
         std::fs::Permissions::from_mode(meta.permissions().mode()),

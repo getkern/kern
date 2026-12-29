@@ -1231,14 +1231,16 @@ fn save_once(images: &[String], out: Option<&str>, ids: &kern_oci::ExportIds) ->
 /// the one left alone, because removing a lock file someone holds would let a second writer in.
 fn clear_for_replace(cache: &std::path::Path, stem: &str) {
     let _ = std::fs::remove_file(cache.join(format!("{stem}.ok")));
-    for suffix in ["", ".diff"].into_iter().chain(
-        super::imagecache::CACHE_SIDECARS
-            .into_iter()
-            .filter(|s| *s != ".lock" && *s != ".ok"),
-    ) {
-        let p = cache.join(format!("{stem}{suffix}"));
-        let _ = std::fs::remove_dir_all(&p);
-        let _ = std::fs::remove_file(&p);
+    // NOT DELETED HERE: a running container may have them as its root, and a folder of another user in
+    // them stopped a plain removal half way. MEASURED: the container went from 410 files to 3, and a second
+    // `kern load` of the same archive failed and left no image.
+    for suffix in ["", ".diff"] {
+        super::imagecache::set_aside(&cache.join(format!("{stem}{suffix}")));
+    }
+    for suffix in super::imagecache::CACHE_SIDECARS {
+        if !matches!(suffix, ".lock" | ".ok") {
+            let _ = std::fs::remove_file(cache.join(format!("{stem}{suffix}")));
+        }
     }
 }
 
@@ -1284,7 +1286,7 @@ pub fn load(input: Option<&str>) -> Result<(), Error> {
     let cache = cache_dir();
     own_only_dir(&cache).map_err(|e| Error::Oci(format!("cache dir: {e}")))?;
     let work = cache.join(format!(".load-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = super::imagecache::force_remove_dir_all(&work);
     let loaded = kern_oci::load(input.map(std::path::Path::new), &work).map_err(|e| match input {
         Some(f) => Error::Oci(format!("load {f}: {e}")),
         None => Error::Oci(format!("load from standard input: {e}")),
@@ -1292,7 +1294,7 @@ pub fn load(input: Option<&str>) -> Result<(), Error> {
     let loaded = match loaded {
         Ok(l) => l,
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&work);
+            let _ = super::imagecache::force_remove_dir_all(&work);
             return Err(e);
         }
     };
@@ -1300,7 +1302,7 @@ pub fn load(input: Option<&str>) -> Result<(), Error> {
     // archive's, and one of them would replace a kept box's image.
     for t in loaded.iter().flat_map(|img| img.repo_tags.iter()) {
         if let Err(e) = super::imagecache::refuse_pin_name(t, "load") {
-            let _ = std::fs::remove_dir_all(&work);
+            let _ = super::imagecache::force_remove_dir_all(&work);
             return Err(e);
         }
     }
@@ -1339,7 +1341,7 @@ pub fn load(input: Option<&str>) -> Result<(), Error> {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = super::imagecache::force_remove_dir_all(&work);
     Ok(())
 }
 
