@@ -6,6 +6,39 @@ Commands, flags and `--json` fields change incompatibly only in a minor release 
 earlier. New fields can appear at any time. The same care for [kern sandbox](docs/SANDBOX.md#the-result-says-who-stopped-the-run)
 results and [Compose](docs/DOCKER-COMPAT.md#what-is-frozen) keys.
 
+## kern v0.64.0 - 2026-12-29
+
+[Release and downloads](https://github.com/getkern/kern/releases/tag/v0.64.0)
+
+Idle memory given back, a stop that always ends the program, and NVIDIA's new device files. Your volumes, images and
+boxes are kept.
+
+### Better
+
+- **kern gives its idle memory back.** The two networks kept ready for the next container, about 30 MB together, end
+  after ten minutes without a new one. The next container with a network makes them again.
+- **`--device nvidia.com/gpu=...` works with the files `nvidia-ctk` 1.19 and later writes.** kern refused them. If your
+  user cannot open one of the card's nodes, kern names it before the box starts.
+- **`kern top` is easier to read**: each alert is one line, with the command that solves it. `--json` is unchanged.
+- `kern top`, `kern doctor` and `kern info` also list a graphics card reserved for virtual machines.
+- `kern doctor` says when the build history is past 1,000 records, and the command that limits it.
+- `bench.sh` shows its progress, has a `--quick` mode of about a minute, and ends with kern and Docker side by side.
+
+### Fixed
+
+- **`kern stop` ends the program in two cases where it kept running**: a `--restart` box started as root, and a program
+  with an AppArmor profile on the computer, such as MySQL on Ubuntu 24.04. `--timeout` and Ctrl-C had the same problem
+  with those profiles. A box that does not end stays in `kern ps`, and kern says so.
+- **Two kerns of the same user with different runtime directories** no longer end each other's boxes.
+- When a `--restart` box does not come up, kern removes what it left, or names it with the command that ends it.
+- Mac: a date set on a file right after it is written stays.
+- Mac: updating with the Lima VM stopped no longer asks to start it. After `brew upgrade`, `kern --version` says that
+  images and volumes are kept.
+
+### Security
+
+No security fixes in this release.
+
 ## kern sandbox 0.5.3 - 2026-12-28
 
 [PyPI](https://pypi.org/project/kern-sandbox/0.5.3/) · [npm](https://www.npmjs.com/package/kern-sandbox/v/0.5.3)
