@@ -3001,7 +3001,8 @@ pub fn end_left_behind(inst: &Instance) -> bool {
         return known && inst.live_pid1().is_none();
     };
     // ONE WITH NO CGROUP OF ITS OWN is ended by its first process, with which its PID namespace goes.
-    let _ = pin.send_signal(libc::SIGKILL);
+    // SAFETY: a pidfd this frame holds, and the number of the process it pins.
+    unsafe { kern_isolation::signal::deliver(pin.raw(), inst.pid1_recorded, libc::SIGKILL) };
     pin.wait_exit(i32::try_from(CGROUP_EMPTY_WAIT.as_millis()).unwrap_or(i32::MAX))
 }
 

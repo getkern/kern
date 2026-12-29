@@ -91,13 +91,9 @@ mod seccomp;
 /// GENERATED per-arch allowlist syscall numbers (see `scripts/gen-seccomp-allowlist.py`), consumed
 /// by `seccomp::build_allowlist_filter` under the opt-in `KERN_SECCOMP=allowlist`.
 mod seccomp_allow;
+pub mod signal;
 mod ssh;
 pub use cgroup::apply_limits as apply_cgroup_limits;
-/// Resolve a box's exact direct-path cgroup dir from `/proc/<pid1>/cgroup` - the immediate, targeted
-/// counterpart to [`gc_orphan_box_cgroups`]: `kern stop`/`compose down` capture the dir while the box is
-/// alive and `rmdir` it after the SIGKILL, so the empty dir is gone at once instead of waiting for `gc`
-/// or the next box start. See [`cgroup::box_cgroup_dir`].
-pub use cgroup::box_cgroup_dir;
 /// The pids refusals the box's own cgroup counted, and its cap. See [`cgroup::box_pids_denied`].
 pub use cgroup::box_pids_denied;
 /// Did the box this process supervised die to its own memory cap? See [`cgroup::box_was_oom_killed`].
@@ -121,6 +117,11 @@ pub use cgroup::timed;
 pub use cgroup::Leaf as CgroupLeaf;
 pub use cgroup::DEFAULT_COMPOSE_PIDS_MAX;
 pub use cgroup::DEFAULT_MEMORY_MAX;
+/// Resolve a box's exact direct-path cgroup dir from `/proc/<pid1>/cgroup` - the immediate, targeted
+/// counterpart to [`gc_orphan_box_cgroups`]: `kern stop`/`compose down` capture the dir while the box is
+/// alive and `rmdir` it after the SIGKILL, so the empty dir is gone at once instead of waiting for `gc`
+/// or the next box start. See [`cgroup::box_cgroup_dir`].
+pub use cgroup::{box_cgroup_dir, kill_cgroup};
 pub use cgroup::{box_tree_pids, remove_box_tree};
 /// A `memory.high` above a box that the kernel applies before the box's own ceiling can OOM-kill it,
 /// for the surfaces that report it (`kern doctor`, `kern inspect`). See [`cgroup::OuterMemoryHigh`].

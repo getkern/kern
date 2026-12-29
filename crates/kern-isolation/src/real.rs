@@ -11354,8 +11354,8 @@ fn managed_stop_grace() -> u32 {
 extern "C" fn kill_box_now(_sig: libc::c_int) {
     let pid = BOX_PID.load(std::sync::atomic::Ordering::SeqCst);
     if pid > 0 {
-        // SAFETY: `kill` is async-signal-safe and takes plain integers.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+        // SAFETY: async-signal-safe, and takes plain integers.
+        unsafe { crate::signal::deliver(-1, pid, libc::SIGKILL) };
     }
 }
 
@@ -11382,7 +11382,8 @@ extern "C" fn forward_to_box(sig: libc::c_int) {
     }
     let pid = BOX_PID.load(std::sync::atomic::Ordering::SeqCst);
     if pid > 0 {
-        unsafe { libc::kill(pid, sig) };
+        // SAFETY: async-signal-safe, and takes plain integers.
+        unsafe { crate::signal::deliver(-1, pid, sig) };
         let after = BOX_KILL_AFTER.load(std::sync::atomic::Ordering::SeqCst);
         if after > 0 {
             // SAFETY: `alarm` is async-signal-safe and takes a plain integer.
@@ -12226,7 +12227,7 @@ pub fn exec_in_box(
                     // reap the grandchild. `kill(-pid)` is the load-bearing one; the direct `kill(pid)`
                     // covers the (skipped-setsid) edge.
                     unsafe { libc::kill(-pid, libc::SIGKILL) };
-                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                    unsafe { crate::signal::deliver(-1, pid, libc::SIGKILL) };
                     reap_retry_eintr(pid, &mut status); // reap the killed probe (EINTR-robust, no zombie)
                     return Ok(124);
                 }

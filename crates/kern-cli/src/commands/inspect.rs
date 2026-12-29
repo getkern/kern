@@ -3371,6 +3371,7 @@ pub fn signal_boxes(names: &[String], all: bool, signal: i32) -> Result<(), Erro
     if all && targets.is_empty() {
         return Err(Error::NotRunning("no running boxes to signal".to_string()));
     }
+    let mut refused: Vec<String> = Vec::new();
     for b in &targets {
         // Through `live_pid1`, as `stop` signals: the recorded number names the init only while it
         // is still the one registered, never a pid that has since been reused.
@@ -3378,12 +3379,24 @@ pub fn signal_boxes(names: &[String], all: bool, signal: i32) -> Result<(), Erro
             Some(pid1) => {
                 let pin = crate::pidfd::PidFd::open(pid1);
                 // SAFETY: a pidfd (or -1) and the init's pid, as `stop` passes them.
-                unsafe { signal_box(crate::pidfd::PidFd::raw_of(&pin), pid1, signal) };
-                println!("{}", b.name);
+                if unsafe { signal_box(crate::pidfd::PidFd::raw_of(&pin), pid1, signal) } {
+                    println!("{}", b.name);
+                } else if b.live_pid1().is_some() {
+                    refused.push(format!(
+                        "this computer refused signal {signal} to '{}'",
+                        b.name
+                    ));
+                } else {
+                    missing.push(format!("'{}' (its init has already exited)", b.name));
+                }
             }
             None => missing.push(format!("'{}' (its init has already exited)", b.name)),
         }
     }
+    if missing.is_empty() && !refused.is_empty() {
+        return Err(Error::Sandbox(refused.join("; ")));
+    }
+    missing.extend(refused.iter().map(|e| format!("({e})")));
     if missing.is_empty() {
         Ok(())
     } else {
@@ -3781,16 +3794,25 @@ fn stop_boxes_with_grace(
                 deaf,
             )
         };
-        if outcome.confirmed() {
-            match deaf {
-                crate::commands::DeafInit::Kill => finished.push((b.pid, b.starttime)),
-                // The workload is gone and the supervisor was never signalled: end it now, before
-                // its restart policy (whose first backoff is a second) can start the next run. The
-                // teardown below is the one a SIGKILLed supervisor already gets.
-                crate::commands::DeafInit::WaitGrace => {
-                    if b.pid > 1 && registry::is_alive(b.pid, b.starttime) {
-                        unsafe { libc::kill(-b.pid, libc::SIGKILL) };
-                    }
+        // NOT SEEN TO END, SO NOT WRITTEN DOWN AS ENDED: its record stays, and with it the way to stop
+        // it later. MEASURED: with the record gone, the `kern start` after this ran a second MySQL on
+        // the files the first was still writing.
+        if !outcome.confirmed() {
+            failures.push(format!(
+                "sent SIGKILL to '{}' (pid {}) but it did not exit in time; it is still running: \
+                 `kern stop {}` tries again",
+                b.name, b.pid, b.name
+            ));
+            continue;
+        }
+        match deaf {
+            crate::commands::DeafInit::Kill => finished.push((b.pid, b.starttime)),
+            // The workload is gone and the supervisor was never signalled: end it now, before
+            // its restart policy (whose first backoff is a second) can start the next run. The
+            // teardown below is the one a SIGKILLed supervisor already gets.
+            crate::commands::DeafInit::WaitGrace => {
+                if b.pid > 1 && registry::is_alive(b.pid, b.starttime) {
+                    unsafe { libc::kill(-b.pid, libc::SIGKILL) };
                 }
             }
         }
@@ -3820,34 +3842,25 @@ fn stop_boxes_with_grace(
         crate::attach::forget(&b.name, b.pid);
         registry::clear_box_dirs(&b.name);
         cleanup_box_scratch(&b.rootfs);
-        if outcome.confirmed() {
-            // Eagerly rmdir the box's now-empty cgroup dir (captured above) - the SIGKILL skipped the
-            // supervisor's RAII guard, so it would otherwise linger until `gc`/the next box start. rmdir is
-            // empty-only, so a (vanishingly unlikely) reused-pid live box is safe. Covers `compose down`
-            // too - it tears the stack down via this same `stop`.
-            //
-            // EXCEPT a `.scope`: on the systemd-scope path the box's cgroup IS a transient unit, and
-            // that dir belongs to systemd's bookkeeping, not to ours. `--collect` removes the unit
-            // (and its cgroup) when its last process exits, so racing it here would win nothing and
-            // could leave the manager tearing down a cgroup that is already gone.
-            if let Some(cg) = &box_cgroup {
-                let is_unit = cg
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.ends_with(".scope"));
-                if !is_unit {
-                    kern_isolation::remove_box_tree(cg);
-                }
+        // Eagerly rmdir the box's now-empty cgroup dir (captured above) - the SIGKILL skipped the
+        // supervisor's RAII guard, so it would otherwise linger until `gc`/the next box start. rmdir is
+        // empty-only, so a (vanishingly unlikely) reused-pid live box is safe. Covers `compose down`
+        // too - it tears the stack down via this same `stop`.
+        //
+        // EXCEPT a `.scope`: on the systemd-scope path the box's cgroup IS a transient unit, and
+        // that dir belongs to systemd's bookkeeping, not to ours. `--collect` removes the unit
+        // (and its cgroup) when its last process exits, so racing it here would win nothing and
+        // could leave the manager tearing down a cgroup that is already gone.
+        if let Some(cg) = &box_cgroup {
+            let is_unit = cg
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".scope"));
+            if !is_unit {
+                kern_isolation::remove_box_tree(cg);
             }
-            narrate_stop(&format!("stopped '{}' (pid {})", b.name, b.pid));
-        } else {
-            // Don't report success while alive: the SIGKILL went out but the box wasn't confirmed
-            // gone within the grace window. Surface it honestly instead of printing `stopped`.
-            failures.push(format!(
-                "sent SIGKILL to '{}' (pid {}) but it did not exit in time",
-                b.name, b.pid
-            ));
         }
+        narrate_stop(&format!("stopped '{}' (pid {})", b.name, b.pid));
     }
     // The supervisor of a workload that exited on its signal is still tearing down, and writes the
     // box's exit record as its last act: wait for it, so nothing the caller does next races that
@@ -4006,7 +4019,7 @@ fn stop_unrecorded(name: &str, grace_s: u64) -> Result<Option<String>, Error> {
     let signal = |pid: i32, start: u64, sig: libc::c_int| {
         if alive(pid, start) {
             // SAFETY: a positive pid whose start time was just re-read, never 0 or -1.
-            unsafe { libc::kill(pid, sig) };
+            unsafe { signal_box(-1, pid, sig) };
         }
     };
     signal(target, target_start, libc::SIGTERM);

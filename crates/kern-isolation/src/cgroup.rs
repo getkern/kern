@@ -2765,8 +2765,9 @@ pub(crate) fn has_foreign_members(dir: &std::path::Path) -> bool {
 /// forked AND any process not in the box's PID namespace (a forwarder, an egress helper) - and has no
 /// pid-reuse race. Best-effort: on a pre-5.14 kernel the file is absent, `fs::write` fails, and this
 /// returns false so the caller falls back to its `rmdir` (which is inert on a still-populated cgroup).
-/// Returns whether the kill file was written. Used only to reap a box whose supervisor is already dead.
-fn kill_cgroup(dir: &std::path::Path) -> bool {
+/// Returns whether the kill file was written. For a box whose supervisor is already dead, and for one
+/// whose init a signal did not end: no policy of the computer is asked here (see [`crate::signal`]).
+pub fn kill_cgroup(dir: &std::path::Path) -> bool {
     fs::write(dir.join("cgroup.kill"), "1").is_ok()
 }
 
