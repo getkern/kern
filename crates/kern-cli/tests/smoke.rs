@@ -2730,8 +2730,8 @@ fn build_check_reports_without_building_and_its_status_is_the_answer() {
     );
     assert!(text.contains("type=volume"), "and name it: {text}");
 
-    // A COPY THAT ESCAPES THE CONTEXT IS NOT "BUILDS HERE", and the first version of this verb said
-    // it was. The gate's whole value is that a green means green: a file whose first COPY the build
+    // `..` STOPS AT THE CONTEXT, as docker reads it: this is the context's `etc/passwd`, which is not there and is never the
+    // host's. That is not "BUILDS HERE", and the first version of this verb said it was. The gate's whole value is that a green means green: a file whose first COPY the build
     // then refuses is the one answer a check must never give.
     write(
         "Dockerfile.escape",
@@ -2741,11 +2741,11 @@ fn build_check_reports_without_building_and_its_status_is_the_answer() {
     let text = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(
         !out.status.success(),
-        "a context escape must fail the check"
+        "a file above the context must fail the check"
     );
     assert!(
-        text.contains("escapes the build context"),
-        "and name the rule it broke: {text}"
+        text.contains("COPY etc/passwd: "),
+        "and say what it looked for: {text}"
     );
     // Same for a source that simply is not there, which the build refuses for its own reason.
     write("Dockerfile.missing", "FROM alpine:3.19\nCOPY nope.txt /x\n");

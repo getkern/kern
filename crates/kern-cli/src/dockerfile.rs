@@ -1028,7 +1028,7 @@ pub fn parse(text: &str, build_args: &HashMap<String, String>) -> Result<Vec<Ins
                     return err(&format!("{kw} needs at least a source and a destination"));
                 };
                 out.push(Instr::Copy {
-                    srcs: toks,
+                    srcs: toks.iter().map(|s| from_its_root(s)).collect(),
                     dst,
                     from,
                     chmod,
@@ -1494,7 +1494,7 @@ fn run_mount(flag: &str) -> Result<Option<RunMount>, String> {
     };
     let target = value(&["target", "dst", "destination"]);
     let from = value(&["from"]);
-    let source = value(&["source", "src"]).unwrap_or_else(|| ".".to_string());
+    let source = value(&["source", "src"]).map_or(".".to_string(), |s| from_its_root(&s));
     let ro = flag_on(&["ro", "readonly"]);
     let needs_target = |t: Option<String>| -> Result<String, String> {
         t.filter(|t| !t.is_empty())
@@ -1656,6 +1656,27 @@ fn parse_exec_array(s: &str) -> Option<Vec<String>> {
         return Some(Vec::new());
     }
     Some(out)
+}
+
+/// A source with its `..` taken away as docker does: by name, and never above the root of the context, stage or image it is in,
+/// so `../a.txt` is that root's `a.txt`. Without one it is as written.
+fn from_its_root(source: &str) -> String {
+    if !source.split('/').any(|p| p == "..") {
+        return source.to_string();
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in source.split('/').filter(|p| !p.is_empty()) {
+        match part {
+            ".." => {
+                while parts.pop() == Some(".") {} // the `/./` of --parents names no directory
+            }
+            _ => parts.push(part),
+        }
+    }
+    match parts.is_empty() {
+        true => ".".to_string(),
+        false => parts.join("/"),
+    }
 }
 
 /// Parse an `ENV` operand into `(key, value)` pairs. Supports `ENV K=V [K2=V2 …]` (the modern form,

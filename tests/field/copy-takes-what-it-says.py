@@ -100,6 +100,9 @@ CASES |= {
     "env-line": ("", FROM + "ENV A=1 C=${A}x\nENV A=2 D=${A}y P=/p:$PATH Q=$PATH\nENV E=$D F=${E}z\nRUN mkdir /o && echo \"$A $C $D $E $F $P $Q\" >/o/f\n", None, ["/o/f"], []),
     "json": ("", OWNED + "RUN echo 5 >'/h/a b'\n" + FROM + "ARG V=conf\nCOPY [\"with space.txt\", \"/o/\"]\nCOPY --chmod=600 --chown=5 [ \"with space.txt\",\"app\" , \"/o/new dir/\" ]\n"
              "ADD [\"$V\", \"/o/$V\"]\nCOPY --from=o [\"/h/a b\", \"/o/b c\"]\n", None, ["/o/with space.txt", "/o/new dir/app", "/o/conf/a.txt", "/o/b c"], []),
+    "above": ("dist", OWNED + FROM + "WORKDIR /o/w/two\nCOPY ../app ./\nCOPY ../../src/../conf/*.txt ../\nCOPY dist/../x ../../../../../o/x\nCOPY --from=o ../../h/f /o/in/../f\nCOPY --parents src/deep/../a.go ./src/x/.././deep/er /o/p/\n"
+              "RUN --mount=type=bind,source=../src,target=/m cp /m/a.go /o/\nCOPY .. ../all\n", None, ["/o/w/two/app", "/o/w/a.txt", "/o/x", "/o/f", "/o/a.go"], ["/o/w/all/dist/local"]),
+    "nothing-above": ("", FROM + "COPY ../../etc/passwd /o/\n", "etc/passwd", [], []),
     "nothing-named": ("", FROM + "COPY gone /o/\n", "gone", [], []),
     "nothing-glob": ("", FROM + "COPY gone* /o/\n", "gone", [], []),
     "nothing-ignored": (".env", FROM + "COPY .env /o/\n", ".env", [], []),

@@ -2555,7 +2555,16 @@ fn dst_in_image(
     // single most common shape an application Dockerfile has. `COPY . /app` and `COPY main.py .`
     // both worked, which is why it survived: only a DIRECTORY source with a relative dot
     // destination under a non-root WORKDIR hits it.
-    let dst_abs = collapse_dot_segments(&dst_abs);
+    // A `..` takes back the name before it, and stops at the image's root, as docker reads it.
+    let mut names: Vec<&str> = Vec::new();
+    for name in dst_abs.split('/') {
+        match name {
+            "" | "." => {}
+            ".." => drop(names.pop()),
+            _ => names.push(name),
+        }
+    }
+    let dst_abs = format!("/{}", names.join("/"));
     // `rootfs` IS THE TOP LAYER: the flat build passes the whole image there and an empty `chain`.
     let mut seen: Vec<String> = chain.to_vec();
     seen.push(rootfs.to_string_lossy().into_owned());
