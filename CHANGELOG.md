@@ -65,6 +65,10 @@ fixes. Please update.
 - `COPY --from` keeps the owner and the time of files, folders and links.
 - The build cache sees an added `--chown`, a renamed file or folder, the mode of a folder, a changed base or a changed file of
   `RUN --mount`.
+- `COPY --chmod=644 conf /etc/` closed `/etc`: a folder already in the image keeps its mode. `--chmod` also takes `u=rwX,go=rX`.
+- `COPY ["with space.txt", "/app/"]` works.
+- `..` in a `COPY` stops at the root of the build context, and of the image. It was refused.
+- `ENV A=1 B=${A}x` on one line gives `B` the value `A` had before the line.
 - `COPY <<EOF` replaces variables and keeps the last newline. In quotes, the text stays as it is.
 - An `ARG` is in the environment of the programs a `RUN` starts, and `'$NAME'` in single quotes stays as written.
 - Identical builds with `--no-cache` at the same time could fail with "No such file or directory".
