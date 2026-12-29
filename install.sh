@@ -19,12 +19,11 @@ set -eu
 
 REPO="getkern/kern"
 # COLOURS ONLY ON A TERMINAL, and never with NO_COLOR set: with the output sent to a file or a pipe
-# the codes arrived as literal `[0;32m==>[0m` (seen in a Mac install log, 13/12). KERN_COLOR=1 is how
-# the Mac's run passes its terminal to the install inside the VM, whose output is not a terminal.
+# the codes arrived as literal `[0;32m==>[0m` (seen in a Mac install log, 13/12).
 RED=''; GRN=''; DIM=''; ZZ=''; EZZ=''
 if [ -z "${NO_COLOR:-}" ]; then
-  if [ -t 1 ] || [ "${KERN_COLOR:-}" = 1 ]; then GRN='\033[0;32m'; DIM='\033[2m'; ZZ='\033[0m'; fi
-  if [ -t 2 ] || [ "${KERN_COLOR:-}" = 1 ]; then RED='\033[0;31m'; EZZ='\033[0m'; fi
+  if [ -t 1 ]; then GRN='\033[0;32m'; DIM='\033[2m'; ZZ='\033[0m'; fi
+  if [ -t 2 ]; then RED='\033[0;31m'; EZZ='\033[0m'; fi
 fi
 err() { printf "${RED}error${EZZ}: %s\n" "$1" >&2; exit 1; }
 info() { printf "${GRN}==>${ZZ} %s\n" "$1"; }
@@ -37,57 +36,116 @@ note() { printf "${DIM}    %s${ZZ}\n" "$1"; }
 script_ver=""
 script_sums=""
 # @@KERN-STAMP-END@@
-# LIMA'S OWN LOG GOES TO A FILE, shown only when the start fails. On a terminal it printed every
-# `INFO` line of the boot (gvproxy, forwards, ssh) and, on an update, yellow `WARN` lines: dozens of
-# lines that read like errors on an install that worked (measured on the Mac mini, 30/11).
-# BUT NEVER A SILENT MINUTE: with the log in a file, a new VM printed nothing for 60 s between
-# "creating the Lima VM" and the next line (measured on an M2 Pro, 13/12), the point where a new user
-# thinks it hung. So the log is read while Lima runs: each step it reaches is said in one line, and a
-# step that takes longer says so every 10 s.
-lima_run() {
-  llog="$HOME/.kern/lima-start.log"
-  mkdir -p "$HOME/.kern"
-  "$@" >"$llog" 2>&1 &
-  lpid=$!
-  # A job started with `&` by a script ignores Ctrl-C: without this trap the install stopped and
-  # left limactl running alone.
-  # Lima's host agent detaches from limactl, so the VM itself goes on booting: said, with the way on.
-  trap 'kill "$lpid" 2>/dev/null; printf "\n"; note "stopped. The Lima VM may go on booting in the background: run the install line again to finish, or remove it with: $(command -v limactl) delete --force ${vm:-kern}"; exit 130' INT TERM HUP
-  lima_progress "$lpid" "$llog"
-  lrc=0; wait "$lpid" || lrc=$?
-  trap - INT TERM HUP
-  [ "$lrc" -eq 0 ] && return 0
-  tail -n 20 "$llog" >&2
-  note "Lima's full log: $llog"
-  return 1
+# --- what the Mac's install says: one line while it works, one when kern is ready ---
+# EVERYTHING ELSE GOES TO ~/.kern/install.log: Lima's boot, brew and the install inside the VM are dozens
+# of lines that ask nothing of the reader (measured on the Mac mini). NEVER A SILENT MINUTE though: on
+# a terminal the line counts the seconds, and without one an install past two minutes says so.
+mac_say() { # LINE
+  mline="$1"; mtty=""
+  [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && mtty=1
+  if [ -n "$mtty" ]; then printf '%s' "$mline"; else printf '%s\n' "$mline"; fi
+  # The counter's `sleep` keeps none of our files open: with one, `install.sh | tee` waited for it.
+  (
+    n=0
+    while sleep 1 >/dev/null 2>&1; do
+      kill -0 $$ 2>/dev/null || exit 0
+      n=$((n + 1))
+      if [ -n "$mtty" ]; then printf '\r%s %s s' "$mline" "$n"
+      elif [ "$n" -ge 120 ] && [ $((n % 60)) -eq 0 ]; then printf 'Still working (%s minutes so far)\n' $((n / 60)); fi
+    done
+  ) &
+  tpid=$!
 }
-lima_progress() {
-  ldl=""; lconv=""; lboot=""; lstep=0; lt0="$(date +%s)"; llast="$lt0"
-  while kill -0 "$1" 2>/dev/null; do
-    sleep 0.2 2>/dev/null || sleep 1
-    lsay=""
-    if [ -z "$ldl" ] && grep -q 'Attempting to download the image' "$2" 2>/dev/null; then
-      ldl=1; lsay="downloading the Ubuntu image"
-    elif [ -z "$lconv" ] && grep -q 'Converting .* to a raw disk' "$2" 2>/dev/null; then
-      lconv=1; lsay="preparing the VM's disk"
-    elif [ -z "$lboot" ] && grep -q '\[hostagent\] Starting' "$2" 2>/dev/null; then
-      lboot=1; lsay="booting the VM"
-    else
-      # Lima's own numbered steps once the VM is up: "( 2/5) <emoji> User session to be ready ..."
-      lnext=$((lstep + 1))
-      ltxt="$(LC_ALL=C sed -n "s/.*msg=\"( ${lnext}\/\([0-9]*\)) [^ ]* \([^\"(]*\).*/\1 \2/p" "$2" 2>/dev/null | head -n 1)"
-      if [ -n "$ltxt" ]; then
-        lstep=$lnext; lsay="VM step ${lstep}/${ltxt%% *}: ${ltxt#* }"
-        lsay="${lsay% }"
-      fi
-    fi
-    lnow="$(date +%s)"
-    if [ -n "$lsay" ]; then
-      note "$lsay"; llast="$lnow"
-    elif [ $((lnow - llast)) -ge 10 ]; then
-      note "still working ($((lnow - lt0)) s so far)"; llast="$lnow"
-    fi
-  done
+mac_quiet() { # the counter ends, and its line stays without the seconds
+  [ -n "${tpid:-}" ] || return 0
+  kill "$tpid" 2>/dev/null || true
+  wait "$tpid" 2>/dev/null || true
+  tpid=""
+  if [ -n "$mtty" ]; then printf '\r%s\033[K\n' "$mline"; fi
+}
+mac_end() { rm -rf "${mtmp:?}"; }
+# ONE LINE SAYS WHY, ONE WHAT TO DO.
+mac_fail() { # WHY WHAT-TO-DO
+  mac_quiet
+  printf "${RED}error${EZZ}: %s\n%s\n" "$1" "$2" >&2
+  mac_end
+  exit 1
+}
+# A step: its words to the log, its status back. In the background and waited for, because a shell takes
+# Ctrl-C only between two commands: this way it takes it at once. $rin is what the step reads.
+run() {
+  "$@" <"${rin:-/dev/null}" >>"$klog" 2>&1 &
+  rpid=$!; rrc=0
+  wait "$rpid" || rrc=$?
+  rpid=""
+  return "$rrc"
+}
+# Free MB where the VM is; a number too large to stop anything when it cannot be read.
+mac_free() { df -Pk "${LIMA_HOME:-$HOME}" 2>/dev/null | awk 'NR == 2 { f = int($4 / 1024) } END { print (f == "" ? 999999 : f) }'; }
+# A download. A line that carries nothing for a minute is a line that dropped.
+mac_get() { run curl -fsSL --connect-timeout 20 --speed-limit 1 --speed-time 60 -o "$1" "$2"; } # FILE URL
+# LIMA'S START CAN WAIT FOR EVER: on a line gone silent in the middle of the image, and on a disk that
+# filled up under the VM (both measured, 29/12). Both are looked at meanwhile, and end the step: an
+# image that has not grown for a minute, a disk with less than 200 MB.
+mac_lima() {
+  "$@" </dev/null >>"$klog" 2>&1 &
+  rpid=$!; rrc=0
+  (
+    same=0; last=""
+    # Its answer is its status, and is given whole: the installer ends it when Lima ends.
+    over() { trap '' TERM; kill "$rpid"; exit "$1"; }
+    while sleep 5 && kill -0 "$rpid"; do
+      [ "$(mac_free)" -ge 200 ] || over 28
+      case "$(tail -n 1 "$klog")" in *"ownloading the image"* | *"to download the image"*) ;; *) same=0; continue ;; esac
+      size="$(du -sk "$HOME/Library/Caches/lima/download" | cut -f1)"
+      if [ "$size" = "$last" ]; then same=$((same + 1)); else same=0; last="$size"; fi
+      [ "$same" -lt 12 ] || over 60
+    done
+  ) >/dev/null 2>&1 &
+  wpid=$!
+  wait "$rpid" || rrc=$?
+  rpid=""
+  mac_unwatch
+  # A VM whose disk filled up answers nothing any more: it is stopped, and starts again once there is room.
+  [ "$cause" != 28 ] || run limactl stop --force "$vm" || true
+  return "$rrc"
+}
+mac_unwatch() {
+  [ -n "${wpid:-}" ] || return 0
+  kill "$wpid" 2>/dev/null || true
+  cause=0
+  wait "$wpid" 2>/dev/null || cause=$?
+  wpid=""
+}
+# Lima's agent goes on booting the VM by itself; the next install finds it and goes on from there.
+mac_stop() {
+  trap '' INT TERM HUP
+  [ -z "${rpid:-}" ] || kill "$rpid" 2>/dev/null || true
+  mac_unwatch
+  mac_quiet
+  echo "Stopped. To finish, run the same command again." >&2
+  mac_end
+  exit 130
+}
+# WHY A STEP FAILED, from what it wrote in the log: `mark` is where the step began.
+mark() { mfrom=$(($(wc -c <"$klog") + 1)); cause=0; }
+mac_why() { # WHAT-FAILED
+  again="run the same command again"
+  say="$(tail -c "+${mfrom:-1}" "$klog" | LC_ALL=C sed 's/.\[[0-9;]*m//g')"
+  # A file that is not the one the release published is said in the check's own words.
+  bad="$(printf '%s\n' "$say" | sed -n 's/^error: //p' | grep -E 'signature|checksum|is not the file' | tail -n 1)"
+  [ -z "$bad" ] || mac_fail "$bad" "Nothing was installed. Details: ~/.kern/install.log"
+  # A FULL DISK IS ASKED OF THE DISK: the log could not be written either, so it says nothing of it.
+  [ "$(mac_free)" -ge 200 ] || cause=28
+  case "cause=${cause} $say" in
+    "cause=28 "* | *"o space left on device"* | *"Disk quota exceeded"*)
+      mac_fail "the disk is full." "Free about 5 GB, then $again." ;;
+    "cause=60 "* | *"ould not resolve"* | *"no such host"* | *"dial tcp"* | *"onnection reset"* | *"onnection refused"* | \
+      *"onnection timed out"* | *"Operation timed out"* | *"i/o timeout"* | *"handshake timeout"* | *"unexpected EOF"* | *"ailed to connect"* | *"download failed"* | \
+      *"curl: ("* | *"etwork is unreachable"* | *"emporary failure"* | *"proxyconnect"* | *"ailed to fetch"*)
+      mac_fail "a download did not finish." "Check the internet connection, then $again." ;;
+  esac
+  mac_fail "$1" "Run the same command again. Every step is in ~/.kern/install.log"
 }
 
 # --- macOS: kern in a small Lima VM ---
@@ -170,7 +228,7 @@ kern_mac_uninstall() {
   icache="$HOME/Library/Caches/lima/download/by-url-sha256/$(printf '%s' "$iurl" | shasum -a 256 | cut -d' ' -f1)"
   [ -d "$icache" ] || icache=
   owned=
-  for f in brew lima lima-start.log docker.sock docker-api docker-cli; do
+  for f in brew lima install.log lima-start.log docker.sock docker-api docker-cli; do
     [ -e "$HOME/.kern/$f" ] || [ -L "$HOME/.kern/$f" ] && owned="$owned $f"
   done
 
@@ -186,7 +244,7 @@ kern_mac_uninstall() {
       lima) w="Lima, downloaded by kern's installer" ;;
       docker-cli) w="Docker's CLI from \`compat docker enable --with-cli\`" ;;
       docker.sock | docker-api) w="kern's Docker API socket on this Mac" ;;
-      *) w="the VM's start log" ;;
+      *) w="a log of kern's on this Mac" ;;
     esac
     item "$(size "$HOME/.kern/$f")" "$HOME/.kern/$f" "$w"
   done
@@ -269,38 +327,55 @@ KERN_MAC_UNINSTALL
 kern_macos() {
   vm="${KERN_VM:-kern}"
   command -v curl >/dev/null 2>&1 || err "curl is required."
+  if ! { mkdir -p "$HOME/.kern" && : >"$HOME/.kern/install.log"; } 2>/dev/null; then
+    err "cannot write in $HOME/.kern: the disk is full, or the folder is not yours."
+  fi
+  klog="$HOME/.kern/install.log"
+  mtmp="$(mktemp -d)"
+  tpid=""; rpid=""; wpid=""; rin=""; mfrom=1; cause=0
+  trap mac_stop INT TERM HUP
   # Lima from Homebrew if it is there, else the latest Lima release, verified, in ~/.kern/lima.
   PATH="$HOME/.kern/lima/bin:$PATH"
   export PATH
+  # WHAT IS ABOUT TO HAPPEN, in one line. A VM that is there keeps its images and volumes.
+  # One stopped halfway is still being set up: it has no `kern` on the Mac yet.
+  mfirst=1
+  if [ -d "${LIMA_HOME:-$HOME/.lima}/${vm}" ] && [ -e "${KERN_INSTALL_DIR:-$HOME/.local/bin}/kern" ]; then mfirst=""; mac_say "Updating kern (a few seconds)..."
+  elif [ "$(uname -m)" = arm64 ]; then mac_say "Setting up kern (about a minute, only the first time)..."
+  else mac_say "Setting up kern (a few minutes, only the first time)..."; fi
+  # ROOM FIRST: a VM just made takes about 2 GB, and one the disk filled up under did not start.
+  if [ ! -d "${LIMA_HOME:-$HOME/.lima}/${vm}" ]; then
+    free="$(mac_free)"
+    [ "$free" -ge 3000 ] ||
+      mac_fail "kern needs about 3 GB of free disk, and ${free} MB are free." "Free some space, then run the same command again."
+  fi
   if ! command -v limactl >/dev/null 2>&1; then
+    mark
     if command -v brew >/dev/null 2>&1; then
-      info "installing Lima (brew install lima)"
-      brew install lima || err "brew install lima failed."
+      run env NONINTERACTIVE=1 brew install lima || mac_why "Homebrew could not install Lima, which kern needs."
     else
       case "$(uname -m)" in
         arm64) larch="arm64" ;;
         x86_64) larch="x86_64" ;;
-        *) err "unsupported Mac architecture: $(uname -m)." ;;
+        *) mac_fail "unsupported Mac architecture: $(uname -m)." "kern runs on Apple silicon and on Intel." ;;
       esac
-      ltag="$(curl -fsSL https://api.github.com/repos/lima-vm/lima/releases/latest |
-        sed -n 's/.*"tag_name": *"\(v[^"]*\)".*/\1/p' | head -n 1)"
-      [ -n "$ltag" ] || err "could not find the latest Lima release."
+      mac_get "${mtmp}/latest" https://api.github.com/repos/lima-vm/lima/releases/latest ||
+        mac_why "the latest Lima release could not be read."
+      ltag="$(sed -n 's/.*"tag_name": *"\(v[^"]*\)".*/\1/p' "${mtmp}/latest" | head -n 1)"
+      [ -n "$ltag" ] || mac_why "the latest Lima release could not be read."
       lfile="lima-${ltag#v}-Darwin-${larch}.tar.gz"
       lurl="https://github.com/lima-vm/lima/releases/download/${ltag}"
-      ltmp="$(mktemp -d)"
-      info "installing Lima ${ltag} into ~/.kern/lima"
-      curl -fsSL -o "${ltmp}/${lfile}" "${lurl}/${lfile}" || err "Lima download failed: ${lurl}/${lfile}"
-      curl -fsSL -o "${ltmp}/SHA256SUMS" "${lurl}/SHA256SUMS" || err "Lima checksum download failed."
-      lwant="$(awk -v f="$lfile" '$2 == f { print $1 }' "${ltmp}/SHA256SUMS")"
-      lgot="$(shasum -a 256 "${ltmp}/${lfile}" | awk '{ print $1 }')"
+      { mac_get "${mtmp}/${lfile}" "${lurl}/${lfile}" &&
+        mac_get "${mtmp}/SHA256SUMS" "${lurl}/SHA256SUMS"; } || mac_why "Lima could not be downloaded."
+      lwant="$(awk -v f="$lfile" '$2 == f { print $1 }' "${mtmp}/SHA256SUMS")"
+      lgot="$(shasum -a 256 "${mtmp}/${lfile}" | awk '{ print $1 }')"
       { [ -n "$lwant" ] && [ "$lwant" = "$lgot" ]; } ||
-        err "Lima checksum mismatch (expected ${lwant:-none}, got ${lgot})."
+        mac_fail "the Lima download is not the published file (expected ${lwant:-none}, got ${lgot})." "Nothing was installed. Run the same command again."
       mkdir -p "$HOME/.kern/lima"
-      tar -xzf "${ltmp}/${lfile}" -C "$HOME/.kern/lima" || err "could not unpack Lima into ~/.kern/lima."
-      rm -rf "$ltmp"
+      run tar -xzf "${mtmp}/${lfile}" -C "$HOME/.kern/lima" || mac_why "Lima could not be unpacked in ~/.kern/lima."
     fi
   fi
-  command -v limactl >/dev/null 2>&1 || err "limactl is not on PATH after installing Lima."
+  command -v limactl >/dev/null 2>&1 || mac_fail "Lima was installed and is not found." "Open a new terminal, then run the same command again."
 
   # WHAT THE VM NEEDS BEYOND LIMA'S DEFAULTS, each measured on a Mac mini (macOS 27, Lima 2.3.0):
   # - --mount-inotify: a file changed on the Mac raised no inotify event in the VM, so a dev server's
@@ -322,8 +397,6 @@ kern_macos() {
       *--rosetta*)
         if [ -e /Library/Apple/usr/libexec/oah/libRosettaRuntime ]; then
           vopts="$vopts --rosetta"
-        else
-          note "amd64 images need Apple's Rosetta: 'softwareupdate --install-rosetta --agree-to-license', then run this line again"
         fi
         ;;
     esac
@@ -336,10 +409,16 @@ kern_macos() {
   nt=""
   case "$(limactl shell --help 2>/dev/null)" in *--tty*) nt="--tty=false" ;; esac
   vm_on() {
-    [ "$(limactl list --format '{{.Status}}' "$vm" 2>/dev/null)" = "Running" ] && return 0
-    info "starting the Lima VM '${vm}'"
+    if [ "$(limactl list --format '{{.Status}}' "$vm" 2>/dev/null)" = "Running" ]; then
+      # RUNNING IS NOT READY: after a Ctrl-C the VM goes on booting by itself. Its first boot is waited
+      # for, up to five minutes; `lima-boot-done` is what Lima itself waits for.
+      n=0
+      until run limactl shell ${nt:+"$nt"} "$vm" sudo sh -c '[ -e /run/lima-boot-done ] || [ "$(cut -d. -f1 /proc/uptime)" -gt 300 ]' || [ "$n" -ge 150 ]; do n=$((n + 1)); sleep 2; done
+      return 0
+    fi
+    mark
     # shellcheck disable=SC2086
-    lima_run limactl start --tty=false $tout "$vm" || err "could not start the Lima VM '${vm}'."
+    mac_lima limactl start --tty=false $tout "$vm" || mac_why "kern's virtual machine did not start."
   }
   # The VM: created once, started when it is stopped.
   if [ -n "$vexists" ]; then
@@ -353,12 +432,13 @@ kern_macos() {
     case " $vopts " in *" --mount-inotify "*) grep -q '^mountInotify: true' "$vyaml" 2>/dev/null || missing="$missing --mount-inotify" ;; esac
     case " $vopts " in *" --rosetta "*) limactl shell ${nt:+"$nt"} "$vm" test -e /proc/sys/fs/binfmt_misc/rosetta 2>/dev/null || missing="$missing --rosetta" ;; esac
     if [ -n "$missing" ]; then
-      info "updating the Lima VM '${vm}' (file change notifications, Rosetta): it restarts once, and boxes running in it stop"
+      mac_quiet
+      mac_say "Updating kern (about a minute; running containers stop)..."
       # `|| true`: a VM that is already stopped makes `stop` fail, and under `set -e` that ended the
       # install right here (MEASURED on the Mac mini, rc 1 after the line above).
-      limactl stop "$vm" >/dev/null 2>&1 || true
+      run limactl stop "$vm" || true
       # shellcheck disable=SC2086
-      limactl edit --tty=false $missing "$vm" >/dev/null 2>&1 || note "could not update the Lima VM '${vm}' (${missing# })"
+      run limactl edit --tty=false $missing "$vm" || true
     fi
     vm_on
   else
@@ -376,20 +456,17 @@ kern_macos() {
     ifile="ubuntu-24.04-minimal-cloudimg-${iarch}.img"
     iset=""
     if case "$lhelp" in *--set*) true ;; *) false ;; esac; then
-      idigest="$(curl -fsSL "${ibase}/SHA256SUMS" | awk -v f="*${ifile}" '$2 == f { print $1 }')"
-      [ -n "$idigest" ] || err "could not read the checksum of ${ifile} from ${ibase}/SHA256SUMS."
+      mark
+      mac_get "${mtmp}/image-sums" "${ibase}/SHA256SUMS" || mac_why "Ubuntu's list of files could not be read."
+      idigest="$(awk -v f="*${ifile}" '$2 == f { print $1 }' "${mtmp}/image-sums")"
+      [ -n "$idigest" ] || mac_why "Ubuntu's list of files does not name ${ifile}."
       iset=".images = [{\"location\": \"${ibase}/${ifile}\", \"arch\": \"${garch}\", \"digest\": \"sha256:${idigest}\"}]"
-      # The time said is the measured one: 55-72 s from scratch on Apple silicon (M2 Pro, Mac mini).
-      if [ "$(uname -m)" = arm64 ]; then lwait="about a minute"; else lwait="a few minutes"; fi
-      info "creating the Lima VM '${vm}': Ubuntu 24.04 minimal, no Docker, no containerd (about 200 MB to download and ${lwait}, once)"
-    else
-      info "creating the Lima VM '${vm}': Ubuntu, no Docker, no containerd (about 1 GB to download and a few minutes, once)"
     fi
     # `template:default` since Lima 2.0, which warns at `template://default` ("should be written");
     # a Lima from before 2.0, as an older Homebrew can have, knows only the old spelling.
-    note "your home folder is shared with the VM, writable, so kern runs in the directory you are in"
     lmaj="$(limactl --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p')"
     if [ "${lmaj:-0}" -ge 2 ]; then ltpl="template:default"; else ltpl="template://default"; fi
+    mark
     # KERN_LIMA_ARGS is split into flags on purpose, e.g. "--vm-type qemu".
     # shellcheck disable=SC2086
     if [ -n "$iset" ]; then
@@ -398,18 +475,17 @@ kern_macos() {
       # where a Mac program (Testcontainers, the docker CLI) finds it once `kern compat docker
       # enable` has turned the socket on. Nothing listens there until then.
       pfset='.portForwards += [{"guestSocket": "/run/user/{{.UID}}/kern/compat-docker.sock", "hostSocket": "{{.Home}}/.kern/docker.sock"}]'
-      lima_run limactl start --tty=false --name="$vm" --containerd=none --mount-writable --set "$iset" --set "$pfset" \
-        $vopts $tout ${KERN_LIMA_ARGS:-} "$ltpl" || err "could not create the Lima VM '${vm}'."
+      mac_lima limactl start --tty=false --name="$vm" --containerd=none --mount-writable --set "$iset" --set "$pfset" \
+        $vopts $tout ${KERN_LIMA_ARGS:-} "$ltpl" || mac_why "kern's virtual machine was not made."
     else
       # shellcheck disable=SC2086
-      lima_run limactl start --tty=false --name="$vm" --containerd=none --mount-writable \
-        $vopts $tout ${KERN_LIMA_ARGS:-} "$ltpl" || err "could not create the Lima VM '${vm}'."
+      mac_lima limactl start --tty=false --name="$vm" --containerd=none --mount-writable \
+        $vopts $tout ${KERN_LIMA_ARGS:-} "$ltpl" || mac_why "kern's virtual machine was not made."
     fi
   fi
 
   # kern inside the VM, through this script's Linux path, as root so it lands in /usr/local/bin:
   # on PATH in every shell, interactive or not, and named by the AppArmor profile kern carries.
-  info "installing kern inside the VM"
   # shellcheck disable=SC2016
   # KERN_INSTALL_FROM_MAC: the AppArmor step below is done here, so the Linux path must not tell
   # the reader to run it by hand (it did, in the middle of a Mac install that then did it itself).
@@ -428,18 +504,18 @@ kern_macos() {
       url2="https://raw.githubusercontent.com/${REPO}/v${mver#v}/install.sh" ;;
   esac
   # shellcheck disable=SC2016
-  limactl shell ${nt:+"$nt"} "$vm" sh -c 'f=$(mktemp) && { curl -fsSL "$1" -o "$f" 2>/dev/null || curl -fsSL "$2" -o "$f"; } &&
-    sudo env KERN_VERSION="$3" KERN_INSTALL_FROM_MAC=1 KERN_COLOR="$4" NO_COLOR="$5" sh "$f"; r=$?; rm -f "$f"; exit $r' \
-    sh "$url1" "$url2" "$mver" "$( [ -n "$GRN" ] && echo 1)" "$( [ -n "$GRN" ] || echo 1)" ||
-    err "installing kern inside the VM failed."
-  # The steps below took 5 s with nothing said (measured, 13/12).
-  info "finishing the VM: AppArmor profile, uidmap/passt/zstd, the launcher"
+  mark
+  run limactl shell ${nt:+"$nt"} "$vm" sh -c 'f=$(mktemp) && t="--connect-timeout 20 --speed-limit 1 --speed-time 60" &&
+    { curl -fsSL $t "$1" -o "$f" 2>/dev/null || curl -fsSL $t "$2" -o "$f"; } &&
+    sudo env KERN_VERSION="$3" KERN_INSTALL_FROM_MAC=1 NO_COLOR=1 sh "$f"; r=$?; rm -f "$f"; exit $r' \
+    sh "$url1" "$url2" "$mver" || mac_why "kern could not be installed in its virtual machine."
+  mark
   # shellcheck disable=SC2016
-  limactl shell ${nt:+"$nt"} "$vm" sh -c '
+  run limactl shell ${nt:+"$nt"} "$vm" sh -c '
     if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
       /usr/local/bin/kern doctor --apparmor-profile | sudo tee /etc/apparmor.d/kern >/dev/null &&
         sudo apparmor_parser -r /etc/apparmor.d/kern
-    fi' || err "installing the AppArmor profile inside the VM failed."
+    fi' || mac_why "kern's virtual machine could not be finished."
   # WHAT LIMA'S UBUNTU IMAGE LACKS AND A BOX NEEDS, all measured on the Mac:
   # - uidmap: the image gives the user an /etc/subuid range but no newuidmap, so every box ran with a
   #   single-uid map and nginx/redis failed at start (`chown ... Invalid argument`);
@@ -448,12 +524,16 @@ kern_macos() {
   # - zstd: images with zstd-compressed layers cannot be pulled without it.
   # The LOCK TIMEOUT: a VM still in its first boot holds apt's lock (Lima installs its own packages
   # then), and the install run again right after a Ctrl-C failed here at once (measured, 13/12).
+  # THE LISTS AGAIN WHEN A PACKAGE IS NOT FOUND: a line that dropped in the first boot left apt with none,
+  # and every install after that failed at the same place (measured, 29/12).
   # shellcheck disable=SC2016
-  limactl shell ${nt:+"$nt"} "$vm" sh -c '
+  run limactl shell ${nt:+"$nt"} "$vm" sh -c '
     { command -v newuidmap && command -v pasta && command -v zstd; } >/dev/null 2>&1 ||
       ! command -v apt-get >/dev/null 2>&1 ||
-      sudo apt-get -o DPkg::Lock::Timeout=300 install -y -q uidmap passt zstd >/dev/null 2>&1' ||
-    err "installing uidmap, passt and zstd inside the VM failed (kern still runs; \`kern doctor\` names what is missing)."
+      sudo apt-get -o DPkg::Lock::Timeout=300 install -y -q uidmap passt zstd ||
+      { sudo apt-get -o DPkg::Lock::Timeout=300 update -q &&
+        sudo apt-get -o DPkg::Lock::Timeout=300 install -y -q uidmap passt zstd; }' ||
+    mac_why "kern's virtual machine could not be finished."
   # THE LAUNCHER: a user service in the VM that runs the Mac's commands inside the user manager's
   # tree. Over ssh a command lands in a login session's scope, outside it, and `kern exec` then asks
   # the user manager for a scope of its own first. MEASURED on the Mac mini: `kern exec` from the
@@ -463,7 +543,7 @@ kern_macos() {
   # an older release) is held by systemd's start limit, and a plain `restart` is refused even once the
   # right binary is there. MEASURED in the VM: `failed` after the restart, `active` with the reset.
   # shellcheck disable=SC2016
-  limactl shell ${nt:+"$nt"} "$vm" sh -c '
+  run limactl shell ${nt:+"$nt"} "$vm" sh -c '
     d="$HOME/.config/systemd/user" && mkdir -p "$d" &&
       printf "%s\n" "[Unit]" "Description=kern: the commands from the Mac, run inside the user systemd tree" \
         "" "[Service]" "ExecStart=/usr/local/bin/kern __launcher" "KillMode=process" "Restart=on-failure" \
@@ -473,20 +553,14 @@ kern_macos() {
       systemctl --user enable kern-launcher.service >/dev/null 2>&1 &&
       { systemctl --user reset-failed kern-launcher.service 2>/dev/null; true; } &&
       systemctl --user restart kern-launcher.service' ||
-    note "the launcher did not start inside the VM: kern runs, and \`kern exec\` from the Mac takes about 15 ms more"
+    echo "the launcher did not start: kern runs, and kern exec from the Mac takes about 15 ms more" >>"$klog"
 
   # A CHANGE ON THE MAC, TOLD WITHOUT CHANGING THE FILE. Lima's agent makes the event a watcher in a box
   # waits for by writing the file's date again, and one set meanwhile was lost: MEASURED, 33 of 2512.
   # `kern __lima-notices` runs that agent and makes the same event with nothing changed. By a systemd
   # GENERATOR, because Lima writes its unit again at each start: whatever command it has then is the one
   # run. Where the unit is not one known here, or kern cannot, nothing is put before it.
-  # shellcheck disable=SC2016
-  limactl shell ${nt:+"$nt"} "$vm" sudo sh -c '
-    g=/etc/systemd/system-generators/kern-lima-notices
-    mkdir -p "${g%/*}" && cat > "$g.new" && chmod 755 "$g.new" && mv "$g.new" "$g" &&
-      systemctl daemon-reload || exit 1
-    systemctl cat lima-guestagent.service 2>/dev/null | grep -q "kern __lima-notices" || exit 0
-    systemctl restart lima-guestagent.service' <<'NOTICES' ||
+  cat >"${mtmp}/notices" <<'NOTICES'
 #!/bin/sh
 # Written by kern (install.sh): Lima's agent run by `kern __lima-notices`, which tells the watchers of
 # changed files without writing the files. Remove this file and restart the VM to go back.
@@ -497,7 +571,16 @@ c=$(sed -n 's,^ExecStart=\(/[^ ]*/lima-guestagent .*\)$,\1,p' /etc/systemd/syste
 mkdir -p "$1/lima-guestagent.service.d" &&
   printf '[Service]\nExecStart=\nExecStart=%s __lima-notices %s\n' "$k" "$c" > "$1/lima-guestagent.service.d/kern.conf"
 NOTICES
-    note "Lima's notices of changed files are left as they are: a date set right after a file is written may be lost"
+  # shellcheck disable=SC2016
+  rin="${mtmp}/notices"
+  run limactl shell ${nt:+"$nt"} "$vm" sudo sh -c '
+    g=/etc/systemd/system-generators/kern-lima-notices
+    mkdir -p "${g%/*}" && cat > "$g.new" && chmod 755 "$g.new" && mv "$g.new" "$g" &&
+      systemctl daemon-reload || exit 1
+    systemctl cat lima-guestagent.service 2>/dev/null | grep -q "kern __lima-notices" || exit 0
+    systemctl restart lima-guestagent.service' ||
+    echo "Lima's notices of changed files are left as they are: a date set right after a file is written may be lost" >>"$klog"
+  rin=""
 
   # The `kern` command on the Mac: in KERN_INSTALL_DIR when one is given (Homebrew's `kern` runs it
   # from ~/.kern/brew and is itself what PATH finds), else in ~/.local/bin.
@@ -567,10 +650,13 @@ if [ -z "$p" ] || ! kill -0 "$p" 2>/dev/null; then
   fi
   # SAID, ON A TERMINAL ONLY: a VM stopped by a Mac restart took its boot with nothing printed, and
   # read as a hang. A program reading kern's stderr (the SDKs) gets nothing new.
-  [ -t 2 ] && echo "kern: starting the Lima VM $vm (it was stopped)" >&2
+  [ -t 2 ] && echo "Starting kern (a few seconds)..." >&2
   mkdir -p "$HOME/.kern"
   limactl start --tty=false "$vm" >"$HOME/.kern/lima-start.log" 2>&1 ||
-    { echo "kern: could not start the Lima VM $vm (log: ~/.kern/lima-start.log; run: limactl start $vm)" >&2; exit 125; }
+    { if grep -q 'o space left on device' "$HOME/.kern/lima-start.log" 2>/dev/null; then
+        printf '%s\n' "kern: the disk is full." "Free about 5 GB, then run the same command again." >&2
+      else printf '%s\n' "kern: its virtual machine did not start." "To try again, run the same command. Details: ~/.kern/lima-start.log" >&2; fi
+      exit 125; }
 fi
 q() { R=; s=$1; while :; do case $s in *"'"*) R="$R${s%%"'"*}'\\''"; s=${s#*"'"} ;; *) R="'$R$s'"; break ;; esac; done; }
 # What the VM shares with this Mac: the home, mounted at the same path. kern refuses a bind source
@@ -929,22 +1015,29 @@ exit $rc
 SHIM
   } > "${shimdir}/kern"
   chmod 755 "${shimdir}/kern"
-  info "installed $("${shimdir}/kern" --version) in the Lima VM '${vm}', called through ${shimdir}/kern"
-  # A directory the caller chose is the caller's to put on PATH (Homebrew's `kern` calls it there).
-  if [ -z "${KERN_INSTALL_DIR:-}" ]; then
+  mark
+  kver="$("${shimdir}/kern" --version 2>>"$klog")" || mac_why "kern was installed and does not answer."
+  # WHERE THE NEXT COMMAND CAN BE TYPED AS IT IS. Homebrew's `kern` runs this and then the command it was
+  # given, so nothing is left to try; a directory the caller chose is the caller's to put on PATH.
+  next=" Try: kern run --rm alpine echo hello"
+  if [ "$shimdir" = "$HOME/.kern/brew" ]; then next=""
+  elif [ -n "${KERN_INSTALL_DIR:-}" ]; then next=" Try: ${shimdir}/kern run --rm alpine echo hello"
+  else
     case ":${PATH}:" in
       *":${shimdir}:"*) ;;
       *)
         # shellcheck disable=SC2016
         line='export PATH="$HOME/.local/bin:$PATH"'
-        if ! grep -qsxF "$line" "$HOME/.zshrc"; then
-          printf '%s\n' "$line" >> "$HOME/.zshrc"
-        fi
-        printf "${DIM}    added ~/.local/bin to PATH in ~/.zshrc: open a new terminal, or run: %s${ZZ}\n" "$line"
-        ;;
+        grep -qsxF "$line" "$HOME/.zshrc" || printf '%s\n' "$line" >> "$HOME/.zshrc"
+        next=" Open a new terminal, then try: kern run --rm alpine echo hello" ;;
     esac
   fi
-  printf "${DIM}    try: kern run --rm alpine echo hello${ZZ}\n"
+  mac_quiet
+  trap - INT TERM HUP
+  mac_end
+  # WHAT ONE SHOULD KNOW BEFORE THE FIRST CONTAINER, said once: the VM has the home folder, writable.
+  if [ -n "$mfirst" ]; then echo "Containers can use the files in your home folder."; fi
+  echo "${kver} is ready.${next}"
 }
 
 # --- platform detection ---
@@ -978,9 +1071,10 @@ esac
 # 22H2: the same URL fails plain and returns 200 with --ipv4. One retry, and it says why.
 if command -v curl >/dev/null 2>&1; then
   dl() {
-    curl -fsSL "$1" -o "$2" && return 0
+    # A line that carries nothing for a minute is one that dropped: said, not waited for.
+    curl -fsSL --connect-timeout 20 --speed-limit 1 --speed-time 60 "$1" -o "$2" && return 0
     echo "  download failed, retrying over IPv4 only (some WSL/musl resolvers stall on AAAA)" >&2
-    curl -fsSL --ipv4 "$1" -o "$2"
+    curl -fsSL --ipv4 --connect-timeout 20 --speed-limit 1 --speed-time 60 "$1" -o "$2"
   }
 elif command -v wget >/dev/null 2>&1; then
   dl() {

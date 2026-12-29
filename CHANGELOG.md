@@ -20,6 +20,9 @@ boxes are kept.
 - **`--device nvidia.com/gpu=...` works with the files `nvidia-ctk` 1.19 and later writes.** kern refused them. If your
   user cannot open one of the card's nodes, kern names it before the box starts.
 - **`kern top` is easier to read**: each alert is one line, with the command that solves it. `--json` is unchanged.
+- **The Mac install says only what you need**: that it is setting kern up, that containers can use the files in your
+  home folder, and that kern is ready. When something fails, one line says why and one what to do. Every step is in
+  `~/.kern/install.log`.
 - `kern top`, `kern doctor` and `kern info` also list a graphics card reserved for virtual machines.
 - `kern doctor` says when the build history is past 1,000 records, and the command that limits it.
 - `bench.sh` shows its progress, has a `--quick` mode of about a minute, and ends with kern and Docker side by side.

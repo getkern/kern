@@ -72,7 +72,7 @@ kern_mac_uninstall() {
   icache="$HOME/Library/Caches/lima/download/by-url-sha256/$(printf '%s' "$iurl" | shasum -a 256 | cut -d' ' -f1)"
   [ -d "$icache" ] || icache=
   owned=
-  for f in brew lima lima-start.log docker.sock docker-api docker-cli; do
+  for f in brew lima install.log lima-start.log docker.sock docker-api docker-cli; do
     [ -e "$HOME/.kern/$f" ] || [ -L "$HOME/.kern/$f" ] && owned="$owned $f"
   done
 
@@ -88,7 +88,7 @@ kern_mac_uninstall() {
       lima) w="Lima, downloaded by kern's installer" ;;
       docker-cli) w="Docker's CLI from \`compat docker enable --with-cli\`" ;;
       docker.sock | docker-api) w="kern's Docker API socket on this Mac" ;;
-      *) w="the VM's start log" ;;
+      *) w="a log of kern's on this Mac" ;;
     esac
     item "$(size "$HOME/.kern/$f")" "$HOME/.kern/$f" "$w"
   done

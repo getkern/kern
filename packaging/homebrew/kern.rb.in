@@ -60,11 +60,10 @@ class Kern < Formula
             if [ -d "${LIMA_HOME:-$HOME/.lima}/${KERN_VM:-kern}" ]; then
               echo "kern: your images and volumes are kept" >&2
             else
-              echo "kern: its Lima VM is made by the first other command (about a minute on Apple silicon, once)" >&2
+              echo "kern: the next command sets it up (about a minute, only the first time)" >&2
             fi
             exit 0
           fi
-          echo "kern: setting up kern $v in its Lima VM (once; after an upgrade, a few seconds)" >&2
           KERN_INSTALL_DIR="$dir" KERN_VERSION="v$v" sh "#{libexec}/install.sh" >&2
           printf '%s\\n' "$v" > "$dir/version"
         fi
@@ -78,12 +77,9 @@ class Kern < Formula
   def caveats
     on_macos do
       <<~EOS
-        The first `kern` command makes kern's Lima VM (Ubuntu, about 200 MB, once). Your home
-        folder is shared with the VM, writable, so kern runs in the directory you are in.
-        Lima is a dependency: brew installs it, or upgrades the one already here.
-        To remove kern with its VM and images (it shows what it removes; --yes removes it,
-        this package included):
-          kern uninstall
+        Try: kern run --rm alpine echo hello
+        The first time takes about a minute. kern can read and write your home folder.
+        To remove kern with its images and volumes: kern uninstall
       EOS
     end
   end

@@ -30,7 +30,9 @@ chmod +x "$HOME/.kern/lima/bin/limactl" "$top/bin/uname"
 # With a terminal or without; 60 s at most.
 cat > "$top/on.py" <<'P'
 import os, pty, select, signal, subprocess as sp, sys, time
-if sys.argv[1] == "none": sys.exit(sp.run(sys.argv[2:], stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=60).returncode)
+if sys.argv[1] == "none":
+    r = sp.run(sys.argv[2:], stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=60)
+    os.write(1, r.stdout); sys.exit(r.returncode)
 pid, fd = pty.fork()
 if pid == 0: os.execvp(sys.argv[2], sys.argv[2:])
 end = time.time() + 60; status = None
@@ -48,6 +50,9 @@ for how in none terminal; do
   rm -f "$ON" "$LOG"
   PATH="$top/bin:/usr/bin:/bin" python3 -I "$top/on.py" "$how" sh "$here/install.sh" > "$top/said" 2>&1 </dev/null || { red "$how: the install failed"; tail -5 "$top/said"; }
   grep -q ASKED "$LOG" && red "$how: Lima asked, in the install"
+  # The first of the two installs is the first time here: no `kern` yet. The home folder is said then, once.
+  want=0; [ "$how" = none ] && want=1
+  [ "$(grep -c "^Containers can use the files in your home folder" "$top/said")" = "$want" ] || red "$how: the line on the home folder, not $want times"
   grep -q "\[edit\]" "$LOG" && red "$how: the VM was edited"
   first=$(grep -n "CALL \[start\] \[--tty=false\]" "$LOG" | head -1 | cut -d: -f1); look=$(grep -v -- --help "$LOG" | grep -c "\[shell\]")
   [ -n "$first" ] && [ "$look" -gt 0 ] || red "$how: the VM was not started, or never used"
@@ -64,8 +69,8 @@ sed -n '/<<~SH$/,/^      SH$/p' "$here/packaging/homebrew/kern.rb.in" | sed '1d;
 [ -s "$top/brew-kern" ] || red "no kern in the formula"
 said=$(sh "$top/brew-kern" --version 2>&1); echo "$said"
 case "$said" in *"your images and volumes are kept"*) ;; *) red "with a VM there" ;; esac
-case "$said" in *"made by the first"*) red "with a VM there: said to be made" ;; esac
+case "$said" in *"sets it up"*) red "with a VM there: said to be made" ;; esac
 said=$(KERN_VM=none-such sh "$top/brew-kern" --version 2>&1)
-case "$said" in *"is made by the first other command"*) ;; *) red "with no VM" ;; esac
+case "$said" in *"the next command sets it up"*) ;; *) red "with no VM" ;; esac
 [ "$bad" = 0 ] && echo "ok"
 echo "removing $top"; rm -rf "${top:?}"; exit "$bad"
