@@ -161,4 +161,6 @@ minisign -Vm kern-x86_64-unknown-linux-musl.tar.gz -P RWRLQt2lFPXXsC0g2+1SPfSmOd
 - `curl` and `tar` to pull images, `passt` for a container's network, and `uidmap` for images that switch to another user.
 - A systemd user session, or root, for memory and process limits. Without one the container still runs and kern warns;
   `--require-limits` refuses to start instead.
+- Sending a lot of data to a slow program on the same machine can pause for a moment. The data is always complete.
+  `--network host` avoids it, but the container then shares your machine's network: use it only for code you trust.
 - kern is not a microVM. For hostile code from many customers, use one: see the [threat model](../SECURITY.md).
