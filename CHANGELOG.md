@@ -44,6 +44,8 @@ boxes are kept.
   with those profiles. A box that does not end stays in `kern ps`, and kern says so.
 - **`kern gc --images` broke running containers**: it deleted the image under them, and every `kern exec` then failed. It
   now removes only the images no container uses, running or stopped, and names those it keeps and what frees them.
+- **`kern rmi -f` no longer takes the image of a running container**, nor one it is built on: "cannot be forced", as with
+  Docker, and it says what to stop. A stopped container's image still goes with `-f`.
 - **Two kerns of the same user with different runtime directories** no longer end each other's boxes.
 - **`--restart always` with `--egress-secret env=NAME`** said the box had started, and then every start failed because the
   key was not there. kern refuses it at once and says what to write: `file=PATH`.

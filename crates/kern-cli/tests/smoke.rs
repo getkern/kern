@@ -8111,11 +8111,15 @@ fn compose_up_leaves_a_built_service_running_until_its_image_changes() {
 /// under a running compose service, which the next `up` then rebuilt (reported).
 #[test]
 fn rmi_refuses_an_image_a_box_uses_unless_forced() {
+    let base = format!("kern-smoke-rmibase:{}", std::process::id());
+    if no_box_here().is_none() {
+        let _ = kern().args(["tag", "alpine:latest", &base]).output();
+    }
     let dir = std::env::temp_dir().join(format!("kern-rmiuse-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     std::fs::write(
         dir.join("Containerfile"),
-        format!("FROM alpine:latest\nRUN echo {} > /u\n", std::process::id()),
+        format!("FROM {base}\nRUN echo {} > /u\n", std::process::id()),
     )
     .expect("Containerfile");
     let tag = format!("kern-smoke-rmiuse:{}", std::process::id());
@@ -8145,16 +8149,34 @@ fn rmi_refuses_an_image_a_box_uses_unless_forced() {
         return;
     }
     let refused = kern().args(["rmi", &tag]).output().expect("run kern rmi");
+    // FORCED OR NOT, a running container keeps its files, and so does the image it is built on.
+    let forced = [&["rmi", "-f", &tag][..], &["rmi", "-f", &base]]
+        .map(|args| kern().args(args).output().expect("run kern rmi"));
+    let inside = kern()
+        .args(["exec", &name, "find", "/u", "/etc/alpine-release"])
+        .output()
+        .expect("run kern exec");
     let _ = kern().args(["stop", &name, "-t", "0"]).output();
     let after = kern().args(["rmi", &tag]).output().expect("run kern rmi");
+    let _ = kern().args(["rmi", "-f", &base]).output();
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(
         !refused.status.success(),
         "an image in use was removed: {said}"
     );
     assert!(
-        said.contains("must force") && said.contains(&name),
+        said.contains("cannot be forced") && said.contains(&format!("`kern stop {name}`")),
         "{said}"
+    );
+    for f in &forced {
+        let said = String::from_utf8_lossy(&f.stderr);
+        assert!(!f.status.success(), "forced under a running container");
+        assert!(said.contains("cannot be forced"), "{said}");
+    }
+    assert!(
+        inside.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inside.stderr)
     );
     assert!(!said.contains("check the image name"), "{said}");
     assert!(
@@ -10674,10 +10696,31 @@ fn gc_images_keeps_what_containers_use() {
             "{said}"
         );
     }
-    assert!(
-        said.contains("kept base:1: built:1 is built on it"),
-        "{said}"
-    );
+    assert!(said.contains("kept base:1: container '"), "{said}");
     assert!(all_ok && all.contains("reclaimed the image cache"), "{all}");
     assert!(none.contains("no images cached yet"), "{none}");
+}
+
+/// An image a STOPPED container uses goes only with `-f`, and the refusal says so.
+#[test]
+fn rmi_forces_only_the_image_of_a_stopped_container() {
+    let tag = format!("kern-smoke-rmikept:{}", std::process::id());
+    let name = format!("rmikept-{}", std::process::id());
+    if !started(&format!("{name}-probe"), &["--rm"], &["true"]) {
+        return;
+    }
+    let run = |args: &[&str]| {
+        let out = kern().args(args).output().expect("run kern");
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), err)
+    };
+    assert!(run(&["tag", "alpine:latest", &tag]).0);
+    let (ran, why) = run(&["run", "--name", &name, &tag, "true"]);
+    let (removed, said) = run(&["rmi", &tag]);
+    let (forced, forced_said) = run(&["rmi", "-f", &tag]);
+    let _ = run(&["rm", &name]);
+    assert!(ran, "{why}");
+    assert!(!removed && said.contains("(must force)"), "{said}");
+    assert!(said.contains(&format!("`kern rm {name}`")), "{said}");
+    assert!(forced, "{forced_said}");
 }

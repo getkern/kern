@@ -593,26 +593,46 @@ fn normalised_ref(r: &str) -> String {
     }
 }
 
-/// The box that uses `r` as its image, running or kept, if any.
-fn box_using_image(r: &str) -> Option<String> {
-    let want = normalised_ref(r);
-    let same = |img: &str| !img.is_empty() && normalised_ref(img) == want;
-    if let Some(i) = crate::registry::list().into_iter().find(|i| same(&i.image)) {
-        return Some(i.name);
-    }
-    crate::keepbox::list_matching(|_| true)
-        .into_iter()
-        .find(|k| same(&k.meta.image))
-        .map(|k| k.name)
-}
-
-/// The reference `stem` is built on, from its `.layers` or the older `.base`; `None` for a pulled one.
-fn base_of(cache: &std::path::Path, stem: &str) -> Option<String> {
+/// The reference `image` is built on, from its `.layers` or the older `.base`; `None` for a pulled one.
+fn base_of(cache: &std::path::Path, image: &str) -> Option<String> {
+    let stem = super::imagecache::cache_entry_for(cache, image);
     let text = std::fs::read_to_string(cache.join(format!("{stem}.layers")))
         .or_else(|_| std::fs::read_to_string(cache.join(format!("{stem}.base"))))
         .ok()?;
-    let base = text.lines().next()?.split_whitespace().next()?;
-    Some(normalised_ref(base))
+    text.lines()
+        .next()?
+        .split_whitespace()
+        .next()
+        .map(str::to_string)
+}
+
+/// Who needs the image `r`: the container's name, and whether it runs, a running one first. One made
+/// from an image BUILT ON `r` needs it as much: its files are in `r`'s entry.
+fn box_using_image(cache: &std::path::Path, r: &str) -> Option<(String, bool)> {
+    let want = normalised_ref(r);
+    let needs = |img: &str| {
+        let mut next = (!img.is_empty()).then(|| img.to_string());
+        // A chain of bases ends; the bound is for a hand-written one that does not.
+        for _ in 0..128 {
+            let Some(at) = next.take() else { break };
+            // `rmi` takes an entry's own name in the cache too.
+            if normalised_ref(&at) == want || super::imagecache::cache_entry_for(cache, &at) == r {
+                return true;
+            }
+            next = base_of(cache, &at);
+        }
+        false
+    };
+    if let Some(i) = crate::registry::list()
+        .into_iter()
+        .find(|i| needs(&i.image))
+    {
+        return Some((i.name, true));
+    }
+    crate::keepbox::list_matching(|_| true)
+        .into_iter()
+        .find(|k| needs(&k.meta.image))
+        .map(|k| (k.name, false))
 }
 
 /// `kern gc --images` while containers have images: remove every image none of them needs, by the
@@ -621,7 +641,7 @@ fn base_of(cache: &std::path::Path, stem: &str) -> Option<String> {
 ///
 /// THE WHOLE CACHE WENT, whoever used it. MEASURED: `kern gc --images` beside a running `alpine`
 /// answered 0, and every `kern exec` in it then failed with "No such file or directory": the cache IS
-/// a container's lower layer. An image another one is built on stays with it, for the same reason.
+/// a container's lower layer.
 /// A container of another runtime directory is not in this registry, so it is not seen here.
 pub(super) fn remove_unused(cache: &std::path::Path) -> Option<u64> {
     let runs = crate::registry::list().iter().any(|i| !i.image.is_empty());
@@ -631,32 +651,18 @@ pub(super) fn remove_unused(cache: &std::path::Path) -> Option<u64> {
     let entries = super::image_entries_in(cache, crate::listing::Detail::Read)
         .0
         .records;
-    // Name -> why it stays. Filled with the images containers name, then with what those stand on.
-    let mut kept: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    for e in &entries {
-        if let Some(name) = box_using_image(&e.name) {
-            kept.insert(
-                normalised_ref(&e.name),
-                format!("container '{name}' uses it (`kern rm {name}` frees it)"),
-            );
-        }
-    }
-    let mut more = true;
-    while more {
-        more = false;
-        for e in &entries {
-            let of = normalised_ref(&e.name);
-            if let Some(base) = base_of(cache, &e.stem).filter(|_| kept.contains_key(&of)) {
-                more |= !kept.contains_key(&base);
-                kept.entry(base)
-                    .or_insert_with(|| format!("{of} is built on it"));
-            }
-        }
-    }
+    // ASKED FOR ALL BEFORE ANY GOES: the answer reads the manifests of the images it is about.
+    let held: Vec<_> = entries
+        .iter()
+        .map(|e| box_using_image(cache, &e.name))
+        .collect();
     let mut freed = 0;
-    for e in &entries {
-        match kept.get(&normalised_ref(&e.name)) {
-            Some(why) => println!("kept {}: {why}", crate::ui::scrub(&e.name)),
+    for (e, held) in entries.iter().zip(&held) {
+        match held {
+            Some((name, _)) => println!(
+                "kept {}: container '{name}' uses it (`kern rm {name}` frees it)",
+                crate::ui::scrub(&e.name)
+            ),
             None => freed += remove_image(cache, &e.name).unwrap_or(0),
         }
     }
@@ -670,6 +676,10 @@ pub(super) fn remove_unused(cache: &std::path::Path) -> Option<u64> {
 /// and rebuilt it (reported). MEASURED on Docker 29: `docker rmi` of the only tag of an image a
 /// container uses, running OR stopped, answers `conflict: unable to remove repository reference
 /// "<ref>" (must force) - container <id> is using its referenced image <id>` and exits 1.
+///
+/// WITH `-f` ONLY A STOPPED ONE LOSES IT. The files of a RUNNING container are the image's: removed
+/// under it, every `kern exec` failed with "No such file or directory" (measured). Docker keeps the
+/// data in that case whatever is asked, "cannot be forced", and so does kern.
 pub fn image_rm_with(refs: &[String], force: bool) -> Result<(), Error> {
     if refs.is_empty() {
         return Err(Error::Usage(
@@ -679,17 +689,26 @@ pub fn image_rm_with(refs: &[String], force: bool) -> Result<(), Error> {
     for r in refs {
         super::imagecache::refuse_pin_name(r, "rmi")?;
     }
-    if !force {
-        for r in refs {
-            if let Some(name) = box_using_image(r) {
+    let cache = cache_dir();
+    for r in refs {
+        match box_using_image(&cache, r) {
+            Some((name, true)) => {
                 return Err(Error::Oci(format!(
-                    "conflict: unable to remove repository reference \"{r}\" (must force) - box \
-                     {name} is using its referenced image. `kern rm {name}` first, or `kern rmi -f`"
+                    "conflict: unable to remove repository reference \"{r}\" (cannot be forced) - \
+                     running container {name} is using its referenced image. `kern stop {name}` \
+                     first"
                 )));
             }
+            Some((name, false)) if !force => {
+                return Err(Error::Oci(format!(
+                    "conflict: unable to remove repository reference \"{r}\" (must force) - \
+                     container {name} is using its referenced image. `kern rm {name}` first, or \
+                     `kern rmi -f`"
+                )));
+            }
+            _ => {}
         }
     }
-    let cache = cache_dir();
     let p = crate::ui::Palette::detect();
     let mut missing: Vec<&str> = Vec::new();
     for r in refs {

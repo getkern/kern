@@ -176,7 +176,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
                                                                      --filter: reference=PAT (`*` allowed; no tag = any tag), dangling=BOOL, label=K or K=V, before=REF, since=REF
     {c}image{z} ls|inspect|rm|pull|push|tag|save|load|build             The same verbs grouped under `image` (one parser each, not a second)
     {c}image history{z} <image> [--json] [--no-trunc] [-q] [--platform P] The image's steps, newest first, with each layer's compressed size
-    {c}rmi{z} [-f] <image>...                                            Remove cached images (frees unshared layers); -f also one a box uses
+    {c}rmi{z} [-f] <image>...                                            Remove cached images (frees unshared layers); -f also one a stopped container uses
     {c}save{z} <image>... [-o file]                                      Export images to one tar (the common image-archive format)
     {c}load{z} [-i file] | --from-docker <image>...                      Import an image from a tar, or from Docker's own engine (`docker save`; Docker is only read)
     {c}builds{z} [<tag>] [--status S] [-n N] [--json]                    List past builds; S is ok|warn|failed|running|interrupted

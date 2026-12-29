@@ -30,7 +30,7 @@ Also here: [settings](#settings-kerntoml), [stacks in TOML](#stacks-in-toml-boxn
 <tr><td><code>kern images [&lt;repo&gt;] [--json] [--digests] [--filter K=V] [--format T]</code></td><td>List pulled (cached) images (&lt;repo&gt; = --filter reference=&lt;repo&gt;)</td></tr>
 <tr><td><code>kern image ls|inspect|rm|pull|push|tag|save|load|build</code></td><td>The same verbs grouped under `image` (one parser each, not a second)</td></tr>
 <tr><td><code>kern image history &lt;image&gt; [--json] [--no-trunc] [-q] [--platform P] The image&#x27;s steps, newest first, with each layer&#x27;s compressed size</code></td><td></td></tr>
-<tr><td><code>kern rmi [-f] &lt;image&gt;...</code></td><td>Remove cached images (frees unshared layers); -f also one a box uses</td></tr>
+<tr><td><code>kern rmi [-f] &lt;image&gt;...</code></td><td>Remove cached images (frees unshared layers); -f also one a stopped container uses</td></tr>
 <tr><td><code>kern save &lt;image&gt;... [-o file]</code></td><td>Export images to one tar (the common image-archive format)</td></tr>
 <tr><td><code>kern load [-i file] | --from-docker &lt;image&gt;...</code></td><td>Import an image from a tar, or from Docker&#x27;s own engine (`docker save`; Docker is only read)</td></tr>
 <tr><td><code>kern builds [&lt;tag&gt;] [--status S] [-n N] [--json]</code></td><td>List past builds; S is ok|warn|failed|running|interrupted</td></tr>

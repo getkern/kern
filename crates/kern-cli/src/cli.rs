@@ -673,7 +673,7 @@ pub enum Command {
     /// left referenced by no other image.
     Rmi {
         images: Vec<String>,
-        /// `-f`: remove an image a box uses, as `docker rmi -f`.
+        /// `-f`: remove an image a stopped box uses, as `docker rmi -f`; never a running one's.
         force: bool,
     },
     /// `kern save <image>... [-o file]`: export cached images to one `docker load`-compatible tar.
