@@ -518,6 +518,16 @@ pub fn data_out() -> DataOut {
     DataOut
 }
 
+/// `1 container`, `2 containers`: a number and its noun, for every line that counts them.
+pub(crate) fn containers(n: usize) -> String {
+    format!("{n} container{}", if n == 1 { "" } else { "s" })
+}
+
+/// `1 sandbox`, `2 sandboxes`.
+pub(crate) fn sandboxes(n: usize) -> String {
+    format!("{n} sandbox{}", if n == 1 { "" } else { "es" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

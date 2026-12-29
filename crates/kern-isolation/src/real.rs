@@ -3152,6 +3152,24 @@ fn set_user(
     Ok(())
 }
 
+/// What a build says, once, when its RUNs have no memory and process limits.
+const UNCAPPED_BUILD: &str = "kern: note: this build runs without memory and process limits.";
+
+/// Whether this box is a RUN of `kern build` whose missing memory and process limits are the whole
+/// story, so that [`UNCAPPED_BUILD`] says it all. Asked only when kern placed no limit itself. A build
+/// that must have its limits is refused before any note, and one that asked for more than these two
+/// keeps the long lines, which name each limit.
+fn uncapped_build_step(spec: &SandboxSpec) -> bool {
+    crate::cgroup::env_flag("KERN_BUILD_STEP")
+        && !spec.require_limits
+        && !spec.allow_uncapped
+        && !crate::cgroup::env_flag("KERN_QUIET")
+        && asked_and_not_in_force(spec).is_empty()
+        && !crate::cgroup::env_claims_enforcer_but_none_real()
+        && crate::cgroup::memory_cap_enforceable()
+        && !crate::cgroup::mandatory_caps_in_force(spec.memory_max)
+}
+
 /// The limits the user asked for besides memory and pids, for the sentence that says none is in force:
 /// `", and --cpus, --io-weight"`, or nothing.
 fn asked_and_not_in_force(spec: &SandboxSpec) -> String {
@@ -8030,7 +8048,12 @@ pub fn run_in_sandbox_with<F: FnOnce(i32) -> Option<i32>>(
     // warned from before the box existed because nothing here would. Now the check runs on EVERY box
     // path, always against the box's own cgroup, so there is one place that answers this question and
     // it is the one that can.
-    crate::cgroup::warn_unenforced_caps(box_cg, spec.memory_max, spec.cpus, spec.pids_max);
+    //
+    // A RUN of `kern build` says it in one short line further down, instead of a line per cap here.
+    let build_note = cg.is_none() && uncapped_build_step(spec);
+    if !build_note {
+        crate::cgroup::warn_unenforced_caps(box_cg, spec.memory_max, spec.cpus, spec.pids_max);
+    }
 
     // Record whether the memory cap actually binds, for the `KERN_STARTED_FD` enforcement byte. HERE is
     // the one correct point: the box's cgroup exists with its caps written and the box has not yet
@@ -8134,6 +8157,11 @@ pub fn run_in_sandbox_with<F: FnOnce(i32) -> Option<i32>>(
                  but NO cgroup cap is in force - the box runs UNCAPPED. If kern did not set that variable, a \
                  caller may be bypassing the resource limits."
             );
+        } else if build_note {
+            // Once per build: `kern build` marks every RUN after the first with `2`.
+            if std::env::var_os("KERN_BUILD_STEP").is_none_or(|v| v != "2") {
+                crate::cgroup::cap_notice(UNCAPPED_BUILD);
+            }
         } else if !spec.allow_uncapped
             && !caps_already_bound
             && !crate::cgroup::env_flag("KERN_QUIET")

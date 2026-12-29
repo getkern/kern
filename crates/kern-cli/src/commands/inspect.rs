@@ -4317,8 +4317,8 @@ pub fn start_kept(names: &[String], attach_after: bool) -> Result<(), Error> {
     }
     if failed > 0 {
         return Err(Error::Sandbox(format!(
-            "{failed} of {} box(es) did not start or exited non-zero",
-            names.len()
+            "{failed} of {} did not start or exited non-zero",
+            crate::ui::containers(names.len())
         )));
     }
     Ok(())
@@ -4378,9 +4378,9 @@ pub fn restart(names: &[String], grace: Option<u64>) -> Result<(), Error> {
                 eprintln!("kern: {f}");
             }
             Err(Error::Sandbox(format!(
-                "{} of {} box(es) were not restarted",
+                "{} of {} not restarted",
                 many.len(),
-                names.len()
+                crate::ui::containers(names.len())
             )))
         }
     }
@@ -4791,11 +4791,11 @@ pub fn remove_kept(names: &[String], force: bool) -> Result<(), Error> {
         eprintln!("kern: {f}");
     }
     Err(Error::Sandbox(format!(
-        // "box(es)", not "kept box(es)": a running, restarting or exited box lands here too.
+        // "containers", not "kept containers": a running, restarting or exited box lands here too.
         // MEASURED: `kern rm` of a box between two restarts said "1 of 1 kept box(es)".
-        "{} of {} box(es) could not be removed",
+        "{} of {} could not be removed",
         failures.len(),
-        names.len()
+        crate::ui::containers(names.len())
     )))
 }
 

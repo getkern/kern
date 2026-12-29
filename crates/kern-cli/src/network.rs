@@ -149,9 +149,9 @@ pub fn remove(name: &str) -> Result<(), Error> {
             .map(|m| format!("{} ({})", m.service, m.project))
             .collect();
         return Err(Error::Sandbox(format!(
-            "network '{name}' still has {} box(es) on it: {}. Take their stacks down first, or the \
+            "network '{name}' still has {} on it: {}. Take their stacks down first, or the \
              peers they resolve would keep naming a network nothing describes",
-            live.len(),
+            crate::ui::containers(live.len()),
             who.join(", ")
         )));
     }

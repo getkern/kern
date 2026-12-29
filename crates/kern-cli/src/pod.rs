@@ -2703,7 +2703,10 @@ pub fn remove(names: &[String]) -> Result<(), Error> {
         }
         println!("removed pod '{name}'");
         if members > 0 {
-            println!("  ({members} member box(es) keep running until they exit; `kern stop` them)");
+            println!(
+                "  (still running, `kern stop` ends them: {})",
+                crate::ui::containers(members)
+            );
         }
     }
     // A `pod rm <name>` that removed NOTHING (every name was missing) must exit non-zero, so a script

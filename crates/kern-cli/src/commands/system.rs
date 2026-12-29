@@ -154,7 +154,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
                                                                      a kept or --restart always box shows its earlier runs too (the last 16); --tail N counts the last run
                                                                      -t: the recorded time per line, bucketed from 100 ms; `-` where none was recorded
                                                                      -f is a diagnostic stream, not an audit log: under load it may drop a line, never reorder time
-    {c}stop{z} [-t N] <name>... | --all                                  Stop box(es), or all; -t: seconds before the kill
+    {c}stop{z} [-t N] <name>... | --all                                  Stop containers, or all; -t: seconds before the kill
 
   {d}Images{z}
     {c}search{z} <query> [--json]                                        Search the public image registry
@@ -215,9 +215,9 @@ fn help_text(p: &crate::ui::Palette) -> String {
     {c}port-forward{z} <box> [--address A] [LOCAL:]PORT...              A running box's port on 127.0.0.1 until Ctrl-C, no restart (your user only)
     {c}attach{z} <name>                                                  Enter a `-dit`/`-di` box (Ctrl-P Ctrl-Q detaches); any other: follow its output
     {c}cp{z} [-L] <box>:<src> <dst> | [-L] <src> <box>:<dst>               Copy files or directories host<->box, running or kept (stopped, or between two runs) (- = a tar on stdout/stdin; -L follows a symlink SRC)
-    {c}pause{z} <name>... | --all                                        Freeze box(es) (cgroup freezer)
-    {c}unpause{z} <name>... | --all                                      Thaw frozen box(es)
-    {c}kill{z} [-s SIGNAL] <name>... | killall                           Kill box(es) at once (SIGKILL), or send SIGNAL to the init
+    {c}pause{z} <name>... | --all                                        Freeze containers (cgroup freezer)
+    {c}unpause{z} <name>... | --all                                      Thaw frozen containers
+    {c}kill{z} [-s SIGNAL] <name>... | killall                           Kill containers at once (SIGKILL), or send SIGNAL to the init
     {c}create{z} [OPTIONS] IMAGE [CMD...]                                A kept box recorded and not started (box's options, --name N); prints its name
     {c}start{z} [-a] <name>...                                           Run a `box --keep`/`create` box again, on the layer it left behind; -a follows its output
     {c}restart{z} [-t N] <name>...                                       Stop a kept box and start it again, or start it if stopped (N: seconds before the kill)
@@ -225,7 +225,7 @@ fn help_text(p: &crate::ui::Palette) -> String {
     {c}rename{z} <old> <new>                                             Give a box (running or kept) a new name
     {c}update{z} [--memory M] [--cpus N] [--pids-limit P] [--timeout S] <box>  Change a box's caps: live when running (needs delegated cgroup), and a kept box's record
                                                                      --timeout S: a running detached box ends S seconds from now (0: no deadline)
-    {c}wait{z} <box>...                                                  Wait for box(es) to exit and print the code; one that already exited answers at once
+    {c}wait{z} <box>...                                                  Wait for containers to exit and print the code; one that already exited answers at once
     {c}diff{z} <box> [--json]                                            List filesystem changes vs the image (C/D); a kept box's too, running or not
     {c}export{z} <box> [-o file]                                         A running box's filesystem as a tar (stdout without -o)
     {c}container{z} <verb> ...                                           The box verbs under one name (container ls = ps, container top <name> = top <name>)
@@ -1329,8 +1329,8 @@ pub fn uninstall(yes: bool, keep_images: bool) -> Result<(), Error> {
     if !live.is_empty() {
         let names: Vec<&str> = live.iter().map(|i| i.name.as_str()).collect();
         return Err(Error::Sandbox(format!(
-            "{} box(es) still running ({}) - stop them first: kern stop --all",
-            live.len(),
+            "{} still running ({}) - stop first: kern stop --all",
+            crate::ui::containers(live.len()),
             names.join(", ")
         )));
     }

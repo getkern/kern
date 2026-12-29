@@ -4138,7 +4138,8 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
     // it per box - a `move` of the set would not compile for more than one closure anyway.
     let will_start_plan: &std::collections::HashSet<String> = &will_start;
     kern_common::progress!(
-        "→ bringing up {total} box(es) in {} dependency {}: {}",
+        "→ bringing up {} in {} dependency {}: {}",
+        crate::ui::containers(total),
         levels.len(),
         if levels.len() == 1 { "level" } else { "levels" },
         levels
@@ -5150,9 +5151,8 @@ fn compose_inner(o: ComposeOpts<'_>) -> Result<(), Error> {
         }
         if !started.is_empty() {
             msg.push_str(&format!(
-                "\n  the {} other box(es) started and are running; `kern compose {file} down` \
-                 stops them",
-                started.len()
+                "\n  running: the other {}; `kern compose {file} down` stops what started",
+                crate::ui::containers(started.len())
             ));
         }
         return Err(Error::Compose(msg));
@@ -5962,9 +5962,10 @@ fn attach_to_stack(
 /// The last line of `up -d`: what started, and what of it was already gone again. It counted a service
 /// that died at once among the started ones and said no more.
 fn up_line(started: usize, exited: usize) -> String {
+    let up = crate::ui::containers(started);
     match exited {
-        0 => format!("compose up: {started} box(es) started"),
-        n => format!("compose up: {started} box(es) started, {n} already exited"),
+        0 => format!("compose up: {up} started"),
+        n => format!("compose up: {up} started, {n} already exited"),
     }
 }
 
@@ -5974,10 +5975,11 @@ mod tests {
 
     #[test]
     fn the_last_line_of_up_counts_what_already_exited() {
-        assert_eq!(up_line(4, 0), "compose up: 4 box(es) started");
+        assert_eq!(up_line(1, 0), "compose up: 1 container started");
+        assert_eq!(up_line(4, 0), "compose up: 4 containers started");
         assert_eq!(
             up_line(4, 1),
-            "compose up: 4 box(es) started, 1 already exited"
+            "compose up: 4 containers started, 1 already exited"
         );
     }
     use crate::compose::ComposeBox;

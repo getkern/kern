@@ -1067,15 +1067,18 @@ pub fn foreign_shape_note(root: &Path) -> String {
 pub const MAC_VM_NOTE: &str =
     "kern runs in a Linux VM on this Mac, and a Mac's GPU does not reach \
      the VM: `--gpus` works on Linux with an NVIDIA card and on Windows under WSL. The GPU works for \
-     programs on macOS: a model server there (MLX, Ollama) is reached from a box at \
+     programs on macOS: a model server there (MLX, Ollama) is reached from a container at \
      `host.kern.internal` (a sandbox needs `--net`)";
 
 /// How the Mac's GPU IS used, for the one place with room for it (`kern top`'s Overview). The
 /// address is Lima's for the Mac seen from the VM; MEASURED: a `kern sandbox run --net` reached an
 /// MLX server on the Mac's 127.0.0.1:8080 at that address, by the name `host.docker.internal` kern gives
 /// every box on a Mac, and got a generation in 0.3 s.
-pub const MAC_GPU_USE: &str = "the Mac's GPU works for macOS programs, not inside boxes: run the \
-     model on macOS (MLX, Ollama) and call it from a box at host.kern.internal (a sandbox needs --net)";
+/// Two lines, so that the address is whole on a terminal of 80 columns.
+pub const MAC_GPU_USE: [&str; 2] = [
+    "The Mac's GPU stays with macOS. Run the model there (Ollama, MLX) and",
+    "call it from a container at host.kern.internal",
+];
 
 pub fn foreign_shape_short(root: &Path) -> String {
     let Some(shape) = foreign_shape_in(root) else {

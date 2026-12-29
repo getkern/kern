@@ -742,8 +742,9 @@ fn fleet_max() -> Option<usize> {
 /// The one refusal message for the fleet ceiling, shared by both checks so the wording can't drift.
 fn fleet_limit_error(live: usize, max: usize) -> Error {
     Error::Sandbox(format!(
-        "fleet limit reached: {live} box(es) already running (KERN_MAX_CONCURRENT={max}); \
-         stop one, or raise/unset the limit"
+        "fleet limit reached: {} already running (KERN_MAX_CONCURRENT={max}); \
+         stop one, or raise/unset the limit",
+        crate::ui::containers(live)
     ))
 }
 
@@ -2118,6 +2119,9 @@ pub(crate) fn split_volume_spec(s: &str) -> Result<(String, String, bool), Error
 /// under WSL (drvfs, uid=0) and a bind of a root-owned Linux directory both refused; a directory the
 /// caller owns and a named volume both worked. Supabase's database restarted for hours on the first.
 /// As root there is nothing to say: a box's root is the host's. Once per path per process.
+///
+/// NOT FOR A FOLDER OF THE MAC. The VM shows it as uid 0's, and `chown` and `chmod` from a box work
+/// there: MEASURED, both exit 0. The note was false on every `-v` of one.
 fn note_unownable_bind(shown: &str, canon: &std::path::Path) {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: getuid takes no arguments.
@@ -2136,6 +2140,9 @@ fn note_unownable_bind(shown: &str, canon: &std::path::Path) {
     };
     if !meta.is_dir() || meta.uid() == me {
         return;
+    }
+    if crate::localtls::in_the_macs_vm() && on_fuse(canon) {
+        return; // a folder of the Mac: see the doc
     }
     static SAID: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
     let mut said = SAID
@@ -2158,6 +2165,19 @@ fn note_unownable_bind(shown: &str, canon: &std::path::Path) {
             ""
         }
     );
+}
+
+/// Is `path` on a FUSE filesystem, which virtiofs, the Mac's shared folders in its VM, is one of?
+#[allow(clippy::unnecessary_cast)] // `f_type` is not the same integer on every target
+fn on_fuse(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `statfs` is integers, for which all-zero is a valid value.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is NUL-terminated and outlives the call; `st` is a live `statfs` only written here.
+    unsafe { libc::statfs(c.as_ptr(), &mut st) == 0 && st.f_type as i64 == 0x6573_5546 }
 }
 
 /// Turn one mount's FIELDS into a [`Volume`]: validate the target, resolve a named volume or a host
@@ -6123,7 +6143,11 @@ fn run_build_step(
         check_emulation(&p)?;
     }
     let mut cmd = std::process::Command::new(self_exe);
-    cmd.env("KERN_BUILD_STEP", "1"); // skip the transient systemd-scope re-exec (build boxes are hot)
+    // Skips the transient systemd-scope re-exec (build boxes are hot). `2` from the second RUN on: the
+    // note about missing limits is said once per build. Relaxed: a flag that orders nothing else.
+    static FIRST_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    let first = FIRST_RUN.swap(false, std::sync::atomic::Ordering::Relaxed);
+    cmd.env("KERN_BUILD_STEP", if first { "1" } else { "2" });
     cmd.arg("box")
         .arg(format!("_build-{}-{step}", std::process::id()));
     if layered {
@@ -7926,7 +7950,7 @@ impl ComposeAction {
 /// a box's sidecars are reaped ONLY if that box is no longer alive.
 /// The one sentence `compose down` ends with, so its two call sites cannot drift.
 ///
-/// ZERO IS A DIFFERENT FACT AND GETS DIFFERENT WORDS. "0 box(es) stopped" is honest arithmetic and a
+/// ZERO IS A DIFFERENT FACT AND GETS DIFFERENT WORDS. "0 containers stopped" is honest arithmetic and a
 /// poor answer: what the reader wants to know is that nothing was running, which is also the state a
 /// second `down` finds. The count itself was wrong until 2026-09-12 (it was the length of the
 /// SELECTION, so a stack that never started reported one box stopped); with that fixed, the zero case
@@ -7940,7 +7964,10 @@ pub(crate) fn print_down_summary(stopped: usize, pod_existed: bool, pod: &str) {
     if stopped == 0 {
         println!("compose down: nothing was running{pod_note}");
     } else {
-        println!("compose down: {stopped} box(es) stopped{pod_note}");
+        println!(
+            "compose down: {} stopped{pod_note}",
+            crate::ui::containers(stopped)
+        );
     }
 }
 
@@ -11922,15 +11949,15 @@ fn run_terminal_verb(
                 // No pod is named, because none exists. `start` is still the way back, and it carries
                 // the mode forward on its own.
                 println!(
-                    "compose {verb}: {} box(es) {done} (this stack runs without a pod)",
-                    names.len()
+                    "compose {verb}: {} {done} (this stack runs without a pod)",
+                    crate::ui::containers(names.len())
                 );
                 return Ok(true);
             }
             let pod_alive = crate::pod::holder_pid(pod).is_some();
             println!(
-                "compose {verb}: {} box(es) {done}, pod '{pod}' {}",
-                names.len(),
+                "compose {verb}: {} {done}, pod '{pod}' {}",
+                crate::ui::containers(names.len()),
                 if pod_alive {
                     "still up (other members remain)"
                 } else {
@@ -11967,8 +11994,8 @@ fn run_terminal_verb(
             // is kept, which is what `logs` across a restart reads.
             registry::clear_waitexit_pod(pod, &names);
             println!(
-                "compose restart: {} box(es) stopped, restarting",
-                names.len()
+                "compose restart: {} stopped, restarting",
+                crate::ui::containers(names.len())
             );
         }
         // `Run` is terminal but does its work in `compose()`, where the pod name, the project
@@ -12719,8 +12746,34 @@ pub(crate) struct HostInv {
 pub(crate) struct DiskInfo {
     pub(crate) name: String, // "nvme0n1", "sda"
     size: u64,               // bytes
-    ssd: bool,               // rotational == 0
+    ssd: Option<bool>, // `None`: a virtual disk, or one that does not say (see [`disk_is_ssd`])
     pub(crate) model: String,
+}
+
+/// SSD (`true`) or spinning (`false`), and `None` when the disk cannot know: a virtual one says
+/// `rotational` 1 whatever is under it. MEASURED: in Lima on a Mac with an SSD, `kern top` said HDD.
+pub(crate) fn disk_is_ssd(name: &str, model: &str, rotational: Option<&str>) -> Option<bool> {
+    let model = model.to_ascii_lowercase();
+    if name.starts_with("vd")
+        || name.starts_with("xvd")
+        || ["virtual", "qemu", "vbox", "vmware"]
+            .iter()
+            .any(|v| model.contains(v))
+    {
+        return None;
+    }
+    match rotational?.trim() {
+        "0" => Some(true),
+        "1" => Some(false),
+        _ => None,
+    }
+}
+
+/// `"  SSD"`, `"  HDD"`, or nothing when it is not known.
+fn disk_kind(d: &DiskInfo, gap: &str) -> String {
+    d.ssd
+        .map(|ssd| format!("{gap}{}", if ssd { "SSD" } else { "HDD" }))
+        .unwrap_or_default()
 }
 
 /// Whole physical disks from `/sys/block`, sorted by name. Skips virtual/loop/ram/dm/optical devices
@@ -12746,12 +12799,11 @@ fn read_disks() -> Vec<DiskInfo> {
         if sectors == 0 {
             continue; // an empty card reader / removed medium
         }
-        let ssd = std::fs::read_to_string(base.join("queue/rotational"))
-            .map(|s| s.trim() == "0")
-            .unwrap_or(false);
         let model = std::fs::read_to_string(base.join("device/model"))
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
+        let rotational = std::fs::read_to_string(base.join("queue/rotational")).ok();
+        let ssd = disk_is_ssd(&name, &model, rotational.as_deref());
         out.push(DiskInfo {
             name,
             size: sectors * 512, // /sys/block reports 512-byte sectors regardless of physical size
@@ -13084,13 +13136,13 @@ pub(crate) fn toml_size(bytes: u64) -> Option<String> {
 
 /// One-line label for a disk in `kern probe`: `nvme0n1  931G  SSD (Samsung 980)`.
 fn disk_label(d: &DiskInfo) -> String {
-    let kind = if d.ssd { "SSD" } else { "HDD" };
+    let kind = disk_kind(d, "  ");
     let model = if d.model.is_empty() {
         String::new()
     } else {
         format!(" ({})", d.model)
     };
-    format!("{}  {}  {kind}{model}", d.name, human_bytes(d.size))
+    format!("{}  {}{kind}{model}", d.name, human_bytes(d.size))
 }
 
 /// A ready-to-use kern.toml whose example profiles use THIS host's real numbers (so a beginner can
@@ -13191,13 +13243,13 @@ pub(crate) fn tailored_kern_toml(h: &HostInv) -> String {
     if described.is_some() || h.root_total.is_some() {
         let hardware = match described {
             Some(d) => {
-                let kind = if d.ssd { "SSD" } else { "HDD" };
+                let kind = disk_kind(d, " ");
                 let model = if d.model.is_empty() {
                     String::new()
                 } else {
                     format!(" {}", d.model)
                 };
-                format!("{} {kind}{model}", human_bytes(d.size))
+                format!("{}{kind}{model}", human_bytes(d.size))
             }
             None => "device not identified".to_string(),
         };

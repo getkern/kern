@@ -47,10 +47,10 @@ skip() { printf '    skip  %s\n' "$1"; }
 # A stack with no pod must never see the word "pod '<name>'" in a lifecycle line.
 claims_a_pod() { printf '%s' "$1" | grep -q "pod '"; }
 
-# "N box(es) stopped" must agree with how many were actually running before.
+# "N containers stopped" must agree with how many were actually running before.
 #
 # `[0-9][0-9]*`, not `[0-9]*`, because the starred form matches the EMPTY string, so a formatting
-# regression that dropped the number ("compose stop:  box(es) stopped") matched the line and
+# regression that dropped the number ("compose stop:  containers stopped") matched the line and
 # extracted "".
 #
 # TIGHTER, NOT A FIX, and measured rather than assumed: both forms yield "" for that input (the
@@ -60,7 +60,7 @@ claims_a_pod() { printf '%s' "$1" | grep -q "pod '"; }
 # forms mean different things to the next reader, and a future caller that distinguishes "no match"
 # from "matched, empty capture" would inherit the wrong one. Stated so nobody credits it with a
 # behaviour change it does not have.
-stopped_count() { printf '%s' "$1" | sed -n 's/.*compose stop: \([0-9][0-9]*\) box(es) stopped.*/\1/p'; }
+stopped_count() { printf '%s' "$1" | sed -n 's/.*compose stop: \([0-9][0-9]*\) containers\{0,1\} stopped.*/\1/p'; }
 
 # THE v0.9.1 DISCRIMINANT. A release cut for a fix must exercise that fix, or a competent green
 # report says nothing: the same battery passed on the defective artifact of v0.8.5.
@@ -105,10 +105,10 @@ self_check() {
     proxy_answered "wget: can't connect to remote host (127.0.0.1): Connection refused" \
         && fail "a refused connect was read as a live chain" \
         || pass "a refused connect is not read as a live chain"
-    claims_a_pod "compose stop: 1 box(es) stopped, pod 'x' still up (other members remain)" \
+    claims_a_pod "compose stop: 1 container stopped, pod 'x' still up (other members remain)" \
         && pass "a pod line is recognised as naming a pod" \
         || fail "a pod line was not recognised"
-    claims_a_pod "compose stop: 1 box(es) stopped (this stack runs without a pod)" \
+    claims_a_pod "compose stop: 1 container stopped (this stack runs without a pod)" \
         && fail "the no-pod line was read as naming a pod" \
         || pass "the no-pod line is not read as naming a pod"
     # THIS CORPUS CONTAINED NO FAILING-SYSTEM OUTPUT AT ALL, which a later pass read out of
@@ -124,10 +124,10 @@ self_check() {
     claims_a_pod "compose up: pod 'stack' already exists" \
         && pass "the already-exists error matches too, and must not be read as creation" \
         || fail "the predicate stopped matching the already-exists error"
-    [ "$(stopped_count 'compose stop: 2 box(es) stopped, pod ...')" = "2" ] \
+    [ "$(stopped_count 'compose stop: 2 containers stopped, pod ...')" = "2" ] \
         && pass "the stopped count is read out of the line" \
         || fail "the stopped count was not read"
-    [ -z "$(stopped_count 'compose up: 2 box(es) started.')" ] \
+    [ -z "$(stopped_count 'compose up: 2 containers started.')" ] \
         && pass "an unrelated line yields no count" \
         || fail "an unrelated line produced a count"
     [ "$(pod_member_count "$(printf 'POD    BOXES  STATUS\nstack-1    3  up\n')")" = "3" ] \

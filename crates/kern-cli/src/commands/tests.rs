@@ -9754,3 +9754,51 @@ fn a_replaced_layer_is_never_missing() {
     assert_eq!(last, "2000");
     assert_eq!(kept, 2001, "one layer in place and 2000 kept aside");
 }
+
+/// A VIRTUAL DISK SAYS `rotational` 1 WHATEVER IS UNDER IT: in Lima, on a Mac with an SSD, `kern top`
+/// said "HDD". Not known is not written.
+#[test]
+fn a_disk_that_cannot_know_its_kind_is_called_neither() {
+    let kind = super::disk_is_ssd;
+    assert_eq!(kind("nvme0n1", "Samsung 980", Some("0\n")), Some(true));
+    assert_eq!(kind("sda", "WDC WD40EZRZ", Some("1\n")), Some(false));
+    for (name, model) in [
+        ("vda", ""),
+        ("xvda", ""),
+        ("sda", "Virtual Disk"),
+        ("sda", "QEMU HARDDISK"),
+        ("sdb", "VBOX HARDDISK"),
+        ("sda", "VMware Virtual S"),
+    ] {
+        assert_eq!(kind(name, model, Some("1\n")), None, "{name} {model}");
+        assert_eq!(kind(name, model, Some("0\n")), None, "{name} {model}");
+    }
+    assert_eq!(kind("sda", "", None), None, "a disk that says nothing");
+}
+
+/// A number and its noun agree, in every line that counts containers.
+#[test]
+fn a_count_agrees_with_its_noun() {
+    assert_eq!(crate::ui::containers(0), "0 containers");
+    assert_eq!(crate::ui::containers(1), "1 container");
+    assert_eq!(crate::ui::containers(2), "2 containers");
+    assert_eq!(crate::ui::sandboxes(1), "1 sandbox");
+    assert_eq!(crate::ui::sandboxes(3), "3 sandboxes");
+}
+
+/// THE FOLDER WARNING IS NOT GIVEN FOR THE MAC'S SHARED FOLDERS, which are FUSE; an ordinary
+/// directory, and a path that is not there, are not taken for one. The Mac's side is a field test.
+#[test]
+fn an_ordinary_directory_is_not_a_folder_of_the_mac() {
+    assert!(!super::on_fuse(std::path::Path::new("/proc")));
+    assert!(!super::on_fuse(std::path::Path::new("/no/such/path")));
+}
+
+/// The Mac's GPU line of `kern top` is whole at 80 columns, the address above all: it was cut.
+#[test]
+fn the_macs_gpu_lines_fit_eighty_columns() {
+    for line in crate::gpu::MAC_GPU_USE {
+        assert!("  GPU  ".len() + line.chars().count() <= 79, "{line}");
+    }
+    assert!(crate::gpu::MAC_GPU_USE[1].ends_with(" host.kern.internal"));
+}

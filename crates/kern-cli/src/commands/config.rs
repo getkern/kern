@@ -211,9 +211,9 @@ fn refuse_while_boxes_run(key: &str, what: &str) -> Result<(), Error> {
         return Ok(());
     }
     Err(Error::Config(format!(
-        "{key}: {} box(es) are running and keep writing where kern's data is now; stop them \
-         first (kern stop --all), then {what}",
-        running.len()
+        "{key}: {} running, writing where kern's data is now; stop first \
+         (kern stop --all), then {what}",
+        crate::ui::containers(running.len())
     )))
 }
 

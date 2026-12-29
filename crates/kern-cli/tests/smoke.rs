@@ -7,6 +7,12 @@ fn kern() -> Command {
     Command::new(env!("CARGO_BIN_EXE_kern"))
 }
 
+/// Did `up` say what it started ("compose up: 1 container started", "2 containers started")? The tests
+/// that ask it step aside on a host that cannot start a stack, so the words live in one place.
+fn counted_up(said: &str) -> bool {
+    said.contains(" container started") || said.contains(" containers started")
+}
+
 #[test]
 fn version_prints_and_succeeds() {
     let out = kern().arg("--version").output().expect("run kern");
@@ -4608,7 +4614,7 @@ fn abort_on_container_exit_returns_the_tests_own_status() {
         &["compose", "-f", "compose.yml", "-p", "abortctl", "down"],
         60,
     );
-    if !out.contains("box(es) started") {
+    if !counted_up(&out) {
         eprintln!("SKIP: this host did not bring the control stack up ({out})");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&xdg);
@@ -8346,7 +8352,7 @@ fn compose_up_leaves_a_built_service_running_until_its_image_changes() {
     };
     dockerfile("one");
     let first = up(&[]);
-    if !first.contains("box(es) started") {
+    if !counted_up(&first) {
         let _ = std::fs::remove_dir_all(&dir);
         eprintln!("SKIP: no stack here: {first:.300}");
         return;

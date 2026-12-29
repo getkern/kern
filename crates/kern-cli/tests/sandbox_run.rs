@@ -124,6 +124,12 @@ fn static_busybox() -> Option<PathBuf> {
         })
 }
 
+/// Did `up` say what it started ("compose up: 1 container started", "2 containers started")? The tests
+/// that ask it step aside on a host that cannot start a stack, so the words live in one place.
+fn counted_up(said: &str) -> bool {
+    said.contains(" container started") || said.contains(" containers started")
+}
+
 /// The fixtures this file needs, asserted rather than skipped around, when the caller says so.
 ///
 /// OPT-IN, and the default is deliberately the old behaviour: a contributor on a machine without
@@ -6375,6 +6381,49 @@ fn build_step_box_does_not_touch_the_callers_own_cgroup_oom_group() {
     );
 }
 
+/// A build whose RUNs have no memory and process limits says so in ONE short line, on the first RUN
+/// only, and `KERN_REQUIRE_LIMITS` still refuses it. It was two long warnings per RUN.
+#[test]
+fn an_uncapped_build_step_says_it_in_one_line_and_require_limits_still_refuses() {
+    let Some(busybox) = static_busybox() else {
+        eprintln!("skip: no static busybox");
+        return;
+    };
+    let root = build_rootfs(&busybox, "buildnote");
+    let run = |step: &str, require: bool| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_kern"));
+        c.args(["box", "buildnote", "--rootfs", root.to_str().unwrap()])
+            .args(["--memory", "64m", "--", "/bin/busybox", "true"])
+            .env("KERN_BUILD_STEP", step)
+            .env_remove("KERN_ALLOW_UNCAPPED")
+            .env_remove("KERN_QUIET");
+        if require {
+            c.env("KERN_REQUIRE_LIMITS", "1");
+        }
+        let out = c.output().expect("kern runs");
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), err)
+    };
+    let (first, second, required) = (run("1", false), run("2", false), run("1", true));
+    let _ = fs::remove_dir_all(&root);
+    let note = "kern: note: this build runs without memory and process limits.";
+    if !first.0 || (!first.1.contains(note) && !first.1.contains("runs UNCAPPED")) {
+        eprintln!(
+            "skip: the limits hold here, or no box can start: {}",
+            first.1
+        );
+        return;
+    }
+    assert_eq!(first.1.matches(note).count(), 1, "{}", first.1);
+    for long in ["NOT enforced here", "runs UNCAPPED"] {
+        assert!(!first.1.contains(long), "{}", first.1);
+        assert!(!second.1.contains(long), "{}", second.1);
+    }
+    assert!(!second.1.contains(note), "said once: {}", second.1);
+    assert!(!required.0, "it must refuse: {}", required.1);
+    assert!(required.1.contains("--require-limits"), "{}", required.1);
+}
+
 /// **Red-team regression: a box can neither SEE nor RAISE a cgroup above its own.**
 ///
 /// The box runs in a cgroup namespace, so `/proc/self/cgroup` reads `0::/` - its own delegated cgroup
@@ -11550,14 +11599,14 @@ fn landlock_rw_enforces_the_allowlist_or_refuses_the_box() {
 /// `down` COUNTS WHAT IT STOPPED, NOT WHAT IT WAS ASKED TO STOP.
 ///
 /// MEASURED before the fix: `compose down` on a stack that had never been started printed
-/// `compose down: 1 box(es) stopped`, and a second `down` printed it again. The count was the length
+/// `compose down: 1 container stopped`, and a second `down` printed it again. The count was the length
 /// of the SELECTION - the services in the file - because `stop_stack` returned the names it was given
 /// and each `stop`'s result was discarded. A teardown script or a human reading that line believes
 /// something was running, which is the same class of defect as a resource cap that is accepted and not
 /// enforced: the output describes an intent rather than an outcome.
 ///
 /// ASSERTED ON THE SENTENCE, because the sentence is the interface here: this is a summary line a
-/// script greps. The zero case gets its own words ("nothing was running") since "0 box(es) stopped" is
+/// script greps. The zero case gets its own words ("nothing was running") since "0 containers stopped" is
 /// honest arithmetic and a poor answer to what the reader is asking.
 #[test]
 fn compose_down_counts_what_it_actually_stopped() {
@@ -11605,12 +11654,12 @@ fn compose_down_counts_what_it_actually_stopped() {
         "a down before any up must say nothing was running. got: {cold:?}"
     );
     assert!(
-        !cold.contains("1 box(es) stopped"),
+        !cold.contains("1 container stopped"),
         "a down before any up must not claim a box was stopped. got: {cold:?}"
     );
 
     let up = run(&["up", "-d"]);
-    if !up.contains("box(es) started") {
+    if !counted_up(&up) {
         run(&["down"]);
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&xdg);
@@ -11625,7 +11674,7 @@ fn compose_down_counts_what_it_actually_stopped() {
     // THE POSITIVE CONTROL, or every assertion here would pass on a `down` that counts nothing ever.
     let warm = run(&["down"]);
     assert!(
-        warm.contains("1 box(es) stopped"),
+        warm.contains("1 container stopped"),
         "a down on a running stack must count it. got: {warm:?}"
     );
 
@@ -11644,7 +11693,7 @@ fn compose_down_counts_what_it_actually_stopped() {
 /// A SERVICE SELECTOR NARROWS `stop`, `start` AND `restart` INSTEAD OF BEING IGNORED.
 ///
 /// `[service...]` is in the CLI surface and was validated on the way in, then dropped: on an a/b/c
-/// stack, `stop b` stopped all three and said "3 box(es) stopped" for one name, and `start b`
+/// stack, `stop b` stopped all three and said "3 containers stopped" for one name, and `start b`
 /// launched all three. An argument that is accepted and not honoured is the same class of defect as
 /// a resource cap that is accepted and not enforced.
 ///
@@ -11841,7 +11890,7 @@ fn compose_stop_names_a_pod_only_when_there_is_one() {
     };
 
     let up = run(&["up", "-d", "--no-pod"]);
-    if !up.contains("box(es) started") || up.contains("died within") {
+    if !counted_up(&up) || up.contains("died within") {
         run(&["down"]);
         cleanup();
         eprintln!("skip: the no-pod stack did not come up here: {}", up.trim());
@@ -11851,7 +11900,7 @@ fn compose_stop_names_a_pod_only_when_there_is_one() {
     run(&["down"]);
 
     let up2 = run(&["up", "-d"]);
-    let pod_stop = if up2.contains("box(es) started") {
+    let pod_stop = if counted_up(&up2) {
         Some(run(&["stop", "a"]))
     } else {
         None

@@ -4478,7 +4478,8 @@ fn render(
                     }
                     if live > 0 {
                         s.push_str(&format!(
-                            "  {d}{live} sandbox(es) running: the Sandboxes tab (3){z}\n",
+                            "  {d}{} running: the Sandboxes tab (3){z}\n",
+                            crate::ui::sandboxes(live),
                             d = p.d,
                             z = p.z
                         ));
@@ -5189,7 +5190,8 @@ fn data_choices(key: &'static str) -> Vec<DataChoice> {
             .ancestors()
             .find(|a| a.exists())
             .map_or_else(|| "/".to_string(), |a| a.to_string_lossy().into_owned());
-        let (used, total) = crate::commands::fs_usage(&measure).unwrap_or((0, 0));
+        let total = crate::commands::fs_usage(&measure).map_or(0, |(_used, total)| total);
+        let free = crate::commands::fs_fill(&measure).map_or(0, |(_pct, free)| free);
         let row = MountRow {
             dev: String::new(),
             mount: mount.clone(),
@@ -5205,7 +5207,7 @@ fn data_choices(key: &'static str) -> Vec<DataChoice> {
             mount,
             fstype,
             source,
-            free: total.saturating_sub(used),
+            free,
             total,
             current,
             elsewhere_here: here
@@ -5298,8 +5300,8 @@ fn where_lines(p: &Palette) -> Vec<String> {
                         .find(|a| a.exists())
                         .map(std::path::Path::to_path_buf)
                 })
-                .and_then(|a| crate::commands::fs_usage(&a.to_string_lossy()))
-                .map(|(u, t)| format!("{} free", human_bytes(t.saturating_sub(u))))
+                .and_then(|a| crate::commands::fs_fill(&a.to_string_lossy()))
+                .map(|(_pct, free)| format!("{} free", human_bytes(free)))
                 .unwrap_or_default();
             let origin = if set { "set" } else { "default" };
             let name = key.trim_end_matches("_dir");
@@ -5323,8 +5325,8 @@ fn where_summary(p: &Palette) -> Vec<String> {
                     .find(|a| a.exists())
                     .map(std::path::Path::to_path_buf)
             })
-            .and_then(|a| crate::commands::fs_usage(&a.to_string_lossy()))
-            .map(|(u, t)| format!(" {d}({} free){z}", human_bytes(t.saturating_sub(u))))
+            .and_then(|a| crate::commands::fs_fill(&a.to_string_lossy()))
+            .map(|(_pct, free)| format!(" {d}({} free){z}", human_bytes(free)))
             .unwrap_or_default();
         format!("{c}{}{z}{free}", trunc_path(&path, 44))
     };
@@ -5988,7 +5990,10 @@ fn nav_sandboxes(k: u8, sel: usize, rows: &[Row], mode: &mut Mode) -> bool {
         let names: Vec<String> = live.iter().map(|r| r.name.clone()).collect();
         if !names.is_empty() {
             *mode = Mode::Confirm {
-                prompt: format!("stop ALL {} running sandbox(es)?  (y/n)", names.len()),
+                prompt: format!(
+                    "stop ALL running: {}?  (y/n)",
+                    crate::ui::sandboxes(names.len())
+                ),
                 action: Pending::StopAllBoxes(names),
             };
         }
@@ -6304,7 +6309,8 @@ fn gpu_rows(
     // ON A MAC THE ANSWER TO "IS THERE A GPU" IS YES, AND WHERE: the header's short form left the
     // reader asking whether it worked at all (measured, `GPU none (Mac VM)`).
     if gpus.is_empty() && crate::localtls::in_the_macs_vm() {
-        return format!("\n  {b}GPU{z}  {d}{}{z}\n", crate::gpu::MAC_GPU_USE);
+        let [run, call] = crate::gpu::MAC_GPU_USE;
+        return format!("\n  {b}GPU{z}  {d}{run}{z}\n       {d}{call}{z}\n");
     }
     if gpus.is_empty() {
         return String::new();
@@ -8696,6 +8702,32 @@ mod tests {
             }
             Mode::Nav => panic!("`s` acted immediately instead of asking"),
             _ => panic!("`s` must open a confirmation, and opened something else"),
+        }
+    }
+
+    /// THE FREE SPACE A USER CAN WRITE, the figure `kern doctor` gives: the Storage tab counted what the
+    /// filesystem keeps for root too. MEASURED: 172 GB in the tab, 126 GB in the doctor.
+    #[test]
+    fn the_storage_tab_says_the_free_space_a_user_can_write() {
+        let _g = crate::env_guard();
+        for c in super::data_choices("data_dir") {
+            let at = std::path::Path::new(&c.mount);
+            let (Some((used, total)), Some((_, avail))) = (
+                crate::commands::fs_usage(&at.to_string_lossy()),
+                crate::commands::fs_fill(&at.to_string_lossy()),
+            ) else {
+                continue;
+            };
+            // The disk is in use while this runs: judged where the reserve is far larger than that.
+            let reserve = total.saturating_sub(used).saturating_sub(avail);
+            if c.total == total && reserve > 4 << 30 {
+                assert!(
+                    c.free < avail + reserve / 2,
+                    "{}: {} free, {avail} can be written",
+                    c.mount,
+                    c.free
+                );
+            }
         }
     }
 

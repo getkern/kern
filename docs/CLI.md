@@ -13,7 +13,7 @@ Also here: [settings](#settings-kerntoml), [stacks in TOML](#stacks-in-toml-boxn
 <tr><td><code>kern exec &lt;name&gt; [-d] [-i|-t|-it] [-u &lt;user&gt;] [--env K=V] [-w &lt;dir&gt;] [--] [CMD...]</code></td><td>Run CMD in a running box (-d: in the background)</td></tr>
 <tr><td><code>kern ps [-a] [--json] [-q] [--filter name=|status=|id=|label=|pod=|health=] [--format T] [--no-trunc] [--last N|-n N]</code></td><td>List boxes (-a also lists recently-exited: transient, gc-reaped, no name hold)</td></tr>
 <tr><td><code>kern logs &lt;name&gt;|--all [--tail N] [-f|--follow] [-t|--timestamps] [--since T] [--until T]</code></td><td>Show a box&#x27;s output</td></tr>
-<tr><td><code>kern stop [-t N] &lt;name&gt;... | --all</code></td><td>Stop box(es), or all; -t: seconds before the kill</td></tr>
+<tr><td><code>kern stop [-t N] &lt;name&gt;... | --all</code></td><td>Stop containers, or all; -t: seconds before the kill</td></tr>
 </tbody></table>
 
 ## Images
@@ -60,16 +60,16 @@ Also here: [settings](#settings-kerntoml), [stacks in TOML](#stacks-in-toml-boxn
 <tr><td><code>kern port-forward &lt;box&gt; [--address A] [LOCAL:]PORT...</code></td><td>A running box&#x27;s port on 127.0.0.1 until Ctrl-C, no restart (your user only)</td></tr>
 <tr><td><code>kern attach &lt;name&gt;</code></td><td>Enter a `-dit`/`-di` box (Ctrl-P Ctrl-Q detaches); any other: follow its output</td></tr>
 <tr><td><code>kern cp [-L] &lt;box&gt;:&lt;src&gt; &lt;dst&gt; | [-L] &lt;src&gt; &lt;box&gt;:&lt;dst&gt;</code></td><td>Copy files or directories host&lt;-&gt;box, running or kept (stopped, or between two runs) (- = a tar on stdout/stdin; -L follows a symlink SRC)</td></tr>
-<tr><td><code>kern pause &lt;name&gt;... | --all</code></td><td>Freeze box(es) (cgroup freezer)</td></tr>
-<tr><td><code>kern unpause &lt;name&gt;... | --all</code></td><td>Thaw frozen box(es)</td></tr>
-<tr><td><code>kern kill [-s SIGNAL] &lt;name&gt;... | killall</code></td><td>Kill box(es) at once (SIGKILL), or send SIGNAL to the init</td></tr>
+<tr><td><code>kern pause &lt;name&gt;... | --all</code></td><td>Freeze containers (cgroup freezer)</td></tr>
+<tr><td><code>kern unpause &lt;name&gt;... | --all</code></td><td>Thaw frozen containers</td></tr>
+<tr><td><code>kern kill [-s SIGNAL] &lt;name&gt;... | killall</code></td><td>Kill containers at once (SIGKILL), or send SIGNAL to the init</td></tr>
 <tr><td><code>kern create [OPTIONS] IMAGE [CMD...]</code></td><td>A kept box recorded and not started (box&#x27;s options, --name N); prints its name</td></tr>
 <tr><td><code>kern start [-a] &lt;name&gt;...</code></td><td>Run a `box --keep`/`create` box again, on the layer it left behind; -a follows its output</td></tr>
 <tr><td><code>kern restart [-t N] &lt;name&gt;...</code></td><td>Stop a kept box and start it again, or start it if stopped (N: seconds before the kill)</td></tr>
 <tr><td><code>kern rm [-f] [-v] &lt;name&gt;...</code></td><td>Remove a stopped or exited box, its record, its layer and its anonymous volumes (-v is accepted: they always go); -f stops a running one first. Prints each name removed</td></tr>
 <tr><td><code>kern rename &lt;old&gt; &lt;new&gt;</code></td><td>Give a box (running or kept) a new name</td></tr>
 <tr><td><code>kern update [--memory M] [--cpus N] [--pids-limit P] [--timeout S] &lt;box&gt;</code></td><td>Change a box&#x27;s caps: live when running (needs delegated cgroup), and a kept box&#x27;s record</td></tr>
-<tr><td><code>kern wait &lt;box&gt;...</code></td><td>Wait for box(es) to exit and print the code; one that already exited answers at once</td></tr>
+<tr><td><code>kern wait &lt;box&gt;...</code></td><td>Wait for containers to exit and print the code; one that already exited answers at once</td></tr>
 <tr><td><code>kern diff &lt;box&gt; [--json]</code></td><td>List filesystem changes vs the image (C/D); a kept box&#x27;s too, running or not</td></tr>
 <tr><td><code>kern export &lt;box&gt; [-o file]</code></td><td>A running box&#x27;s filesystem as a tar (stdout without -o)</td></tr>
 <tr><td><code>kern container &lt;verb&gt; ...</code></td><td>The box verbs under one name (container ls = ps, container top &lt;name&gt; = top &lt;name&gt;)</td></tr>
