@@ -1879,12 +1879,13 @@ pub fn box_run(args: BoxRunArgs) -> Result<(), Error> {
         && crate::commands::managed_unit_policy(name.as_str()).is_some()
     {
         if let Some(orphan) = registry::find(name.as_str()).filter(|b| b.orphaned) {
-            if crate::commands::reap_orphaned_box(&orphan) {
-                eprintln!(
-                    "kern: '{}' was orphaned (its supervisor had ended); reaped it to run it again",
-                    name.as_str()
-                );
-            }
+            // GONE BEFORE ITS RECORD IS: the record is what refuses a second one under this name.
+            until_it_ended(name.as_str(), || registry::end_left_behind(&orphan));
+            crate::commands::reap_orphaned_box(&orphan);
+            eprintln!(
+                "kern: '{}' was orphaned (its supervisor had ended); reaped it to run it again",
+                name.as_str()
+            );
         }
     }
     if crate::global_env("KERN_SCOPE").is_none() && registry::name_taken(name.as_str()) {
@@ -5977,6 +5978,24 @@ fn should_restart(
     always || (on_failure && code != 0 && attempt <= max_restarts)
 }
 
+/// Wait until `ended` says that the last run's program is gone: two at once would write to one volume.
+///
+/// AS LONG AS IT TAKES: a program held by a disk that does not answer dies when the disk does, and no
+/// deadline makes a second one safe. `ended` waits in the kernel, seconds at a time (see
+/// `registry::end_left_behind`); the pause is for a record that could not be read.
+fn until_it_ended(name: &str, ended: impl Fn() -> bool) {
+    let mut said = false;
+    while !ended() {
+        if !said {
+            eprintln!(
+                "kern: container '{name}': its last program has not ended yet, waiting for it"
+            );
+            said = true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// Supervisor loop: run the box and wait for it; with `--restart` (on-failure) re-run it on a
 /// non-zero exit, up to a cap with a 1 s backoff so a perpetually-crashing box eventually gives up.
 /// Each attempt is a FRESH child - `run_in_sandbox_with` unshares its *caller*, so it can't be
@@ -6401,6 +6420,13 @@ fn supervise_box(
         } else {
             1 // fork or waitpid failed - treat as a failure, don't spin
         };
+        // A RUNNER THAT IS GONE MAY NOT HAVE ENDED ITS BOX: killed, or told twice to end, it leaves the
+        // program with no parent. Ended here, before anything says it has and before a policy starts
+        // the next one. MEASURED before: after a `kill -9` of the runner, `ps -a` said "exit 137" over a
+        // program that `stop` and `rm` left running, and with `--restart` two wrote to one volume.
+        //
+        // While it waits the box is running, and its record says so.
+        until_it_ended(&inst.name, || registry::end_run_of(inst.pid));
         // The runner has exited, so its end is closed and this read cannot block on it.
         last_verdict = (0, false);
         // The third byte: whether the workload was exec'd (0 unknown, 1 ran, 2 never started).

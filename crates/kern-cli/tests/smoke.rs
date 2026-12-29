@@ -5190,6 +5190,98 @@ fn a_later_refused_service_leaves_no_pod_behind() {
     );
 }
 
+/// The process that runs a detached box is killed (`kill -9`, the kernel out of memory): its program
+/// ends with it, before kern says so and before `--restart` starts the next one.
+///
+/// MEASURED before: without a policy the program went on under "exit 137", and `stop` and `rm` left
+/// it; with one, two programs wrote to the same volume.
+#[test]
+fn a_box_whose_runner_is_killed_never_leaves_its_program_running() {
+    // The box's programs: `sleep` with this number, by pid. Kern's own processes carry it too, under
+    // another name.
+    fn programs(mark: &str) -> Vec<i32> {
+        std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+            .filter(|p| {
+                std::fs::read(format!("/proc/{p}/cmdline"))
+                    .is_ok_and(|c| c == format!("sleep\0{mark}\0").into_bytes())
+            })
+            .collect()
+    }
+    fn parent(pid: i32) -> i32 {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        stat.rsplit(')')
+            .next()
+            .and_then(|r| r.split_whitespace().nth(1)?.parse().ok())
+            .unwrap_or(0)
+    }
+    fn wait(for_what: impl Fn() -> bool) -> bool {
+        (0..200).any(|_| {
+            for_what() || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                false
+            }
+        })
+    }
+    // Killed, or told twice to end, as a session that closes does.
+    let killed = &[libc::SIGKILL][..];
+    let told_twice = &[libc::SIGHUP, libc::SIGTERM][..];
+    for (n, user, policy, how) in [
+        (1, "0", None, killed),
+        (2, "1000", None, told_twice),
+        (3, "0", Some("on-failure:3"), told_twice),
+        (4, "1000", Some("on-failure:3"), killed),
+    ] {
+        let name = format!("it-runner-killed-{n}-{}", std::process::id());
+        let mark = format!("9{n}{}", std::process::id());
+        let mut c = kern();
+        c.args(["box", &name, "-d", "--image", "alpine", "--user", user]);
+        if let Some(p) = policy {
+            c.args(["--restart", p]);
+        }
+        let out = c
+            .args(["--", "sleep", &mark])
+            .output()
+            .expect("kern box -d");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(wait(|| programs(&mark).len() == 1), "the program never ran");
+        let old = programs(&mark)[0];
+        let runner = parent(old);
+        assert!(runner > 1, "the program has kern as its parent");
+        for signal in how {
+            // SAFETY: a pid read a moment ago from the box this test started.
+            unsafe { libc::kill(runner, *signal) };
+        }
+        let gone = wait(|| !programs(&mark).contains(&old));
+        // With a policy the next run comes a second later: alone.
+        let next = policy.is_none() || wait(|| !programs(&mark).is_empty());
+        let now = programs(&mark);
+        let _ = kern().args(["stop", &name]).output();
+        let _ = kern().args(["rm", &name]).output();
+        for p in programs(&mark) {
+            // SAFETY: a program with this test's own number, left by a kern that failed the test.
+            unsafe { libc::kill(p, libc::SIGKILL) };
+        }
+        assert!(
+            gone,
+            "user {user}, {policy:?}: the old program went on, beside {now:?}"
+        );
+        assert!(next, "user {user}, {policy:?}: it was not started again");
+        assert_eq!(
+            now.len(),
+            usize::from(policy.is_some()),
+            "user {user}, {policy:?}"
+        );
+    }
+}
+
 /// A SERVICE'S LOG SPANS ITS RESTARTS AND ENDS AT `down`, as a container's does under Docker.
 ///
 /// MEASURED against Docker on one file: after two `compose restart`s Docker's `logs` held three runs'

@@ -3034,6 +3034,29 @@ pub fn end_left_behind(inst: &Instance) -> bool {
     pin.wait_exit(i32::try_from(CGROUP_EMPTY_WAIT.as_millis()).unwrap_or(i32::MAX))
 }
 
+/// End what still runs of the box `supervisor` keeps, once the process that ran it is gone, and say
+/// whether nothing does.
+///
+/// The record is read from the disk: that process wrote it, and the supervisor has no copy of the
+/// PID 1 and the cgroup in it. No record is nothing to end: the box never came to its PID 1, or a
+/// `kern stop` has ended it already.
+///
+/// A `kern stop` AT WORK ends it, not this: a program that is closing its files has its whole grace,
+/// whatever became of the process that ran it.
+pub fn end_run_of(supervisor: i32) -> bool {
+    let Some(inst) = live_by_pid(supervisor) else {
+        return true;
+    };
+    if inst.live_pid1().is_none() {
+        return true;
+    }
+    if stop_in_progress(&inst.name, supervisor) {
+        let pin = inst.live_pid1().and_then(crate::pidfd::PidFd::open);
+        return inst.live_pid1().is_none() || pin.is_some_and(|p| p.wait_exit(1000));
+    }
+    end_left_behind(&inst)
+}
+
 /// Remove `inst`'s registry entry (`<name>-<pid>`). Best-effort - a box already gone is not an error.
 fn unregister_entry(inst: &Instance) {
     if let Ok(d) = dir() {

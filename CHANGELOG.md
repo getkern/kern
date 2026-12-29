@@ -37,6 +37,8 @@ fixes. Please update.
 
 - `kern stop` ended some programs in the middle of their work: a script with something running under it, as the first start
   of a database is, and programs that close in their own time.
+- With `--restart`, or `restart:` in Compose, when the kern process that runs a container was killed, a second copy of the
+  program started beside the first on the same volume. Without it, the program went on while `kern ps -a` said it had ended.
 - `kern gc --images` deleted the image under a running container.
 - `kern gc`, `kern rmi` and `kern compose down --rmi` could take files from a container that was starting, from a build or a
   pull at work, or from a container of another `XDG_RUNTIME_DIR`.
