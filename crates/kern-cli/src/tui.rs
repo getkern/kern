@@ -4700,9 +4700,21 @@ fn text_pane_from(p: &Palette, text: &str, body_rows: usize, width: usize, head:
     if body.iter().all(|l| l.trim().is_empty()) && body.len() <= 1 {
         s.push_str(&format!("  {d}(no output yet){z}\n"));
     }
+    // A pane read from its top says what it leaves out below: a sandbox's "last calls" with nothing
+    // under it read as no calls at all.
+    let (end, hidden) = if head && end < body.len() && end > 1 {
+        (end - 1, body.len() - (end - 1))
+    } else {
+        (end, 0)
+    };
     for l in &body[start..end] {
         let clean = clip(&crate::ui::scrub(l), width.saturating_sub(2), "");
         s.push_str(&format!("  {clean}\n"));
+    }
+    if hidden > 0 {
+        let more = format!("… {hidden} more lines: a taller window shows them");
+        let more = clip(&more, width.saturating_sub(2), "");
+        s.push_str(&format!("  {d}{more}{z}\n"));
     }
     s
 }
@@ -8861,6 +8873,15 @@ mod tests {
         assert!(!out.contains('\x07'));
         assert!(out.contains("l5"));
         assert!(!out.contains("l1"), "old lines beyond the tail are dropped");
+        // Read from the top, it says how much is below.
+        let top = text_pane_from(&plain(), "t\nl1\nl2\nl3\nl4\nl5", 5, 60, true);
+        assert!(top.contains("  l2\n  … 3 more lines"), "{top}");
+        assert!(!top.contains("l3"), "{top}");
+        let all = text_pane_from(&plain(), "t\nl1\nl2\nl3", 5, 60, true);
+        assert!(
+            all.contains("  l3\n") && !all.contains("more lines"),
+            "{all}"
+        );
         // A line that does not fit says so.
         let long = text_pane(&plain(), "t\n0123456789abcdefghij", 5, 12);
         assert!(long.contains("  012345678…\n"), "{long}");
