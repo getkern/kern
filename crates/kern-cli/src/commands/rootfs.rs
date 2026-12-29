@@ -742,20 +742,25 @@ pub(crate) fn merged_view_child(
         // 4. Copy. `None` = whole rootfs (push): copy the root dir itself INTO out_fd. `Some(p)` = a
         // single COPY --from path, resolved confined and copied by basename into out_fd.
         let code = match src_rel {
-            Extract::Whole => copy_confined_tree(root_fd, ".", out_fd, None, 0),
+            Extract::Whole => {
+                let mut links = HardLinks::new(out_fd, ".", None);
+                copy_confined_tree(root_fd, ".", out_fd, None, 0, &mut links)
+            }
             Extract::Entry(p) => {
                 let rel = p.trim_start_matches('/');
                 // The basename becomes the destination entry name (Docker's `COPY --from x/y .` → `./y`).
                 let name = std::path::Path::new(rel)
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned());
-                copy_confined_tree(root_fd, rel, out_fd, name.as_deref(), 0)
+                let mut links = HardLinks::new(out_fd, rel, name.as_deref());
+                copy_confined_tree(root_fd, rel, out_fd, name.as_deref(), 0, &mut links)
             }
             // `dst_name = None` is the copier's own spelling of "the CONTENTS of this directory",
             // which is exactly what `Whole` uses for `.`.
             Extract::Contents(p) => {
                 let rel = p.trim_start_matches('/');
-                let code = copy_confined_tree(root_fd, rel, out_fd, None, 0);
+                let mut links = HardLinks::new(out_fd, rel, None);
+                let code = copy_confined_tree(root_fd, rel, out_fd, None, 0, &mut links);
                 own_like_source_dir(root_fd, rel, out_fd);
                 code
             }
@@ -803,12 +808,57 @@ unsafe fn own_like_source_dir(root_fd: libc::c_int, src_rel: &str, dst_fd: libc:
 /// adversarial tree, where it returns a clean error code instead of crashing.
 pub(crate) const MERGED_COPY_MAX_DEPTH: u32 = 256;
 
+/// The files with more than one name that a copy has met, so their other names are links to the one copy
+/// and not files of their own. MEASURED: `kern save` of a 4 MB busybox, one program with 400 names, wrote
+/// 414 MB.
+pub(crate) struct HardLinks {
+    out_fd: libc::c_int,
+    /// How much of a source path is the copy's own top, and the name the top has in the copy.
+    top_len: usize,
+    top_name: String,
+    /// `(st_dev, st_ino)` of the source, and where its first name is in the copy.
+    seen: std::collections::HashMap<(u64, u64), std::ffi::CString>,
+}
+
+impl HardLinks {
+    pub(crate) fn new(out_fd: libc::c_int, src_top: &str, dst_name: Option<&str>) -> HardLinks {
+        HardLinks {
+            out_fd,
+            top_len: if src_top == "." { 0 } else { src_top.len() },
+            top_name: dst_name.unwrap_or("").to_string(),
+            seen: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Make `name` in `dst_fd` a link to the copy already made of the file `st`. `false` when there is none
+    /// or it cannot be linked: the caller copies it.
+    unsafe fn link(&self, st: &libc::stat, dst_fd: libc::c_int, name: &std::ffi::CStr) -> bool {
+        st.st_nlink > 1
+            && self.seen.get(&(st.st_dev, st.st_ino)).is_some_and(|first| {
+                libc::linkat(self.out_fd, first.as_ptr(), dst_fd, name.as_ptr(), 0) == 0
+            })
+    }
+
+    /// The file `st`, `src_rel` in the source, is in the copy now.
+    fn copied(&mut self, st: &libc::stat, src_rel: &str) {
+        if st.st_nlink < 2 {
+            return;
+        }
+        let below = src_rel.get(self.top_len..).unwrap_or("");
+        let at = format!("{}{below}", self.top_name);
+        if let Ok(at) = std::ffi::CString::new(at.trim_start_matches('/')) {
+            self.seen.insert((st.st_dev, st.st_ino), at);
+        }
+    }
+}
+
 pub(crate) unsafe fn copy_confined_tree(
     root_fd: libc::c_int,
     src_rel: &str,
     dst_fd: libc::c_int,
     dst_name: Option<&str>,
     depth: u32,
+    links: &mut HardLinks,
 ) -> i32 {
     if depth > MERGED_COPY_MAX_DEPTH {
         return 120; // too deep - refuse rather than overflow the stack (parent surfaces a clean error)
@@ -842,17 +892,17 @@ pub(crate) unsafe fn copy_confined_tree(
         // Read the symlink target straight off the O_PATH classify fd (AT_EMPTY_PATH) - confined by the
         // same openat2 that opened it, so no bare `readlinkat(root_fd, path)` re-resolution is needed.
         libc::S_IFLNK => {
-            let rc = copy_one_symlink(sfd, dst_fd, dst_name);
+            let rc = copy_one_symlink(sfd, dst_fd, dst_name, &st);
             libc::close(sfd);
             rc
         }
         libc::S_IFDIR => {
             libc::close(sfd); // reopened readable inside copy_one_dir via a fresh confined openat2
-            copy_one_dir(root_fd, src_rel, dst_fd, dst_name, &st, depth)
+            copy_one_dir(root_fd, src_rel, dst_fd, dst_name, &st, depth, links)
         }
         libc::S_IFREG => {
             libc::close(sfd);
-            copy_one_file(root_fd, src_rel, dst_fd, dst_name, &st)
+            copy_one_file(root_fd, src_rel, dst_fd, dst_name, &st, links)
         }
         _ => {
             libc::close(sfd);
@@ -879,6 +929,7 @@ pub(crate) unsafe fn copy_one_symlink(
     src_fd: libc::c_int,
     dst_fd: libc::c_int,
     dst_name: Option<&str>,
+    st: &libc::stat,
 ) -> i32 {
     let Some(name) = dst_name else { return 0 }; // a symlink has no "contents" to splat into a dir
     let mut buf = [0u8; libc::PATH_MAX as usize];
@@ -898,7 +949,36 @@ pub(crate) unsafe fn copy_one_symlink(
     if libc::symlinkat(buf.as_ptr() as *const libc::c_char, dst_fd, name_c.as_ptr()) != 0 {
         return 112;
     }
+    // Its own owner and time, best effort as a file's: `COPY --chown` and `chown -h` give a link one.
+    libc::fchownat(
+        dst_fd,
+        name_c.as_ptr(),
+        st.st_uid,
+        st.st_gid,
+        libc::AT_SYMLINK_NOFOLLOW,
+    );
+    same_times(dst_fd, &name_c, st);
     0
+}
+
+/// Give the entry `name` of `dst_fd`, not what a link points at, the times of `st`. Best effort.
+unsafe fn same_times(dst_fd: libc::c_int, name: &std::ffi::CStr, st: &libc::stat) {
+    let times = [
+        libc::timespec {
+            tv_sec: st.st_atime,
+            tv_nsec: st.st_atime_nsec,
+        },
+        libc::timespec {
+            tv_sec: st.st_mtime,
+            tv_nsec: st.st_mtime_nsec,
+        },
+    ];
+    libc::utimensat(
+        dst_fd,
+        name.as_ptr(),
+        times.as_ptr(),
+        libc::AT_SYMLINK_NOFOLLOW,
+    );
 }
 
 /// Copy a directory: create it in `dst_fd` (or reuse `dst_fd` when `dst_name` is `None` - the whole-
@@ -912,6 +992,7 @@ pub(crate) unsafe fn copy_one_dir(
     dst_name: Option<&str>,
     st: &libc::stat,
     depth: u32,
+    links: &mut HardLinks,
 ) -> i32 {
     // Destination dir fd: a freshly-created subdir, or `dst_fd` itself (contents-in-place).
     let child_dst = match dst_name {
@@ -968,8 +1049,14 @@ pub(crate) unsafe fn copy_one_dir(
         } else {
             format!("{src_rel}/{child_name}")
         };
-        let child_rc =
-            copy_confined_tree(root_fd, &child_rel, child_dst, Some(child_name), depth + 1);
+        let child_rc = copy_confined_tree(
+            root_fd,
+            &child_rel,
+            child_dst,
+            Some(child_name),
+            depth + 1,
+            links,
+        );
         if child_rc != 0 {
             rc = child_rc;
             break;
@@ -987,6 +1074,7 @@ pub(crate) unsafe fn copy_one_dir(
                 st.st_gid,
                 libc::AT_SYMLINK_NOFOLLOW,
             );
+            same_times(dst_fd, &name_c, st);
         }
     }
     libc::close(child_dst);
@@ -1001,11 +1089,15 @@ pub(crate) unsafe fn copy_one_file(
     dst_fd: libc::c_int,
     dst_name: Option<&str>,
     st: &libc::stat,
+    links: &mut HardLinks,
 ) -> i32 {
     let Some(name) = dst_name else { return 0 };
     let Ok(name_c) = std::ffi::CString::new(name) else {
         return 111;
     };
+    if links.link(st, dst_fd, &name_c) {
+        return 0;
+    }
     let rfd = openat2_in_root(root_fd, src_rel, libc::O_RDONLY | libc::O_NOFOLLOW);
     if rfd < 0 {
         return 117;
@@ -1097,6 +1189,7 @@ pub(crate) unsafe fn copy_one_file(
     libc::futimens(dfd, times.as_ptr());
     libc::close(rfd);
     libc::close(dfd);
+    links.copied(st, src_rel);
     0
 }
 

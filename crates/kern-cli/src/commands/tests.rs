@@ -3494,6 +3494,26 @@ stopsignal	SIGTERM
         std::fs::create_dir_all(src.join("app/sub")).unwrap();
         std::fs::write(src.join("app/top.txt"), b"t").unwrap();
         std::fs::write(src.join("app/sub/deep.txt"), b"d").unwrap();
+        std::fs::hard_link(src.join("app/top.txt"), src.join("app/sub/again.txt")).unwrap();
+        std::os::unix::fs::symlink("top.txt", src.join("app/link")).unwrap();
+        // SAFETY: a NUL-terminated path and two times that outlive the call.
+        let old = |p: &std::path::Path| unsafe {
+            let c = cstring(&p.to_string_lossy()).unwrap();
+            let t = [libc::timespec {
+                tv_sec: 1_000_000,
+                tv_nsec: 0,
+            }; 2];
+            libc::utimensat(
+                libc::AT_FDCWD,
+                c.as_ptr(),
+                t.as_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        assert_eq!(
+            (old(&src.join("app/link")), old(&src.join("app/sub"))),
+            (0, 0)
+        );
         std::fs::create_dir_all(&out_e).unwrap();
         std::fs::create_dir_all(&out_c).unwrap();
 
@@ -3503,8 +3523,22 @@ stopsignal	SIGTERM
         // SAFETY: three live directory descriptors owned by this test for the duration of the calls.
         let (ce, cc) = unsafe {
             (
-                copy_confined_tree(root.as_raw_fd(), "app", de.as_raw_fd(), Some("app"), 0),
-                copy_confined_tree(root.as_raw_fd(), "app", dc.as_raw_fd(), None, 0),
+                copy_confined_tree(
+                    root.as_raw_fd(),
+                    "app",
+                    de.as_raw_fd(),
+                    Some("app"),
+                    0,
+                    &mut HardLinks::new(de.as_raw_fd(), "app", Some("app")),
+                ),
+                copy_confined_tree(
+                    root.as_raw_fd(),
+                    "app",
+                    dc.as_raw_fd(),
+                    None,
+                    0,
+                    &mut HardLinks::new(dc.as_raw_fd(), "app", None),
+                ),
             )
         };
         assert_eq!((ce, cc), (0, 0), "both copies must succeed");
@@ -3521,6 +3555,18 @@ stopsignal	SIGTERM
             out_c.join("sub/deep.txt").exists(),
             "Contents must still descend"
         );
+        // A file with two names is one file with two names there too, and a link and a directory
+        // keep their own time.
+        for app in [out_e.join("app"), out_c.clone()] {
+            use std::os::unix::fs::MetadataExt;
+            let of = |n: &str| std::fs::symlink_metadata(app.join(n)).unwrap();
+            assert_eq!(of("top.txt").ino(), of("sub/again.txt").ino(), "{app:?}");
+            assert_ne!(of("top.txt").ino(), of("sub/deep.txt").ino(), "{app:?}");
+            assert_eq!(
+                (of("link").mtime(), of("sub").mtime()),
+                (1_000_000, 1_000_000)
+            );
+        }
 
         for d in [&src, &out_e, &out_c] {
             let _ = std::fs::remove_dir_all(d);
