@@ -1103,7 +1103,7 @@ mod tests {
     }
 
     /// install.ps1 checks downloads with the kern that was installed BEFORE the run: saved first, used
-    /// from the saved copy, and the new rootfs fetched while the old distro still exists to run it.
+    /// from the saved copy, in a distro that no update removes.
     /// Taken at check time, the verifier could already be the new binary (the in-place update swaps it
     /// before kern.exe is fetched), vouching for the files it came with.
     #[test]
@@ -1129,15 +1129,19 @@ mod tests {
             !body.contains("'kern'") && !body.contains("--exec kern"),
             "{body}"
         );
-        // A re-import fetches (and so checks) the new rootfs BEFORE the old distro is unregistered.
-        let reimport = at("in-place update unavailable");
-        let after = &ps[reimport.min(ps.len())..];
-        let fetch = after.find("Fetch $RootfsUrl").unwrap_or(usize::MAX);
-        let unreg = after.find("--unregister $DistroName").unwrap_or(usize::MAX);
+        // No update makes the distro again, so its kern is there to check with from start to end: the one
+        // `--unregister` that runs takes back this run's own failed import, and comes after it.
+        let runs: Vec<usize> = ps
+            .match_indices("wsl.exe --unregister")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(runs.len(), 1, "a second place unregisters the distro");
+        let import = at("wsl.exe --import $DistroName");
         assert!(
-            fetch < unreg,
-            "the rootfs must be fetched before the old distro goes"
+            import < runs[0],
+            "a distro is unregistered before an import"
         );
+        assert!(at("if (Test-DistroRegistered) {") < import);
     }
 
     #[test]
